@@ -44,6 +44,9 @@ public:
     std::size_t receipt_bytes=0;
     explicit Impl(PortConfig next):config(std::move(next)) {
         require(uuid(config.epoch) && content_hash(config.profile_hash) && config.new_id && config.host_request,"INVALID_PORT_CONFIG");
+        // ST01 是原生开发版的显式路由，WASM 实例不能沿用同一配置名发布能力。
+        if(config.profile_id==contracts::native_st01_profile)
+            require(config.adapter=="native" && config.development,"INVALID_PORT_CONFIG");
     }
     void event(Instance& instance,const std::string& kind,const Json& data) {
         require(instance.seq<UINT64_MAX,"EVENT_SEQUENCE_EXHAUSTED");
@@ -118,11 +121,15 @@ public:
     Json invoke(const Json& request) {
         const auto version=text(request.at("protocolVersion")),method=text(request.at("method"));const auto& params=request.at("params");
         if(method=="runtime.describe") {
+            const bool st01=config.profile_id==contracts::native_st01_profile;
+            const Json profile={{"id",config.profile_id},{"hash",config.profile_hash},
+                {"irRevisions",st01?Json{"1.2","1.3"}:Json{"1.2"}},
+                {"capabilities",st01?Json{"graph1.base.v1","graph2.events.v1","scene.transform.v1"}:
+                    Json{"scene2-graph1-first-path-1"}}};
             Json methods={"runtime.describe","runtime.create","runtime.start","runtime.pause","runtime.resume","runtime.stop","runtime.dispose",
                 "runtime.input","runtime.read","runtime.events.read","runtime.request.lookup"};if(config.development)methods.push_back("runtime.step");
             return {{"apiVersion",version},{"epoch",config.epoch},{"adapterKind",config.adapter},{"runtimeBuild",config.build},
-                {"profiles",Json::array({{{"id",config.profile_id},{"hash",config.profile_hash},{"irRevisions",{"1.2","1.3"}},
-                    {"capabilities",{"scene2-graph1-first-path-1","graph1.base.v1","graph2.events.v1","scene.transform.v1"}}}})},
+                {"profiles",Json::array({profile})},
                 {"methods",methods},{"debugCapabilities",Json::array()},
                 {"limits",{{"inputBytes",2097152},{"outputBytes",8388608},{"eventRing",256},{"eventPage",100},{"entityPage",100},{"requestReceipts",1024},{"maxRuntimes",1}}}};
         }

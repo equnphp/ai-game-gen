@@ -22,7 +22,8 @@ std::string graph_nodes_hash() {static const auto value=hash(graph_nodes().dump(
 std::string graph_ir_hash() {static const auto value=hash(graph_ir().dump());return value;}
 bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
-    const bool mixed=bundle.at("bundleFormat")=="gg-runtime-bundle-1.1";
+    const bool mixed=profile==native_st01_profile;
+    require(bundle.at("bundleFormat")==(mixed?"gg-runtime-bundle-1.1":"gg-runtime-bundle-1"),"BUNDLE_PROFILE_MISMATCH");
     schema_check(bundle,mixed?runtime_bundle_1_1():runtime_bundle());
     require(content_hash(profile_hash) && bundle.at("runtimeProfileId")==profile &&
         bundle.at("runtimeProfileHash")==profile_hash && bundle.at("catalogHash")==

@@ -9,7 +9,8 @@ const Json& graph2_nodes();
 const Json& graph2_compile_schema();
 std::string graph2_nodes_hash();
 const Json& runtime_bundle_1_1();
-// 两种装载入口均由包格式选取目录，返回是否为可混装两代图的 Bundle1.1。
+inline constexpr char native_st01_profile[]="gg-native-st01-preview-1";
+// 两种装载入口都先按已选运行配置限定包格式，再核该格式的图目录。
 bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
 const Json& runtime_bundle();
 const Json& runtime_resources();
