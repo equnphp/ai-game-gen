@@ -27,7 +27,7 @@ struct Validation {
         require(schema.is_object(), "UNSUPPORTED_SCHEMA");
         static const std::set<std::string> supported{
             "$schema","$id","title","description","$defs","$ref","type","const","enum",
-            "oneOf","anyOf","allOf","not","properties","required","additionalProperties",
+            "oneOf","anyOf","allOf","not","if","then","else","properties","required","additionalProperties",
             "propertyNames","minProperties","maxProperties","items","minItems","maxItems",
             "uniqueItems","minLength","maxLength","pattern","format","minimum","maximum",
             "exclusiveMinimum","exclusiveMaximum"};
@@ -52,6 +52,11 @@ struct Validation {
         }
         if (schema.contains("allOf")) for (const auto& branch : schema.at("allOf")) check(value, branch, depth + 1);
         if (schema.contains("not")) require(!matches(value, schema.at("not"), depth + 1), "INVALID_MESSAGE");
+        // 条件沿用同一个根和访问预算，仅验证所选分支。
+        if (schema.contains("if")) {
+            const char* branch=matches(value,schema.at("if"),depth+1)?"then":"else";
+            if(schema.contains(branch))check(value,schema.at(branch),depth+1);
+        }
         if (schema.contains("const")) require(value == schema.at("const"), "INVALID_MESSAGE");
         if (schema.contains("enum")) {
             const auto& values = schema.at("enum");

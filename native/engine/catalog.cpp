@@ -2,6 +2,14 @@
 #include "engine/catalog.hpp"
 #include "contracts.hpp"
 namespace gg::contracts {
+// 编译、校验和装载选用同一份冻结目录；作者图的编译子集只嵌入原生编译器。
+const Json& graph_ir_1_3() {static const auto value=parse(graph_ir_13_json,1048576);return value;}
+const Json& graph2_nodes() {static const auto value=parse(graph2_catalog_json,1048576);return value;}
+std::string graph2_nodes_hash() {static const auto value=hash(graph2_nodes().dump());return value;}
+const Json& runtime_bundle_1_1() {static const auto value=parse(bundle_11_json,1048576);return value;}
+#ifdef GG_HAS_GRAPH2_AUTHOR_SCHEMA
+const Json& graph2_compile_schema() {static const auto value=parse(graph2_compile_json,1048576);return value;}
+#endif
 const Json& graph_nodes() {static const auto value=parse(graph_node_catalog,1048576);return value;}
 const Json& graph_ir() {static const auto value=parse(graph_ir_schema,1048576);return value;}
 const Json& runtime_bundle() {static const auto value=parse(runtime_bundle_schema,1048576);return value;}
@@ -12,4 +20,13 @@ const Json& runtime_port(const std::string& version) {
 }
 std::string graph_nodes_hash() {static const auto value=hash(graph_nodes().dump());return value;}
 std::string graph_ir_hash() {static const auto value=hash(graph_ir().dump());return value;}
+bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
+    require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
+    const bool mixed=bundle.at("bundleFormat")=="gg-runtime-bundle-1.1";
+    schema_check(bundle,mixed?runtime_bundle_1_1():runtime_bundle());
+    require(content_hash(profile_hash) && bundle.at("runtimeProfileId")==profile &&
+        bundle.at("runtimeProfileHash")==profile_hash && bundle.at("catalogHash")==
+        (mixed?graph2_nodes_hash():graph_nodes_hash()),"BUNDLE_PROFILE_MISMATCH");
+    return mixed;
+}
 }

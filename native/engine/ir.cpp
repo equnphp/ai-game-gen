@@ -19,6 +19,7 @@ void typed_value_reference(const Json& value) {
 struct Instruction {
     std::vector<std::size_t> reads;
     std::optional<std::size_t> write;
+    bool scene_transform=false;
 };
 Instruction instruction_types(const Json& instruction,const Json& program,const std::map<std::string,const Json*>& variables) {
     Instruction result;const auto op=text(instruction.at("op"));const auto& types=program.at("registerTypes");
@@ -47,6 +48,19 @@ Instruction instruction_types(const Json& instruction,const Json& program,const 
     else if(op=="INPUT_VEC2" || op=="SELF" || op=="TICK")reg("dst",op=="SELF"?"entity":op=="TICK"?"i32":"vec2",true);
     else if(op=="POSITION") {reg("entity","entity");reg("dst","vec2",true);}
     else if(op=="TRANSLATE") {reg("entity","entity");reg("delta","vec2");}
+    else if(op=="GET_LOCAL_POSITION" || op=="GET_LOCAL_ROTATION" || op=="GET_LOCAL_SCALE" || op=="GET_HEIGHT") {
+        reg("entity","entity");
+        reg("dst",op=="GET_LOCAL_ROTATION" || op=="GET_HEIGHT"?"f64":"vec2",true);
+        result.scene_transform=true;
+    } else if(op=="SET_LOCAL_POSITION" || op=="SET_WORLD_POSITION" || op=="SET_LOCAL_ROTATION" ||
+              op=="SET_LOCAL_SCALE" || op=="SET_HEIGHT") {
+        reg("entity","entity");
+        reg("src",op=="SET_LOCAL_ROTATION" || op=="SET_HEIGHT"?"f64":"vec2");
+        result.scene_transform=true;
+    } else if(op=="LOCAL_TO_WORLD" || op=="WORLD_TO_LOCAL") {
+        reg("entity","entity");reg("point","vec2");reg("dst","vec2",true);
+        result.scene_transform=true;
+    }
     else if(op=="AUDIO_PLAY")reg("entity","entity");
     else if(op=="JUMP_IF_FALSE")reg("condition","bool");
     else require(op=="SIGNAL_EMIT" || op=="JUMP" || op=="RETURN","IR_UNSUPPORTED_OPCODE");
@@ -60,28 +74,44 @@ void validate_typed_value(const Json& value) {
     schema_check(value,schema);typed_value_reference(value);
 }
 VerifiedProgram verify_ir(const Json& ir,const std::string& profile) {
-    require(ir.dump().size()<=1048576,"IR_LIMIT_EXCEEDED");schema_check(ir,contracts::graph_ir());
-    require(ir.at("runtimeProfile")==profile && ir.at("catalogHash")==contracts::graph_nodes_hash(),"IR_PROFILE_MISMATCH");
+    require(ir.dump().size()<=1048576,"IR_LIMIT_EXCEEDED");
+    require(ir.is_object() && ir.contains("irRevision") && (ir.at("irRevision")==2 || ir.at("irRevision")==3),"IR_REVISION_UNSUPPORTED");
+    const bool graph2=ir.at("irRevision")==3;
+    schema_check(ir,graph2?contracts::graph_ir_1_3():contracts::graph_ir());
+    require(ir.at("runtimeProfile")==profile && ir.at("catalogHash")==
+        (graph2?contracts::graph2_nodes_hash():contracts::graph_nodes_hash()),"IR_PROFILE_MISMATCH");
+    auto check_value=[graph2](const Json& value) {
+        validate_typed_value(value);
+        if(graph2)require(!value.at("value").is_null(),"IR_INVALID_REFERENCE");
+    };
     std::map<std::string,const Json*> variables;
-    for(const auto& constant:ir.at("constants"))validate_typed_value(constant);
+    for(const auto& constant:ir.at("constants"))check_value(constant);
     for(const auto& variable:ir.at("variables")) {
-        require(variable.at("type")==variable.at("initial").at("type"),"IR_TYPE_MISMATCH");validate_typed_value(variable.at("initial"));
+        require(variable.at("type")==variable.at("initial").at("type"),"IR_TYPE_MISMATCH");check_value(variable.at("initial"));
         require(variables.emplace(text(variable.at("id")),&variable).second,"IR_DUPLICATE_VARIABLE");
     }
     const auto& code=ir.at("code");const auto& source_map=ir.at("sourceMap");
     require(source_map.size()==code.size(),"IR_SOURCE_MAP");
     std::vector<Instruction> instructions;instructions.reserve(code.size());
+    VerifiedProgram program;
+    auto& capabilities=program.required_capabilities_;
+    capabilities.insert(graph2?"graph2.events.v1":"graph1.base.v1");
     for(std::size_t pc=0;pc<code.size();++pc) {
         const auto& source=source_map[pc];require(source.at("pc")==pc && source.at("documentId")==ir.at("documentId"),"IR_SOURCE_MAP");
         const auto path=text(source.at("sourcePath")),prefix="/nodes/"+text(source.at("nodeId"));
         require(path==prefix || path.starts_with(prefix+"/"),"IR_SOURCE_MAP");
         instructions.push_back(instruction_types(code[pc],ir,variables));
+        if(instructions.back().scene_transform)capabilities.insert("scene.transform.v1");
+        if(code[pc].at("op")=="AUDIO_PLAY")capabilities.insert("audio.source.play.v1");
     }
-    VerifiedProgram program;program.ir_=ir;
+    // 能力由真实指令重新推导，拒绝多报、漏报、重复或乱序的清单。
+    if(graph2)require(ir.at("requiredCapabilities")==Json(capabilities),"IR_CAPABILITY_MISMATCH");
+    program.ir_=ir;
     std::set<std::string> events;std::set<std::size_t> starts;
     for(std::size_t index=0;index<ir.at("entries").size();++index) {
         const auto& entry=ir.at("entries")[index];const auto event=text(entry.at("event"));const auto begin=entry.at("pc").get<std::size_t>();
-        require(events.insert(event).second && starts.insert(begin).second && begin<code.size(),"IR_INVALID_ENTRY");
+        const auto identity=graph2?text(entry.at("entryId")):event;
+        require(events.insert(identity).second && starts.insert(begin).second && begin<code.size(),"IR_INVALID_ENTRY");
         const auto& action=entry.at("action");const auto& signal=entry.at("signal");
         if(event=="onInput")require(action.is_string() && uuid(text(action)) && signal.is_null(),"IR_INVALID_ENTRY");
         else if(event=="onSignal")require(signal.is_string() && !text(signal).empty() && action.is_null(),"IR_INVALID_ENTRY");

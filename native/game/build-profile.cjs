@@ -32,7 +32,8 @@ const files = [
 for (const name of ['math2d', 'input', 'catalog', 'ir', 'vm', 'world', 'camera', 'runner', 'resource', 'port']) {
   files.push(`engine/${name}.cpp`, `engine/${name}.hpp`);
 }
-files.push('engine/node-catalog.json', 'engine/ir1_2.schema.json', 'engine/runtime_bundle.schema.json',
+files.push('engine/node-runtime-projection.json', 'engine/ir1.3.schema.json', 'engine/runtime-bundle-1.1.schema.json',
+  'engine/node-catalog.json', 'engine/ir1_2.schema.json', 'engine/runtime_bundle.schema.json',
   'engine/runtime_resources.schema.json', 'engine/runtime_port_1_0.schema.json', 'engine/runtime_port_1_1.schema.json');
 for (const name of ['sha256.c', 'platform_util.c', 'aes.c', 'ctr_drbg.c', 'common.h', 'alignment.h', 'constant_time_internal.h', 'ctr.h']) files.push(`third_party/mbedtls/library/${name}`);
 for (const directory of ['third_party/mbedtls/include/mbedtls', 'third_party/mbedtls/include/psa']) {

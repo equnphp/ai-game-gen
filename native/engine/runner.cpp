@@ -17,7 +17,6 @@ class WorldRunner::Impl {
         std::shared_ptr<const VerifiedProgram> program;
         std::shared_ptr<Binding> binding;
         std::unique_ptr<VMInstance> vm;
-        std::map<std::string,std::size_t> entries;
         std::map<std::string,engine::Vec2> previous_actions;
         bool started=false;
     };
@@ -53,6 +52,10 @@ class WorldRunner::Impl {
         engine::Vec2 position(const Json& ref)const override {
             require(edit.has_value(),"ENTRY_STATE_INVALID");
             return edit->position(ref);
+        }
+        SceneTransformEntry& scene_transforms() override {
+            require(edit.has_value(),"ENTRY_STATE_INVALID");
+            return *edit;
         }
         bool supports_input(const std::string& action,const std::string& type)const override {
             const auto& behavior=owner.behaviors[index];if(behavior.controller.empty())return false;
@@ -96,6 +99,8 @@ public:
     std::map<std::string,Json> components;
     std::map<std::string,std::string> assets,documents;
     std::vector<Behavior> behaviors;
+    // 调度表只在创建 World 时生成，保存 VM 的入口索引，暂停时无需重建订阅。
+    std::map<std::string,std::vector<Invocation>> lifecycle,signals;
     InputRouter input;
     std::optional<InputRouter> paused_physical;
     PlayerActions rpc_actions;
@@ -106,9 +111,8 @@ public:
     RunState state=RunState::ready;
     std::uint64_t tick=0,signal_sequence=0;
     Impl(std::string world,const Json& data,const std::map<std::string,std::string>& blocks,const std::string& profile,const std::string& profile_hash):bundle(data) {
-        require(bundle.dump().size()<=8388608,"BUNDLE_LIMIT_EXCEEDED");schema_check(bundle,contracts::runtime_bundle());
-        require(bundle.at("runtimeProfileId")==profile && bundle.at("runtimeProfileHash")==profile_hash && content_hash(profile_hash) &&
-            bundle.at("catalogHash")==contracts::graph_nodes_hash(),"BUNDLE_PROFILE_MISMATCH");
+        require(bundle.dump().size()<=8388608,"BUNDLE_LIMIT_EXCEEDED");
+        const bool mixed=contracts::check_bundle_profile(bundle,profile,profile_hash);
         const auto scene_id=text(bundle.at("scene").at("documentId"));require(bundle.at("entrySceneId")==scene_id,"BUNDLE_SCENE_MISMATCH");
         std::set<std::string> identities{scene_id};
         documents[scene_id]="scene";
@@ -123,17 +127,34 @@ public:
             require(assets.emplace(text(asset.at("assetId")),type).second,"BUNDLE_DUPLICATE_ASSET");
         }
         std::map<std::string,std::shared_ptr<const VerifiedProgram>> programs;
+        std::set<std::string> required_caps;
         for(const auto& graph:bundle.at("graphs")) {
             require(identities.insert(text(graph.at("documentId"))).second,"BUNDLE_DUPLICATE_IDENTITY");
             const auto key=text(graph.at("graphIRHash"));require(block_index.contains(key) && block_index.at(key).at("purpose")=="graph_ir" && blocks.contains(key),"BUNDLE_IR_MISSING");
             const auto& raw=blocks.at(key);require(hash(raw)==key && decimal(block_index.at(key).at("bytes"))==raw.size(),"HASH_MISMATCH");auto ir=parse(raw,1048576);
             require(ir.at("documentId")==graph.at("documentId") && ir.at("sourceVersion")==graph.at("sourceVersion"),"BUNDLE_IR_MISMATCH");
             auto execution=ir;execution.erase("sourceVersion");execution.erase("sourceMap");require(hash(execution.dump())==text(graph.at("irExecutionHash")),"HASH_MISMATCH");
+            // 旧包完整性通过后先限制其可用指令版，再按各自目录核验指令。
+            if(!mixed)require(ir.contains("irRevision") && ir.at("irRevision")==2,"IR_REVISION_UNSUPPORTED");
             auto verified=std::make_shared<const VerifiedProgram>(verify_ir(ir,profile));
+            const bool graph2=ir.at("irRevision")==3;
+            if(mixed) {
+                require(graph.at("irRevision")==ir.at("irRevision") && graph.at("sourceSchemaVersion")==
+                    (graph2?2:1),"BUNDLE_IR_MISMATCH");
+                // 旧 IR 没有能力字段，统一使用逐块校验时从实际指令推导的集合。
+                const auto& graph_caps=verified->required_capabilities();
+                required_caps.insert(graph_caps.begin(),graph_caps.end());
+            }
             std::set<std::string> node_ids;for(const auto& source:ir.at("sourceMap"))node_ids.insert(text(source.at("nodeId")));
+            if(graph2)for(const auto& entry:ir.at("entries"))node_ids.insert(text(entry.at("entryId")));
             for(const auto& node:node_ids)require(identities.insert(node).second,"BUNDLE_DUPLICATE_IDENTITY");
             for(const auto& variable:ir.at("variables"))require(identities.insert(text(variable.at("id"))).second,"BUNDLE_DUPLICATE_IDENTITY");
             require(programs.emplace(key,std::move(verified)).second,"BUNDLE_DUPLICATE_GRAPH");documents[text(graph.at("documentId"))]="graph";
+        }
+        if(mixed) {
+            // 包层能力是集合，Schema 已拒绝重复项。各 IR 块仍各自校验规范排序。
+            require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==required_caps,"BUNDLE_CAPABILITY_MISMATCH");
+            require(!required_caps.contains("audio.source.play.v1"),"CAPABILITY_NOT_IMPLEMENTED");
         }
         for(auto map=bundle.at("inputMaps").begin();map!=bundle.at("inputMaps").end();++map){
             require(identities.insert(map.key()).second,"BUNDLE_DUPLICATE_IDENTITY");validate_input_map(map.value());documents[map.key()]="input.map";
@@ -164,6 +185,20 @@ public:
                         value.at("data").at("map").at("scopeDocumentId").is_null(),"INPUT_CONTEXT_MISSING");
                     controller=component.key();require(bundle.at("inputMaps").contains(text(value.at("data").at("map").at("id"))),"INPUT_CONTEXT_MISSING");
                 }
+                if(mixed && type=="graph.behavior") {
+                    const auto& data=value.at("data");
+                    const auto graph=programs.find(text(data.at("graphIRHash")));
+                    require(graph!=programs.end() && graph->second->ir().at("documentId")==data.at("graphId"),"BUNDLE_IR_MISMATCH");
+                    const auto& ir=graph->second->ir();
+                    const bool graph2=ir.at("irRevision")==3;
+                    require(value.at("schemaVersion")==(graph2?2:1),"BUNDLE_IR_MISMATCH");
+                    if(graph2 && !data.at("defaultEntryId").is_null()) {
+                        const auto& entries=ir.at("entries");
+                        require(std::any_of(entries.begin(),entries.end(),[&](const auto& root){
+                            return root.at("entryId")==data.at("defaultEntryId");
+                        }),"INVALID_ENTRY");
+                    }
+                }
                 if(!value.at("enabled").get<bool>())continue;
                 if(type=="camera2d" && !value.at("data").at("followEntity").is_null()) {
                     const auto& follow=value.at("data").at("followEntity");
@@ -193,11 +228,6 @@ public:
                     require(bound.is_null() || (bound.is_string() && text(bound)==controller),"INPUT_CONTEXT_MISSING");
                     Behavior behavior;behavior.entity=entry.key();behavior.component=component.key();behavior.controller=bound.is_null()?"":text(bound);
                     behavior.ordinal=source.at("scheduleOrdinal");behavior.program=programs.at(ir);
-                    for(std::size_t i=0;i<behavior.program->entries().size();++i) {
-                        const auto& range=behavior.program->entries()[i];const auto& root=behavior.program->ir().at("entries")[range.entry];
-                        behavior.entries.emplace(text(root.at("event")),i);
-                    }
-                    if(behavior.entries.contains("onInput"))require(!behavior.controller.empty(),"INPUT_CONTEXT_MISSING");
                     for(const auto& instruction:behavior.program->ir().at("code")) {
                         if(instruction.at("op")=="INPUT_VEC2")require(!behavior.controller.empty(),"INPUT_CONTEXT_MISSING");
                         if(instruction.at("op")=="AUDIO_PLAY")throw Error("CAPABILITY_NOT_IMPLEMENTED");
@@ -210,11 +240,32 @@ public:
         std::sort(behaviors.begin(),behaviors.end(),[](const auto& a,const auto& b){return std::tie(a.ordinal,a.component)<std::tie(b.ordinal,b.component);});
         for(std::size_t i=0;i<behaviors.size();++i) {
             auto& behavior=behaviors[i];behavior.binding=std::make_shared<Binding>(*this,i);
-            if(behavior.entries.contains("onInput")) {
-                const auto& root=behavior.program->ir().at("entries")[behavior.program->entries()[behavior.entries.at("onInput")].entry];
-                require(behavior.binding->supports_input(text(root.at("action")),"vec2"),"INPUT_CONTEXT_MISSING");
-            }
+            register_entries(i);
             const auto& data=components.at(behavior.component).at("data");behavior.vm=std::make_unique<VMInstance>(behavior.program,data.at("initialVariables"),behavior.binding);
+        }
+    }
+    void register_entries(std::size_t index) {
+        const auto& behavior=behaviors[index];
+        const auto& program=*behavior.program;
+        const auto& entries=program.ir().at("entries");
+        std::map<std::string,std::size_t> ordered;
+        for(std::size_t i=0;i<program.entries().size();++i) {
+            const auto& root=entries.at(program.entries()[i].entry);
+            const auto& key=program.ir().at("irRevision")==3?root.at("entryId"):root.at("event");
+            ordered.emplace(text(key),i);
+        }
+        for(const auto& [key,i]:ordered) {
+            const auto& root=entries.at(program.entries()[i].entry);
+            const auto event=text(root.at("event"));
+            Invocation call{index,i,{}};
+            if(event=="onSignal")signals[text(root.at("signal"))].push_back(call);
+            else {
+                if(event=="onInput") {
+                    call.action=text(root.at("action"));
+                    require(behavior.binding->supports_input(call.action,"vec2"),"INPUT_CONTEXT_MISSING");
+                }
+                lifecycle[event].push_back(std::move(call));
+            }
         }
     }
     ~Impl(){for(auto& behavior:behaviors)if(behavior.vm)behavior.vm->discard_frame();}
@@ -263,41 +314,47 @@ public:
             }
             current->contexts.push_back(std::move(context));
         }
-        for(std::size_t index=0;index<behaviors.size();++index) {
-            auto& behavior=behaviors[index];if(!behavior.entries.contains("onInput"))continue;
-            const auto range=behavior.entries.at("onInput");const auto& entry=behavior.program->ir().at("entries")[behavior.program->entries()[range].entry];
-            const auto action=text(entry.at("action"));require(current->contexts[index].actions.contains(action),"INPUT_CONTEXT_MISSING");
-            const auto value=current->contexts[index].actions.at(action);const auto previous=behavior.previous_actions.contains(action)?behavior.previous_actions.at(action):engine::Vec2{};
-            if(value.x!=previous.x || value.y!=previous.y)current->input_calls.push_back({index,range,action});
+        for(const auto& call:lifecycle["onInput"]) {
+            const auto& behavior=behaviors[call.behavior];
+            const auto& value=current->contexts[call.behavior].actions.at(call.action);
+            const auto previous=behavior.previous_actions.contains(call.action)?behavior.previous_actions.at(call.action):engine::Vec2{};
+            if(value.x!=previous.x || value.y!=previous.y)current->input_calls.push_back(call);
         }
-        std::sort(current->input_calls.begin(),current->input_calls.end(),[&](const auto& a,const auto& b){return std::tie(a.action,behaviors[a.behavior].ordinal,behaviors[a.behavior].component)<std::tie(b.action,behaviors[b.behavior].ordinal,behaviors[b.behavior].component);});
+        // 同一动作的订阅保持实体、组件和入口的顺序。
+        std::stable_sort(current->input_calls.begin(),current->input_calls.end(),[](const auto& a,const auto& b){return a.action<b.action;});
         scene->begin_fixed_step();work=std::move(current);
     }
     std::optional<Invocation> next() {
         auto& current=*work;
         for(;;) {
-            if(current.phase==0 || current.phase==3) {
-                const auto event=current.phase==0?"onStart":"onTick";
-                while(current.cursor<behaviors.size()) {
-                    const auto index=current.cursor++;const auto& behavior=behaviors[index];
-                    if(behavior.vm->failed() || (current.phase==0 && behavior.started) || !behavior.entries.contains(event))continue;
-                    return Invocation{index,behavior.entries.at(event),""};
+            if(current.phase==0 || current.phase==3 || current.phase==4) {
+                const auto& calls=lifecycle[current.phase==0?"onStart":current.phase==3?"onInterval":"onTick"];
+                while(current.cursor<calls.size()) {
+                    const auto& call=calls[current.cursor++];
+                    const auto& behavior=behaviors[call.behavior];
+                    if(behavior.vm->failed() || (current.phase==0 && behavior.started))continue;
+                    if(current.phase==3) {
+                        const auto& program=*behavior.program;
+                        const auto& root=program.ir().at("entries")[program.entries()[call.entry].entry];
+                        if(tick==0 || tick%root.at("intervalTicks").get<unsigned>()!=0)continue;
+                    }
+                    return call;
                 }
                 ++current.phase;current.cursor=0;continue;
             }
             if(current.phase==1) {
                 while(current.cursor<current.input_calls.size()){auto call=current.input_calls[current.cursor++];if(!behaviors[call.behavior].vm->failed())return call;}
-                ++current.phase;continue;
+                ++current.phase;current.cursor=0;continue;
             }
             if(current.phase==2) {
                 while(current.signal_cursor<pending.size()) {
                     const auto& signal=pending[current.signal_cursor];
-                    while(current.subscriber_cursor<behaviors.size()) {
-                        const auto index=current.subscriber_cursor++;const auto& behavior=behaviors[index];
-                        if(behavior.vm->failed() || !behavior.entries.contains("onSignal"))continue;
-                        const auto range=behavior.entries.at("onSignal");const auto& entry=behavior.program->ir().at("entries")[behavior.program->entries()[range].entry];
-                        if(entry.at("signal")!=signal.name)continue;
-                        require(++current.deliveries<=4096,"SIGNAL_BUDGET_EXCEEDED");return Invocation{index,range,""};
+                    const auto subscribers=signals.find(signal.name);
+                    while(subscribers!=signals.end() && current.subscriber_cursor<subscribers->second.size()) {
+                        const auto& call=subscribers->second[current.subscriber_cursor++];
+                        if(behaviors[call.behavior].vm->failed())continue;
+                        require(++current.deliveries<=4096,"SIGNAL_BUDGET_EXCEEDED");
+                        return call;
                     }
                     ++current.signal_cursor;current.subscriber_cursor=0;
                 }
@@ -333,7 +390,7 @@ InputResetReceipt WorldRunner::reset_input(){
 void WorldRunner::discard_candidate_tick(){impl_->rollback();}
 void WorldRunner::stop(){
     impl_->rollback();impl_->state=RunState::stopped;reset_input();
-    impl_->behaviors.clear();impl_->components.clear();impl_->pending.clear();impl_->scene.reset();impl_->bundle=nullptr;
+    impl_->behaviors.clear();impl_->lifecycle.clear();impl_->signals.clear();impl_->components.clear();impl_->pending.clear();impl_->scene.reset();impl_->bundle=nullptr;
 }
 void WorldRunner::physical_input(const InputSource& source){
     require(impl_->state==RunState::running || impl_->state==RunState::paused,"RUNTIME_STATE_INVALID");

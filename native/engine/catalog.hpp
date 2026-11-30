@@ -4,6 +4,13 @@
 namespace gg::contracts {
 const Json& graph_nodes();
 const Json& graph_ir();
+const Json& graph_ir_1_3();
+const Json& graph2_nodes();
+const Json& graph2_compile_schema();
+std::string graph2_nodes_hash();
+const Json& runtime_bundle_1_1();
+// 两种装载入口均由包格式选取目录，返回是否为可混装两代图的 Bundle1.1。
+bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
 const Json& runtime_bundle();
 const Json& runtime_resources();
 const Json& runtime_port(const std::string& protocol_version);

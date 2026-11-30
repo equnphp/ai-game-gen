@@ -1,5 +1,6 @@
 // 仅生成闭合IR指令；分支与sequence按实际到达顺序展开，不预执行有副作用节点。
 #include "engine/graph.hpp"
+#include "engine/catalog.hpp"
 #include "engine/ir.hpp"
 #include <algorithm>
 
@@ -13,6 +14,7 @@ class Builder {
     Json code_=Json::array(),sources_=Json::array(),types_=Json::array(),constants_=Json::array();
     std::map<std::string,std::size_t> constant_indices_;
     std::string root_;
+    std::set<std::string> capabilities_{"graph2.events.v1"};
 
     const Json& node(const std::string& id)const{return graph_.body.at("nodes").at(id);}
     std::size_t emit(Json value,const std::string& id) {
@@ -72,6 +74,11 @@ class Builder {
                 instruction={{"op","INPUT_VEC2"},{"dst",dst},{"action",action}};
             } else if(type=="entity.self")instruction={{"op","SELF"},{"dst",dst}};
             else if(type=="entity.position")instruction={{"op","POSITION"},{"dst",dst},{"entity",read("entity")}};
+            else if(!ports.transform_opcode.empty()) {
+                instruction={{"op",ports.transform_opcode},{"entity",read("entity")},{"dst",dst}};
+                if(ports.inputs.contains("point"))instruction["point"]=read("point");
+                capabilities_.insert("scene.transform.v1");
+            }
             else throw Error("UNSUPPORTED_NODE");
             emit(std::move(instruction),id);values.emplace(current.port,dst);work.pop_back();
         }
@@ -107,8 +114,18 @@ class Builder {
             if(type=="variable.write")instruction={{"op","VAR_SET"},{"variableId",params.at("variableId").at("value").at("id")},
                 {"src",data(input(current.id,"value"))}};
             else if(type=="entity.translate")instruction={{"op","TRANSLATE"},{"entity",data(input(current.id,"entity"))},{"delta",data(input(current.id,"delta"))}};
-            else if(type=="audio.play")instruction={{"op","AUDIO_PLAY"},{"entity",data(input(current.id,"entity"))},{"componentId",params.at("componentId").at("value").at("id")}};
+            else if(type=="audio.play") {
+                instruction={{"op","AUDIO_PLAY"},{"entity",data(input(current.id,"entity"))},{"componentId",params.at("componentId").at("value").at("id")}};
+                capabilities_.insert("audio.source.play.v1");
+            }
             else if(type=="signal.emit")instruction={{"op","SIGNAL_EMIT"},{"name",params.at("name").at("value")}};
+            else if(const auto& ports=analysis_.nodes.at(current.id);!ports.transform_opcode.empty()) {
+                // 场景 setter 的唯一数值输入在 IR 中统一映射到 src，目标仍是实体寄存器。
+                instruction={{"op",ports.transform_opcode},{"entity",data(input(current.id,"entity"))}};
+                for(const auto& [name,value_type]:ports.inputs)if(name!="entity" && value_type!="exec")
+                    instruction["src"]=data(input(current.id,name));
+                capabilities_.insert("scene.transform.v1");
+            }
             else throw Error("UNSUPPORTED_NODE");
             emit(std::move(instruction),current.id);const auto child=next(current.id,"next");if(!child.empty())work.push_back({Kind::node,child});
         }
@@ -119,9 +136,10 @@ public:
         Json entries=Json::array(),variables=Json::array();
         for(const auto& [event,id]:analysis_.entries) {
             root_=id;const auto& params=node(id).at("parameters");
-            entries.push_back({{"event",event},{"pc",code_.size()},{"intervalTicks",nullptr},
+            entries.push_back({{"event",event},{"pc",code_.size()},{"intervalTicks",event=="onInterval"?params.at("ticks").at("value"):Json(nullptr)},
                 {"action",event=="onInput"?params.at("action").at("value"):Json(nullptr)},
                 {"signal",event=="onSignal"?params.at("name").at("value"):Json(nullptr)}});
+            if(graph_.schema==2)entries.back()["entryId"]=id;
             if(event=="onInput") {
                 const auto action=text(params.at("action").at("value"));
                 require(options_.input_actions.contains(action) && options_.input_actions.at(action)=="vec2","INPUT_ACTION_UNRESOLVED");
@@ -132,10 +150,17 @@ public:
         for(auto variable=graph_.body.at("variables").begin();variable!=graph_.body.at("variables").end();++variable)
             variables.push_back({{"id",variable.key()},{"type",variable.value().at("value").at("type")},
                 {"mutable",variable.value().at("mutable")},{"initial",variable.value().at("value")}});
-        return {{"irVersion",1},{"irRevision",2},{"unitsVersion","gg-plane-down-degree-authoring-1"},
-            {"compilerBuild",options_.compiler_build},{"catalogHash",node_catalog_hash()},{"runtimeProfile",options_.runtime_profile},
+        const bool graph2=graph_.schema==2;
+        Json result={{"irVersion",1},{"irRevision",graph2?3:2},{"unitsVersion","gg-plane-down-degree-authoring-1"},
+            {"compilerBuild",options_.compiler_build},{"catalogHash",graph2?contracts::graph2_nodes_hash():node_catalog_hash()},{"runtimeProfile",options_.runtime_profile},
             {"documentId",graph_.document_id},{"sourceVersion",graph_.version},{"constants",constants_},{"variables",variables},
             {"registerTypes",types_},{"entries",entries},{"code",code_},{"sourceMap",sources_}};
+        if(graph2) {
+            result["sourceSchemaVersion"]=2;
+            result["executionDomain"]="game_client";
+            result["requiredCapabilities"]=capabilities_;
+        }
+        return result;
     }
 };
 }

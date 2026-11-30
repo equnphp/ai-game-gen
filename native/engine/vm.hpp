@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 namespace gg::runtime {
+class SceneTransformEntry;
 enum class CommandKind {translate,audio_play,signal_emit};
 struct RuntimeCommand {
     CommandKind kind;
@@ -19,6 +20,8 @@ public:
     // 绑定失败/歧义必须报错，不按名称或任意第一个实例猜测引用。
     virtual Json bind_reference(const Json& author_reference) const=0;
     virtual engine::Vec2 position(const Json& runtime_reference) const=0;
+    // 变换指令沿用当前入口的撤销日志与固定步矩阵预算。
+    virtual SceneTransformEntry& scene_transforms()=0;
     virtual bool supports_input(const std::string& action,const std::string& type) const=0;
     virtual bool supports_audio(const std::string& component) const=0;
     // 变换立即作用于World候选；POSITION可见，外部IO仍在整个tick成功后提交。

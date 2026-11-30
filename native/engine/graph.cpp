@@ -9,9 +9,10 @@ namespace gg::compiler {
 const Json& node_catalog() {return contracts::graph_nodes();}
 std::string node_catalog_hash() {return contracts::graph_nodes_hash();}
 namespace {
-const Json& description(const std::string& type) {
-    for (const auto& node:node_catalog().at("nodes")) if(node.at("id")==type)return node;
-    throw Error("UNSUPPORTED_NODE");
+const Json& description(const std::string& type,bool graph2) {
+    const auto& catalog=graph2?contracts::graph2_nodes():node_catalog();
+    for(const auto& node:catalog.at("nodes"))if(node.at("id")==type)return node;
+    throw Error(graph2?"CAPABILITY_NOT_IMPLEMENTED":"UNSUPPORTED_NODE");
 }
 std::string parameter_type(const Json& value) {
     static const std::set<std::string> types{"bool","i32","f64","string","vec2","entity","asset","document","subobject"};
@@ -55,7 +56,6 @@ void check_parameters(const GraphSource& graph,const Json& node,const Json& defi
             if(item.key()=="action")require(uuid(value),"INVALID_ACTION_ID");
         }
     }
-    (void)node_generic(graph,node);
 }
 void acyclic(const std::map<std::string,NodePorts>& nodes,const std::map<std::string,std::vector<std::string>>& adjacent) {
     std::map<std::string,std::size_t> incoming;
@@ -72,22 +72,50 @@ void acyclic(const std::map<std::string,NodePorts>& nodes,const std::map<std::st
 }
 }
 GraphAnalysis analyze_graph(const GraphSource& graph,bool complete) {
-    require(graph.schema==1,"UNSUPPORTED_GRAPH_SCHEMA");
+    require(graph.schema==1 || graph.schema==2,"UNSUPPORTED_GRAPH_SCHEMA");
+    const bool graph2=graph.schema==2;
     static const auto schemas=parse(document_schema_v2,1048576);
-    schema_check(Json{{"kind","graph"},{"schemaVersion",graph.schema},{"body",graph.body}},schemas);
+    const Json document={{"kind","graph"},{"schemaVersion",graph.schema},{"body",graph.body}};
+    if(graph2) {
+        // 先区分合法作者格式和本编译器能执行的子集，集合不能被裁剪成基础值。
+        static const auto author_schema=parse(graph2_author_json,1048576);
+        schema_check(document,author_schema);
+        const auto& signature=graph.body.at("signature");
+        require(graph.body.at("graphType")=="behavior" && graph.body.at("executionDomain")=="game_client" &&
+            signature.at("interfaceVersion")==1 && signature.at("inputs").empty() && signature.at("outputs").empty(),
+            "CAPABILITY_NOT_IMPLEMENTED");
+        auto check_scalar=[](const Json& typed){
+            const auto& type=typed.at("type");
+            require(type!="list" && type!="map" && type!="record","CAPABILITY_NOT_IMPLEMENTED");
+        };
+        for(const auto& variable:graph.body.at("variables"))check_scalar(variable.at("value"));
+        for(const auto& node:graph.body.at("nodes")) {
+            (void)description(text(node.at("type")),true);
+            for(const auto& parameter:node.at("parameters"))check_scalar(parameter);
+        }
+    }
+    schema_check(document,graph2?contracts::graph2_compile_schema():schemas);
     GraphAnalysis result;
     for(auto node=graph.body.at("nodes").begin();node!=graph.body.at("nodes").end();++node) {
-        const auto& definition=description(text(node.value().at("type")));
+        const auto& definition=description(text(node.value().at("type")),graph2);
         require(node.value().at("typeVersion")==definition.at("version"),"UNSUPPORTED_NODE_VERSION");
         const auto& supported=definition.at("supportedGraphSchemas");
         require(std::find(supported.begin(),supported.end(),Json(graph.schema))!=supported.end(),"UNSUPPORTED_GRAPH_SCHEMA");
-        check_parameters(graph,node.value(),definition);
+        // Graph2 的每种节点参数均已按封闭 Schema 核验，泛型再按变量声明具体化。
+        if(!graph2)check_parameters(graph,node.value(),definition);
         const auto generic=node_generic(graph,node.value());NodePorts ports;ports.effect=text(definition.at("effect"));
+        if(graph2) {
+            const auto& caps=definition.at("requiredCapabilities");
+            if(std::find(caps.begin(),caps.end(),Json("scene.transform.v1"))!=caps.end())
+                ports.transform_opcode=text(definition.at("operations").at(0));
+        }
         if(graph.body.at("graphType")=="formula")require(ports.effect=="pure","UNSUPPORTED_CAPABILITY");
         for(const auto* direction:{"inputs","outputs"}) {
             auto& output=std::string_view(direction)=="inputs"?ports.inputs:ports.outputs;
-            for(auto port=definition.at(direction).begin();port!=definition.at(direction).end();++port)
-                output[port.key()]=port.value()=="T"?generic:text(port.value());
+            for(auto port=definition.at(direction).begin();port!=definition.at(direction).end();++port) {
+                const auto& type=graph2?port.value().at("type"):port.value();
+                output[port.key()]=type=="T"?generic:text(type);
+            }
         }
         result.nodes.emplace(node.key(),std::move(ports));
     }
@@ -109,13 +137,18 @@ GraphAnalysis analyze_graph(const GraphSource& graph,bool complete) {
         }
     }
     acyclic(result.nodes,data);acyclic(result.nodes,exec);
-    static const std::map<std::string,std::string> entry_types{{"onStart","event.start"},{"onTick","event.tick"},{"onInput","event.input"},{"onSignal","event.signal"}};
+    static const std::map<std::string,std::string> events{{"event.start","onStart"},{"event.tick","onTick"},
+        {"event.input","onInput"},{"event.signal","onSignal"},{"event.interval","onInterval"}};
     std::set<std::string> roots;
     for(auto entry=graph.body.at("entries").begin();entry!=graph.body.at("entries").end();++entry) if(!entry.value().is_null()) {
-        const auto id=text(entry.value());require(result.nodes.contains(id) && entry_types.contains(entry.key()),"INVALID_REFERENCE");
-        require(graph.body.at("nodes").at(id).at("type")==entry_types.at(entry.key()) && roots.insert(id).second,"INVALID_ENTRY");
-        result.entries[entry.key()]=id;
+        const auto id=text(entry.value());require(result.nodes.contains(id),"INVALID_REFERENCE");
+        const auto event=events.find(text(graph.body.at("nodes").at(id).at("type")));
+        require(event!=events.end() && roots.insert(id).second,"INVALID_ENTRY");
+        require(graph2 || (event->second==entry.key() && event->second!="onInterval"),"INVALID_ENTRY");
+        result.entries.push_back({event->second,id});
     }
+    // 新版标签只用于创作，同种事件可多次登记，入口身份和产物顺序由节点 UUID 决定。
+    if(graph2)std::sort(result.entries.begin(),result.entries.end(),[](const auto& a,const auto& b){return a.node<b.node;});
     if(complete) {
         require(graph.body.at("graphType")=="behavior" && !result.entries.empty(),"UNSUPPORTED_CAPABILITY");
         for(const auto& [id,node]:result.nodes) for(const auto& [port,type]:node.inputs)

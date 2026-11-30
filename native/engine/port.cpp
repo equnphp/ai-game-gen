@@ -121,8 +121,9 @@ public:
             Json methods={"runtime.describe","runtime.create","runtime.start","runtime.pause","runtime.resume","runtime.stop","runtime.dispose",
                 "runtime.input","runtime.read","runtime.events.read","runtime.request.lookup"};if(config.development)methods.push_back("runtime.step");
             return {{"apiVersion",version},{"epoch",config.epoch},{"adapterKind",config.adapter},{"runtimeBuild",config.build},
-                {"profiles",Json::array({{{"id",config.profile_id},{"hash",config.profile_hash},{"irRevisions",{"1.2"}},
-                    {"capabilities",{"scene2-graph1-first-path-1"}}}})}, {"methods",methods},{"debugCapabilities",Json::array()},
+                {"profiles",Json::array({{{"id",config.profile_id},{"hash",config.profile_hash},{"irRevisions",{"1.2","1.3"}},
+                    {"capabilities",{"scene2-graph1-first-path-1","graph1.base.v1","graph2.events.v1","scene.transform.v1"}}}})},
+                {"methods",methods},{"debugCapabilities",Json::array()},
                 {"limits",{{"inputBytes",2097152},{"outputBytes",8388608},{"eventRing",256},{"eventPage",100},{"entityPage",100},{"requestReceipts",1024},{"maxRuntimes",1}}}};
         }
         if(method=="runtime.request.lookup") {

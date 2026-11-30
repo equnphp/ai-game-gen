@@ -5,12 +5,13 @@
 #include <set>
 namespace gg::compiler {
 struct GraphSource {std::string document_id,version;int schema=1;Json body;};
-struct NodePorts {std::map<std::string,std::string> inputs,outputs;std::string effect;};
+struct NodePorts {std::map<std::string,std::string> inputs,outputs;std::string effect,transform_opcode;};
 struct Connection {std::string node,port;};
+struct GraphEntry {std::string event,node;};
 struct GraphAnalysis {
     std::map<std::string,NodePorts> nodes;
     std::map<std::pair<std::string,std::string>,Connection> data_inputs,exec_outputs;
-    std::map<std::string,std::string> entries;
+    std::vector<GraphEntry> entries;
 };
 const Json& node_catalog();
 std::string node_catalog_hash();

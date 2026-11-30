@@ -1,5 +1,6 @@
 // 每次入口使用新寄存器；暂停保留原Frame，恢复不重复发送已执行的命令。
 #include "engine/vm.hpp"
+#include "engine/world.hpp"
 #include <cmath>
 #include <limits>
 
@@ -11,6 +12,7 @@ double finite_number(double value) {require(std::isfinite(value),"RUNTIME_NON_FI
 }
 Json VMInstance::bind_value(const Json& typed,const VMHost& host) const {
     validate_typed_value(typed);const auto type=text(typed.at("type"));const auto& value=typed.at("value");
+    if(program_->ir().at("irRevision")==3)require(!value.is_null(),"RUNTIME_INVALID_REFERENCE");
     if((type=="entity" || type=="asset" || type=="document" || type=="subobject") && !value.is_null()) {
         auto bound=host.bind_reference(value);validate_typed_value(Json{{"type",type},{"value",bound}});return bound;
     }
@@ -78,6 +80,17 @@ VMResult VMInstance::execute(std::size_t entry,const FrameContext& context,Instr
                 const auto action=text(instruction.at("action"));require(frame.context.actions.contains(action),"INPUT_ACTION_UNRESOLVED");
                 write(vector_value(frame.context.actions.at(action)));
             } else if(op=="POSITION")write(vector_value(host_->position(read("entity"))));
+            else if(op=="GET_LOCAL_POSITION")write(vector_value(host_->scene_transforms().local_position(read("entity"))));
+            else if(op=="GET_LOCAL_ROTATION")write(host_->scene_transforms().local_rotation_degrees(read("entity")));
+            else if(op=="GET_LOCAL_SCALE")write(vector_value(host_->scene_transforms().local_scale(read("entity"))));
+            else if(op=="GET_HEIGHT")write(host_->scene_transforms().height(read("entity")));
+            else if(op=="SET_LOCAL_POSITION")host_->scene_transforms().set_local_position(read("entity"),vector(read("src")));
+            else if(op=="SET_WORLD_POSITION")host_->scene_transforms().set_world_position(read("entity"),vector(read("src")));
+            else if(op=="SET_LOCAL_ROTATION")host_->scene_transforms().set_local_rotation_degrees(read("entity"),read("src").get<double>());
+            else if(op=="SET_LOCAL_SCALE")host_->scene_transforms().set_local_scale(read("entity"),vector(read("src")));
+            else if(op=="SET_HEIGHT")host_->scene_transforms().set_height(read("entity"),read("src").get<double>());
+            else if(op=="LOCAL_TO_WORLD")write(vector_value(host_->scene_transforms().local_to_world(read("entity"),vector(read("point")))));
+            else if(op=="WORLD_TO_LOCAL")write(vector_value(host_->scene_transforms().world_to_local(read("entity"),vector(read("point")))));
             else if(op=="TRANSLATE") {
                 const auto delta=vector(read("delta"));host_->translate(read("entity"),delta);
                 frame.commands.push_back({CommandKind::translate,read("entity"),delta,"",""});

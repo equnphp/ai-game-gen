@@ -42,8 +42,8 @@ BundleLoader::BundleLoader(Json artifact,std::string epoch,std::string runtime,s
     (void)runtime_u64(artifact_.at("bytes"));Resource manifest;manifest.hash=text(artifact_.at("manifestHash"));manifest.purpose="manifest";resources_.push_back(std::move(manifest));
 }
 void BundleLoader::finish_manifest() {
-    bundle_=parse(resources_[0].bytes,8388608);schema_check(bundle_,contracts::runtime_bundle());
-    require(bundle_.at("runtimeProfileId")==profile_ && bundle_.at("runtimeProfileHash")==profile_hash_ && bundle_.at("catalogHash")==contracts::graph_nodes_hash(),"BUNDLE_PROFILE_MISMATCH");
+    bundle_=parse(resources_[0].bytes,8388608);
+    contracts::check_bundle_profile(bundle_,profile_,profile_hash_);
     std::set<std::string> hashes;std::uint64_t total=resources_[0].size,ir_total=0;
     for(const auto& block:bundle_.at("blocks")) {
         Resource resource;resource.hash=text(block.at("hash"));resource.purpose=text(block.at("purpose"));resource.known_size=true;resource.size=runtime_u64(block.at("bytes"));
