@@ -19,3 +19,11 @@ curve25519-dalek = { version = "=4.1.3", default-features = false, features = ["
 serde_json_canonicalizer = { version = "=0.3.2", default-features = false }
 ryu-js = { version = "=1.0.3", default-features = false }
 jsonschema = { version = "=0.61.2", default-features = false }
+
+# 构建脚本复用同一组精确锁定的依赖与 feature，不引入新版本或 workspace 改动。
+[build-dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.145", features = ["float_roundtrip"] }
+sha2 = "=0.10.9"
+serde_json_canonicalizer = { version = "=0.3.2", default-features = false }
+jsonschema = { version = "=0.61.2", default-features = false }

@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamegen.invalid/contracts/plugin-s1b/plugin-verifier-component.schema.json",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "gamegen-plugin-verifier-component/1"
+        },
+        "componentId": {
+          "const": "gg-plugin-verifier"
+        },
+        "distributionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "channel": {
+          "enum": [
+            "development",
+            "editor-release"
+          ]
+        },
+        "cargoProfile": {
+          "enum": [
+            "dev",
+            "release"
+          ]
+        },
+        "abiVersion": {
+          "const": 1
+        },
+        "abiHeaderSha256": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 71,
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "buildId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 77,
+          "pattern": "^ggpv-build-1-[0-9a-f]{64}$"
+        },
+        "buildInputsHash": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 71,
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "buildInputs": {
+          "type": "object",
+          "properties": {
+            "relativeFile": {
+              "const": "plugin-verifier-build-inputs.json"
+            },
+            "sizeBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16777216
+            },
+            "sha256": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 71,
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "relativeFile",
+            "sizeBytes",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        "requiredExports": {
+          "const": [
+            "ggpv_abi_version",
+            "ggpv_build_id_v1",
+            "ggpv_canonicalize_v1",
+            "ggpv_verify_stream_v1"
+          ]
+        },
+        "systemImports": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "maxItems": 128,
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "platform": {
+          "const": "windows-x86_64"
+        },
+        "targetTriple": {
+          "const": "x86_64-pc-windows-msvc"
+        },
+        "binary": {
+          "type": "object",
+          "properties": {
+            "relativeFile": {
+              "const": "gg_plugin_verifier.dll"
+            },
+            "sizeBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 67108864
+            },
+            "sha256": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 71,
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "relativeFile",
+            "sizeBytes",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        "androidMinApi": {
+          "const": null
+        }
+      },
+      "required": [
+        "format",
+        "componentId",
+        "distributionId",
+        "channel",
+        "cargoProfile",
+        "abiVersion",
+        "abiHeaderSha256",
+        "buildId",
+        "buildInputsHash",
+        "buildInputs",
+        "requiredExports",
+        "systemImports",
+        "platform",
+        "targetTriple",
+        "binary",
+        "androidMinApi"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "gamegen-plugin-verifier-component/1"
+        },
+        "componentId": {
+          "const": "gg-plugin-verifier"
+        },
+        "distributionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "channel": {
+          "enum": [
+            "development",
+            "editor-release"
+          ]
+        },
+        "cargoProfile": {
+          "enum": [
+            "dev",
+            "release"
+          ]
+        },
+        "abiVersion": {
+          "const": 1
+        },
+        "abiHeaderSha256": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 71,
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "buildId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 77,
+          "pattern": "^ggpv-build-1-[0-9a-f]{64}$"
+        },
+        "buildInputsHash": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 71,
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "buildInputs": {
+          "type": "object",
+          "properties": {
+            "relativeFile": {
+              "const": "plugin-verifier-build-inputs.json"
+            },
+            "sizeBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16777216
+            },
+            "sha256": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 71,
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "relativeFile",
+            "sizeBytes",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        "requiredExports": {
+          "const": [
+            "ggpv_abi_version",
+            "ggpv_build_id_v1",
+            "ggpv_canonicalize_v1",
+            "ggpv_verify_stream_v1"
+          ]
+        },
+        "systemImports": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "maxItems": 128,
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "platform": {
+          "const": "android-arm64"
+        },
+        "targetTriple": {
+          "const": "aarch64-linux-android"
+        },
+        "binary": {
+          "type": "object",
+          "properties": {
+            "relativeFile": {
+              "const": "libgg_plugin_verifier.so"
+            },
+            "sizeBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 67108864
+            },
+            "sha256": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 71,
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "relativeFile",
+            "sizeBytes",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        "androidMinApi": {
+          "type": "integer",
+          "minimum": 21,
+          "maximum": 999
+        }
+      },
+      "required": [
+        "format",
+        "componentId",
+        "distributionId",
+        "channel",
+        "cargoProfile",
+        "abiVersion",
+        "abiHeaderSha256",
+        "buildId",
+        "buildInputsHash",
+        "buildInputs",
+        "requiredExports",
+        "systemImports",
+        "platform",
+        "targetTriple",
+        "binary",
+        "androidMinApi"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {}
+}

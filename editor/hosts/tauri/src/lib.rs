@@ -8,6 +8,8 @@ mod workspace;
 mod artifact_bridge;
 mod sqlite;
 mod plugin_registry;
+#[cfg(windows)]
+mod plugin_verifier_component;
 mod source_lease;
 mod artifact_store;
 mod compiler_component;

@@ -54,3 +54,12 @@ pub(crate) fn directory_lease(path:&Path)->Result<File>{
 }
 #[cfg(not(windows))]
 pub(crate) fn directory_lease(_: &Path)->Result<File>{Err(Fault::new("WORKSPACE_UNAVAILABLE"))}
+
+// 受控组件与不可变产物共用只读文件租约；Windows拒绝同时写入和路径替换。
+pub(crate) fn open_read_bound(path:&Path)->Result<File>{
+    need(safe_ancestors(path)&&safe_metadata(path).is_ok_and(|m|m.is_file()),"PATH_UNSAFE")?;
+    let mut options=OpenOptions::new();options.read(true);
+    #[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.share_mode(1).custom_flags(0x00200000);}
+    #[cfg(not(windows))]{return Err(Fault::new("FILE_UNAVAILABLE"));}
+    let file=options.open(path).map_err(|_|Fault::new("FILE_UNAVAILABLE"))?;need(file.metadata().is_ok_and(|m|m.is_file()),"PATH_UNSAFE")?;Ok(file)
+}

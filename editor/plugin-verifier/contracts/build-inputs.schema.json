@@ -1,0 +1,480 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamegen.invalid/contracts/plugin-s1b/plugin-verifier-build-inputs.schema.json",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "gamegen-plugin-verifier-build-inputs/1"
+    },
+    "componentId": {
+      "const": "gg-plugin-verifier"
+    },
+    "abiVersion": {
+      "const": 1
+    },
+    "targetTriple": {
+      "enum": [
+        "x86_64-pc-windows-msvc",
+        "aarch64-linux-android"
+      ]
+    },
+    "toolchainHostTriple": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "cargoProfile": {
+      "enum": [
+        "dev",
+        "release"
+      ]
+    },
+    "targetSdk": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "enum": [
+            "windows-msvc-sdk",
+            "android-ndk"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sysrootClosureSha256": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 71,
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "androidApiLevel": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 21,
+              "maximum": 999
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "sysrootClosureSha256",
+        "androidApiLevel"
+      ],
+      "additionalProperties": false
+    },
+    "cargoManifestSha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 71,
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "cargoLockSha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 71,
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "abiHeaderSha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 71,
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "sourceFiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "logicalPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 320,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "logicalPath",
+          "bytes",
+          "sha256"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 32768,
+      "minItems": 1
+    },
+    "contractFiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "logicalPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 320,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "logicalPath",
+          "bytes",
+          "sha256"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 256,
+      "minItems": 1
+    },
+    "resolvedUnits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "packageId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 320
+          },
+          "sourceKind": {
+            "enum": [
+              "workspace",
+              "registry",
+              "path",
+              "git",
+              "sysroot"
+            ]
+          },
+          "sourceSha256": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            },
+            "maxItems": 256,
+            "minItems": 0,
+            "uniqueItems": true
+          },
+          "targetTriple": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "unit": {
+            "enum": [
+              "target",
+              "host",
+              "build-script",
+              "proc-macro"
+            ]
+          }
+        },
+        "required": [
+          "packageId",
+          "sourceKind",
+          "sourceSha256",
+          "features",
+          "targetTriple",
+          "unit"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 4096,
+      "minItems": 1
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "executableSha256": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "toolchainClosureSha256": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "executableSha256",
+          "toolchainClosureSha256"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 128,
+      "minItems": 1
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "actionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "toolId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "phase": {
+            "enum": [
+              "build-script",
+              "rustc",
+              "link",
+              "generate"
+            ]
+          },
+          "cwd": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 16384
+            },
+            "maxItems": 8192,
+            "minItems": 0
+          },
+          "environment": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 16384
+                }
+              },
+              "required": [
+                "name",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 256,
+            "minItems": 0
+          },
+          "responseFiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "logicalPath": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 320,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "sha256": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 71,
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "logicalPath",
+                "bytes",
+                "sha256"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 256,
+            "minItems": 0
+          }
+        },
+        "required": [
+          "actionId",
+          "toolId",
+          "phase",
+          "cwd",
+          "argv",
+          "environment",
+          "responseFiles"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 32768,
+      "minItems": 1
+    },
+    "effectivePolicy": {
+      "type": "object",
+      "properties": {
+        "serdeJsonVersion": {
+          "const": "1.0.145"
+        },
+        "floatRoundtrip": {
+          "const": true
+        },
+        "arbitraryPrecision": {
+          "const": false
+        },
+        "curve25519Version": {
+          "const": "4.1.3"
+        },
+        "curve25519Backend": {
+          "const": "serial"
+        },
+        "curve25519Bits": {
+          "const": 64
+        },
+        "ed25519DalekVersion": {
+          "const": "2.2.0"
+        },
+        "jcsLibraryVersion": {
+          "const": "0.3.2"
+        },
+        "ryuJsVersion": {
+          "const": "1.0.3"
+        }
+      },
+      "required": [
+        "serdeJsonVersion",
+        "floatRoundtrip",
+        "arbitraryPrecision",
+        "curve25519Version",
+        "curve25519Backend",
+        "curve25519Bits",
+        "ed25519DalekVersion",
+        "jcsLibraryVersion",
+        "ryuJsVersion"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "format",
+    "componentId",
+    "abiVersion",
+    "targetTriple",
+    "toolchainHostTriple",
+    "cargoProfile",
+    "targetSdk",
+    "cargoManifestSha256",
+    "cargoLockSha256",
+    "abiHeaderSha256",
+    "sourceFiles",
+    "contractFiles",
+    "resolvedUnits",
+    "tools",
+    "actions",
+    "effectivePolicy"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "targetTriple": {
+            "const": "x86_64-pc-windows-msvc"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "targetSdk": {
+            "properties": {
+              "name": {
+                "const": "windows-msvc-sdk"
+              },
+              "androidApiLevel": {
+                "const": null
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "targetSdk": {
+            "properties": {
+              "name": {
+                "const": "android-ndk"
+              },
+              "androidApiLevel": {
+                "type": "integer",
+                "minimum": 21,
+                "maximum": 999
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {}
+}

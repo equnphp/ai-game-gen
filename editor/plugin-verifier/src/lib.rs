@@ -2,6 +2,8 @@
 mod package;
 mod schema;
 mod strict;
+// 构建脚本派生的唯一身份锚点：绑定构建为 77 字节常量，开发构建为 None；无其他覆盖入口。
+mod identity{include!(concat!(env!("OUT_DIR"),"/ggpv_build_identity.rs"));}
 use package::{Source,INVALID,IO,LIMIT};
 use std::{ffi::c_void,panic::{catch_unwind,AssertUnwindSafe},slice};
 
@@ -24,8 +26,10 @@ pub extern "C" fn ggpv_abi_version()->u32{1}
 pub unsafe extern "C" fn ggpv_build_id_v1(out:*mut u8,cap:u32,length:*mut u32)->i32{
     if length.is_null(){return 8;}*length=0;
     if out.is_null(){return 8;}if cap<77{return LIMIT;}
-    // 真实构建输入与发行锚点尚未接通；开发产物绝不能冒充可激活组件。
-    9
+    // 开发构建没有身份锚点，返回 9；任何失败路径都不触碰 out。
+    let Some(id)=identity::BUILD_ID else{return 9;};
+    // 成功时恰好复制 77 字节 ASCII 构建 ID 并写回有效长度。
+    std::ptr::copy_nonoverlapping(id.as_ptr(),out,77);*length=77;0
 }
 
 unsafe fn output(bytes:&[u8],out:*mut u8,cap:u32,length:*mut u32)->Result<(),i32>{

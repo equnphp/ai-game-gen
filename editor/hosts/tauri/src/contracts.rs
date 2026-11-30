@@ -10,15 +10,22 @@ impl jsonschema::Retrieve for NoExternalSchema {
         Err("External schema retrieval is disabled".into())
     }
 }
-pub(crate) enum Contract {Artifact,CompilerMetadata,CompilerInputs,CompilerPort}
+pub(crate) enum Contract {Artifact,CompilerMetadata,CompilerInputs,CompilerPort,PluginVerifierPin,PluginVerifierComponent,PluginVerifierInputs}
 pub(crate) fn check(kind:Contract,value:&Value)->Result<()> {
     static ARTIFACT:OnceLock<Compiled>=OnceLock::new();static METADATA:OnceLock<Compiled>=OnceLock::new();
     static INPUTS:OnceLock<Compiled>=OnceLock::new();static PORT:OnceLock<Compiled>=OnceLock::new();
+    // 核验器的分发清单与编译器组件的安装身份独立。
+    static VERIFIER_PIN:OnceLock<Compiled>=OnceLock::new();
+    static VERIFIER_COMPONENT:OnceLock<Compiled>=OnceLock::new();
+    static VERIFIER_INPUTS:OnceLock<Compiled>=OnceLock::new();
     let (slot,bytes)=match kind {
         Contract::Artifact=>(&ARTIFACT,include_str!("artifact/contracts/artifact-port.schema.json")),
         Contract::CompilerMetadata=>(&METADATA,include_str!("compiler/contracts/compiler-component.schema.json")),
         Contract::CompilerInputs=>(&INPUTS,include_str!("compiler/contracts/compiler-build-inputs.schema.json")),
         Contract::CompilerPort=>(&PORT,include_str!("compiler/contracts/compiler-component-port.schema.json")),
+        Contract::PluginVerifierPin=>(&VERIFIER_PIN,include_str!("plugin/contracts/plugin-verifier-install-pin.schema.json")),
+        Contract::PluginVerifierComponent=>(&VERIFIER_COMPONENT,include_str!("plugin/contracts/plugin-verifier-component.schema.json")),
+        Contract::PluginVerifierInputs=>(&VERIFIER_INPUTS,include_str!("../../../plugin-verifier/contracts/build-inputs.schema.json")),
     };
     let validator=slot.get_or_init(||{
         let schema:Value=serde_json::from_str(bytes).map_err(|_|())?;

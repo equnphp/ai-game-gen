@@ -16,6 +16,10 @@ path = "src/main.rs"
 custom-protocol = ["tauri/custom-protocol"]
 [build-dependencies]
 tauri-build = { version = "=2.7.4", features = [] }
+# 构建期校核发行锚点，沿用宿主已锁定的 JSON 和摘要依赖版本。
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
 [dependencies]
 tauri = { version = "=2.12.5", features = [] }
 serde = { version = "=1.0.228", features = ["derive"] }

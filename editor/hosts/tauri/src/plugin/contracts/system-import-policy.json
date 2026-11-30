@@ -1,0 +1,45 @@
+{
+  "format": "gamegen-verifier-system-import-policy/1",
+  "revision": "plugin-s1b-host-pin-and-import-policy.1",
+  "componentId": "gg-plugin-verifier",
+  "unknown": "reject",
+  "patternsAllowed": false,
+  "targets": {
+    "x86_64-pc-windows-msvc": {
+      "binary": "pe32plus-amd64",
+      "nameComparison": "ascii-lowercase-basename",
+      "direct": [
+        "bcrypt.dll",
+        "kernel32.dll"
+      ],
+      "delay": [],
+      "apiSetContracts": [],
+      "moduleOrigin": "native-system32-file-identity",
+      "requiredTables": [
+        "IMAGE_DIRECTORY_ENTRY_IMPORT",
+        "IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"
+      ]
+    },
+    "aarch64-linux-android": {
+      "binary": "elf64-le-aarch64",
+      "nameComparison": "case-sensitive-ascii-soname",
+      "needed": [
+        "libc.so",
+        "libdl.so",
+        "liblog.so",
+        "libm.so"
+      ],
+      "independentCatalog": "<locked-ndk>/meta/system_libs.json",
+      "requiredTags": [
+        "DT_NEEDED"
+      ],
+      "forbiddenTags": [
+        "DT_RPATH",
+        "DT_RUNPATH"
+      ],
+      "moduleOrigin": "platform-public-ndk-in-app-namespace"
+    }
+  },
+  "manifestComparison": "exact-normalized-set-of-observed-direct-and-delay-or-needed",
+  "listMeaning": "policy-ceiling-only"
+}
