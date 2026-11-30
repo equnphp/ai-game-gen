@@ -45,7 +45,7 @@ public:
     explicit Impl(PortConfig next):config(std::move(next)) {
         require(uuid(config.epoch) && content_hash(config.profile_hash) && config.new_id && config.host_request,"INVALID_PORT_CONFIG");
         // ST01 是原生开发版的显式路由，WASM 实例不能沿用同一配置名发布能力。
-        if(config.profile_id==contracts::native_st01_profile)
+        if(contracts::native_st01_profile(config.profile_id))
             require(config.adapter=="native" && config.development,"INVALID_PORT_CONFIG");
     }
     void event(Instance& instance,const std::string& kind,const Json& data) {
@@ -121,7 +121,7 @@ public:
     Json invoke(const Json& request) {
         const auto version=text(request.at("protocolVersion")),method=text(request.at("method"));const auto& params=request.at("params");
         if(method=="runtime.describe") {
-            const bool st01=config.profile_id==contracts::native_st01_profile;
+            const bool st01=contracts::native_st01_profile(config.profile_id);
             const Json profile={{"id",config.profile_id},{"hash",config.profile_hash},
                 {"irRevisions",st01?Json{"1.2","1.3"}:Json{"1.2"}},
                 {"capabilities",st01?Json{"graph1.base.v1","graph2.events.v1","scene.transform.v1"}:

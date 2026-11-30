@@ -17,10 +17,6 @@ file(STRINGS "${GG_VENDOR}/sqlite/sqlite3.h" GG_SQLITE_SOURCE_LINE REGEX "^#defi
 string(REGEX REPLACE "^#define SQLITE_SOURCE_ID +\"([^\"]+)\".*" "\\1" GG_SQLITE_SOURCE_ID "${GG_SQLITE_SOURCE_LINE}")
 # 配置哈希采用gg-json-v1的显式编译选项数组，加载器另核对provider实际选项。
 string(SHA256 GG_SQLITE_CONFIG_HASH "[\"DQS=0\",\"OMIT_LOAD_EXTENSION\",\"THREADSAFE=1\"]")
-set(GG_NATIVE_PLATFORM "windows-x64")
-if(ANDROID)
-  set(GG_NATIVE_PLATFORM "android-arm64-v8a")
-endif()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/native-inputs.cmake.in" "${CMAKE_CURRENT_BINARY_DIR}/generated/native-inputs.cmake" @ONLY)
 add_custom_target(gg_native_inventory ALL
   COMMAND "${CMAKE_COMMAND}" "-DCORE_FILE=$<TARGET_FILE:ggcore>" "-DARTIFACT_FILE=$<TARGET_FILE:ggartifact>" "-DSQLITE_FILE=$<TARGET_FILE:gg_sqlite>"

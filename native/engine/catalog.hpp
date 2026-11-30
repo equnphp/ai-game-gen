@@ -9,7 +9,8 @@ const Json& graph2_nodes();
 const Json& graph2_compile_schema();
 std::string graph2_nodes_hash();
 const Json& runtime_bundle_1_1();
-inline constexpr char native_st01_profile[]="gg-native-st01-preview-1";
+// ST01 的保留配置由当前编译目标决定，不能借用另一台宿主的预览身份。
+bool native_st01_profile(const std::string& profile);
 // 两种装载入口都先按已选运行配置限定包格式，再核该格式的图目录。
 bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
 const Json& runtime_bundle();

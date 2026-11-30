@@ -20,9 +20,24 @@ const Json& runtime_port(const std::string& version) {
 }
 std::string graph_nodes_hash() {static const auto value=hash(graph_nodes().dump());return value;}
 std::string graph_ir_hash() {static const auto value=hash(graph_ir().dump());return value;}
+bool native_st01_profile(const std::string& profile) {
+    if(!profile.starts_with("gg-native-st01-preview-"))return false;
+#if defined(_WIN32) && defined(__aarch64__)
+    constexpr auto expected="gg-native-st01-preview-windows-arm64-1";
+#elif defined(_WIN32) && defined(__x86_64__)
+    constexpr auto expected="gg-native-st01-preview-1";
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(__aarch64__)
+    constexpr auto expected="gg-native-st01-preview-linux-arm64-1";
+#elif defined(__linux__) && !defined(__ANDROID__) && defined(__x86_64__)
+    constexpr auto expected="gg-native-st01-preview-linux-x64-1";
+#else
+    constexpr auto expected="";
+#endif
+    require(profile==expected,"BUNDLE_PROFILE_MISMATCH");return true;
+}
 bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
-    const bool mixed=profile==native_st01_profile;
+    const bool mixed=native_st01_profile(profile);
     require(bundle.at("bundleFormat")==(mixed?"gg-runtime-bundle-1.1":"gg-runtime-bundle-1"),"BUNDLE_PROFILE_MISMATCH");
     schema_check(bundle,mixed?runtime_bundle_1_1():runtime_bundle());
     require(content_hash(profile_hash) && bundle.at("runtimeProfileId")==profile &&

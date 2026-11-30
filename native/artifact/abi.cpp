@@ -3,6 +3,9 @@
 #include "artifact/build.hpp"
 #include "platform/platform.hpp"
 #include "contracts.hpp"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sqlite3.h>
+#endif
 #include <atomic>
 #include <cstring>
 #include <optional>
@@ -40,6 +43,12 @@ struct GgaContext {
     void checkpoint(){gg::require(!cancelled.load(std::memory_order_relaxed),"CANCELLED");location->verify();}
 };
 uint32_t gga_abi_version(){return 0x00010000;}
+#if defined(__linux__) && !defined(__ANDROID__)
+// 与 Core 的 Linux 私有探针配对，确认 Artifact 使用同一 SQLite 实例。
+extern "C" GGA_API uintptr_t gga_sqlite_provider_identity(void) {
+    return reinterpret_cast<uintptr_t>(&sqlite3_libversion_number);
+}
+#endif
 int32_t gga_open(const void* utf8,uint32_t size,GgaContext** output) {
     if(!output)return -1;*output=nullptr;if(!utf8 || size==0 || size>2097152)return -1;
     try {const auto config=gg::parse({static_cast<const char*>(utf8),size});check(config,"openConfig");

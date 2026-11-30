@@ -2,28 +2,50 @@
 if(NOT CMAKE_GENERATOR STREQUAL "Ninja" OR NOT CMAKE_BUILD_TYPE)
   message(FATAL_ERROR "Compiler identity requires single-configuration Ninja with CMAKE_BUILD_TYPE")
 endif()
-find_program(GG_BUILD_NODE NAMES node REQUIRED)
-if(ANDROID)
-  set(GG_COMPILER_PACKAGE "${CMAKE_ANDROID_NDK}")
-  set(GG_CATALOG_IDENTITY_TOOL "" CACHE FILEPATH "Host-built gg-catalog-identity tool from the same source")
-  if(NOT EXISTS "${GG_CATALOG_IDENTITY_TOOL}")
-    message(FATAL_ERROR "Android metadata requires GG_CATALOG_IDENTITY_TOOL from the matching Windows host build")
+if(GG_LINUX_DESKTOP)
+  if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "Use a Linux host and a GNU toolchain for the desktop glibc build")
   endif()
-  set(GG_CATALOG_TOOL "${GG_CATALOG_IDENTITY_TOOL}")
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(GG_IDENTITY_COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compiler-identity/linux-build.py")
+  set(GG_IDENTITY_CONFIG "\"compiler\":\"${CMAKE_CXX_COMPILER}\",\"cCompiler\":\"${CMAKE_C_COMPILER}\",\"archiver\":\"${CMAKE_AR}\",\"ranlib\":\"${CMAKE_RANLIB}\",\"linker\":\"${CMAKE_LINKER}\",\"sysroot\":\"${CMAKE_SYSROOT}\"")
 else()
   get_filename_component(GG_COMPILER_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
   get_filename_component(GG_COMPILER_PACKAGE "${GG_COMPILER_BIN}" DIRECTORY)
-  add_executable(gg-catalog-identity tools/compiler-identity/catalog.cpp)
-  target_link_libraries(gg-catalog-identity PRIVATE gg_values)
-  target_include_directories(gg-catalog-identity PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  # 构建工具不从用户PATH寻找libc++/winpthread；只链接当前已记录的工具包。
-  target_link_options(gg-catalog-identity PRIVATE -static)
-  set(GG_CATALOG_TOOL "$<TARGET_FILE:gg-catalog-identity>")
+  if(ANDROID)
+    set(GG_COMPILER_PACKAGE "${CMAKE_ANDROID_NDK}")
+  endif()
+  string(TOLOWER "${CMAKE_HOST_SYSTEM_PROCESSOR}" GG_HOST_CPU)
+  if(ANDROID OR (GG_CPU STREQUAL "arm64" AND NOT GG_HOST_CPU MATCHES "^(arm64|aarch64)$"))
+    # 交叉构建只运行宿主同源目录工具，不执行目标架构的 EXE 或 Android 产物。
+    set(GG_CATALOG_IDENTITY_TOOL "" CACHE FILEPATH "Host gg-catalog-identity built from matching sources")
+    if(NOT EXISTS "${GG_CATALOG_IDENTITY_TOOL}")
+      message(FATAL_ERROR "Cross metadata requires GG_CATALOG_IDENTITY_TOOL from the matching host build")
+    endif()
+    set(GG_CATALOG_TOOL "${GG_CATALOG_IDENTITY_TOOL}")
+  else()
+    add_executable(gg-catalog-identity tools/compiler-identity/catalog.cpp)
+    target_link_libraries(gg-catalog-identity PRIVATE gg_values)
+    target_include_directories(gg-catalog-identity PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_options(gg-catalog-identity PRIVATE -static)
+    set(GG_CATALOG_TOOL "$<TARGET_FILE:gg-catalog-identity>")
+  endif()
+  if(WIN32 AND GG_CPU STREQUAL "arm64")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(GG_IDENTITY_COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compiler-identity/windows-build.py")
+    set(GG_IDENTITY_CONFIG "\"cCompiler\":\"${CMAKE_C_COMPILER}\",\"archiver\":\"${CMAKE_AR}\",\"ranlib\":\"${CMAKE_RANLIB}\",\"linker\":\"${CMAKE_LINKER}\"")
+  else()
+    # 旧 Windows x64 / Android 的已发组件沿用原身份生成器及冻结的入参。
+    find_program(GG_BUILD_NODE NAMES node REQUIRED)
+    set(GG_IDENTITY_COMMAND "${GG_BUILD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compiler-identity/build.cjs")
+    set(GG_IDENTITY_CONFIG "\"node\":\"${GG_BUILD_NODE}\"")
+  endif()
+  string(APPEND GG_IDENTITY_CONFIG ",\"compiler\":\"${CMAKE_CXX_COMPILER}\",\"toolchain\":\"${GG_COMPILER_PACKAGE}\",\"catalogTool\":\"${GG_CATALOG_TOOL}\"")
 endif()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json" CONTENT
-"{\n\"source\":\"${CMAKE_CURRENT_SOURCE_DIR}\",\"build\":\"${CMAKE_CURRENT_BINARY_DIR}\",\"platform\":\"${GG_NATIVE_PLATFORM}\",\"buildType\":\"${CMAKE_BUILD_TYPE}\",\"generator\":\"${CMAKE_GENERATOR}\",\"cmakeVersion\":\"${CMAKE_VERSION}\",\"cmake\":\"${CMAKE_COMMAND}\",\"ninja\":\"${CMAKE_MAKE_PROGRAM}\",\"node\":\"${GG_BUILD_NODE}\",\"compiler\":\"${CMAKE_CXX_COMPILER}\",\"toolchain\":\"${GG_COMPILER_PACKAGE}\",\"catalogTool\":\"${GG_CATALOG_TOOL}\"\n}\n")
+"{\n\"source\":\"${CMAKE_CURRENT_SOURCE_DIR}\",\"build\":\"${CMAKE_CURRENT_BINARY_DIR}\",\"platform\":\"${GG_NATIVE_PLATFORM}\",\"buildType\":\"${CMAKE_BUILD_TYPE}\",\"generator\":\"${CMAKE_GENERATOR}\",\"cmakeVersion\":\"${CMAKE_VERSION}\",\"cmake\":\"${CMAKE_COMMAND}\",\"ninja\":\"${CMAKE_MAKE_PROGRAM}\",${GG_IDENTITY_CONFIG}\n}\n")
 add_custom_target(gg_compiler_input_stamp
-  COMMAND "${GG_BUILD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compiler-identity/build.cjs" stamp "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json"
+  COMMAND ${GG_IDENTITY_COMMAND} stamp "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json"
   BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-input-stamp.hpp" VERBATIM)
 # 内容stamp在任何传递编译前运行，覆盖同路径工具替换和保留mtime的源码变化。
 foreach(GG_TARGET gg_sqlite gg_hash gg_values gg_engine gg_runtime gg_compiler gg_unicode gg_repository ggcore ggartifact gg-catalog-identity gg-core-driver ggcore_jni)
@@ -38,13 +60,13 @@ foreach(GG_TARGET gg_sqlite gg_hash gg_values gg_engine gg_runtime gg_compiler g
   endif()
 endforeach()
 add_custom_target(gg_compiler_identity
-  COMMAND "${GG_BUILD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compiler-identity/build.cjs" prepare "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json"
+  COMMAND ${GG_IDENTITY_COMMAND} prepare "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json"
   DEPENDS gg_repository gg_runtime ${GG_CATALOG_TOOL}
   BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-build.hpp" "${CMAKE_CURRENT_BINARY_DIR}/compiler-build-inputs.json" "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-packages.json"
   VERBATIM)
 set_source_files_properties(artifact/abi.cpp artifact/build.cpp PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-build.hpp")
 add_dependencies(ggartifact gg_compiler_identity)
 add_custom_target(gg_compiler_identity_verify
-  COMMAND "${GG_BUILD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compiler-identity/build.cjs" verify "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json"
+  COMMAND ${GG_IDENTITY_COMMAND} verify "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json"
   DEPENDS ggartifact ggcore gg_sqlite VERBATIM)
 add_dependencies(gg_native_inventory gg_compiler_identity_verify)

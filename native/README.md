@@ -1,6 +1,6 @@
 # GameGen 共享核心
 
-本目录为 Windows/Android 同源 C++20 核心源码。Windows 的 ggcore.dll 和 gg-core-driver.exe 已完成一次本地构建，原生编辑器已加载本地 DLL。Android arm64 SO/JNI 薄桥也已本地构建；开发中的 Core1.1、format2、资产版本、输入和Graph校验尚在集成，未完成运行验收。
+本目录为共享 C++20 引擎、工程存储和 Artifact 原生库。桌面构建目标包括 Windows x64、Windows ARM64、Linux x86-64 和 Linux ARM64。Android arm64 另提供 JNI 薄桥。
 
 - C ABI：[sdk/include/gg_core_v1.h](sdk/include/gg_core_v1.h)
 - 消息定义：[core/schema/messages.schema.json](core/schema/messages.schema.json)
@@ -8,15 +8,32 @@
 - 固定依赖与许可：[third_party/](third_party/)
 - Android 薄桥：[bindings/android/](bindings/android/)
 
-构建输入为 CMake 3.31.12、Ninja 1.12.1；Windows 使用 LLVM-MinGW UCRT 20261104 / Clang 23.1.5，Android 使用 NDK r27d 27.3.13750724、API26、arm64-v8a。具体约束由 CMakeLists.txt 和 cmake/Dependencies.cmake 声明，不自动下载依赖。
+Windows 和 Android 使用 CMake 3.31.12、Ninja，Windows 使用 LLVM-MinGW UCRT 20261104 / Clang 23.1.5，Android 使用 NDK r27d 27.3.13750724、API26、arm64-v8a。Linux 开发构建使用 CMake 3.28 及以上、Ninja、Python 3.11 或更新版本和 GNU C/C++ 工具链，依赖 glibc。
 
 在仓库根目录、固定工具链已配置后，Windows 构建命令为：
 
 ~~~powershell
-cmake -S native -B native/out/windows -G Ninja -DGG_BUILD_DRIVER=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake -S native -B native/out/windows -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGG_BUILD_DRIVER=ON -DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-clang++
 cmake --build native/out/windows
 ~~~
 
-预期产物为 ggcore.dll 和可选的 gg-core-driver.exe；Android 为 libggcore.so 和 libggcore_jni.so。以上为构建参考。本次已执行 Windows/Android Core 构建和 Windows 原生窗口启动，未执行完整回归、压测、安全扫描或设备测试。
+在 Windows x64 主机交叉构建 ARM64 时，先从同一份源码构建宿主工具，再指定目标目录。将 LLVM-MinGW、Ninja、Python 3.10 或更新版本加入 PATH。
+
+~~~powershell
+cmake -S native -B native/out/catalog-host -G Ninja -DGG_HOST_TOOLS_ONLY=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-clang++
+cmake --build native/out/catalog-host --target gg-catalog-identity
+$catalogTool = (Resolve-Path native/out/catalog-host/gg-catalog-identity.exe).Path
+cmake -S native -B native/out/windows-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGG_BUILD_DRIVER=ON '-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/windows-arm64.cmake' "-DGG_CATALOG_IDENTITY_TOOL=$catalogTool"
+cmake --build native/out/windows-arm64
+~~~
+
+Linux 在目标机器上原生构建时使用本机 GCC。在 x86-64 上交叉构建 ARM64 时安装目标编译器 `aarch64-linux-gnu-g++`，并额外传入 `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-arm64.cmake`，为该目标换用独立输出目录。
+
+~~~sh
+cmake -S native -B native/out/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DGG_BUILD_DRIVER=ON
+cmake --build native/out/linux
+~~~
+
+桌面构建生成 Core、Artifact、SQLite 三个同架构库，以及记录最终文件摘要的 `native-runtime-bundle.json`。启用 `GG_BUILD_DRIVER` 会额外生成 `gg-core-driver`。三个新增平台使用独立的开发编译器身份。组装编辑器时见[开发便携包说明](../editor-native/packaging/README.md)。
 
 宿主须在后台管理会话和任务；原生输出只能由 gg_buffer_release 释放。关闭前完成任务清理、项目关闭及会话销毁，跨 DLL 不传 STL 对象或直接释放另一分配器的内存。

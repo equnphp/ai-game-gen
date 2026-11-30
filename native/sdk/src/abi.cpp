@@ -1,6 +1,9 @@
 // C边界捕获全部异常；租约与Core分离，禁止跨CRT释放或解引用伪造句柄。
 #include "gg_core_v1.h"
 #include "core/tasks/core.hpp"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sqlite3.h>
+#endif
 #include <cstring>
 #include <memory>
 #include <unordered_map>
@@ -50,6 +53,12 @@ void task_output(gg_task* out) {require(out && *out==0,"INVALID_ARGUMENT");}
 }
 extern "C" {
 uint32_t GG_CALL gg_abi_version(void) {return 0x00010000;}
+#if defined(__linux__) && !defined(__ANDROID__)
+// 私有桌面装载探针：宿主核对同一 SQLite 函数的实际绑定地址。
+extern "C" GG_API uintptr_t GG_CALL gg_sqlite_provider_identity(void) {
+    return reinterpret_cast<uintptr_t>(&sqlite3_libversion_number);
+}
+#endif
 gg_status GG_CALL gg_core_create(const gg_core_config_v1* config,gg_core* out,gg_buffer_v1* error) {
     return boundary(error,[&]{
         require(config && out && *out==0,"INVALID_ARGUMENT");
