@@ -22,10 +22,14 @@ struct Affine2D {
     Vec2 direction(Vec2 p)const;
     Affine2D operator*(const Affine2D& child)const;
     std::optional<Affine2D> inverse()const;
+    // 阈值须为有限非负数；|det|<=阈值或矩阵/结果非有限时返回空，阈值0即旧判定。
+    std::optional<Affine2D> inverse(double minimum_abs_determinant)const;
 };
 Affine2D affine(const Transform2D& transform);
 // 含剪切的世界矩阵不能静默丢信息还原为TRS，由调用方提示或保留矩阵。
 std::optional<Transform2D> decompose(const Affine2D& matrix,double tolerance=1e-7);
+// 有限弧度、α∈[0,1]；端点返回原逻辑角，中间帧取最短弧上的有界角，精确半圈走 +π。
+double interpolate_rotation_radians(double previous,double current,double alpha);
 struct Rect {Vec2 minimum,maximum;};
 bool contains(Rect box,Vec2 point);
 bool overlaps(Rect a,Rect b);

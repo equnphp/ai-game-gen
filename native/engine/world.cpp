@@ -7,11 +7,11 @@
 namespace gg::runtime {
 namespace {
 void finite_transform(const RuntimeTransform& value) {
-    require(engine::finite(value.position) && engine::finite(value.scale) && std::isfinite(value.rotation_radians) &&
-        value.scale.x!=0 && value.scale.y!=0,"RUNTIME_INVALID_TRANSFORM");
+    require(engine::finite(value.position) && engine::finite(value.scale) && std::isfinite(value.rotation_radians),
+        "RUNTIME_INVALID_TRANSFORM");
 }
 engine::Affine2D affine(const RuntimeTransform& value) {
-    finite_transform(value);const auto cosine=std::cos(value.rotation_radians),sine=std::sin(value.rotation_radians);
+    const auto cosine=std::cos(value.rotation_radians),sine=std::sin(value.rotation_radians);
     return {cosine*value.scale.x,sine*value.scale.x,-sine*value.scale.y,cosine*value.scale.y,value.position.x,value.position.y};
 }
 void finite_matrix(const engine::Affine2D& value) {
@@ -20,45 +20,55 @@ void finite_matrix(const engine::Affine2D& value) {
 }
 SceneWorld::SceneWorld(std::string world,std::vector<EntityDefinition> definitions):world_id_(std::move(world)) {
     require(uuid(world_id_) && definitions.size()<=10000,"RUNTIME_LIMIT_EXCEEDED");
-    std::map<std::string,std::vector<std::string>> children;std::set<std::string> ready;
+    auto topology=std::make_shared<Topology>();
+    std::set<std::string> ready;
     for(auto& definition:definitions) {
         require(uuid(definition.id) && (definition.author_id.empty() || (uuid(definition.author_id) && uuid(definition.author_document))),"RUNTIME_INVALID_ID");
         finite_transform(definition.transform);
+        // 旧 Bundle 的装载约束保留；运行时写入及渲染插值可产生零缩放。
+        require(definition.transform.scale.x!=0 && definition.transform.scale.y!=0,"RUNTIME_INVALID_TRANSFORM");
         const auto height=definition.plane_height+definition.height_offset;
         require(std::isfinite(height) && std::isfinite(height+definition.vertical_min) && std::isfinite(height+definition.vertical_max) &&
             definition.vertical_min<=definition.vertical_max && engine::finite(definition.visual_offset),"RUNTIME_INVALID_HEIGHT");
         EntityState state;state.definition=definition;state.transform=definition.transform;state.previous_transform=definition.transform;
+        state.height_offset=definition.height_offset;
         require(entities_.emplace(definition.id,std::move(state)).second,"RUNTIME_DUPLICATE_ID");
-        if(!definition.author_id.empty())authors_[{definition.author_document,definition.author_id}].push_back(definition.id);
+        auto& branch=topology->branches[definition.id];
+        branch.contains_body=definition.body!=BodyMode::none;
+        branch.contains_fixed_body=definition.body==BodyMode::static_body || definition.body==BodyMode::dynamic;
+        if(!definition.author_id.empty())topology->authors[{definition.author_document,definition.author_id}].push_back(definition.id);
     }
     for(const auto& [id,state]:entities_) {
         const auto& parent=state.definition.parent_id;
         if(parent.empty())ready.insert(id);
-        else {require(entities_.contains(parent),"RUNTIME_INVALID_PARENT");children[parent].push_back(id);}
+        else {require(entities_.contains(parent),"RUNTIME_INVALID_PARENT");topology->branches.at(parent).children.push_back(id);}
     }
     while(!ready.empty()) {
-        const auto id=*ready.begin();ready.erase(ready.begin());order_indices_[id]=order_.size();order_.push_back(id);
-        if(children.contains(id))for(const auto& child:children.at(id))ready.insert(child);
+        const auto id=*ready.begin();ready.erase(ready.begin());topology->indices[id]=topology->order.size();topology->order.push_back(id);
+        for(const auto& child:topology->branches.at(id).children)ready.insert(child);
     }
-    require(order_.size()==entities_.size(),"DEPENDENCY_CYCLE");commit_transforms({});begin_fixed_step();
+    require(topology->order.size()==entities_.size(),"DEPENDENCY_CYCLE");
+    for(const auto& id:topology->order) {
+        auto& state=entities_.at(id);
+        state.world=affine(state.transform);
+        const auto& parent=state.definition.parent_id;
+        if(!parent.empty())state.world=entities_.at(parent).world*state.world;
+        finite_matrix(state.world);
+    }
+    // 层级和刚体模式在本版 World 生命周期内固定，逆拓扑汇总后守卫无需逐次搜整棵树。
+    for(auto it=topology->order.rbegin();it!=topology->order.rend();++it) {
+        const auto& parent=entities_.at(*it).definition.parent_id;
+        if(parent.empty())continue;
+        const auto& child=topology->branches.at(*it);
+        auto& branch=topology->branches.at(parent);
+        branch.contains_body|=child.contains_body;
+        branch.contains_fixed_body|=child.contains_fixed_body;
+    }
+    topology_=std::move(topology);
+    begin_fixed_step();
 }
 const EntityState& SceneWorld::entity(const std::string& id)const {
     require(entities_.contains(id),"RUNTIME_ENTITY_MISSING");return entities_.at(id);
-}
-std::vector<engine::Affine2D> SceneWorld::matrices(const std::map<std::string,RuntimeTransform>& changes) const {
-    std::vector<engine::Affine2D> result;result.reserve(order_.size());
-    for(const auto& id:order_) {
-        const auto& state=entities_.at(id);const auto& transform=changes.contains(id)?changes.at(id):state.transform;
-        auto matrix=affine(transform);const auto& parent=state.definition.parent_id;
-        if(!parent.empty())matrix=result.at(order_indices_.at(parent))*matrix;
-        finite_matrix(matrix);result.push_back(matrix);
-    }
-    return result;
-}
-void SceneWorld::commit_transforms(const std::map<std::string,RuntimeTransform>& changes) {
-    const auto candidate=matrices(changes);
-    for(const auto& [id,value]:changes)entities_.at(id).transform=value;
-    for(std::size_t index=0;index<order_.size();++index)entities_.at(order_[index]).world=candidate[index];
 }
 Json SceneWorld::entity_reference(const std::string& id)const {
     (void)entity(id);return {{"kind","entity"},{"id",id},{"type","entity"},{"scopeDocumentId",world_id_}};
@@ -72,51 +82,45 @@ Json SceneWorld::bind_entity(const Json& reference,const std::map<std::pair<std:
         selected=overrides.at(key);const auto& target=entity(selected).definition;
         require(target.author_document==key.first && target.author_id==key.second,"RUNTIME_INVALID_REFERENCE");
     } else {
-        require(authors_.contains(key),"RUNTIME_INVALID_REFERENCE");const auto& candidates=authors_.at(key);
+        require(topology_->authors.contains(key),"RUNTIME_INVALID_REFERENCE");const auto& candidates=topology_->authors.at(key);
         require(candidates.size()==1,"RUNTIME_AMBIGUOUS_REFERENCE");selected=candidates.front();
     }
     return entity_reference(selected);
 }
-engine::Vec2 SceneWorld::position(const Json& reference)const {
-    require(reference.is_object() && reference.value("kind","")=="entity" && reference.value("type","")=="entity" &&
-        reference.at("scopeDocumentId")==world_id_,"RUNTIME_INVALID_REFERENCE");
-    const auto& matrix=entity(text(reference.at("id"))).world;return {matrix.tx,matrix.ty};
+EntityState& SceneWorld::resolve(const Json& reference) {
+    require(reference.is_object() && reference.size()==4 && reference.contains("kind") && reference["kind"]=="entity" &&
+        reference.contains("type") && reference["type"]=="entity" && reference.contains("scopeDocumentId") &&
+        reference["scopeDocumentId"]==world_id_ && reference.contains("id") && reference["id"].is_string(),"RUNTIME_INVALID_REFERENCE");
+    auto found=entities_.find(reference["id"].get_ref<const std::string&>());
+    require(found!=entities_.end(),"RUNTIME_INVALID_REFERENCE");
+    return found->second;
 }
 void SceneWorld::begin_fixed_step() {
     for(auto& [id,state]:entities_){state.previous_transform=state.transform;state.previous_world=state.world;}
 }
-void SceneWorld::translate(const std::vector<std::pair<std::string,engine::Vec2>>& deltas) {
-    std::map<std::string,RuntimeTransform> candidate;
-    for(const auto& [id,delta]:deltas) {
-        const auto& state=entity(id);require(engine::finite(delta),"RUNTIME_INVALID_TRANSFORM");
-        require(state.definition.body==BodyMode::none || state.definition.body==BodyMode::kinematic,"BODY_TRANSLATE_FORBIDDEN");
-        auto local_delta=delta;const auto& parent=state.definition.parent_id;
-        if(!parent.empty()) {
-            const auto inverse=entity(parent).world.inverse();require(inverse.has_value(),"RUNTIME_SINGULAR_PARENT");local_delta=inverse->direction(delta);
-        }
-        if(!candidate.contains(id))candidate[id]=state.transform;
-        candidate.at(id).position=candidate.at(id).position+local_delta;finite_transform(candidate.at(id));
-    }
-    commit_transforms(candidate);
-}
-void SceneWorld::set_local_transform(const std::string& id,const RuntimeTransform& value) {
-    (void)entity(id);finite_transform(value);commit_transforms({{id,value}});
-}
-void SceneWorld::set_local_transforms(const std::map<std::string,RuntimeTransform>& values) {
-    for(const auto& [id,value]:values){(void)entity(id);finite_transform(value);}
-    commit_transforms(values);
-}
 std::vector<engine::Affine2D> SceneWorld::interpolated_matrices(double alpha)const {
     require(std::isfinite(alpha) && alpha>=0 && alpha<=1,"RUNTIME_INVALID_ALPHA");
-    std::map<std::string,RuntimeTransform> transforms;
-    for(const auto& [id,state]:entities_) {
+    std::vector<engine::Affine2D> result;
+    result.reserve(topology_->order.size());
+    auto lerp=[alpha](engine::Vec2 x,engine::Vec2 y)->engine::Vec2 {
+        return {std::lerp(x.x,y.x,alpha),std::lerp(x.y,y.y,alpha)};
+    };
+    for(const auto& id:topology_->order) {
+        const auto& state=entities_.at(id);
+        if(alpha==0 || alpha==1) {
+            result.push_back(alpha==0?state.previous_world:state.world);
+            continue;
+        }
         const auto& a=state.previous_transform;const auto& b=state.transform;
-        // 镜像符号在固定步离散切换，不能为了插值制造作者模型禁止的零缩放。
-        auto scale=[&](double previous,double current){return std::signbit(previous)!=std::signbit(current)?current:previous*(1-alpha)+current*alpha;};
-        transforms[id]={a.position*(1-alpha)+b.position*alpha,a.rotation_radians*(1-alpha)+b.rotation_radians*alpha,
-            {scale(a.scale.x,b.scale.x),scale(a.scale.y,b.scale.y)}};
+        // 渲染沿最短弧并允许镜像穿零；在局部空间插值后再组合父矩阵，以保留剪切。
+        auto matrix=affine({lerp(a.position,b.position),engine::interpolate_rotation_radians(a.rotation_radians,b.rotation_radians,alpha),
+            lerp(a.scale,b.scale)});
+        const auto& parent=state.definition.parent_id;
+        if(!parent.empty())matrix=result.at(topology_->indices.at(parent))*matrix;
+        finite_matrix(matrix);
+        result.push_back(matrix);
     }
-    return matrices(transforms);
+    return result;
 }
 Json SceneWorld::author_projection(const std::string& id)const {
     const auto& state=entity(id);const auto& value=state.transform;
@@ -125,7 +129,150 @@ Json SceneWorld::author_projection(const std::string& id)const {
             {"scaleX",value.scale.x},{"scaleY",value.scale.y}}}};
 }
 void SceneWorld::swap(SceneWorld& other)noexcept {
-    using std::swap;swap(world_id_,other.world_id_);entities_.swap(other.entities_);order_.swap(other.order_);
-    order_indices_.swap(other.order_indices_);authors_.swap(other.authors_);
+    world_id_.swap(other.world_id_);
+    entities_.swap(other.entities_);
+    topology_.swap(other.topology_);
+}
+
+void SceneTransformEntry::charge_matrix() const {
+    require(remaining_>0,"TRANSFORM_WORK_BUDGET");
+    --remaining_;
+}
+
+void SceneTransformEntry::remember(EntityState& state) {
+    undo_.try_emplace(&state,Saved{state.transform,state.world,state.height_offset});
+}
+
+SceneTransformEntry::~SceneTransformEntry() {
+    // 原值直接回填，无分配、无矩阵求值；即使整个 tick 的预算耗尽仍能恢复。
+    for(const auto& [state,saved]:undo_) {
+        state->transform=saved.transform;
+        state->world=saved.world;
+        state->height_offset=saved.height_offset;
+    }
+}
+
+void SceneTransformEntry::check_movable(const EntityState& state) const {
+    require(!scene_.topology_->branches.at(state.definition.id).contains_fixed_body,"BODY_TRANSFORM_FORBIDDEN");
+}
+
+engine::Affine2D SceneTransformEntry::inverse_parent(const EntityState& state,const char* error) const {
+    charge_matrix();
+    auto inverse=scene_.entity(state.definition.parent_id).world.inverse(engine::geometry_epsilon);
+    require(inverse.has_value(),error);
+    return *inverse;
+}
+
+void SceneTransformEntry::replace(EntityState& target,const RuntimeTransform& transform) {
+    // 先算完受影响的子树，连同日志分配都成功后一次切换；同一入口后续查询可立即看到结果。
+    struct Pending {EntityState* state;engine::Affine2D matrix;};
+    std::vector<Pending> pending;
+    finite_transform(transform);
+    charge_matrix();
+    auto root=affine(transform);
+    if(!target.definition.parent_id.empty()) {
+        charge_matrix();
+        root=scene_.entity(target.definition.parent_id).world*root;
+    }
+    finite_matrix(root);
+    pending.push_back({&target,root});
+    for(std::size_t i=0;i<pending.size();++i) {
+        const auto& children=scene_.topology_->branches.at(pending[i].state->definition.id).children;
+        if(children.empty())continue;
+        // 同一父矩阵取一次，在本次求值中供所有直接子实体复用。
+        charge_matrix();
+        const auto parent=pending[i].matrix;
+        for(const auto& id:children) {
+            charge_matrix();
+            auto& child=scene_.entities_.at(id);
+            auto matrix=parent*affine(child.transform);
+            finite_matrix(matrix);
+            pending.push_back({&child,matrix});
+        }
+    }
+    for(auto& item:pending)remember(*item.state);
+    for(auto& item:pending)item.state->world=item.matrix;
+    target.transform=transform;
+}
+
+engine::Vec2 SceneTransformEntry::position(const Json& ref) const {
+    const auto& state=scene_.resolve(ref);
+    charge_matrix();
+    return {state.world.tx,state.world.ty};
+}
+engine::Vec2 SceneTransformEntry::local_position(const Json& ref) const {return scene_.resolve(ref).transform.position;}
+engine::Vec2 SceneTransformEntry::local_scale(const Json& ref) const {return scene_.resolve(ref).transform.scale;}
+double SceneTransformEntry::height(const Json& ref) const {return scene_.resolve(ref).height();}
+double SceneTransformEntry::local_rotation_degrees(const Json& ref) const {
+    const double degrees=scene_.resolve(ref).transform.rotation_radians*(180/std::numbers::pi);
+    require(std::isfinite(degrees),"RUNTIME_INVALID_TRANSFORM");
+    return degrees;
+}
+engine::Vec2 SceneTransformEntry::local_to_world(const Json& ref,engine::Vec2 point) const {
+    const auto& state=scene_.resolve(ref);
+    require(engine::finite(point),"RUNTIME_INVALID_TRANSFORM");
+    charge_matrix();
+    auto result=state.world.point(point);
+    require(engine::finite(result),"RUNTIME_INVALID_TRANSFORM");
+    return result;
+}
+engine::Vec2 SceneTransformEntry::world_to_local(const Json& ref,engine::Vec2 point) const {
+    const auto& state=scene_.resolve(ref);
+    require(engine::finite(point),"RUNTIME_INVALID_TRANSFORM");
+    charge_matrix();
+    auto inverse=state.world.inverse(engine::geometry_epsilon);
+    require(inverse.has_value(),"TRANSFORM_SINGULAR");
+    auto result=inverse->point(point);
+    require(engine::finite(result),"RUNTIME_INVALID_TRANSFORM");
+    return result;
+}
+void SceneTransformEntry::translate(const Json& ref,engine::Vec2 delta) {
+    auto& state=scene_.resolve(ref);
+    require(engine::finite(delta),"RUNTIME_INVALID_TRANSFORM");
+    require(state.definition.body==BodyMode::none || state.definition.body==BodyMode::kinematic,"BODY_TRANSLATE_FORBIDDEN");
+    check_movable(state);
+    if(!state.definition.parent_id.empty())delta=inverse_parent(state,"RUNTIME_SINGULAR_PARENT").direction(delta);
+    auto transform=state.transform;
+    transform.position=transform.position+delta;
+    replace(state,transform);
+}
+void SceneTransformEntry::set_local_position(const Json& ref,engine::Vec2 position) {
+    auto& state=scene_.resolve(ref);
+    check_movable(state);
+    auto transform=state.transform;
+    transform.position=position;
+    replace(state,transform);
+}
+void SceneTransformEntry::set_world_position(const Json& ref,engine::Vec2 position) {
+    auto& state=scene_.resolve(ref);
+    require(engine::finite(position),"RUNTIME_INVALID_TRANSFORM");
+    check_movable(state);
+    auto transform=state.transform;
+    transform.position=state.definition.parent_id.empty()?position:inverse_parent(state,"TRANSFORM_SINGULAR").point(position);
+    replace(state,transform);
+}
+void SceneTransformEntry::set_local_rotation_degrees(const Json& ref,double degrees) {
+    auto& state=scene_.resolve(ref);
+    check_movable(state);
+    auto transform=state.transform;
+    transform.rotation_radians=degrees*(std::numbers::pi/180);
+    replace(state,transform);
+}
+void SceneTransformEntry::set_local_scale(const Json& ref,engine::Vec2 scale) {
+    auto& state=scene_.resolve(ref);
+    require(!scene_.topology_->branches.at(state.definition.id).contains_body,"BODY_SCALE_FORBIDDEN");
+    auto transform=state.transform;
+    transform.scale=scale;
+    replace(state,transform);
+}
+void SceneTransformEntry::set_height(const Json& ref,double height) {
+    auto& state=scene_.resolve(ref);
+    require(state.definition.body==BodyMode::none || state.definition.body==BodyMode::kinematic,"BODY_TRANSFORM_FORBIDDEN");
+    const double offset=height-state.definition.plane_height;
+    const double foot=state.definition.plane_height+offset;
+    require(std::isfinite(offset) && std::isfinite(foot) && std::isfinite(foot+state.definition.vertical_min) &&
+        std::isfinite(foot+state.definition.vertical_max),"RUNTIME_INVALID_HEIGHT");
+    remember(state);
+    state.height_offset=offset;
 }
 }

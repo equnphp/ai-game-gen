@@ -34,14 +34,13 @@ class WorldRunner::Impl {
         std::vector<RuntimeCommand> outputs;
         Json diagnostics=Json::array();
         std::size_t world_budget=200000,phase=0,cursor=0,signal_cursor=0,subscriber_cursor=0,deliveries=0;
+        std::size_t transform_budget=SceneTransformEntry::tick_budget;
         std::uint64_t signal_sequence=0;
-        bool rollback_failed=false;
         PlayerActions rpc_actions;
     };
     struct Binding final:VMHost {
         Impl& owner;std::size_t index;
-        bool active=false;
-        std::map<std::string,RuntimeTransform> undo;
+        std::optional<SceneTransformEntry> edit;
         Binding(Impl& value,std::size_t behavior):owner(value),index(behavior){}
         Json bind_reference(const Json& ref)const override {
             const auto kind=text(ref.at("kind")),id=text(ref.at("id")),type=text(ref.at("type"));
@@ -51,7 +50,10 @@ class WorldRunner::Impl {
             else throw Error("CAPABILITY_NOT_IMPLEMENTED");
             return ref;
         }
-        engine::Vec2 position(const Json& ref)const override{return owner.scene->position(ref);}
+        engine::Vec2 position(const Json& ref)const override {
+            require(edit.has_value(),"ENTRY_STATE_INVALID");
+            return edit->position(ref);
+        }
         bool supports_input(const std::string& action,const std::string& type)const override {
             const auto& behavior=owner.behaviors[index];if(behavior.controller.empty())return false;
             const auto& control=owner.components.at(behavior.controller).at("data");
@@ -59,13 +61,16 @@ class WorldRunner::Impl {
             return actions.contains(action) && actions.at(action).at("valueType")==type;
         }
         bool supports_audio(const std::string&)const override{return false;}
-        void begin_entry()override{require(!active && owner.work!=nullptr,"ENTRY_STATE_INVALID");undo.clear();active=true;}
+        void begin_entry()override {
+            require(!edit && owner.work!=nullptr,"ENTRY_STATE_INVALID");
+            edit.emplace(*owner.scene,owner.work->transform_budget);
+        }
         void translate(const Json& ref,engine::Vec2 delta)override {
-            require(active,"ENTRY_STATE_INVALID");(void)owner.scene->position(ref);const auto id=text(ref.at("id"));
-            undo.try_emplace(id,owner.scene->entity(id).transform);owner.scene->translate({{id,delta}});
+            require(edit.has_value(),"ENTRY_STATE_INVALID");
+            edit->translate(ref,delta);
         }
         void commit_entry(const std::vector<RuntimeCommand>& commands)override {
-            require(active && owner.work!=nullptr,"ENTRY_STATE_INVALID");auto& current=*owner.work;
+            require(edit.has_value() && owner.work!=nullptr,"ENTRY_STATE_INVALID");auto& current=*owner.work;
             std::size_t emits=0;
             for(const auto& command:commands) {
                 if(command.kind==CommandKind::signal_emit)++emits;
@@ -78,12 +83,11 @@ class WorldRunner::Impl {
             for(const auto& command:commands) {
                 if(command.kind==CommandKind::signal_emit)current.emitted.push_back({++current.signal_sequence,owner.tick,command.name});
             }
-            undo.clear();active=false;
+            edit->commit();
+            edit.reset();
         }
         void rollback_entry()noexcept override {
-            if(!active)return;
-            try{if(!undo.empty())owner.scene->set_local_transforms(undo);}catch(...){if(owner.work)owner.work->rollback_failed=true;}
-            undo.clear();active=false;
+            edit.reset();
         }
     };
 public:
@@ -370,7 +374,6 @@ TickReceipt WorldRunner::fixed_step(const DebugControl& debug) {
             require(work.world_budget>0,"WORLD_INSTRUCTION_BUDGET");InstructionBudget budget{work.budgets[call.behavior],work.world_budget};
             auto result=behavior.vm->execute(call.entry,work.contexts[call.behavior],budget,debug);
             work.budgets[call.behavior]=budget.instance;work.world_budget=budget.world;
-            require(!work.rollback_failed,"WORLD_ROLLBACK_FAILED");
             if(result.status==VMStatus::paused) {
                 if(impl_->state==RunState::running){auto frozen=impl_->input;frozen.finish_tick();impl_->paused_physical=std::move(frozen);}
                 const auto& ir=behavior.program->ir();
@@ -379,6 +382,8 @@ TickReceipt WorldRunner::fixed_step(const DebugControl& debug) {
                 impl_->state=RunState::paused;return receipt;
             }
             if(result.status==VMStatus::failed) {
+                // 矩阵预算按整个固定步共享，耗尽时恢复所有已完成入口，丢弃该步的外部输出。
+                if(result.error=="TRANSFORM_WORK_BUDGET")throw Error(result.error);
                 if(result.error=="RUNTIME_INSTRUCTION_LIMIT" && budget.world==0)throw Error("WORLD_INSTRUCTION_BUDGET");
                 work.diagnostics.push_back({{"code",result.error},{"entityId",behavior.entity},{"componentId",behavior.component},{"pc",result.pc}});
             }

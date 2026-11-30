@@ -90,7 +90,8 @@ public:
                     const auto& scene=instance.world->published_scene();
                     for(const auto& [id,entity]:scene.entities()) {
                         auto value=scene.author_projection(id);
-                        if(version=="1.1"){value["worldPosition"]={{"x",entity.world.tx},{"y",entity.world.ty}};value["height"]=entity.definition.plane_height+entity.definition.height_offset;}
+                        // 只从已发布帧取运行态脚底高度，暂停中的候选修改对普通读不可见。
+                        if(version=="1.1"){value["worldPosition"]={{"x",entity.world.tx},{"y",entity.world.ty}};value["height"]=entity.height();}
                         frame.entities.push_back(std::move(value));
                     }
                 }

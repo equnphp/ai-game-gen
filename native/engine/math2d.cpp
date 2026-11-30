@@ -14,10 +14,12 @@ Vec2 Affine2D::direction(Vec2 p)const{return{a*p.x+c*p.y,b*p.x+d*p.y};}
 Affine2D Affine2D::operator*(const Affine2D& v)const{
     return{a*v.a+c*v.b,b*v.a+d*v.b,a*v.c+c*v.d,b*v.c+d*v.d,a*v.tx+c*v.ty+tx,b*v.tx+d*v.ty+ty};
 }
-std::optional<Affine2D> Affine2D::inverse()const{
+std::optional<Affine2D> Affine2D::inverse()const{return inverse(0.0);}
+std::optional<Affine2D> Affine2D::inverse(double minimum_abs_determinant)const{
     if(!finite({a,b})||!finite({c,d})||!finite({tx,ty}))return std::nullopt;
+    if(!std::isfinite(minimum_abs_determinant)||minimum_abs_determinant<0)return std::nullopt;
     const double determinant=a*d-b*c;
-    if(!std::isfinite(determinant)||determinant==0)return std::nullopt;
+    if(!std::isfinite(determinant)||std::abs(determinant)<=minimum_abs_determinant)return std::nullopt;
     Affine2D result{d/determinant,-b/determinant,-c/determinant,a/determinant,0,0};
     const Vec2 offset=result.direction({-tx,-ty});result.tx=offset.x;result.ty=offset.y;
     if(!finite({result.a,result.b})||!finite({result.c,result.d})||!finite(offset))return std::nullopt;
@@ -36,6 +38,30 @@ std::optional<Transform2D> decompose(const Affine2D& matrix,double tolerance){
         return std::nullopt;
     const double signed_y=(matrix.a*matrix.d-matrix.b*matrix.c)/sx;
     return Transform2D{{matrix.tx,matrix.ty},std::atan2(matrix.b,matrix.a)*180/std::numbers::pi,{sx,signed_y}};
+}
+namespace {
+constexpr double full_turn=std::numbers::pi*2;
+double principal_angle(double radians){
+    if(std::abs(radians)<=std::numbers::pi)return radians;
+    // 巨大多圈角通过绘制矩阵相同的 sin/cos 求方向，避免用近似的 2π 对大数取模。
+    return std::atan2(std::sin(radians),std::cos(radians));
+}
+}
+double interpolate_rotation_radians(double previous,double current,double alpha){
+    if(alpha<=0)return previous;
+    if(alpha>=1)return current;
+    const double start=principal_angle(previous);
+    double difference;
+    // 小位移直接相减可保留精确半圈。异号大角先各自归约，避免差值溢出。
+    if(std::signbit(previous)==std::signbit(current) ||
+       (std::abs(previous)<=full_turn && std::abs(current)<=full_turn)){
+        difference=current-previous;
+        if(std::abs(difference)>full_turn)difference=principal_angle(current)-start;
+    }else difference=principal_angle(current)-start;
+    double delta=std::remainder(difference,full_turn);
+    // y 向下时精确半圈走顺时针，左右邻值仍按实际最短弧处理。
+    if(delta==-std::numbers::pi)delta=std::numbers::pi;
+    return std::remainder(start+alpha*delta,full_turn);
 }
 bool contains(Rect box,Vec2 point){
     return point.x>=box.minimum.x&&point.y>=box.minimum.y&&point.x<=box.maximum.x&&point.y<=box.maximum.y;
