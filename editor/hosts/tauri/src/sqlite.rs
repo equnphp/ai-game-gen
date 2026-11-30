@@ -10,10 +10,12 @@ pub(crate) struct SqliteApi {
     finalize:unsafe extern "C" fn(*mut c_void)->i32,step:unsafe extern "C" fn(*mut c_void)->i32,
     bind_null:unsafe extern "C" fn(*mut c_void,i32)->i32,bind_i64:unsafe extern "C" fn(*mut c_void,i32,i64)->i32,
     bind_f64:unsafe extern "C" fn(*mut c_void,i32,f64)->i32,bind_text:unsafe extern "C" fn(*mut c_void,i32,*const i8,i32,Destructor)->i32,
+    bind_blob:unsafe extern "C" fn(*mut c_void,i32,*const c_void,i32,Destructor)->i32,
     bind_count:unsafe extern "C" fn(*mut c_void)->i32,columns:unsafe extern "C" fn(*mut c_void)->i32,
     column_type:unsafe extern "C" fn(*mut c_void,i32)->i32,column_i64:unsafe extern "C" fn(*mut c_void,i32)->i64,
     column_f64:unsafe extern "C" fn(*mut c_void,i32)->f64,column_text:unsafe extern "C" fn(*mut c_void,i32)->*const u8,
     column_bytes:unsafe extern "C" fn(*mut c_void,i32)->i32,
+    column_blob:unsafe extern "C" fn(*mut c_void,i32)->*const c_void,
     busy:unsafe extern "C" fn(*mut c_void,i32)->i32,config:unsafe extern "C" fn(*mut c_void,i32,...)->i32,
 }
 fn checked(status:i32)->Result<()> {
@@ -35,10 +37,12 @@ impl SqliteApi {
             finalize:symbol!("sqlite3_finalize",unsafe extern "C" fn(*mut c_void)->i32),step:symbol!("sqlite3_step",unsafe extern "C" fn(*mut c_void)->i32),
             bind_null:symbol!("sqlite3_bind_null",unsafe extern "C" fn(*mut c_void,i32)->i32),bind_i64:symbol!("sqlite3_bind_int64",unsafe extern "C" fn(*mut c_void,i32,i64)->i32),
             bind_f64:symbol!("sqlite3_bind_double",unsafe extern "C" fn(*mut c_void,i32,f64)->i32),bind_text:symbol!("sqlite3_bind_text",unsafe extern "C" fn(*mut c_void,i32,*const i8,i32,Destructor)->i32),
+            bind_blob:symbol!("sqlite3_bind_blob",unsafe extern "C" fn(*mut c_void,i32,*const c_void,i32,Destructor)->i32),
             bind_count:symbol!("sqlite3_bind_parameter_count",unsafe extern "C" fn(*mut c_void)->i32),columns:symbol!("sqlite3_column_count",unsafe extern "C" fn(*mut c_void)->i32),
             column_type:symbol!("sqlite3_column_type",unsafe extern "C" fn(*mut c_void,i32)->i32),column_i64:symbol!("sqlite3_column_int64",unsafe extern "C" fn(*mut c_void,i32)->i64),
             column_f64:symbol!("sqlite3_column_double",unsafe extern "C" fn(*mut c_void,i32)->f64),column_text:symbol!("sqlite3_column_text",unsafe extern "C" fn(*mut c_void,i32)->*const u8),
             column_bytes:symbol!("sqlite3_column_bytes",unsafe extern "C" fn(*mut c_void,i32)->i32),busy:symbol!("sqlite3_busy_timeout",unsafe extern "C" fn(*mut c_void,i32)->i32),
+            column_blob:symbol!("sqlite3_column_blob",unsafe extern "C" fn(*mut c_void,i32)->*const c_void),
             config:symbol!("sqlite3_db_config",unsafe extern "C" fn(*mut c_void,i32,...)->i32)}))
     }
     #[cfg(not(windows))]
@@ -96,6 +100,24 @@ impl Sqlite {
     pub fn run(&self,sql:&str,params:&[Value])->Result<()> {
         let statement=self.prepare(sql,params)?;let status=unsafe{(self.api.step)(statement.raw)};checked(status)?;need(status==101,"JOB_STORE_ERROR")
     }
+    pub fn run_blob(&self,sql:&str,params:&[Value],at:usize,bytes:&[u8])->Result<()> {
+        // 原Core请求保留原始UTF8字节；不经JSON字符串或Base64二次序列化改变请求hash。
+        need(at>0&&at<=params.len()&&params[at-1].is_null()&&!bytes.is_empty()&&bytes.len()<=2097152,"JOB_STORE_ERROR")?;
+        let statement=self.prepare(sql,params)?;
+        let transient:Destructor=Some(unsafe{std::mem::transmute::<isize,unsafe extern "C" fn(*mut c_void)>(-1)});
+        checked(unsafe{(self.api.bind_blob)(statement.raw,at as i32,bytes.as_ptr().cast(),bytes.len() as i32,transient)})?;
+        let status=unsafe{(self.api.step)(statement.raw)};checked(status)?;need(status==101,"JOB_STORE_ERROR")
+    }
+    pub fn read_blob(&self,sql:&str,params:&[Value])->Result<Option<Vec<u8>>>{
+        let statement=self.prepare(sql,params)?;need(unsafe{(self.api.columns)(statement.raw)}==1,"JOB_STORE_ERROR")?;
+        let status=unsafe{(self.api.step)(statement.raw)};checked(status)?;if status==101{return Ok(None);}
+        need(unsafe{(self.api.column_type)(statement.raw,0)}==4,"JOB_STORE_CORRUPT")?;
+        let size=unsafe{(self.api.column_bytes)(statement.raw,0)};need(size>0&&size<=2097152,"JOB_STORE_CORRUPT")?;
+        let data=unsafe{(self.api.column_blob)(statement.raw,0)};need(!data.is_null(),"JOB_STORE_CORRUPT")?;
+        // 先复制再step/finalize；SQLite列指针不越过statement生命周期。
+        let bytes=unsafe{std::slice::from_raw_parts(data.cast::<u8>(),size as usize)}.to_vec();
+        let next=unsafe{(self.api.step)(statement.raw)};checked(next)?;need(next==101,"JOB_STORE_CORRUPT")?;Ok(Some(bytes))
+    }
     pub fn query(&self,sql:&str,params:&[Value])->Result<Vec<Vec<Value>>>{
         let statement=self.prepare(sql,params)?;let mut rows=Vec::new();let mut bytes=0usize;
         loop{let status=unsafe{(self.api.step)(statement.raw)};checked(status)?;if status==101{return Ok(rows);}
@@ -110,6 +132,11 @@ impl Sqlite {
                 5=>Value::Null,_=>return Err(Fault::new("JOB_STORE_CORRUPT"))
             };row.push(value);}rows.push(row);
         }
+    }
+    // 一页多个投影使用同一读视图；只读连接也不升级为写事务。
+    pub fn read_snapshot<T>(&self,body:impl FnOnce(&Self)->Result<T>)->Result<T>{
+        struct View<'a>(&'a Sqlite);impl Drop for View<'_>{fn drop(&mut self){let _=self.0.exec("ROLLBACK");}}
+        self.exec("BEGIN")?;let view=View(self);let result=body(self);drop(view);result
     }
     pub fn transaction<T>(&self,body:impl FnOnce(&Self)->Result<T>)->Result<T>{
         struct Rollback<'a>{db:&'a Sqlite,committed:bool}

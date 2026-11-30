@@ -1,0 +1,37 @@
+{
+  "version": "artifact-handoff-recovery-contract.1",
+  "schema": "artifact-recovery-port.schema.json",
+  "independentTauriCommand": "editor_artifact_recovery_rpc",
+  "methods": [
+    {
+      "method": "artifact.recovery.inspect",
+      "requestPointer": "#/oneOf/0",
+      "successPointer": "#/oneOf/3/anyOf/0",
+      "failurePointer": "#/oneOf/4",
+      "durableCommand": false
+    },
+    {
+      "method": "artifact.recovery.resume",
+      "requestPointer": "#/oneOf/1",
+      "successPointer": "#/oneOf/3/anyOf/1",
+      "failurePointer": "#/oneOf/4",
+      "durableCommand": true
+    },
+    {
+      "method": "artifact.recovery.request.lookup",
+      "requestPointer": "#/oneOf/2",
+      "successPointer": "#/oneOf/3/anyOf/2",
+      "failurePointer": "#/oneOf/4",
+      "durableCommand": false
+    }
+  ],
+  "correlationRules": [
+    "validate reply against original request method",
+    "response.requestId is the current Recovery RPC request id",
+    "ticket.requestId retains jobs.origin_request_id (original prepare request), not new resume id",
+    "lookup.originalReply.requestId equals targetRequestId",
+    "only same-principal records are visible"
+  ],
+  "artifact12MethodsAdded": [],
+  "execution_status": "not_run"
+}

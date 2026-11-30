@@ -19,3 +19,8 @@ commands.allow = ["workspace_dispatch"]
 identifier = "allow-compiler-component"
 description = "Read a bounded projection of the installed compiler and runtime identities"
 commands.allow = ["compiler_component_rpc"]
+
+[[permission]]
+identifier = "allow-save-coordinator"
+description = "Coordinate durable local snapshot capture, cancellation and recovery"
+commands.allow = ["save_coordinator_rpc"]

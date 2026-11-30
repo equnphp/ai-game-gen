@@ -11,6 +11,7 @@
     "allow-host-bootstrap",
     "allow-workspace-dispatch",
     "allow-compiler-component",
-    "core:window:allow-close"
+    "core:window:allow-close",
+    "allow-save-coordinator"
   ]
 }

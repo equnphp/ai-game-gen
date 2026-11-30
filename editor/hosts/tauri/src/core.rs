@@ -11,7 +11,7 @@ fn limits()->Value {json!({"requestJsonBytes":2097152,"binaryChunkBytes":1048576
     "driverMaxRequestIds":65536,"driverNewWorkThreshold":65000})}
 struct Ticket { native:u64,reference:String,request_id:Option<String>,origin:String,op:String,protocol:String,directory:Option<String>,source_owned:bool }
 struct OpenObservation {request:String,directory:String,protocol:String,operation:String,verified:Option<Value>}
-pub(crate) struct NativeProjectContext {pub api:Arc<Api>,pub directory:PathBuf,pub project_id:String,pub branch_id:String,pub protocol:String,pub session_id:String,pub core_id:String,pub host_id:String,pub binding_id:String,pub token:String}
+#[derive(Clone)]pub(crate) struct NativeProjectContext {pub api:Arc<Api>,pub directory:PathBuf,pub project_id:String,pub branch_id:String,pub protocol:String,pub session_id:String,pub core_id:String,pub host_id:String,pub binding_id:String,pub token:String,pub format:u64,pub writable:bool,pub revision:String}
 struct Cache { task:String,state:String,json:Vec<u8>,binary:Option<Vec<u8>> }
 struct Session {
     api:Arc<Api>,native:u64,token:String,id:String,core_id:String,state:String,
@@ -20,6 +20,7 @@ struct Session {
     verified_directory:Option<String>,
     expected_project:Option<String>,expected_format:Option<u64>,
     opened_directory:Option<String>,branch_id:Option<String>,binding_id:String,last_open_request:Option<String>,source_leases:SourceLeases,
+    project_format:Option<u64>,project_writable:bool,project_recovery_required:bool,
 }
 impl Session {
     fn poll(&self,native:u64)->Result<(String,Value)> {
@@ -44,14 +45,18 @@ impl Session {
     }
     fn update_project(&mut self,op:&str,raw:&[u8],protocol:&str,request:Option<&str>,directory:Option<&str>)->Result<()>{
         let value=parse(raw,8388608)?;
-        if value["ok"]!=true{return Ok(());}
+        if value["ok"]!=true{
+            // 存储失败后Core要求真实重开；旧project.read不能重新授予可写source资格。
+            if ["IO_ERROR","STORAGE_FULL","DATABASE_CORRUPT"].contains(&value["error"]["code"].as_str().unwrap_or("")){self.project_recovery_required=true;self.project_writable=false;}
+            return Ok(());
+        }
         let data=&value["data"];
         if matches!(op,"project.create"|"project.open"){
             need(data["projectId"].as_str().is_some_and(uuid)&&data["branchId"].as_str().is_some_and(uuid),"CORE_CONTRACT_VIOLATION")?;
             let new_binding=self.project.is_none()||self.project.as_deref()!=data["projectId"].as_str();
             self.project=data["projectId"].as_str().map(str::to_owned);
             self.branch_id=data["branchId"].as_str().map(str::to_owned);
-            if new_binding{self.verified_directory=None;self.binding_id=id();}
+            if new_binding{self.verified_directory=None;self.binding_id=id();self.project_recovery_required=false;}
             if let (Some(request),Some(directory))=(request,directory){
                 let directory=self.workspace.lock().ok().and_then(|w|w.canonical_directory(directory).ok()).unwrap_or_else(||directory.into());
                 self.opened_directory=Some(directory.clone());
@@ -64,6 +69,9 @@ impl Session {
             need(data["id"].as_str().is_some_and(uuid) && data["name"].as_str().is_some_and(|n|!n.is_empty()&&n.chars().count()<=80) && matches!(data["formatVersion"].as_u64(),Some(1|2)),"CORE_CONTRACT_VIOLATION")?;
             u64_string(&data["headRevision"]).map_err(|_|Fault::new("CORE_CONTRACT_VIOLATION"))?;
             self.verified_directory=self.opened_directory.clone();
+            let reasons=data["readOnlyReasons"].as_array().ok_or_else(||Fault::new("CORE_CONTRACT_VIOLATION"))?;
+            need(reasons.iter().all(Value::is_string),"CORE_CONTRACT_VIOLATION")?;
+            self.project_format=data["formatVersion"].as_u64();self.project_writable=reasons.is_empty()&&!self.project_recovery_required;
         }
         if verified_read && self.pending_open.as_ref().is_some_and(|o|o.protocol==protocol){
             let observed=self.pending_open.as_mut().unwrap();
@@ -80,7 +88,7 @@ impl Session {
         }
         // 关闭使用已成功访问项目的消息版本；format2不能再被M1关闭命令误拒绝。
         if matches!(op,"project.create"|"project.open"|"project.read"|"project.upgrade.commit") && !protocol.is_empty(){self.protocol=protocol.into();}
-        if op=="project.close"{self.project=None;self.pending_open=None;self.verified_directory=None;self.opened_directory=None;self.branch_id=None;}
+        if op=="project.close"{self.project=None;self.pending_open=None;self.verified_directory=None;self.opened_directory=None;self.branch_id=None;self.project_format=None;self.project_writable=false;self.project_recovery_required=false;}
         if let Some(v)=data.get("revision").or_else(||data.get("headRevision")).and_then(Value::as_str){
             u64_string(&json!(v))?;self.durable=Some(v.into());
         }
@@ -185,20 +193,41 @@ impl Host {
         let directory=session.verified_directory.as_ref().ok_or_else(||Fault::new("NOT_READY"))?;
         need(crate::workspace::directory_name(directory),"PERMISSION_DENIED")?;
         // 目录只来自同会话成功open+read，WebView提供的项目ID不能转成任意磁盘路径。
-        Ok(NativeProjectContext{api:session.api.clone(),directory:self.root.join(directory),project_id:project.into(),branch_id:session.branch_id.clone().ok_or_else(||Fault::new("NOT_READY"))?,protocol:session.protocol.clone(),session_id:session.id.clone(),core_id:session.core_id.clone(),host_id:self.host_id.clone(),binding_id:session.binding_id.clone(),token:session.token.clone()})
+        Ok(NativeProjectContext{api:session.api.clone(),directory:self.root.join(directory),project_id:project.into(),branch_id:session.branch_id.clone().ok_or_else(||Fault::new("NOT_READY"))?,protocol:session.protocol.clone(),session_id:session.id.clone(),core_id:session.core_id.clone(),host_id:self.host_id.clone(),binding_id:session.binding_id.clone(),token:session.token.clone(),format:session.project_format.ok_or_else(||Fault::new("NOT_READY"))?,writable:session.project_writable,revision:session.durable.clone().ok_or_else(||Fault::new("NOT_READY"))?})
     }
-    pub(crate) fn acquire_source(&self,project:&str,branch:&str,cancel:Arc<dyn Fn()+Send+Sync>)->Result<(NativeProjectContext,SourceLease)>{
+    pub(crate) fn source_context(&self,project:&str,branch:&str)->Result<NativeProjectContext>{
         need(self.workspace_gate.is_none(),"BUSY")?;let session=self.session.as_ref().ok_or_else(||Fault::new("SESSION_REQUIRED"))?;
         need(!session.tasks.values().any(|t|matches!(t.op.as_str(),"project.close"|"project.open"|"project.create"|"project.upgrade.commit")),"BUSY")?;
-        let context=self.native_project_context(&session.token,project)?;need(context.branch_id==branch,"SESSION_CHANGED")?;
+        let context=self.native_project_context(&session.token,project)?;need(context.branch_id==branch,"SESSION_CHANGED")?;Ok(context)
+    }
+    pub(crate) fn acquire_source(&self,project:&str,branch:&str,cancel:Arc<dyn Fn()+Send+Sync>)->Result<(NativeProjectContext,SourceLease)>{
+        let context=self.source_context(project,branch)?;let session=self.session.as_ref().ok_or_else(||Fault::new("SESSION_REQUIRED"))?;
         let lease=session.source_leases.acquire(cancel)?;Ok((context,lease))
     }
     pub(crate) fn source_submit(&mut self,binding:&str,request:&Value)->Result<Value>{
+        let bytes=serde_json::to_vec(request).map_err(|_|Fault::new("INVALID_MESSAGE"))?;
+        self.source_submit_raw(binding,&bytes)
+    }
+    pub(crate) fn source_submit_raw(&mut self,binding:&str,raw:&[u8])->Result<Value>{
+        // Save恢复使用已journal的原始字节，不能因重启重新序列化而改变Core请求hash。
+        let request=parse(raw,2097152)?;
         let session=self.session.as_ref().ok_or_else(||Fault::new("SESSION_CHANGED"))?;
         need(session.binding_id==binding&&session.source_leases.active()&&request["projectId"]==session.project.as_deref().unwrap_or(""),"SESSION_CHANGED")?;
         need(["snapshot.capture","snapshot.retain","snapshot.release","request.lookup"].contains(&request["op"].as_str().unwrap_or("")),"PERMISSION_DENIED")?;
-        let p=json!({"sessionToken":session.token,"requestUtf8":blob(&serde_json::to_vec(request).map_err(|_|Fault::new("INVALID_MESSAGE"))?)});
+        let p=json!({"sessionToken":session.token,"requestUtf8":blob(raw)});
         let mut accepted=false;self.operate("core.submit",&p,&id(),&mut accepted,true).map_err(|f|f.at_submission("core.submit",accepted))
+    }
+    // lookup暂未记录时，仍在当前真实队列中的commit不能被判成无效证据。
+    pub(crate) fn source_request_pending(&self,binding:&str,request:&str)->Result<bool>{
+        let session=self.session.as_ref().filter(|s|s.binding_id==binding&&s.source_leases.active()).ok_or_else(||Fault::new("SESSION_CHANGED"))?;
+        for task in session.tasks.values().filter(|t|t.request_id.as_deref()==Some(request)){
+            let(state,_)=session.poll(task.native)?;if !["SUCCEEDED","FAILED","CANCELLED"].contains(&state.as_str()){return Ok(true);}
+        }Ok(false)
+    }
+    pub(crate) fn source_existing_task(&self,binding:&str,request:&str)->Result<Option<String>>{
+        let session=self.session.as_ref().filter(|s|s.binding_id==binding&&s.source_leases.active()).ok_or_else(||Fault::new("SESSION_CHANGED"))?;
+        let matches:Vec<_>=session.tasks.values().filter(|t|t.source_owned&&t.request_id.as_deref()==Some(request)).collect();
+        need(matches.len()<=1,"CORE_CONTRACT_VIOLATION")?;Ok(matches.first().map(|t|t.reference.clone()))
     }
     pub(crate) fn source_task(&mut self,binding:&str,method:&str,reference:&str)->Result<Value>{
         need(["task.status","task.result","task.cancel","task.release"].contains(&method),"PERMISSION_DENIED")?;
@@ -237,7 +266,7 @@ impl Host {
         let mut session=Session{api:api.clone(),native:core,token:String::new(),id:id(),core_id:String::new(),state:"OPEN".into(),
             tasks:HashMap::new(),cache:None,project:None,durable:None,closing_task:None,protocol:"1.0".into(),
             host_id:self.host_id.clone(),workspace:self.workspace.clone(),pending_open:None,verified_directory:None,expected_project:None,expected_format:None,
-            opened_directory:None,branch_id:None,binding_id:id(),last_open_request:None,source_leases:SourceLeases::new()};
+            opened_directory:None,branch_id:None,binding_id:id(),last_open_request:None,source_leases:SourceLeases::new(),project_format:None,project_writable:false,project_recovery_required:false};
         let initialized=(||->Result<()>{
             let request=serde_json::to_vec(&json!({"protocolVersion":"1.0","requestId":id(),"op":"core.capabilities","params":{}}))
                 .map_err(|_|Fault::new("INTERNAL_ERROR"))?;

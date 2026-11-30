@@ -147,15 +147,16 @@ export class CoreClient {
     return { protocolVersion:this.protocolVersion,requestId:crypto.randomUUID(),op,params,
       ...(projectId ? {projectId} : {}),...(expectedRevision !== undefined ? {expectedRevision} : {}) };
   }
-  async edit(projectId: string,revision: string,operations: unknown[]): Promise<{revision:string;snapshotId:string;durable:boolean}> {
+  async edit(projectId: string,revision: string,operations: unknown[]): Promise<{revision:string;snapshotId:string;durable:boolean;commitRequestId:string}> {
     const proposal = await this.submit<{proposalId:string;proposalHash:string}>(
       this.request("document.propose", {operations},projectId,revision));
     const validated = await this.submit<{validatedHash:string}>(
       this.request("document.validate", {proposalId:proposal.data!.proposalId,proposalHash:proposal.data!.proposalHash},projectId));
-    const committed = await this.submit<{revision:string;snapshotId:string;durable:boolean}>(
-      this.request("document.commit", {proposalId:proposal.data!.proposalId,validatedHash:validated.data!.validatedHash},projectId,revision));
-    if (committed.data?.durable !== true) throw new Error("CORE_CONTRACT_VIOLATION");
-    return committed.data;
+    const commitRequest=this.request("document.commit",{proposalId:proposal.data!.proposalId,validatedHash:validated.data!.validatedHash},projectId,revision);
+    const committed=await this.submit<{revision:string;snapshotId:string;durable:boolean}>(commitRequest);
+    if(committed.requestId!==commitRequest.requestId||committed.op!=="document.commit"||committed.data?.durable!==true)throw new Error("CORE_CONTRACT_VIOLATION");
+    // 交给Save的证据ID取真实提交回执；accepted/proposal ID不能冒充已持久化commit。
+    return {...committed.data,commitRequestId:committed.requestId};
   }
   async close(): Promise<void> {
     if (!this.session) return;

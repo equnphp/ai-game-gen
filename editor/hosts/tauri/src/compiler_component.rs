@@ -1,9 +1,9 @@
 // 构建声明只从已加载组件目录读取；租约持文件句柄，前端从不取得本机路径或工具参数。
-use crate::{ffi::Api,store_io::{directory_lease,safe_ancestors,safe_metadata},wire::*};
+use crate::{ffi::Api,store_io::directory_lease,wire::*};
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{HashMap,HashSet},fs::{File,OpenOptions},io::{Read,Seek,SeekFrom},path::{Path,PathBuf},sync::{Arc,Mutex,Condvar},time::{Instant,Duration}};
+use std::{collections::{HashMap,HashSet},fs::File,io::{Read,Seek,SeekFrom},path::{Path,PathBuf},sync::{Arc,Mutex,Condvar},time::{Instant,Duration}};
 
 #[derive(Clone,Deserialize)]#[serde(rename_all="camelCase",deny_unknown_fields)]
 struct Descriptor {relative_file:String,sha256:String,bytes:String}
@@ -27,13 +27,8 @@ fn need(ok:bool,code:&str)->Result<()>{
     #[cfg(debug_assertions)]if !ok{eprintln!("compiler component rejected check {}:{} ({code})",file!(),std::panic::Location::caller().line());}
     crate::wire::need(ok,code)
 }
-fn open_bound(file:&Path)->Result<File>{
-    need(safe_ancestors(file)&&safe_metadata(file).is_ok_and(|m|m.is_file()),"COMPONENT_INTEGRITY_ERROR")?;
-    let mut options=OpenOptions::new();options.read(true);
-    #[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.share_mode(1).custom_flags(0x00200000);}
-    #[cfg(not(windows))]{return Err(Fault::new("COMPONENT_UNAVAILABLE"));}
-    let handle=io(options.open(file))?;need(io(handle.metadata())?.is_file(),"COMPONENT_INTEGRITY_ERROR")?;Ok(handle)
-}
+fn open_bound(file:&Path)->Result<File>{crate::store_io::open_read_bound(file).map_err(|_|Fault::new("COMPONENT_INTEGRITY_ERROR"))}
+
 fn small(file:&Path,maximum:usize)->Result<Vec<u8>>{let mut f=open_bound(file)?;need(io(f.metadata())?.len()<=maximum as u64,"COMPONENT_INTEGRITY_ERROR")?;let mut bytes=Vec::new();io(f.read_to_end(&mut bytes))?;Ok(bytes)}
 fn decode<T:serde::de::DeserializeOwned>(bytes:&[u8],limit:usize)->Result<T>{serde_json::from_value(parse(bytes,limit)?).map_err(|_|Fault::new("COMPONENT_INTEGRITY_ERROR"))}
 

@@ -7,18 +7,25 @@ mod store_io;
 mod workspace;
 mod artifact_bridge;
 mod sqlite;
+mod source_lease;
+mod source_runtime;
+mod artifact_store;
+mod artifact_files;
+mod compiler_component;
+mod contracts;
+mod local_jobs;
 mod plugin_registry;
 #[cfg(windows)]
 mod plugin_verifier_component;
-mod source_lease;
-mod artifact_store;
-mod compiler_component;
-mod contracts;
+mod save_store;
+mod save_coordinator;
+mod save_worker;
+mod save_legacy;
 use crate::{core::Host,locale::LocalUX,wire::*,workspace::Workspace};
 use serde_json::{json,Value};
 use std::{sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}},time::{Instant,Duration}};
 use tauri::{Manager,Emitter};
-struct AppState { host:Mutex<Host>,ux:LocalUX,workspace:Arc<Mutex<Workspace>>,components:Arc<compiler_component::CompilerComponents>,_plugins:plugin_registry::Registry,pending:AtomicUsize }
+struct AppState { host:Arc<Mutex<Host>>,ux:LocalUX,workspace:Arc<Mutex<Workspace>>,components:Arc<compiler_component::CompilerComponents>,jobs:Arc<local_jobs::LocalJobs>,save:Arc<save_coordinator::SaveCoordinator>,_plugins:plugin_registry::Registry,pending:AtomicUsize }
 struct Permit(Arc<AppState>);
 impl Drop for Permit {fn drop(&mut self){self.0.pending.fetch_sub(1,Ordering::AcqRel);}}
 fn permit(state:&Arc<AppState>)->Result<Permit>{
@@ -51,6 +58,14 @@ async fn compiler_component_rpc(window:tauri::WebviewWindow,state:tauri::State<'
         }));
         match result{Ok(Ok(v))=>v,Ok(Err(f))=>{let code=if ["INVALID_MESSAGE","UNSUPPORTED_PROTOCOL","UNSUPPORTED_METHOD","COMPONENT_UNAVAILABLE","COMPONENT_INTEGRITY_ERROR","COMPONENT_CHANGED","LIMIT_EXCEEDED","TIMEOUT","INTERNAL_ERROR"].contains(&f.code.as_str()){f.code.as_str()}else{"COMPONENT_INTEGRITY_ERROR"};failed(&request,code)},Err(_)=>failed(&request,"INTERNAL_ERROR")}
     }).await.unwrap_or_else(|_|failed(&fallback,"INTERNAL_ERROR")))
+}
+#[tauri::command]
+async fn save_coordinator_rpc(window:tauri::WebviewWindow,state:tauri::State<'_,Arc<AppState>>,request:Value)->std::result::Result<Value,String>{
+    let started=Instant::now();let service=state.save.clone();
+    if window.label()!="main"{return Ok(service.error(&request,"SESSION_REQUIRED","not_submitted",Value::Null));}
+    let fallback=request.clone();let failure_service=service.clone();
+    // 独立16个调用预算；等待中的Save命令不占Host的取消/关闭调用位置。
+    Ok(tauri::async_runtime::spawn_blocking(move||service.invoke(request,started)).await.unwrap_or_else(|_|failure_service.error(&fallback,"INTERNAL_ERROR","submitted_unknown",Value::Null)))
 }
 #[tauri::command]
 async fn host_bootstrap(window:tauri::WebviewWindow,state:tauri::State<'_,Arc<AppState>>)->std::result::Result<Value,String>{
@@ -160,8 +175,12 @@ pub fn run(){
             std::fs::create_dir_all(&projects)?;
             let library=app.path().resource_dir()?.join("native/windows-x86_64");
             let workspace=Arc::new(Mutex::new(Workspace::new(projects.clone(),app_data.join("workspace"))));
-            let state=Arc::new(AppState{host:Mutex::new(Host::new(projects,library,workspace.clone())),workspace,
-                ux:LocalUX::new(app_data.join("editor-profile")),components:Arc::new(compiler_component::CompilerComponents::default()),_plugins:plugin_registry::Registry::new(),pending:AtomicUsize::new(0)});
+            let host=Arc::new(Mutex::new(Host::new(projects,library,workspace.clone())));
+            let components=Arc::new(compiler_component::CompilerComponents::default());let jobs=local_jobs::LocalJobs::new(host.clone(),components.clone(),app_data.join("local-jobs"));
+            jobs.start();
+            let save=save_coordinator::SaveCoordinator::new(jobs.clone());
+            let state=Arc::new(AppState{host,workspace,jobs,save,
+                ux:LocalUX::new(app_data.join("editor-profile")),components,_plugins:plugin_registry::Registry::new(),pending:AtomicUsize::new(0)});
             app.manage(state);Ok(())
         })
         .on_window_event(|window,event|{
@@ -176,7 +195,7 @@ pub fn run(){
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![host_bootstrap,core_dispatch,ux_dispatch,workspace_dispatch,compiler_component_rpc])
+        .invoke_handler(tauri::generate_handler![host_bootstrap,core_dispatch,ux_dispatch,workspace_dispatch,compiler_component_rpc,save_coordinator_rpc])
         .run(tauri::generate_context!())
         .expect("GameGen host startup failed");
 }

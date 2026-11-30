@@ -10,7 +10,7 @@ use jobs::{OpenState,OpenWork,ScanState,ScanWork,ScanSnapshot};
 
 // 受管工作区及当前OS用户主体由宿主配置绑定，不从网页或最近文件取得路径权限。
 pub(crate) const WORKSPACE_ID:&str="19e213fb-d005-4ca9-803d-e4ba2a7b862b";
-const PRINCIPAL_ID:&str="a772f58f-fcee-46ca-8ac3-404f2228c984";
+pub(crate) const PRINCIPAL_ID:&str="a772f58f-fcee-46ca-8ac3-404f2228c984";
 const METHODS:[&str;11]=["workspace.describe","workspace.roots.list","workspace.recent.list","workspace.recent.forget","workspace.open.start","workspace.operation.read","workspace.operation.cancel","workspace.request.lookup","workspace.discovery.start","workspace.discovery.read","workspace.discovery.cancel"];
 pub(crate) fn directory_name(s:&str)->bool {
     s.strip_suffix(".ggproject").is_some_and(|v|!v.is_empty() && v.len()<=64 && v.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-'))

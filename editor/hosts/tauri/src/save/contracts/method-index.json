@@ -1,0 +1,63 @@
+{
+  "version": "save-coordinator-contract.1",
+  "schema": "save-coordinator-port.schema.json",
+  "methods": [
+    {
+      "method": "save.describe",
+      "requestPointer": "#/oneOf/0",
+      "successPointer": "#/oneOf/7/anyOf/0",
+      "failurePointer": "#/oneOf/8",
+      "durableCommand": false
+    },
+    {
+      "method": "save.capture",
+      "requestPointer": "#/oneOf/1",
+      "successPointer": "#/oneOf/7/anyOf/1",
+      "failurePointer": "#/oneOf/8",
+      "durableCommand": true
+    },
+    {
+      "method": "save.handoff.read",
+      "requestPointer": "#/oneOf/2",
+      "successPointer": "#/oneOf/7/anyOf/2",
+      "failurePointer": "#/oneOf/8",
+      "durableCommand": false
+    },
+    {
+      "method": "save.handoff.list",
+      "requestPointer": "#/oneOf/3",
+      "successPointer": "#/oneOf/7/anyOf/3",
+      "failurePointer": "#/oneOf/8",
+      "durableCommand": false
+    },
+    {
+      "method": "save.request.lookup",
+      "requestPointer": "#/oneOf/4",
+      "successPointer": "#/oneOf/7/anyOf/4",
+      "failurePointer": "#/oneOf/8",
+      "durableCommand": false
+    },
+    {
+      "method": "save.handoff.cancel",
+      "requestPointer": "#/oneOf/5",
+      "successPointer": "#/oneOf/7/anyOf/5",
+      "failurePointer": "#/oneOf/8",
+      "durableCommand": true
+    },
+    {
+      "method": "save.handoff.recover",
+      "requestPointer": "#/oneOf/6",
+      "successPointer": "#/oneOf/7/anyOf/6",
+      "failurePointer": "#/oneOf/8",
+      "durableCommand": true
+    }
+  ],
+  "correlationRules": [
+    "validate success against original request method, not just whole message union",
+    "reply.requestId equals original requestId",
+    "lookup originalReply.requestId equals targetRequestId",
+    "lookup method comes from original durable request record; capture success uses captureResult, cancel/recover success uses handoff",
+    "unknown or damaged original record is JOURNAL_UNAVAILABLE, not not_found"
+  ],
+  "execution_status": "not_run"
+}
