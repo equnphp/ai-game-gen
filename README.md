@@ -1,19 +1,20 @@
 # GameGen
 
-本仓库保存 GameGen 源码、构建配置、依赖许可和运行资源。
+桌面编辑器从 `editor-native/` 启动。窗口使用 Rust、egui 和 eframe，通过 C ABI 访问 C++20 引擎与本机 SQLite 工程。当前原生窗口提供工程创建、只读或读写打开、文档浏览、文档改名、保存及撤销重做。
 
-| 位置 | 内容 |
-|---|---|
-| [editor/](editor/README.md) | 桌面编辑器前端与原生宿主 |
-| [native/](native/README.md) | Windows/Android 共享 C++20 核心 |
-| index.html、app.js 等根目录文件 | 早期浏览器交互原型 |
+## 构建与启动
 
-编辑器和原生核心的构建输入、资源接入说明见各目录 README。Windows 本地构建和原生窗口启动已完成一次，完整产品功能仍在开发；这不代表全面测试或发布验收通过。
+1. 按 [C++ 引擎构建说明](native/README.md) 为目标架构构建 Core、Artifact 和 SQLite。保留同一构建生成的 `native-runtime-bundle.json`。
+2. 在 `editor-native/` 中使用锁定的 Rust 工具链运行 `cargo build --release --locked`。交叉编译时追加 `--target <Rust目标>` 并安装对应链接器及系统开发库。
+3. 按[便携包组装说明](editor-native/packaging/README.md)将编辑器与同架构三库放进同一输出目录。Windows 双击 `GameGen.exe`，Linux 执行 `./GameGen`。追加 `--core-info` 可在终端读取实际加载的 Core 构建标识和能力。
 
-原生构建现在还需要显式提供 Node（`-DGG_BUILD_NODE=<node.exe绝对路径>`），采用单配置 Ninja 并设置 `CMAKE_BUILD_TYPE`。构建会先按源码、工具包和实际参数生成内容标记，再编译依赖、生成编译器身份及与实际 DLL/SO 绑定的构建一致性收据。当前受管配置明确禁用默认 Clang 配置，未接入的响应文件、驱动配置和外部搜索参数会被拒绝。
+| 桌面目标 | Rust 目标 | 组件目录 |
+|---|---|---|
+| Windows x64 | `x86_64-pc-windows-msvc` | `windows-x86_64` |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | `windows-arm64` |
+| Linux x86-64 | `x86_64-unknown-linux-gnu` | `linux-x86_64` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | `linux-arm64` |
 
-Windows 原生目标与 WASM 运行时都构建完成后，可用 `node native/tools/compiler-identity/package.cjs native/out/windows native/out/wasm32 editor/hosts/tauri/resources/native/windows-x86_64` 装配本地组件，然后重新构建 Tauri 宿主。装配会新建不可变组件目录并切换私有选择记录。生成文件不提交 Git；构建一致性收据只用于确认文件与构建输入匹配。
+原生窗口使用 Windows DX12 或 Linux Vulkan。Linux 支持 Wayland 和 X11 窗口后端。工程保存在当前用户数据目录的 `com.aimeta.gamegen.editor/projects` 下。
 
-Android 交叉构建还需设置 `-DGG_CATALOG_IDENTITY_TOOL=<同源码Windows构建的gg-catalog-identity.exe绝对路径>`；该工具只提供目录摘要，不运行 Android 代码。Android 原生库编译、目标设备运行和 APK 导出是不同步骤。
-
-产品需求、UI 设计稿、架构设计、交接包和研发过程报告只在本机维护，不随源码提交。程序直接使用的头文件、接口类型、Schema、SQL 和素材来源说明保留在对应源码目录。
+`editor/` 和根目录浏览器原型保存迁移前的实现。Android 薄桥、游戏运行时及各平台游戏导出有独立的构建入口和交付进度。
