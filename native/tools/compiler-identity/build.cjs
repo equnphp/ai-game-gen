@@ -105,7 +105,9 @@ for(const command of commands)for(const segment of segments(command)){
       if(!input){for(const prefix of ['--sysroot=','-isystem','-iquote','-idirafter','-I','-L','-F','-iframework'])if(arg.startsWith(prefix)&&arg.length>prefix.length){input=arg.slice(prefix.length);break;}}
       if(input){const full=path.resolve(build,input);
         // -l只可在完整内容散列的工具包中解析；source/build库必须用显式文件登记。
-        if(arg==='-L'||arg.startsWith('-L')){if(!within(cfg.toolchain,full))throw Error('Library search must stay inside the toolchain package');}
+        if(arg==='-L'||arg.startsWith('-L')||arg==='--sysroot'||arg.startsWith('--sysroot=')||arg==='-isysroot'||arg==='-resource-dir'){
+          if(!within(cfg.toolchain,full))throw Error('Library/sysroot/resource search must stay inside the toolchain package');
+        }
         else if(!within(source,full)&&!within(build,full)&&!within(cfg.toolchain,full))throw Error('Search path escapes controlled inputs');
       }
       if(arg.startsWith('-l')&&!['bcrypt','kernel32','user32','gdi32','winspool','shell32','ole32','oleaut32','uuid','comdlg32','advapi32','atomic','m','dl','log','android'].includes(arg.slice(2)))throw Error('Unregistered library search');

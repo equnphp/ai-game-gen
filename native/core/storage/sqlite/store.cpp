@@ -90,7 +90,8 @@ void Store::verify_structure() {
     require(v <= 2, "UNSUPPORTED_FORMAT"); require(v >= 1, "MIGRATION_REQUIRED");
     // 从内置DDL构建预期结构，拒绝额外触发器/视图，避免执行项目自带SQL。
     Store expected; expected.open(":memory:", true, false); expected.exec(v == 2 ? ddl_v2 : ddl);
-    const char* schema = "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name";
+    // 下划线须按字面过滤SQLite内部对象，避免sqliteX命名的外来trigger/view漏过结构校核。
+    const char* schema = "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name";
     require(query(schema) == expected.query(schema), "UNSUPPORTED_SCHEMA");
     require(scalar("PRAGMA quick_check") == "ok", "DATABASE_CORRUPT");
     require(query("PRAGMA foreign_key_check").empty(), "DATABASE_CORRUPT");
