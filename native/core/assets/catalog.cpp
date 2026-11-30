@@ -1,5 +1,6 @@
 // 资源翻页绑定冻结的版本与引用计数；作者继续编辑不会把后一页换成新head。
 #include "core/application/session.hpp"
+#include "core/storage/sqlite/repository.hpp"
 #include "core/assets/logical_path.hpp"
 #include <algorithm>
 
@@ -30,7 +31,6 @@ Json Session::list_assets(const Json& params) {
         require(asset_reads_.size()<2,"LIMIT_EXCEEDED");
         AssetReadView view;view.revision=head();view.filter_hash=filter;view.expires=now+std::chrono::seconds(60);
         view.maintenance=location_->maintenance_fence(false);
-        if(!params.at("snapshotId").is_null())(void)load_state(text(params.at("snapshotId")));
         view.reader=std::make_shared<Store>();location_->verify();view.reader->open(location_->database,false,true);
         view.lease=std::make_unique<Transaction>(*view.reader,Transaction::Access::read);
         auto& source=*view.reader;
@@ -39,7 +39,12 @@ Json Session::list_assets(const Json& params) {
         std::vector<Row> uses;
         if (!params.at("snapshotId").is_null()) {
             const auto snapshot=text(params.at("snapshotId"));
-            require(!source.query("SELECT snapshot_id FROM snapshots WHERE snapshot_id=?",{snapshot}).empty(),"CURSOR_EXPIRED");
+            // 核对历史清单与枚举资产使用同一只读连接及同一个 WAL 视图。
+            try{(void)read_repository_state(source,format_,project_,branch_,snapshot);}
+            catch(const Error& error) {
+                if(error.code=="SNAPSHOT_CATALOG_UNSUPPORTED")throw Error("UNSUPPORTED_SCHEMA");
+                throw;
+            }
             view.revision=source.scalar("SELECT revision FROM snapshots WHERE snapshot_id=?",{snapshot}).get<std::int64_t>();
             versions=source.query("SELECT asset_id,asset_version_id FROM snapshot_assets WHERE snapshot_id=? ORDER BY asset_id",{snapshot});
             uses=source.query("SELECT r.target_id,COUNT(*) FROM document_refs r JOIN snapshot_documents s ON s.version_id=r.version_id "

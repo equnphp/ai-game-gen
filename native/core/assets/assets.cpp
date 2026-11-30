@@ -195,10 +195,7 @@ std::string Session::maintenance(const Json& r, const std::string& digest, const
         auto result=envelope(r,{{"snapshotId",p.at("snapshotId")},{"locked",p.at("locked")}});
         control.checkpoint();control.commit_gate();Transaction tx(store_);
         store_.run("UPDATE snapshots SET locked=? WHERE snapshot_id=?", {p.at("locked"),p.at("snapshotId")});
-        store_.run(format_ == 1 ? "DELETE FROM snapshots WHERE locked=0 AND snapshot_id NOT IN "
-            "(SELECT snapshot_id FROM snapshots WHERE locked=0 ORDER BY revision DESC LIMIT 20)" :
-            "DELETE FROM snapshots WHERE locked=0 AND snapshot_id NOT IN (SELECT snapshot_id FROM snapshot_consumers) AND snapshot_id NOT IN "
-            "(SELECT snapshot_id FROM snapshots WHERE locked=0 ORDER BY revision DESC LIMIT 20)");
+        prune_snapshots();
         save_request(r,digest,result);tx.commit();return result;
     }
     if(op=="maintenance.backup") {

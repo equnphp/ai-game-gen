@@ -4,12 +4,13 @@
 namespace gg {
 struct ObjectIdentity { std::string id, kind, type, scope; };
 bool registered_model(const Document& document);
-void validate_model(const Document& document);
+void validate_model(const Document& document,ModelRegistry registry=ModelRegistry::graph2);
 std::vector<Reference> model_references(const Document& document);
 std::vector<ObjectIdentity> model_identities(const Document& document);
 std::vector<std::string> model_field_path(const Document& document, const std::string& path);
 const Json& model_schema();
 std::string model_catalog_hash();
+Json node_catalogs();
 Json describe_model(const std::string& kind,int schema);
 Json list_models(const Json& params);
 }

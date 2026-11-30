@@ -1,5 +1,6 @@
 // 摘要始终验证保存的原字节；索引投影比较与内容摘要校验是两道独立约束。
 #include "core/storage/sqlite/repository.hpp"
+#include "core/assets/metadata.hpp"
 #include <algorithm>
 namespace gg {
 Document read_document_version(Store& store,const std::string& id,const std::string& version) {
@@ -14,10 +15,10 @@ AssetVersion read_asset_version(Store& store,const std::string& id,const std::st
     require(rows.size()==1,"NOT_FOUND");const auto& row=rows.front();
     return {version,text(row[0]),text(row[1]),parse(text(row[2]),262144),parse(text(row[3])),parse(text(row[4])),row[5].get<std::uint64_t>(),hash(text(row[2]))};
 }
-State read_repository_state(Store& store,int format,const std::string& project,const std::string& branch,const std::optional<std::string>& snap) {
+namespace {
+State read_versions(Store& store,int format,const std::optional<std::string>& snap) {
     State state;state.format=format;std::vector<Row> docs;
     if(snap) {
-        require(!store.query("SELECT snapshot_id FROM snapshots WHERE snapshot_id=?",{*snap}).empty(),"NOT_FOUND");
         docs=store.query("SELECT document_id,version_id FROM snapshot_documents WHERE snapshot_id=? ORDER BY document_id",{*snap});
         for(const auto& row:store.query("SELECT asset_id FROM snapshot_assets WHERE snapshot_id=? ORDER BY asset_id",{*snap}))state.assets.insert(text(row[0]));
     } else {
@@ -31,28 +32,55 @@ State read_repository_state(Store& store,int format,const std::string& project,c
             const auto id=text(row[0]);auto asset=read_asset_version(store,id,text(row[1]));
             state.asset_types[id]=text(asset.metadata.at("assetType"));state.asset_versions.emplace(id,std::move(asset));
         }
-        if(snap)state.format=store.scalar("SELECT manifest_format FROM snapshots WHERE snapshot_id=?",{*snap}).get<int>();
     }
     require(docs.size()<=500,"LIMIT_EXCEEDED");
     for(const auto& row:docs){auto doc=read_document_version(store,text(row[0]),text(row[1]));state.documents.emplace(doc.id,std::move(doc));}
-    if(snap) {
-        const auto revision=store.scalar("SELECT revision FROM snapshots WHERE snapshot_id=?",{*snap}).get<std::int64_t>();
-        auto expected=manifest(state,project,branch,revision);
-        if(state.format==1) {
-            for(const auto& id:state.assets) {
-                const auto asset_hash=format==2?state.asset_versions.at(id).content_hash:
-                    text(store.scalar("SELECT a.content_hash FROM assets a JOIN blob_objects b ON b.content_hash=a.content_hash AND b.state='READY' WHERE a.asset_id=?",{id}));
-                expected["assets"].push_back({{"id",id},{"hash",asset_hash}});
-            }
-            require(hash(expected.dump())==text(store.scalar("SELECT manifest_hash FROM snapshots WHERE snapshot_id=?",{*snap})),"DATABASE_CORRUPT");
-        } else {
-            const auto receipt=store.query("SELECT manifest_hash,schema_catalog_hash,manifest_json FROM snapshots WHERE snapshot_id=?",{*snap});
-            require(receipt.size()==1 && receipt[0][1].is_string() && receipt[0][2].is_string(),"SNAPSHOT_CORRUPT");
-            const auto original=text(receipt[0][2]);require(hash(original)==text(receipt[0][0]),"SNAPSHOT_CORRUPT");
-            expected["schemaCatalogHash"]=receipt[0][1];require(parse(original,8388608)==expected,"SNAPSHOT_CORRUPT");
-        }
-    }
     return state;
+}
+}
+State read_repository_state(Store& store,int format,const std::string& project,const std::string& branch,const std::optional<std::string>& snap) {
+    if(!snap)return read_versions(store,format,snap);
+    const auto rows=store.query(format==2?
+        "SELECT revision,manifest_hash,manifest_format,schema_catalog_hash,manifest_json FROM snapshots WHERE snapshot_id=?":
+        "SELECT revision,manifest_hash,1,NULL,NULL FROM snapshots WHERE snapshot_id=?",{*snap});
+    require(rows.size()==1,"NOT_FOUND");
+    const auto& row=rows.front();
+    const auto revision=row[0].get<std::int64_t>();
+    if(row[2]==1) {
+        auto state=read_versions(store,format,snap);state.format=1;
+        auto expected=manifest(state,project,branch,revision,ModelRegistry::legacy);
+        for(const auto& id:state.assets) {
+            const auto asset_hash=format==2?state.asset_versions.at(id).content_hash:
+                text(store.scalar("SELECT a.content_hash FROM assets a JOIN blob_objects b ON b.content_hash=a.content_hash AND b.state='READY' WHERE a.asset_id=?",{id}));
+            expected["assets"].push_back({{"id",id},{"hash",asset_hash}});
+        }
+        require(hash(expected.dump())==text(row[1]),"DATABASE_CORRUPT");
+        return state;
+    }
+    require(row[2]==2 && format==2,"SNAPSHOT_FORMAT_UNSUPPORTED");
+    require(row[4].is_string() && row[3].is_string() && content_hash(text(row[3])),"SNAPSHOT_CORRUPT");
+    const auto original=text(row[4]);
+    require(hash(original)==text(row[1]),"SNAPSHOT_CORRUPT");
+    Json saved;
+    try{saved=parse(original,8388608);}catch(const Error&){throw Error("SNAPSHOT_CORRUPT");}
+    require(saved.is_object() && saved.contains("schemaCatalogHash") && saved.at("schemaCatalogHash")==row[3],"SNAPSHOT_CORRUPT");
+    // 先按原始身份选择读者，再加载固定版本。新作者规则不得替换历史行的身份。
+    ModelRegistry registry=ModelRegistry::legacy;
+    if(row[3]!=registry_hash(registry)) {
+        require(row[3]==registry_hash(ModelRegistry::graph2),"SNAPSHOT_CATALOG_UNSUPPORTED");
+        registry=ModelRegistry::graph2;
+    }
+    try {
+        auto state=read_versions(store,format,snap);
+        require(manifest(state,project,branch,revision,registry)==saved,"SNAPSHOT_CORRUPT");
+        validate_state(state,text(store.scalar("SELECT settings_document_id FROM project WHERE singleton=1")),registry);
+        for(const auto& [id,asset]:state.asset_versions)validate_asset_metadata(asset.metadata);
+        return state;
+    } catch(const Json::exception&) {throw Error("SNAPSHOT_CORRUPT");}
+      catch(const Error& error) {
+        if(error.code=="IO_ERROR" || error.code=="PROJECT_BUSY" || error.code=="PERMISSION_DENIED" || error.code=="STORAGE_FULL")throw;
+        throw Error("SNAPSHOT_CORRUPT");
+    }
 }
 SnapshotReadPort::SnapshotReadPort(Store& store,const Json& reference,const std::string& consumer,std::function<void()> checkpoint)
     :store_(store),reference_(reference),checkpoint_(std::move(checkpoint)) {

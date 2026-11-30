@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <limits>
 namespace gg {
+const std::string& Session::author_registry_hash() const {
+    return registry_hash(format_==2?ModelRegistry::graph2:ModelRegistry::legacy);
+}
 std::int64_t Session::head() { return store_.scalar("SELECT head_revision FROM project WHERE singleton=1").get<std::int64_t>(); }
 void Session::writable() {
     require(read_only_.empty(), "READ_ONLY"); require(!recovery_required_, "IO_ERROR");
@@ -28,7 +31,13 @@ Document Session::load_version(const std::string& id,const std::string& version)
     return read_document_version(store_,id,version);
 }
 State Session::load_state(const std::optional<std::string>& snapshot) {
-    return read_repository_state(store_,format_,project_,branch_,snapshot);
+    std::optional<Transaction> view;
+    if(snapshot && sqlite3_get_autocommit(store_.handle()))view.emplace(store_,Transaction::Access::read);
+    try {return read_repository_state(store_,format_,project_,branch_,snapshot);}
+    catch(const Error& error) {
+        if(error.code=="SNAPSHOT_CATALOG_UNSUPPORTED")throw Error("UNSUPPORTED_SCHEMA");
+        throw;
+    }
 }
 void Session::open_metadata() {
     const auto rows = store_.query("SELECT project_id,branch_id,settings_document_id,initialized,format_version FROM project WHERE singleton=1");
@@ -46,7 +55,10 @@ void Session::open_metadata() {
         }
     }
     if (known) validate_state(state,settings_);
-    else read_only_.push_back("UNSUPPORTED_SCHEMA");
+    // 历史包含未知登记时，即使当前 head 只剩空场景也须保留原库。
+    if(format_==2 && !store_.query("SELECT 1 FROM snapshots WHERE manifest_format=2 AND schema_catalog_hash NOT IN (?,?) LIMIT 1",
+        {registry_hash(ModelRegistry::legacy),registry_hash(ModelRegistry::graph2)}).empty())known=false;
+    if(!known)read_only_.push_back("UNSUPPORTED_SCHEMA");
 }
 void Session::insert_version(const Document& d, std::int64_t revision) {
     store_.run("INSERT INTO document_versions VALUES(?,?,?,?,?,?,?)",
@@ -90,12 +102,15 @@ void Session::record_identities(const State& before, const State& after, std::in
     for (const auto& id : after.assets) identity(id,"asset",project_,"asset",before.assets.contains(id));
 }
 std::string Session::snapshot(const State& state, std::int64_t revision, const std::string& reason) {
-    const auto id = random_uuid(); auto m = manifest(state,project_,branch_,revision);
+    // 按整份候选选择一次写入登记，并以该版规则复核，清单和行随后共用同一个摘要。
+    const auto registry=minimum_registry(state);
+    if(state.format==2)validate_state(state,settings_,registry);
+    const auto id=random_uuid();auto m=manifest(state,project_,branch_,revision,registry);
     if (state.format == 1) for (const auto& asset : state.assets) m["assets"].push_back({{"id",asset},{"hash",asset_metadata(asset).at("hash")}});
     if (format_ == 1) store_.run("INSERT INTO snapshots VALUES(?,?,?,?,0,?)", {id,revision,reason,hash(m.dump()),now_ms()});
     else {
         const auto original=m.dump();
-        store_.run("INSERT INTO snapshots VALUES(?,?,?,?,2,?,?,0,?)", {id,revision,reason,hash(original),model_catalog_hash(),original,now_ms()});
+        store_.run("INSERT INTO snapshots VALUES(?,?,?,?,2,?,?,0,?)", {id,revision,reason,hash(original),m.at("schemaCatalogHash"),original,now_ms()});
     }
     for (const auto& [doc,d] : state.documents)
         store_.run("INSERT INTO snapshot_documents VALUES(?,?,?)", {id,doc,d.version});
@@ -103,11 +118,23 @@ std::string Session::snapshot(const State& state, std::int64_t revision, const s
         if (format_ == 1) store_.run("INSERT INTO snapshot_assets VALUES(?,?)", {id,asset});
         else store_.run("INSERT INTO snapshot_assets VALUES(?,?,?)", {id,asset,state.asset_versions.at(asset).version});
     }
-    store_.run(format_ == 1 ? "DELETE FROM snapshots WHERE snapshot_id<>? AND locked=0 AND snapshot_id NOT IN "
-        "(SELECT snapshot_id FROM snapshots WHERE locked=0 ORDER BY revision DESC LIMIT 20)" :
-        "DELETE FROM snapshots WHERE snapshot_id<>? AND locked=0 AND snapshot_id NOT IN (SELECT snapshot_id FROM snapshot_consumers) AND snapshot_id NOT IN "
-        "(SELECT snapshot_id FROM snapshots WHERE locked=0 ORDER BY revision DESC LIMIT 20)", {id});
+    prune_snapshots(id);
     return id;
+}
+void Session::prune_snapshots(const std::string& keep) {
+    if(format_==1) {
+        store_.run("DELETE FROM snapshots WHERE snapshot_id<>? AND locked=0 AND snapshot_id NOT IN "
+            "(SELECT snapshot_id FROM snapshots WHERE locked=0 ORDER BY revision DESC LIMIT 20)",{keep});
+        return;
+    }
+    // 自动轮替和显式 GC 共用历史读者；整批在调用方写事务中，校核失败时连同 pin 或新快照回滚。
+    const auto victims=store_.query("SELECT snapshot_id FROM snapshots WHERE snapshot_id<>? AND locked=0 "
+        "AND snapshot_id NOT IN (SELECT snapshot_id FROM snapshot_consumers) AND snapshot_id NOT IN "
+        "(SELECT snapshot_id FROM snapshots WHERE locked=0 ORDER BY revision DESC,rowid DESC LIMIT 20)",{keep});
+    for(const auto& row:victims) {
+        (void)load_state(text(row[0]));
+        store_.run("DELETE FROM snapshots WHERE snapshot_id=?",{row[0]});
+    }
 }
 void Session::save_request(const Json& r, const std::string& digest, const std::string& result, const Json& revision) {
     store_.run("INSERT INTO requests VALUES(?,?,?,?,?,?)", {r.at("requestId"),r.at("op"),digest,result,revision,now_ms()});
@@ -247,7 +274,7 @@ Json Session::query(const Json& r, const Control&) {
         return {{"id",project_},{"name",store_.scalar("SELECT name FROM project")},{"formatVersion",format_},
                 {"headRevision",std::to_string(head())},{"rootDocuments",{{"settingsId",settings_},
                  {"defaultSceneId",store_.scalar("SELECT default_scene_id FROM project")}}},{"readOnlyReasons",read_only_},
-                {"schemaCatalogHash",model_catalog_hash()}};
+                {"schemaCatalogHash",author_registry_hash()}};
     if (op=="document.list") {
         Json docs=Json::array(); const auto rows=store_.query(
             "SELECT h.document_id,d.kind,d.schema_version,d.version_id,d.content_hash FROM document_heads h "
@@ -259,15 +286,20 @@ Json Session::query(const Json& r, const Control&) {
         return {{"documents",docs},{"nextAfterId",rows.size()>docs.size()?docs.back().at("id"):Json(nullptr)}};
     }
     if (op=="document.read") {
-        const auto id=text(p.at("documentId")); std::string version; auto revision=head();
+        const auto id=text(p.at("documentId"));
+        Document d;std::int64_t revision;
         if (p.contains("snapshotId")) {
+            // 正文和修订一起来自校验过的同一快照视图，避免再从另一视图读一次版本。
+            Transaction view(store_,Transaction::Access::read);
             auto state=load_state(text(p.at("snapshotId"))); require(state.documents.contains(id),"NOT_FOUND");
-            version=state.documents.at(id).version;
+            d=std::move(state.documents.at(id));
             revision=store_.scalar("SELECT revision FROM snapshots WHERE snapshot_id=?", {p.at("snapshotId")}).get<std::int64_t>();
-        } else version=text(store_.scalar("SELECT version_id FROM document_heads WHERE document_id=?", {id}));
-        const auto d=load_version(id,version);
+        } else {
+            revision=head();
+            d=load_version(id,text(store_.scalar("SELECT version_id FROM document_heads WHERE document_id=?", {id})));
+        }
         return {{"documentId",id},{"body",d.body},{"kind",d.kind},{"schemaVersion",d.schema},
-                {"versionId",version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
+                {"versionId",d.version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
     }
     if (op=="history.read") {
         Json entries=Json::array();
@@ -295,6 +327,7 @@ Json Session::query(const Json& r, const Control&) {
     if (op=="asset.read") {
         const auto id=text(p.at("assetId"));
         if (format_ == 2 && p.contains("snapshotId")) {
+            Transaction view(store_,Transaction::Access::read);
             const auto state = load_state(text(p.at("snapshotId")));
             require(state.assets.contains(id), "NOT_FOUND");
             auto data = asset_metadata(id,state.asset_versions.at(id).version);
@@ -314,10 +347,10 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
     if (op == "snapshot.capture" || op == "snapshot.retain" || op == "snapshot.release") {
         require(format_ == 2, "FORMAT_UPGRADE_REQUIRED"); writable();
         if (op == "snapshot.capture" || op == "snapshot.retain") {
+            Transaction transaction(store_);
             if (op == "snapshot.capture") expected(r);
             auto state=op=="snapshot.capture"?load_state():load_state(text(p.at("snapshotId")));
-            if (op == "snapshot.capture") validate_state(state,settings_);
-            control.checkpoint(); control.commit_gate(); Transaction transaction(store_);
+            control.checkpoint(); control.commit_gate();
             const auto id=op=="snapshot.capture"?snapshot(state,head(),"edit"):text(p.at("snapshotId"));
             const auto consumer=random_uuid();
             store_.run("INSERT INTO snapshot_consumers VALUES(?,?,?,?,?)", {consumer,id,r.at("requestId"),p.at("purpose"),now_ms()});
@@ -352,7 +385,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
             for (auto& operation:normalized) if(operation.contains("metadata"))
                 operation["metadata"]["logicalPath"]=logical_path(text(operation.at("metadata").at("logicalPath"))).normalized;
             Proposal prop{id,hash(normalized.dump()),"",head(),normalized,std::chrono::steady_clock::now()+std::chrono::minutes(10)};
-            prop.registry_hash=model_catalog_hash();
+            prop.registry_hash=author_registry_hash();
             for (std::size_t i=0;i<normalized.size();++i) prop.planned_versions.push_back(random_uuid());
             auto state=load_state(); apply_proposal(state,normalized,prop.planned_versions);
             data={{"proposalId",id},{"baseRevision",std::to_string(prop.base)},{"proposalHash",prop.digest},
@@ -368,7 +401,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
         } else {
             id=text(p.at("proposalId")); require(proposals_.contains(id),"PROPOSAL_EXPIRED");
             auto& prop=proposals_.at(id); require(prop.digest==text(p.at("proposalHash")),"PROPOSAL_EXPIRED");
-            require(prop.registry_hash==model_catalog_hash(),"VERSION_MISMATCH");
+            require(prop.registry_hash==author_registry_hash(),"VERSION_MISMATCH");
             auto state=load_state(); const auto before=state; apply_proposal(state,prop.operations,prop.planned_versions); validate_state(state,settings_);
             record_identities(before,state,head(),false,true);
             prop.validated=hash(Json{{"proposalId",id},{"proposalHash",prop.digest},{"baseRevision",std::to_string(prop.base)},
@@ -401,7 +434,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
         expire_proposals(); expected(r); const auto id=text(p.at("proposalId"));
         require(proposals_.contains(id),"PROPOSAL_EXPIRED"); const auto prop=proposals_.at(id);
         require(!prop.validated.empty() && prop.validated==text(p.at("validatedHash")),"PROPOSAL_EXPIRED");
-        require(prop.registry_hash==model_catalog_hash(),"VERSION_MISMATCH");
+        require(prop.registry_hash==author_registry_hash(),"VERSION_MISMATCH");
         auto next=load_state(); apply_proposal(next,prop.operations,prop.planned_versions);
         auto result=commit(r,digest,std::move(next),"edit",control,"",[&](std::int64_t){adopt_uploads(prop.operations);});
         proposals_.erase(id); return result;
@@ -460,11 +493,15 @@ std::string Session::execute(const std::string& raw, const Control& control) {
     try {
         if(op=="schema.catalog.list")return envelope(r,list_models(r.at("params")));
         if(op=="schema.describe")return envelope(r,describe_model(text(r.at("params").at("kind")),r.at("params").at("schemaVersion").get<int>()));
-        if (op=="core.capabilities") return envelope(r,{
+        if (op=="core.capabilities") {
+            Json response={
             {"abiVersion",65536},{"protocolVersion","1.0"},{"formatVersion",1},{"hashVersion","gg-json-v1"},
             {"schemaVersions",{{"scene",1},{"project.settings",1}}},
             {"limits",{{"tasks",32},{"chunkBytes",1048576},{"documents",500},{"assetBytes",67108864}}},
-            {"capabilities",{{"localCore",true},{"cloud",false},{"gui",false},{"engineImport",false},{"lanSync",false},{"gameExport",false}}}});
+            {"capabilities",{{"localCore",true},{"cloud",false},{"gui",false},{"engineImport",false},{"lanSync",false},{"gameExport",false}}}};
+            if(r.at("params").contains("includeNodeCatalogs"))response["nodeCatalogs"]=node_catalogs();
+            return envelope(r,response);
+        }
         if (op=="project.create") {
             if(is_open()) {
                 const auto prior=store_.query("SELECT request_hash,result_json FROM requests WHERE request_id=? AND op='project.create'", {r.at("requestId")});

@@ -70,6 +70,22 @@ void acyclic(const std::map<std::string,NodePorts>& nodes,const std::map<std::st
     }
     require(visited==nodes.size(),"DEPENDENCY_CYCLE");
 }
+void check_author_node(const Json& body,const Json& node,const Json& definition) {
+    const auto& type=node.at("type");
+    const auto& effect=definition.at("effect");
+    // 此版登记的七个纯值节点可跨域，编辑器另可用本图变量及分支/顺序控制。
+    if(body.at("graphType")=="formula")require(effect=="pure","UNSUPPORTED_CAPABILITY");
+    else if(body.at("executionDomain")=="editor_local")
+        require(effect=="pure" || type=="variable.read" || type=="variable.write" ||
+                type=="flow.branch" || type=="flow.sequence","UNSUPPORTED_CAPABILITY");
+    else if(body.at("graphType")=="subgraph")require(effect!="event","UNSUPPORTED_CAPABILITY");
+    const auto& params=node.at("parameters");
+    if(type=="value.constant") {
+        // 目录的此参数引用原九种值定义，完整作者文档已验证值的形状。
+        require(params.size()==1 && params.contains("value"),"INVALID_PARAMETER");
+        (void)parameter_type(params.at("value"));
+    } else schema_check(params,definition.at("parameterSchema"));
+}
 }
 GraphAnalysis analyze_graph(const GraphSource& graph,bool complete) {
     require(graph.schema==1 || graph.schema==2,"UNSUPPORTED_GRAPH_SCHEMA");
@@ -80,6 +96,8 @@ GraphAnalysis analyze_graph(const GraphSource& graph,bool complete) {
         // 先区分合法作者格式和本编译器能执行的子集，集合不能被裁剪成基础值。
         static const auto author_schema=parse(graph2_author_json,1048576);
         schema_check(document,author_schema);
+    }
+    if(graph2 && complete) {
         const auto& signature=graph.body.at("signature");
         require(graph.body.at("graphType")=="behavior" && graph.body.at("executionDomain")=="game_client" &&
             signature.at("interfaceVersion")==1 && signature.at("inputs").empty() && signature.at("outputs").empty(),
@@ -94,7 +112,13 @@ GraphAnalysis analyze_graph(const GraphSource& graph,bool complete) {
             for(const auto& parameter:node.at("parameters"))check_scalar(parameter);
         }
     }
-    schema_check(document,graph2?contracts::graph2_compile_schema():schemas);
+    if(graph2 && complete)schema_check(document,contracts::graph2_compile_schema());
+    if(!graph2)schema_check(document,schemas);
+    if(graph2) {
+        const auto& kind=graph.body.at("graphType");
+        const auto& domain=graph.body.at("executionDomain");
+        require((kind!="behavior" || domain=="game_client") && (kind!="workflow" || domain=="editor_local"),"UNSUPPORTED_CAPABILITY");
+    }
     GraphAnalysis result;
     for(auto node=graph.body.at("nodes").begin();node!=graph.body.at("nodes").end();++node) {
         const auto& definition=description(text(node.value().at("type")),graph2);
@@ -102,7 +126,8 @@ GraphAnalysis analyze_graph(const GraphSource& graph,bool complete) {
         const auto& supported=definition.at("supportedGraphSchemas");
         require(std::find(supported.begin(),supported.end(),Json(graph.schema))!=supported.end(),"UNSUPPORTED_GRAPH_SCHEMA");
         // Graph2 的每种节点参数均已按封闭 Schema 核验，泛型再按变量声明具体化。
-        if(!graph2)check_parameters(graph,node.value(),definition);
+        if(graph2)check_author_node(graph.body,node.value(),definition);
+        else check_parameters(graph,node.value(),definition);
         const auto generic=node_generic(graph,node.value());NodePorts ports;ports.effect=text(definition.at("effect"));
         if(graph2) {
             const auto& caps=definition.at("requiredCapabilities");

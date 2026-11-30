@@ -30,9 +30,16 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-void validate_document(const Document& document);
-void validate_state(const State& state, const std::string& settings_id);
+enum class ModelRegistry { legacy, graph2 };
+void validate_document(const Document& document,ModelRegistry registry=ModelRegistry::graph2);
+void validate_state(const State& state, const std::string& settings_id,ModelRegistry registry);
 void apply_operations(State& state, const Json& operations);
 Json delta(const State& before, const State& after);
-Json manifest(const State& state, const std::string& project, const std::string& branch, std::int64_t revision);
+ModelRegistry minimum_registry(const State& state);
+inline void validate_state(const State& state,const std::string& settings_id) {
+    validate_state(state,settings_id,minimum_registry(state));
+}
+const std::string& registry_hash(ModelRegistry registry);
+Json manifest(const State& state, const std::string& project, const std::string& branch,
+              std::int64_t revision,ModelRegistry registry);
 }

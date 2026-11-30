@@ -56,11 +56,13 @@ class Session {
     struct Cached { std::string digest, result, proposal; };
     std::map<std::string, Cached> volatile_requests_;
     void open_metadata();
+    const std::string& author_registry_hash() const;
     State load_state(const std::optional<std::string>& snapshot = {});
     Document load_version(const std::string& id, const std::string& version);
     void record_identities(const State& before, const State& after, std::int64_t revision, bool restoring, bool dry_run = false);
     void insert_version(const Document& document, std::int64_t revision);
     std::string snapshot(const State& state, std::int64_t revision, const std::string& reason);
+    void prune_snapshots(const std::string& keep={});
     void save_request(const Json& request, const std::string& digest, const std::string& result,
                       const Json& revision = nullptr);
     std::string commit(const Json& request, const std::string& digest, State candidate,

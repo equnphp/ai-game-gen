@@ -2,6 +2,10 @@
 #pragma once
 namespace gg {
 #define GG_HAS_GRAPH2_AUTHOR_SCHEMA 1
+inline constexpr char legacy_registry_json[]=R"GGREG(@GG_LEGACY_REGISTRY@)GGREG";
+inline constexpr char st01_registry_json[]=R"GGREG(@GG_ST01_REGISTRY@)GGREG";
+inline constexpr char behavior2_json[]=R"GGCOMP(@GG_BEHAVIOR2@)GGCOMP";
+inline constexpr char capabilities_st01_request[]=R"GGREQ(@GG_CAPABILITIES_ST01@)GGREQ";
 inline constexpr char graph2_author_json[]=R"GGSCHEMA(@GG_GRAPH2_AUTHOR@)GGSCHEMA";
 inline constexpr char graph2_catalog_json[]=R"GGSCHEMA(@GG_GRAPH2_NODES@)GGSCHEMA";
 inline constexpr char graph_ir_13_json[]=R"GGSCHEMA(@GG_IR_13@)GGSCHEMA";

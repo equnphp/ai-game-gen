@@ -3,12 +3,12 @@
 #include "engine/math2d.hpp"
 #include "engine/input.hpp"
 #include "engine/graph.hpp"
+#include "engine/catalog.hpp"
 #include "core/assets/logical_path.hpp"
 #include "core/assets/metadata.hpp"
 #include "contracts.hpp"
 #include <algorithm>
 #include <set>
-#include <sstream>
 
 namespace gg {
 const Json& model_schema() { static const auto value = parse(document_schema_v2, 1048576); return value; }
@@ -18,22 +18,116 @@ std::string model_catalog_hash() {
         {"pathKeyVersion",path_key_version},{"semanticRulesVersion","core-model.2"}}.dump());
     return value;
 }
+const std::string& registry_hash(ModelRegistry registry) {
+    // 历史目录仍须由旧模型可重建；B 精确绑定本机实际嵌入的作者、组件和编译合同。
+    static const auto legacy=[] {
+        auto digest=hash(legacy_registry_json);
+        require(digest==model_catalog_hash(),"UNSUPPORTED_SCHEMA");
+        return digest;
+    }();
+    if(registry==ModelRegistry::legacy)return legacy;
+    static const auto graph2=[] {
+        const auto spec=parse(st01_registry_json);
+        const auto& profiles=spec.at("compileProfiles");
+        require(spec.at("baseRegistryHash")==legacy && spec.at("authorGraph2SchemaSha256")==hash(graph2_author_json) &&
+            spec.at("behavior2SchemaSha256")==hash(behavior2_json) && profiles.at(0).at("catalogHash")==compiler::node_catalog_hash() &&
+            profiles.at(1).at("catalogHash")==contracts::graph2_nodes_hash() &&
+            profiles.at(1).at("compileSchemaSha256")==hash(graph2_compile_json),"UNSUPPORTED_SCHEMA");
+        return hash(st01_registry_json);
+    }();
+    return graph2;
+}
+Json node_catalogs() {
+    auto profiles=parse(st01_registry_json).at("compileProfiles");
+    profiles.at(0)["requiredCapabilities"]={"graph1.base.v1"};
+    profiles.at(1).erase("compileSchemaSha256");
+    profiles.at(1)["requiredCapabilities"]={"graph2.events.v1","scene.transform.v1"};
+    return profiles;
+}
 namespace {
+bool component_container(const Document& doc) {
+    // format2 注册的是 scene@2 和 prefab@1，两者使用同一套组件定义。
+    return (doc.kind=="scene" && doc.schema==2) || (doc.kind=="prefab" && doc.schema==1);
+}
+}
+ModelRegistry minimum_registry(const State& state) {
+    for(const auto& [id,doc]:state.documents) {
+        if(doc.kind=="graph" && doc.schema==2)return ModelRegistry::graph2;
+        if(!component_container(doc))continue;
+        // 尚未校验的候选可能缺字段；选表只识别版本，其余错误交还相应 Schema 诊断。
+        const auto entities=doc.body.find("entities");
+        if(entities==doc.body.end() || !entities->is_object())continue;
+        for(const auto& entity:*entities) {
+            const auto components=entity.find("components");
+            if(components==entity.end() || !components->is_object())continue;
+            for(const auto& component:*components)
+                if(component.contains("type") && component.at("type")=="graph.behavior" &&
+                    component.contains("schemaVersion") && component.at("schemaVersion")==2)return ModelRegistry::graph2;
+        }
+    }
+    return ModelRegistry::legacy;
+}
+namespace {
+// 将来源合同作为一个命名子树嵌入描述结果，局部引用仍指向该合同自己的定义。
+void nest_component_refs(Json& schema) {
+    if(schema.is_object() && schema.contains("$ref")) {
+        const auto ref=text(schema.at("$ref"));
+        require(ref.starts_with("#/$defs/"),"UNSUPPORTED_SCHEMA");
+        schema["$ref"]="#/$defs/behavior2"+ref.substr(1);
+    }
+    if(schema.is_structured())for(auto& child:schema)nest_component_refs(child);
+}
+const Json& scene_schema() {
+    static const auto value=[]{
+        auto schema=model_schema(),component=parse(behavior2_json);
+        component.erase("$id");component.erase("$schema");
+        nest_component_refs(component);
+        schema["$defs"]["behavior2"]=std::move(component);
+        schema["$defs"]["component"]["oneOf"].push_back({{"$ref","#/$defs/behavior2"}});
+        return schema;
+    }();
+    return value;
+}
+const Json& schema_root(const Document& doc) {
+    if(doc.kind=="graph" && doc.schema==2) {
+        static const auto author=parse(graph2_author_json,1048576);
+        return author;
+    }
+    return component_container(doc)?scene_schema():model_schema();
+}
 const Json* descriptor(const Document& doc) {
-    for (const auto& schema : model_schema().at("oneOf")) {
+    const auto& root=schema_root(doc);
+    if(doc.kind=="graph" && doc.schema==2)return &root;
+    for (const auto& schema : root.at("oneOf")) {
         const auto& properties = schema.at("properties");
         if (properties.at("kind").at("const") == doc.kind && properties.at("schemaVersion").at("const") == doc.schema)
             return &schema;
     }
     return nullptr;
 }
-const Json& resolve(const Json& schema) {
+const Json& resolve(const Json& schema,const Json& root) {
     if (!schema.contains("$ref")) return schema;
     const auto ref = text(schema.at("$ref"));
     require(ref.starts_with("#/"), "UNSUPPORTED_SCHEMA");
-    return model_schema().at(Json::json_pointer(ref.substr(1)));
+    return root.at(Json::json_pointer(ref.substr(1)));
 }
-void typed_references(const Json& value, const std::string& path, std::vector<Reference>& output) {
+std::string pointer_token(const std::string& key) {
+    return (Json::json_pointer()/key).to_string().substr(1);
+}
+std::string author_value_references(const Json&,const std::string&,std::vector<Reference>&,unsigned);
+void typed_references(const Json& value, const std::string& path, std::vector<Reference>& output,bool scene=false) {
+    if(scene && value.is_object() && value.contains("type") && value.at("type")=="graph.behavior" && value.value("schemaVersion",0)==2) {
+        const auto& data=value.at("data");
+        const auto graph=text(data.at("graph").at("id"));
+        typed_references(data.at("graph"),path+"/data/graph",output);
+        if(!data.at("defaultEntryId").is_null())output.push_back({path+"/data/defaultEntryId","subobject",text(data.at("defaultEntryId")),"graph.node",graph});
+        for(const auto& [id,typed]:data.at("initialVariables").items()) {
+            const auto key=path+"/data/initialVariables/"+id;
+            output.push_back({key,"subobject",id,"graph.variable",graph});
+            author_value_references(typed,key,output,0);
+        }
+        return;
+    }
     if (value.is_object() && value.contains("kind") && value.contains("scopeDocumentId") &&
         value.contains("id") && value.contains("type") && value.size() == 4) {
         const auto kind = text(value.at("kind"));
@@ -43,10 +137,39 @@ void typed_references(const Json& value, const std::string& path, std::vector<Re
         return;
     }
     if (value.is_object()) for (auto it = value.begin(); it != value.end(); ++it) {
-        if (it.key() != "extensions") typed_references(it.value(), path + "/" + it.key(), output);
+        if (it.key() != "extensions") typed_references(it.value(), path + "/" + pointer_token(it.key()), output,scene);
     }
     else if (value.is_array()) for (std::size_t i = 0; i < value.size(); ++i)
-        typed_references(value[i], path + "/" + std::to_string(i), output);
+        typed_references(value[i], path + "/" + std::to_string(i), output,scene);
+}
+void check_value_type(std::string_view type,unsigned depth) {
+    // 空集合也必须带完整的子类型；不从内容猜测。每层集合计入八层上限。
+    while(type.starts_with("list<") || type.starts_with("map<")) {
+        require(depth++<8,"LIMIT_EXCEEDED");
+        require(type.ends_with('>'),"TYPE_MISMATCH");
+        type.remove_prefix(type.starts_with("list<")?5:4);type.remove_suffix(1);
+    }
+    static const std::set<std::string_view> values{"bool","i32","f64","string","vec2","entity","asset","document","subobject"};
+    require(values.contains(type),"TYPE_MISMATCH");
+}
+std::string author_value_references(const Json& typed,const std::string& path,std::vector<Reference>& refs,unsigned depth) {
+    const auto type=text(typed.at("type"));
+    const auto& value=typed.at("value");
+    require(type!="record","UNSUPPORTED_SCHEMA"); // 当前注册表没有已登记的 record Schema。
+    if(type=="list" || type=="map") {
+        require(depth<8,"LIMIT_EXCEEDED");
+        const auto concrete=text(typed.at(type=="list"?"elementType":"valueType"));
+        check_value_type(concrete,depth+1);
+        for(const auto& [key,child]:value.items()) {
+            const auto actual=author_value_references(child,path+"/value/"+pointer_token(key),refs,depth+1);
+            require(actual==concrete,"TYPE_MISMATCH");
+        }
+        return type+"<"+concrete+">";
+    } else if((type=="entity" || type=="asset" || type=="document" || type=="subobject") && !value.is_null()) {
+        require(value.at("kind")==type,"INVALID_REFERENCE");
+        typed_references(value,path+"/value",refs);
+    }
+    return type;
 }
 void reference_type(const Json& value, const char* kind, const char* type) {
     if (value.is_null()) return;
@@ -114,10 +237,13 @@ void scene_rules(const Document& doc) {
 }
 }
 bool registered_model(const Document& doc) { return descriptor(doc) != nullptr; }
-void validate_model(const Document& doc) {
+void validate_model(const Document& doc,ModelRegistry registry) {
     require(uuid(doc.id) && registered_model(doc), "UNSUPPORTED_SCHEMA");
     require(doc.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
-    schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}}, model_schema());
+    const auto& root=registry==ModelRegistry::legacy?model_schema():schema_root(doc);
+    // 图分析器自带完整作者格式校验，仅在历史 A 读者下另行限定旧格式。
+    if(doc.kind!="graph" || registry==ModelRegistry::legacy)
+        schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},root);
     if (doc.kind == "scene" || doc.kind == "prefab") scene_rules(doc);
     if (doc.kind == "input.map") {
         runtime::validate_input_map(doc.body);
@@ -148,7 +274,14 @@ std::vector<ObjectIdentity> model_identities(const Document& doc) {
 }
 std::vector<Reference> model_references(const Document& doc) {
     std::vector<Reference> output;
-    typed_references(doc.body, "", output);
+    if(doc.kind=="graph" && doc.schema==2) {
+        // 只在作者值槽中解释引用。集合内名为 extensions 的键仍有普通数据语义。
+        for(const auto& [id,variable]:doc.body.at("variables").items())
+            author_value_references(variable.at("value"),"/variables/"+id+"/value",output,0);
+        for(const auto& [id,node]:doc.body.at("nodes").items())
+            for(const auto& [key,value]:node.at("parameters").items())
+                author_value_references(value,"/nodes/"+id+"/parameters/"+pointer_token(key),output,0);
+    } else typed_references(doc.body,"",output,component_container(doc));
     if (doc.kind == "project.settings") output.push_back({"/defaultSceneId","document",text(doc.body.at("defaultSceneId")),"scene",""});
     if (doc.kind == "scene" || doc.kind == "prefab") {
         for (auto entity = doc.body.at("entities").begin(); entity != doc.body.at("entities").end(); ++entity) {
@@ -162,44 +295,55 @@ std::vector<Reference> model_references(const Document& doc) {
         for (auto edge = doc.body.at("edges").begin(); edge != doc.body.at("edges").end(); ++edge)
             for (const char* end : {"from","to"}) output.push_back({"/edges/"+edge.key()+"/"+end+"/node","subobject",text(edge.value().at(end).at("node")),"graph.node",doc.id});
         for (auto entry = doc.body.at("entries").begin(); entry != doc.body.at("entries").end(); ++entry)
-            if (!entry.value().is_null()) output.push_back({"/entries/"+entry.key(),"subobject",text(entry.value()),"graph.node",doc.id});
+            if (!entry.value().is_null()) output.push_back({"/entries/"+pointer_token(entry.key()),"subobject",text(entry.value()),"graph.node",doc.id});
     }
     return output;
 }
 std::vector<std::string> model_field_path(const Document& doc, const std::string& path) {
-    require(!path.empty() && path.front() == '/' && !path.ends_with('/') && path.find('~') == std::string::npos, "INVALID_PATH");
+    require(!path.empty() && path.front() == '/', "INVALID_PATH");
+    const bool graph2 = doc.kind == "graph" && doc.schema == 2;
+    if (!graph2) require(!path.ends_with('/') && path.find('~') == std::string::npos, "INVALID_PATH");
     const auto* schema = descriptor(doc);
     require(schema, "UNSUPPORTED_SCHEMA");
     const Json* current = &schema->at("properties").at("body");
     std::vector<std::string> parts;
-    std::stringstream stream(path.substr(1));
-    std::string part;
-    while (std::getline(stream, part, '/')) {
-        require(!part.empty() && part != "extensions", "INVALID_PATH");
-        current = &resolve(*current);
+    // 引用索引返回标准 JSON Pointer。用同一套规则还原任意入口标签，包括空标签。
+    try {
+        Json::json_pointer pointer(path);
+        while (!pointer.empty()) {
+            parts.push_back(pointer.back());
+            pointer.pop_back();
+        }
+    } catch (const Json::parse_error&) {
+        throw Error("INVALID_PATH");
+    }
+    std::reverse(parts.begin(), parts.end());
+    for (const auto& part : parts) {
+        if (!graph2) require(!part.empty() && part != "extensions", "INVALID_PATH");
+        current = &resolve(*current,schema_root(doc));
         // 数组只整体替换；联合值和引用也作为原子值替换，避免一半类型一半数据。
         require(!current->contains("anyOf") && !current->contains("oneOf") && current->value("type", "") != "array", "INVALID_PATH");
-        if (current->contains("properties") && current->at("properties").contains(part))
+        if (current->contains("properties") && current->at("properties").contains(part)) {
+            require(part != "extensions", "INVALID_PATH");
             current = &current->at("properties").at(part);
-        else {
+        } else {
             require(current->contains("additionalProperties") && current->at("additionalProperties").is_object(), "INVALID_PATH");
             if (current->contains("propertyNames")) schema_check(Json(part), current->at("propertyNames"));
             current = &current->at("additionalProperties");
         }
-        parts.push_back(part);
     }
     require(!parts.empty(), "INVALID_PATH");
     return parts;
 }
 namespace {
-void mutable_paths(const Json& input,const std::string& prefix,Json& result) {
-    const auto& schema=resolve(input);
+void mutable_paths(const Json& input,const Json& root,const std::string& prefix,Json& result) {
+    const auto& schema=resolve(input,root);
     if(!prefix.empty())result.push_back(prefix);
     if(schema.contains("oneOf") || schema.contains("anyOf") || schema.value("type","")=="array")return;
     if(schema.contains("properties"))for(auto item=schema.at("properties").begin();item!=schema.at("properties").end();++item)
-        if(item.key()!="extensions")mutable_paths(item.value(),prefix+"/"+item.key(),result);
+        if(item.key()!="extensions")mutable_paths(item.value(),root,prefix+"/"+item.key(),result);
     if(schema.contains("additionalProperties") && schema.at("additionalProperties").is_object())
-        mutable_paths(schema.at("additionalProperties"),prefix+"/<id>",result);
+        mutable_paths(schema.at("additionalProperties"),root,prefix+"/<id>",result);
 }
 }
 Json describe_model(const std::string& kind,int version) {
@@ -210,27 +354,32 @@ Json describe_model(const std::string& kind,int version) {
         {"limits",{{"bytes",262144}}}};
     Document document;document.kind=kind;document.schema=version;
     const auto* schema=descriptor(document);require(schema,"UNSUPPORTED_SCHEMA");
-    Json concrete=*schema;concrete["$defs"]=model_schema().at("$defs");
-    Json paths=Json::array();mutable_paths(schema->at("properties").at("body"),"",paths);
+    const auto& root=schema_root(document);
+    Json concrete=*schema;concrete["$defs"]=root.at("$defs");
+    Json paths=Json::array();mutable_paths(schema->at("properties").at("body"),root,"",paths);
     Json components=Json::array();
-    if(kind=="scene" || kind=="prefab")for(const auto& component:model_schema().at("$defs").at("component").at("oneOf"))
+    if(kind=="scene" || kind=="prefab")for(const auto& branch:root.at("$defs").at("component").at("oneOf")) {
+        const auto& component=resolve(branch,root);
         components.push_back({{"type",component.at("properties").at("type").at("const")},
             {"schemaVersion",component.at("properties").at("schemaVersion").at("const")}});
+    }
     // 这里只声明作者Schema处理器。空目标集合明确表示尚未接通运行/Writer能力。
     return {{"kind",kind},{"schemaVersion",version},{"namespace","document"},{"status","implemented"},
         {"schemaJson",concrete},{"schemaHash",hash(concrete.dump())},{"mutablePaths",paths},{"componentTypes",components},
         {"runtimeProfiles",Json::array()},{"writerProfiles",Json::array()},
-        {"semanticRuleIds",{"core-model.1",path_key_version}},{"referenceRules","typed-and-registered-fields-v1"},
+        {"semanticRuleIds",{(kind=="graph" && version==2) || component_container(document) ?
+            "core-model.graph2-st01.1":"core-model.1",path_key_version}},{"referenceRules","typed-and-registered-fields-v1"},
         {"limits",{{"bytes",1048576},{"operations",64},{"entities",10000},{"componentsPerEntity",64}}}};
 }
 Json list_models(const Json& params) {
-    const auto catalog=model_catalog_hash();std::string after;
+    const auto catalog=registry_hash(ModelRegistry::graph2);std::string after;
     if(!params.at("after").is_null()) {
         const auto cursor=parse(text(params.at("after")),2048);
         require(cursor.is_object() && cursor.size()==2 && cursor.value("catalogHash","")==catalog && cursor.contains("key"),"CURSOR_EXPIRED");
         after=text(cursor.at("key"));
     }
     std::map<std::string,Json> entries;
+    auto graph2=describe_model("graph",2);graph2.erase("schemaJson");entries.emplace("graph@2",std::move(graph2));
     for(const auto& schema:model_schema().at("oneOf")) {
         const auto kind=text(schema.at("properties").at("kind").at("const"));
         const auto version=schema.at("properties").at("schemaVersion").at("const").get<int>();

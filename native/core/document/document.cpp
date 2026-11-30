@@ -1,6 +1,7 @@
 // 仅白名单字段可以编辑；extensions只保存语义值，永不执行。
 #include "core/document/document.hpp"
 #include "core/document/model_v2.hpp"
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <sstream>
@@ -23,8 +24,8 @@ bool known_entity(const Json& e) {
         keys(e.at("transform"), {"x","y","rotation","scaleX","scaleY"}) &&
         (e.at("sprite").is_null() || keys(e.at("sprite"), {"assetId"}));
 }
-void validate_document_impl(const Document& d) {
-    if (registered_model(d)) { validate_model(d); return; }
+void validate_document_impl(const Document& d,ModelRegistry registry) {
+    if (registered_model(d)) { validate_model(d,registry); return; }
     require(uuid(d.id) && d.schema == 1 && known_document(d), "UNSUPPORTED_SCHEMA");
     require(d.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
     name(d.body.at("name"));
@@ -76,7 +77,7 @@ std::vector<std::string> field_path(const Document& d, const std::string& p) {
     return parts;
 }
 }
-void validate_document(const Document& d) { validate_document_impl(d); }
+void validate_document(const Document& d,ModelRegistry registry) { validate_document_impl(d,registry); }
 bool known_document(const Document& d) {
     if (registered_model(d)) return true;
     if (d.schema != 1 || !d.body.is_object()) return false;
@@ -96,7 +97,7 @@ std::vector<Reference> references(const Document& d) {
     }
     return refs;
 }
-void validate_state(const State& s, const std::string& settings_id) {
+void validate_state(const State& s, const std::string& settings_id,ModelRegistry registry) {
     require(s.documents.size() <= 500 && s.documents.contains(settings_id), "LIMIT_EXCEEDED");
     require(s.documents.at(settings_id).kind == "project.settings", "INVALID_REFERENCE");
     std::set<std::string> identities = s.assets;
@@ -105,7 +106,7 @@ void validate_state(const State& s, const std::string& settings_id) {
         s.asset_types.contains(asset)?s.asset_types.at(asset):"asset",""});
     for (const auto& [id,d] : s.documents) {
         require(!registered_model(d) || s.format == 2, "FORMAT_UPGRADE_REQUIRED");
-        require(identities.insert(id).second, "INVALID_REFERENCE"); validate_document(d);
+        require(identities.insert(id).second, "INVALID_REFERENCE"); validate_document(d,registry);
         targets.emplace(id,ObjectIdentity{id,"document",d.kind,""});
         if (d.kind == "project.settings") require(id == settings_id, "INVALID_REFERENCE");
         if (registered_model(d)) {
@@ -126,18 +127,32 @@ void validate_state(const State& s, const std::string& settings_id) {
         else if (ref.kind == "document") require(target.type == "scene", "INVALID_REFERENCE");
         const auto scope = ref.scope_document.empty() && ref.kind == "entity" ? id : ref.scope_document;
         if (ref.kind == "entity" || ref.kind == "subobject") require(target.scope == scope, "INVALID_REFERENCE");
-        // 行为组件只接受behavior图，结构上同为graph并不足以获得游戏执行权限。
-        if (registered_model(d) && ref.expected_type == "graph" && ref.path.find("/components/") != std::string::npos)
+        // A 的冻结规则还约束组件内的变量引用，写回旧摘要时必须保留这条规则。
+        if (registry == ModelRegistry::legacy && registered_model(d) && ref.expected_type == "graph" &&
+            ref.path.find("/components/") != std::string::npos)
             require(s.documents.at(ref.target).body.at("graphType") == "behavior", "INVALID_REFERENCE");
     }
     for (const auto& [id,d]:s.documents) if (registered_model(d) && (d.kind=="scene" || d.kind=="prefab"))
         for (const auto& entity:d.body.at("entities")) for (const auto& component:entity.at("components"))
             if (component.at("type")=="graph.behavior") {
                 const auto& data=component.at("data");
-                const auto& variables=s.documents.at(text(data.at("graph").at("id"))).body.at("variables");
+                const auto& graph=s.documents.at(text(data.at("graph").at("id")));
+                require(graph.schema==component.at("schemaVersion") && graph.body.at("graphType")=="behavior","INVALID_REFERENCE");
+                if(graph.schema==2) {
+                    require(graph.body.at("executionDomain")=="game_client","INVALID_REFERENCE");
+                    const auto& selected=data.at("defaultEntryId");
+                    const auto& entries=graph.body.at("entries");
+                    require(selected.is_null() || std::find(entries.begin(),entries.end(),selected)!=entries.end(),"INVALID_REFERENCE");
+                }
+                const auto& variables=graph.body.at("variables");
                 for (auto value=data.at("initialVariables").begin();value!=data.at("initialVariables").end();++value)
-                    require(uuid(value.key()) && variables.contains(value.key()) &&
-                        variables.at(value.key()).at("value").at("type")==value.value().at("type"),"TYPE_MISMATCH");
+                {
+                    require(uuid(value.key()) && variables.contains(value.key()),"TYPE_MISMATCH");
+                    const auto& declared=variables.at(value.key()).at("value");
+                    require(declared.at("type")==value.value().at("type"),"TYPE_MISMATCH");
+                    if(declared.at("type")=="list")require(declared.at("elementType")==value.value().at("elementType"),"TYPE_MISMATCH");
+                    if(declared.at("type")=="map")require(declared.at("valueType")==value.value().at("valueType"),"TYPE_MISMATCH");
+                }
             }
 }
 void apply_operations(State& s, const Json& operations) {
@@ -178,10 +193,10 @@ Json delta(const State& before, const State& after) {
     }
     return result;
 }
-Json manifest(const State& state, const std::string& project, const std::string& branch, std::int64_t revision) {
+Json manifest(const State& state, const std::string& project, const std::string& branch, std::int64_t revision,ModelRegistry registry) {
     if (state.format == 2) {
         Json m = {{"manifestFormat",2},{"projectId",project},{"branchId",branch},{"headRevision",std::to_string(revision)},
-            {"projectFormat",2},{"schemaCatalogHash",model_catalog_hash()},{"documents",Json::array()},{"assets",Json::array()}};
+            {"projectFormat",2},{"schemaCatalogHash",registry_hash(registry)},{"documents",Json::array()},{"assets",Json::array()}};
         for (const auto& [id,d] : state.documents) m["documents"].push_back({{"documentId",id},{"versionId",d.version},
             {"kind",d.kind},{"schemaVersion",d.schema},{"contentHash",d.content_hash}});
         for (const auto& [id,asset] : state.asset_versions) m["assets"].push_back({{"assetId",id},{"assetVersionId",asset.version},
