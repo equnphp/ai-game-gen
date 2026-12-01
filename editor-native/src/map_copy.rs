@@ -1,10 +1,10 @@
-// 地图文案随程序内嵌；用户语言从旧版编辑器配置只读继承。
+// 地图文案随程序内嵌，语言选择沿用已有本机配置。
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::Read,
+    io::{Read, Write},
     path::Path,
     sync::OnceLock,
 };
@@ -13,6 +13,16 @@ const LOCALES: [&str; 7] = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "es", "fr"];
 const PROFILE_LIMIT: u64 = 8192;
 type Strings = BTreeMap<String, [String; LOCALES.len()]>;
 static STRINGS: OnceLock<Strings> = OnceLock::new();
+static REVIEW: OnceLock<Strings> = OnceLock::new();
+pub const LANGUAGES: [&str; 7] = [
+    "English",
+    "简体中文",
+    "繁體中文",
+    "日本語",
+    "한국어",
+    "Español",
+    "Français",
+];
 
 #[derive(Clone, Copy)]
 pub struct Copy {
@@ -33,7 +43,55 @@ impl Copy {
             serde_json::from_str(include_str!("map_locales/copy.json"))
                 .expect("embedded map copy must be valid JSON")
         });
-        strings.get(key).map_or("", |row| row[self.locale].as_str())
+        let review = REVIEW.get_or_init(|| {
+            serde_json::from_str(include_str!("map_locales/review.json"))
+                .expect("embedded review copy must be valid JSON")
+        });
+        review
+            .get(key)
+            .or_else(|| strings.get(key))
+            .map_or("", |row| row[self.locale].as_str())
+    }
+
+    pub fn locale(&self) -> usize {
+        self.locale
+    }
+
+    pub fn select(&mut self, locale: usize, projects: &Path) -> Result<(), String> {
+        let root = projects
+            .parent()
+            .ok_or("无法定位本机语言配置")?
+            .join("editor-profile");
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let target = root.join("editor-locale-v1.json");
+        if fs::symlink_metadata(&target).is_ok_and(|entry| !entry.is_file()) {
+            return Err("语言配置路径不可写".into());
+        }
+        let mut value = serde_json::json!({"schemaVersion":1,"locale":LOCALES[locale]});
+        let checksum = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&value).map_err(|e| e.to_string())?)
+        );
+        value["checksum"] = Value::String(checksum);
+        let temp = root.join(format!(".language-{}.tmp", uuid::Uuid::new_v4()));
+        let result = (|| -> Result<(), String> {
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)
+                .map_err(|e| e.to_string())?;
+            file.write_all(&serde_json::to_vec(&value).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            fs::rename(&temp, &target).map_err(|e| e.to_string())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result?;
+        self.locale = locale;
+        Ok(())
     }
 }
 

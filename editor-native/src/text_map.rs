@@ -4,7 +4,7 @@ use unicode_width::UnicodeWidthChar;
 
 pub const MAX_SIDE: usize = 128;
 pub const MAX_SOURCE_CHARS: usize = 64 * 1024;
-pub const EXAMPLE: &str = "#########\n#S..#..E#\n#...D...#\n#C..#...#\n#########";
+pub const EXAMPLE: &str = "##############\n#........#..E#\n#........#...#\n#.....C..D...#\n#........#...#\n#...K....#...#\n#S.......#...#\n##############";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +15,7 @@ pub enum Tile {
     Exit,
     Chest,
     Door,
+    Key,
 }
 
 impl Tile {
@@ -26,6 +27,7 @@ impl Tile {
             Self::Exit => "exit",
             Self::Chest => "chest",
             Self::Door => "door",
+            Self::Key => "map_key",
         }
     }
 }
@@ -60,6 +62,7 @@ impl Draft {
             ("E", Exit),
             ("C", Chest),
             ("D", Door),
+            ("K", Key),
         ]
         .into_iter()
         .map(|(symbol, tile)| Binding {
@@ -86,27 +89,32 @@ pub struct Issue {
 pub struct Preview {
     pub rows: Vec<Vec<Tile>>,
     pub route: Option<&'static str>,
+    pub path: Vec<(usize, usize)>,
     pub issue: Option<Issue>,
 }
 
 impl Preview {
     pub fn read(draft: &Draft) -> Self {
         match parse(draft) {
-            Ok((rows, route)) => Self {
+            Ok((rows, route, path)) => Self {
                 rows,
                 route: Some(route),
+                path,
                 issue: None,
             },
             Err(issue) => Self {
                 rows: Vec::new(),
                 route: None,
+                path: Vec::new(),
                 issue: Some(issue),
             },
         }
     }
 }
 
-fn parse(draft: &Draft) -> Result<(Vec<Vec<Tile>>, &'static str), Issue> {
+type Cell = (usize, usize);
+
+fn parse(draft: &Draft) -> Result<(Vec<Vec<Tile>>, &'static str, Vec<Cell>), Issue> {
     let error = |key, cell| Issue {
         key,
         cell,
@@ -176,27 +184,54 @@ fn parse(draft: &Draft) -> Result<(Vec<Vec<Tile>>, &'static str), Issue> {
     if exits.is_empty() {
         return Err(error("exit_count", None));
     }
-    let route = if can_reach(&rows, start, &exits, false) {
-        "route_static"
-    } else if can_reach(&rows, start, &exits, true) {
-        "route_conditional"
+    let closed = trace(&rows, start, false);
+    let (route, mut path) = if exits
+        .iter()
+        .all(|&cell| closed[cell.1 * rows[0].len() + cell.0].is_some())
+    {
+        (
+            "route_static",
+            restore_path(&closed, rows[0].len(), exits[0]),
+        )
     } else {
-        "route_closed"
+        let open = trace(&rows, start, true);
+        if exits
+            .iter()
+            .all(|&cell| open[cell.1 * rows[0].len() + cell.0].is_some())
+        {
+            (
+                "route_conditional",
+                restore_path(&open, rows[0].len(), exits[0]),
+            )
+        } else {
+            ("route_closed", Vec::new())
+        }
     };
-    Ok((rows, route))
+    // 可达钥匙作为条件路线的经过点，路线仍仅表示同层通行假设。
+    if route == "route_conditional" {
+        let width = rows[0].len();
+        if let Some(key) = rows.iter().enumerate().find_map(|(y, row)| {
+            row.iter().enumerate().find_map(|(x, tile)| {
+                (*tile == Tile::Key && closed[y * width + x].is_some()).then_some((x, y))
+            })
+        }) {
+            let mut first = restore_path(&closed, width, key);
+            let second = restore_path(&trace(&rows, key, true), width, exits[0]);
+            if !second.is_empty() {
+                first.extend(second.into_iter().skip(1));
+                path = first;
+            }
+        }
+    }
+    Ok((rows, route, path))
 }
 
-fn can_reach(
-    rows: &[Vec<Tile>],
-    start: (usize, usize),
-    exits: &[(usize, usize)],
-    doors_open: bool,
-) -> bool {
+fn trace(rows: &[Vec<Tile>], start: Cell, doors_open: bool) -> Vec<Option<Cell>> {
     // 仅计算当前草图的同层四邻接，条件门第二次才放行。该结果不构成试玩或导出证据。
     let width = rows[0].len();
-    let mut visited = vec![false; width * rows.len()];
+    let mut visited = vec![None; width * rows.len()];
     let mut queue = VecDeque::from([start]);
-    visited[start.1 * width + start.0] = true;
+    visited[start.1 * width + start.0] = Some(start);
     while let Some((x, y)) = queue.pop_front() {
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let (Some(nx), Some(ny)) = (x.checked_add_signed(dx), y.checked_add_signed(dy)) else {
@@ -207,13 +242,26 @@ fn can_reach(
             };
             if tile == Tile::Wall
                 || (matches!(tile, Tile::Door | Tile::Chest) && !doors_open)
-                || visited[ny * width + nx]
+                || visited[ny * width + nx].is_some()
             {
                 continue;
             }
-            visited[ny * width + nx] = true;
+            visited[ny * width + nx] = Some((x, y));
             queue.push_back((nx, ny));
         }
     }
-    exits.iter().all(|&(x, y)| visited[y * width + x])
+    visited
+}
+
+fn restore_path(visited: &[Option<Cell>], width: usize, mut cell: Cell) -> Vec<Cell> {
+    let mut path = Vec::new();
+    while let Some(previous) = visited[cell.1 * width + cell.0] {
+        path.push(cell);
+        if previous == cell {
+            break;
+        }
+        cell = previous;
+    }
+    path.reverse();
+    path
 }

@@ -1,0 +1,326 @@
+{
+  "navProject": [
+    "Projects",
+    "项目",
+    "專案",
+    "プロジェクト",
+    "프로젝트",
+    "Proyectos",
+    "Projets"
+  ],
+  "navChat": [
+    "Chat",
+    "对话",
+    "對話",
+    "チャット",
+    "대화",
+    "Chat",
+    "Discussion"
+  ],
+  "navMap": [
+    "Map",
+    "地图",
+    "地圖",
+    "マップ",
+    "지도",
+    "Mapa",
+    "Carte"
+  ],
+  "navGraph": [
+    "Workflow",
+    "工作流",
+    "工作流程",
+    "ワークフロー",
+    "워크플로",
+    "Flujo de trabajo",
+    "Workflow"
+  ],
+  "navAssets": [
+    "Assets",
+    "资源",
+    "資源",
+    "アセット",
+    "리소스",
+    "Recursos",
+    "Ressources"
+  ],
+  "navExport": [
+    "Publish & export",
+    "发布与导出",
+    "發佈與匯出",
+    "公開と書き出し",
+    "게시 및 내보내기",
+    "Publicar y exportar",
+    "Publier et exporter"
+  ],
+  "language": [
+    "Language",
+    "语言",
+    "語言",
+    "言語",
+    "언어",
+    "Idioma",
+    "Langue"
+  ],
+  "back": [
+    "Back to source",
+    "返回来源",
+    "返回來源",
+    "元に戻る",
+    "이전 위치로",
+    "Volver al origen",
+    "Retour à la source"
+  ],
+  "advanced": [
+    "Advanced details",
+    "高级详情",
+    "進階詳情",
+    "詳細情報",
+    "고급 세부 정보",
+    "Detalles avanzados",
+    "Détails avancés"
+  ],
+  "recommended": [
+    "Recommended next step",
+    "推荐下一步",
+    "建議的下一步",
+    "おすすめの次の操作",
+    "권장 다음 단계",
+    "Siguiente paso recomendado",
+    "Prochaine étape conseillée"
+  ],
+  "saveDraft": [
+    "Save draft",
+    "保存草稿",
+    "儲存草稿",
+    "下書きを保存",
+    "초안 저장",
+    "Guardar borrador",
+    "Enregistrer le brouillon"
+  ],
+  "useMap": [
+    "Adopt map only",
+    "仅采用地图",
+    "僅採用地圖",
+    "マップのみ採用",
+    "지도만 적용",
+    "Aplicar solo el mapa",
+    "Adopter la carte seule"
+  ],
+  "useLevel": [
+    "Adopt complete level",
+    "采用完整关卡",
+    "採用完整關卡",
+    "ステージ全体を採用",
+    "전체 스테이지 적용",
+    "Aplicar nivel completo",
+    "Adopter le niveau complet"
+  ],
+  "confirmAdopt": [
+    "Confirm adoption",
+    "确认采用",
+    "確認採用",
+    "採用を確定",
+    "적용 확정",
+    "Confirmar aplicación",
+    "Confirmer l’adoption"
+  ],
+  "mapTitle": [
+    "Text map review",
+    "文本地图审阅",
+    "文字地圖審閱",
+    "テキストマップの確認",
+    "텍스트 지도 검토",
+    "Revisión del mapa de texto",
+    "Examen de la carte texte"
+  ],
+  "mapSource": [
+    "Text layout",
+    "字符布局",
+    "字元配置",
+    "文字レイアウト",
+    "문자 배치",
+    "Diseño de texto",
+    "Disposition en texte"
+  ],
+  "stageDraft": [
+    "Draft saved",
+    "草稿已存",
+    "草稿已儲存",
+    "下書き保存済み",
+    "초안 저장됨",
+    "Borrador guardado",
+    "Brouillon enregistré"
+  ],
+  "stageAdopt": [
+    "Adopted to project",
+    "已采用到项目",
+    "已採用至專案",
+    "プロジェクトに採用済み",
+    "프로젝트에 적용됨",
+    "Aplicado al proyecto",
+    "Adopté dans le projet"
+  ],
+  "stagePlay": [
+    "Playtest result",
+    "试玩结果",
+    "試玩結果",
+    "テストプレイ結果",
+    "플레이 테스트 결과",
+    "Resultado de prueba",
+    "Résultat du test"
+  ],
+  "stageExport": [
+    "Export readiness",
+    "导出就绪状态",
+    "匯出就緒狀態",
+    "書き出し準備状況",
+    "내보내기 준비 상태",
+    "Preparación de exportación",
+    "État de préparation de l’export"
+  ],
+  "pending": [
+    "Pending",
+    "待处理",
+    "待處理",
+    "未処理",
+    "대기 중",
+    "Pendiente",
+    "En attente"
+  ],
+  "saved": [
+    "Saved",
+    "已保存",
+    "已儲存",
+    "保存済み",
+    "저장됨",
+    "Guardado",
+    "Enregistré"
+  ],
+  "adopted": [
+    "Adopted",
+    "已采用",
+    "已採用",
+    "採用済み",
+    "적용됨",
+    "Aplicado",
+    "Adopté"
+  ],
+  "preview": [
+    "Review before adopting",
+    "采用前预览",
+    "採用前預覽",
+    "採用前のプレビュー",
+    "적용 전 미리보기",
+    "Vista previa antes de aplicar",
+    "Aperçu avant adoption"
+  ],
+  "previewBody": [
+    "Text and legend remain editable. Your current map is unchanged.",
+    "原文和图例可继续修改，当前地图尚未改变。",
+    "原文與圖例可繼續修改，目前地圖尚未變更。",
+    "原文と凡例は編集可能です。現在のマップは未変更です。",
+    "원문과 범례를 수정할 수 있습니다. 현재 지도는 변경되지 않았습니다.",
+    "El texto y la leyenda siguen editables. El mapa actual no ha cambiado.",
+    "Le texte et la légende restent modifiables. La carte actuelle est inchangée."
+  ],
+  "adoptScope": [
+    "Choose what to adopt",
+    "选择采用范围",
+    "選擇採用範圍",
+    "採用範囲を選ぶ",
+    "적용 범위 선택",
+    "Elegir qué aplicar",
+    "Choisir la portée de l’adoption"
+  ],
+  "map_key": [
+    "Key",
+    "钥匙",
+    "鑰匙",
+    "鍵",
+    "열쇠",
+    "Llave",
+    "Clé"
+  ],
+  "map_legend": [
+    "Legend and assets",
+    "图例与资源引用",
+    "圖例與資源引用",
+    "凡例と素材",
+    "범례 및 리소스",
+    "Leyenda y recursos",
+    "Légende et ressources"
+  ],
+  "map_position": [
+    "Object · Layer · Coordinates",
+    "对象·图层·坐标",
+    "物件·圖層·座標",
+    "オブジェクト・レイヤー・座標",
+    "객체 · 레이어 · 좌표",
+    "Objeto · Capa · Coordenadas",
+    "Objet · Couche · Coordonnées"
+  ],
+  "map_kept": [
+    "Draft, selection and task are kept",
+    "草稿、选区与任务已保留",
+    "草稿、選區與任務已保留",
+    "下書き、選択、タスクを保持",
+    "초안, 선택, 작업이 유지됨",
+    "Se conservan el borrador, la selección y la tarea",
+    "Brouillon, sélection et tâche conservés"
+  ],
+  "map_local": [
+    "Local project",
+    "本机项目",
+    "本機專案",
+    "ローカルプロジェクト",
+    "로컬 프로젝트",
+    "Proyecto local",
+    "Projet local"
+  ],
+  "map_level_unavailable": [
+    "Adopting a complete level is unavailable.",
+    "当前无法采用完整关卡。",
+    "目前無法採用完整關卡。",
+    "現在、完全なステージは採用できません。",
+    "현재 전체 레벨을 적용할 수 없습니다.",
+    "No se puede adoptar el nivel completo.",
+    "Le niveau complet ne peut pas être adopté."
+  ],
+  "map_scope_notice": [
+    "Adopt only the standalone logical map (terrain and passability). Spawn, exits, doors and keys, chest rewards and level rules are outside this adoption.",
+    "仅采用独立逻辑地图（地形、通行性）。起点、出口、门/钥匙、宝箱等奖励行为及关卡不在此次采用范围。",
+    "僅採用獨立邏輯地圖（地形、通行性）。起點、出口、門／鑰匙、寶箱獎勵及關卡不在本次範圍。",
+    "独立した論理マップ（地形と通行可否）のみ採用します。開始地点、出口、扉と鍵、宝箱の報酬、ステージのルールは含みません。",
+    "독립 논리 지도(지형과 통행 가능 여부)만 적용합니다. 시작점, 출구, 문/열쇠, 보상 및 레벨은 포함되지 않습니다.",
+    "Solo se adopta el mapa lógico independiente (terreno y transitabilidad). Se excluyen los puntos de inicio, salidas, puertas y llaves, recompensas y reglas del nivel.",
+    "Seule la carte logique indépendante (terrain et franchissabilité) est adoptée. Les départs, sorties, portes, clés, récompenses et règles de niveau sont exclus."
+  ],
+  "map_scope_unavailable": [
+    "Save a valid draft at the current revision. Map adoption also requires a compatible Core.",
+    "请在当前修订保存有效草稿，采用地图还需要兼容的核心。",
+    "請在目前修訂儲存有效草稿，採用地圖還需要相容的核心。",
+    "現在のリビジョンで有効な下書きを保存してください。対応するコアも必要です。",
+    "현재 리비전에서 유효한 초안을 저장해야 하며 호환되는 코어가 필요합니다.",
+    "Guarda un borrador válido en la revisión actual. La adopción requiere un núcleo compatible.",
+    "Enregistrez un brouillon valide à la révision actuelle. Un noyau compatible est requis."
+  ],
+  "map_cancel": [
+    "Cancel",
+    "取消",
+    "取消",
+    "キャンセル",
+    "취소",
+    "Cancelar",
+    "Annuler"
+  ],
+  "map_loading": [
+    "Loading draft…",
+    "正在读取草稿…",
+    "正在讀取草稿…",
+    "下書きを読み込み中…",
+    "초안을 불러오는 중…",
+    "Cargando borrador…",
+    "Chargement du brouillon…"
+  ]
+}

@@ -1,13 +1,16 @@
 use crate::project::{self, Action, Snapshot, Update};
-use crate::{map_copy, map_workspace::Workspace};
+use crate::{
+    map_copy,
+    map_workspace::{self, MapContext, ReviewIntent, Workspace},
+};
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
 
 pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([720.0, 440.0]),
+            .with_inner_size([1440.0, 960.0])
+            .with_min_inner_size([390.0, 390.0]),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -15,6 +18,7 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
         "GameGen",
         options,
         Box::new(move |cc| {
+            map_workspace::install_fonts(&cc.egui_ctx);
             let map_copy = map_copy::Copy::for_projects(&projects);
             let projects_root = projects.clone();
             let (commands, updates, worker) =
@@ -264,17 +268,33 @@ impl eframe::App for Editor {
             }
         }
         if let Some(map) = self.map.as_mut() {
-            let back = egui::CentralPanel::default()
+            let intent = egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
-                    if let Some(message) = &self.map_notice {
-                        ui.colored_label(ui.visuals().warn_fg_color, message);
-                    }
-                    map.show(ui, self.map_copy, &self.view.head)
+                    map.show(
+                        ui,
+                        &mut self.map_copy,
+                        MapContext {
+                            project: &self.view.name,
+                            revision: &self.view.head,
+                            notice: self.map_notice.as_deref(),
+                            available: self.available && !self.view.read_only,
+                            map_registry: self.view.map_registry,
+                            adopted: self.view.adopted_map.as_ref(),
+                            busy: self.busy,
+                        },
+                    )
                 })
                 .inner;
             let refresh = !self.busy && std::mem::take(&mut map.refresh_requested);
-            if back {
-                self.map = None;
+            match intent {
+                ReviewIntent::None => {}
+                ReviewIntent::Back => {
+                    self.map = None;
+                }
+                ReviewIntent::Adopt { scope, draft } => {
+                    self.send(Action::AdoptMap { scope, draft })
+                }
             }
             if refresh {
                 self.send(Action::Refresh);
