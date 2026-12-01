@@ -2,6 +2,8 @@
 
 桌面编辑器从 `editor-native/` 启动。窗口使用 Rust、egui 和 eframe，通过 C ABI 访问 C++20 引擎与本机 SQLite 工程。当前原生窗口提供工程创建、只读或读写打开、文档浏览、文档改名、保存及撤销重做。
 
+[《守灯人》游戏示例](examples/lantern-keeper/README.md)包含三个可在编辑器中打开的码头场景，以及从工程读取关卡的原生推箱子游戏。
+
 ## 构建与启动
 
 1. 按 [C++ 引擎构建说明](native/README.md) 为目标架构构建 Core、Artifact 和 SQLite。保留同一构建生成的 `native-runtime-bundle.json`。

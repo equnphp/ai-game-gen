@@ -1,37 +1,7 @@
-use crate::core_host::CoreHost;
+use gamegen_editor_native::{core_host::CoreHost, request};
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::mpsc, thread};
 use uuid::Uuid;
-
-pub fn request(
-    host: &mut CoreHost,
-    op: &str,
-    project: Option<&str>,
-    revision: Option<&str>,
-    params: Value,
-) -> Result<Value, String> {
-    let mut message = json!({"protocolVersion":"1.1","requestId":Uuid::new_v4().to_string(),"op":op,"params":params});
-    if let Some(id) = project {
-        message["projectId"] = json!(id);
-    }
-    if let Some(head) = revision {
-        message["expectedRevision"] = json!(head);
-    }
-    // 慢任务只续等原字节和原请求号，避免重复提交编辑。
-    let reply = loop {
-        match host.request(&message) {
-            Err(error) if error.starts_with("CORE_RESULT_PENDING (") => continue,
-            other => break other?,
-        }
-    };
-    if reply["ok"] != true {
-        return Err(reply["error"]["code"]
-            .as_str()
-            .unwrap_or("CORE_ERROR")
-            .to_owned());
-    }
-    Ok(reply["data"].clone())
-}
 
 pub enum Action {
     Refresh,
