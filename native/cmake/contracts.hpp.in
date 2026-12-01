@@ -4,6 +4,11 @@ namespace gg {
 #define GG_HAS_GRAPH2_AUTHOR_SCHEMA 1
 inline constexpr char legacy_registry_json[]=R"GGREG(@GG_LEGACY_REGISTRY@)GGREG";
 inline constexpr char st01_registry_json[]=R"GGREG(@GG_ST01_REGISTRY@)GGREG";
+inline constexpr char map_registry_json[]=R"GGMAPREG(@GG_MAP_REGISTRY@)GGMAPREG";
+inline constexpr char map_documents_json[]=R"GGMAPDOC(@GG_MAP_DOCUMENTS@)GGMAPDOC";
+inline constexpr char map_registration_json[]=R"GGMAPREGI(@GG_MAP_REGISTRATION@)GGMAPREGI";
+inline constexpr bool map_registry_bound=@GG_MAP_REGISTRY_BOUND_CXX@;
+inline constexpr char map_rules_bytes[]=R"GGMAPRULES(@GG_MAP_RULES@)GGMAPRULES";
 inline constexpr char behavior2_json[]=R"GGCOMP(@GG_BEHAVIOR2@)GGCOMP";
 inline constexpr char capabilities_st01_request[]=R"GGREQ(@GG_CAPABILITIES_ST01@)GGREQ";
 inline constexpr char graph2_author_json[]=R"GGSCHEMA(@GG_GRAPH2_AUTHOR@)GGSCHEMA";

@@ -1,5 +1,6 @@
 // 仅白名单字段可以编辑；extensions只保存语义值，永不执行。
 #include "core/document/document.hpp"
+#include "core/document/map_model.hpp"
 #include "core/document/model_v2.hpp"
 #include <algorithm>
 #include <cmath>
@@ -54,8 +55,8 @@ void validate_document_impl(const Document& d,ModelRegistry registry) {
         }
     }
 }
-std::vector<std::string> field_path(const Document& d, const std::string& p) {
-    if (registered_model(d)) return model_field_path(d, p);
+std::vector<std::string> field_path(const Document& d, const std::string& p, bool remove) {
+    if (registered_model(d)) return model_field_path(d, p, remove);
     require(!p.empty() && p[0] == '/' && p.find('~') == std::string::npos, "INVALID_PATH");
     std::vector<std::string> parts;
     std::stringstream stream(p.substr(1)); std::string part;
@@ -154,18 +155,25 @@ void validate_state(const State& s, const std::string& settings_id,ModelRegistry
                     if(declared.at("type")=="map")require(declared.at("valueType")==value.value().at("valueType"),"TYPE_MISMATCH");
                 }
             }
+    // C 的几何及资源规则依赖完整候选，须等全局身份和引用全部解析完再执行。
+    if(registry==ModelRegistry::text_map)map_model::validate_state(s);
 }
 void apply_operations(State& s, const Json& operations) {
     for (const auto& op : operations) {
         const auto id = text(op.at("documentId")); const auto kind = text(op.at("kind"));
         if (kind == "create_document") {
             require(!s.documents.contains(id), "INVALID_REFERENCE");
-            s.documents.emplace(id, Document{id,"",text(op.at("documentKind")),"",op.at("schemaVersion").get<int>(),op.at("body")});
+            Document document{id,"",text(op.at("documentKind")),"",op.at("schemaVersion").get<int>(),op.at("body")};
+            if(map_model::supports(document)) {
+                require(active_author_registry()==ModelRegistry::text_map,"UNSUPPORTED_SCHEMA");
+                require(s.format==2,"FORMAT_UPGRADE_REQUIRED");
+            }
+            s.documents.emplace(id,std::move(document));
         } else {
             require(s.documents.contains(id), "NOT_FOUND");
             auto& d = s.documents.at(id); require(known_document(d), "UNSUPPORTED_SCHEMA");
             if (kind == "delete_document") { s.documents.erase(id); continue; }
-            const auto parts = field_path(d, text(op.at("path")));
+            const auto parts = field_path(d, text(op.at("path")),kind=="remove_field");
             Json* parent = &d.body;
             for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
                 require(parent->is_object() && parent->contains(parts[i]), "INVALID_PATH"); parent = &parent->at(parts[i]);

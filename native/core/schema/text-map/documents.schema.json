@@ -1,0 +1,1076 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:core:text-map-authoring:1",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "map.definition"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "projection": {
+              "enum": [
+                "orthographic",
+                "isometric"
+              ]
+            },
+            "tileSize": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "additionalProperties": false
+            },
+            "bounds": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "z": {
+                  "type": "number"
+                },
+                "w": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "z",
+                "w"
+              ],
+              "additionalProperties": false
+            },
+            "chunkSize": {
+              "enum": [
+                16,
+                32,
+                64
+              ]
+            },
+            "layers": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "maxProperties": 10000,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 4096
+                  },
+                  "planeId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                  },
+                  "visible": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "planeId",
+                  "z",
+                  "visible"
+                ],
+                "additionalProperties": false
+              },
+              "minProperties": 1
+            },
+            "planes": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "maxProperties": 10000,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 4096
+                  },
+                  "baseHeight": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "name",
+                  "baseHeight"
+                ],
+                "additionalProperties": false
+              },
+              "minProperties": 1
+            },
+            "chunks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "document"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "type": {
+                    "const": "map.chunk"
+                  },
+                  "scopeDocumentId": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "type",
+                  "scopeDocumentId"
+                ],
+                "additionalProperties": false
+              },
+              "maxItems": 10000,
+              "uniqueItems": true
+            },
+            "navigation": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "document"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                },
+                "type": {
+                  "const": "map.navigation"
+                },
+                "scopeDocumentId": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "kind",
+                "id",
+                "type",
+                "scopeDocumentId"
+              ],
+              "additionalProperties": false
+            },
+            "world": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "projection",
+            "tileSize",
+            "bounds",
+            "chunkSize",
+            "layers",
+            "planes",
+            "chunks",
+            "navigation",
+            "world"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "kind",
+        "schemaVersion",
+        "body"
+      ],
+      "additionalProperties": false,
+      "x-family": "MAP"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "map.chunk"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "map": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "document"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                },
+                "type": {
+                  "const": "map.definition"
+                },
+                "scopeDocumentId": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "kind",
+                "id",
+                "type",
+                "scopeDocumentId"
+              ],
+              "additionalProperties": false
+            },
+            "coord": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "y": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "additionalProperties": false
+            },
+            "cells": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^(0|-?[1-9][0-9]*),(0|-?[1-9][0-9]*),[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "maxProperties": 1024,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "tile": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "document"
+                          },
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                          },
+                          "type": {
+                            "const": "asset.tileset"
+                          },
+                          "scopeDocumentId": {
+                            "type": "null"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "id",
+                          "type",
+                          "scopeDocumentId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "tileId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "layerId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "walkable": {
+                    "type": "boolean"
+                  },
+                  "terrain": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "tile",
+                  "tileId",
+                  "layerId",
+                  "height",
+                  "walkable",
+                  "terrain"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "placements": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "maxProperties": 10000,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "prefab": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "document"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "type": {
+                        "const": "prefab"
+                      },
+                      "scopeDocumentId": {
+                        "type": "null"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "id",
+                      "type",
+                      "scopeDocumentId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "position": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "planeId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "footprint": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 10000
+                  },
+                  "entrances": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 10000
+                  }
+                },
+                "required": [
+                  "prefab",
+                  "position",
+                  "planeId",
+                  "footprint",
+                  "entrances"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "regions": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "maxProperties": 10000,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "polygon": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 10000
+                  },
+                  "properties": {
+                    "type": "object",
+                    "maxProperties": 0,
+                    "additionalProperties": false
+                  },
+                  "event": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "polygon",
+                  "properties",
+                  "event"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "map",
+            "coord",
+            "cells",
+            "placements",
+            "regions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "kind",
+        "schemaVersion",
+        "body"
+      ],
+      "additionalProperties": false,
+      "x-family": "MAP"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "map.navigation"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "agentProfiles": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "maxProperties": 10000,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "radius": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "maxStep": {
+                    "type": "number"
+                  },
+                  "maxSlope": {
+                    "type": "number"
+                  },
+                  "terrainCost": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "maxLength": 128
+                    },
+                    "maxProperties": 1024,
+                    "additionalProperties": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "required": [
+                  "radius",
+                  "height",
+                  "maxStep",
+                  "maxSlope",
+                  "terrainCost"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "links": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "maxProperties": 10000,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "z": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "z"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "to": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "z": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "z"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "direction": {
+                    "enum": [
+                      "both",
+                      "forward"
+                    ]
+                  },
+                  "cost": {
+                    "type": "number"
+                  },
+                  "requiredTags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 4096
+                    },
+                    "maxItems": 1024,
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "from",
+                  "to",
+                  "direction",
+                  "cost",
+                  "requiredTags"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "invalidSurface": {
+              "enum": [
+                "block",
+                "nearest_valid",
+                "author_selected"
+              ]
+            }
+          },
+          "required": [
+            "agentProfiles",
+            "links",
+            "invalidSurface"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "kind",
+        "schemaVersion",
+        "body"
+      ],
+      "additionalProperties": false,
+      "x-family": "MAP"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "asset.atlas"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "asset"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "type": {
+                    "const": "image"
+                  },
+                  "scopeDocumentId": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "type",
+                  "scopeDocumentId"
+                ],
+                "additionalProperties": false
+              },
+              "maxItems": 4096
+            },
+            "maxSize": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16384
+            },
+            "padding": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "allowRotate": {
+              "type": "boolean"
+            },
+            "entries": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "asset"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "type": {
+                        "const": "image"
+                      },
+                      "scopeDocumentId": {
+                        "type": "null"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "id",
+                      "type",
+                      "scopeDocumentId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "rect": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "z": {
+                        "type": "number"
+                      },
+                      "w": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "z",
+                      "w"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "anchor": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "border": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "z": {
+                        "type": "number"
+                      },
+                      "w": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "z",
+                      "w"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "source",
+                  "rect",
+                  "anchor",
+                  "border"
+                ],
+                "additionalProperties": false
+              },
+              "maxProperties": 4096
+            },
+            "extensions": {
+              "type": "object",
+              "maxProperties": 0,
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "name",
+            "sources",
+            "maxSize",
+            "padding",
+            "allowRotate",
+            "entries",
+            "extensions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "kind",
+        "schemaVersion",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "asset.tileset"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "atlas": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "document"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                },
+                "type": {
+                  "const": "asset.atlas"
+                },
+                "scopeDocumentId": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "kind",
+                "id",
+                "type",
+                "scopeDocumentId"
+              ],
+              "additionalProperties": false
+            },
+            "tileSize": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "additionalProperties": false
+            },
+            "tiles": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "atlasEntry": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "terrain": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "directions": {
+                    "type": "object",
+                    "properties": {
+                      "N": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "NE": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "E": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "SE": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "S": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "SW": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "W": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      "NW": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "collision": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 64
+                  }
+                },
+                "required": [
+                  "atlasEntry",
+                  "terrain",
+                  "directions",
+                  "collision"
+                ],
+                "additionalProperties": false
+              },
+              "maxProperties": 4096
+            },
+            "autotileRules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "neighbors": {
+                    "type": "string",
+                    "pattern": "^(4:[01?]{4}|8:[01?]{8})$"
+                  },
+                  "result": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "priority": {
+                    "type": "integer",
+                    "minimum": -32768,
+                    "maximum": 32767
+                  }
+                },
+                "required": [
+                  "neighbors",
+                  "result",
+                  "priority"
+                ],
+                "additionalProperties": false
+              },
+              "maxItems": 4096
+            },
+            "extensions": {
+              "type": "object",
+              "maxProperties": 0,
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "name",
+            "atlas",
+            "tileSize",
+            "tiles",
+            "autotileRules",
+            "extensions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "kind",
+        "schemaVersion",
+        "body"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

@@ -102,6 +102,36 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/graph-behavior-2.schema.json"
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/core-capabilities-st01-request.schema.json" GG_CAPABILITIES_ST01)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/legacy-registry.preimage.json" GG_LEGACY_REGISTRY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/st01-registry.preimage.json" GG_ST01_REGISTRY)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/map-registry.preimage.json" GG_MAP_REGISTRY)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/documents.schema.json" GG_MAP_DOCUMENTS)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/registration.json" GG_MAP_REGISTRATION)
+# text-map登记以实际原字节为准；原始RULES.md是架构文档，不入库也不改名，规则原文由受控构建经GG_MAP_RULES_FILE显式传入。
+string(SHA256 GG_MAP_DIGEST "${GG_MAP_REGISTRY}")
+if(NOT GG_MAP_DIGEST STREQUAL "670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19")
+  message(FATAL_ERROR "Snapshot registry preimage mismatch")
+endif()
+# 受控JSON输入变更时重新执行配置，configure_file据新原字节重新生成contracts.hpp；外部规则路径为空时不登记依赖。
+set(GG_MAP_RULES_FILE "" CACHE FILEPATH "External rules text bound into the text-map contract by the controlled build")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/map-registry.preimage.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/documents.schema.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/registration.json")
+# 未传规则原文时合同保持未绑定；传了则原字节必须命中预像登记的规则身份，否则配置失败。
+set(GG_MAP_RULES "")
+set(GG_MAP_REGISTRY_BOUND_CXX false)
+if(GG_MAP_RULES_FILE)
+  if(NOT EXISTS "${GG_MAP_RULES_FILE}")
+    message(FATAL_ERROR "GG_MAP_RULES_FILE does not point to an existing rules file: ${GG_MAP_RULES_FILE}")
+  endif()
+  file(READ "${GG_MAP_RULES_FILE}" GG_MAP_RULES)
+  file(SHA256 "${GG_MAP_RULES_FILE}" GG_MAP_RULES_DIGEST)
+  string(JSON GG_MAP_RULES_SHA GET "${GG_MAP_REGISTRY}" artifacts "RULES.md")
+  if(NOT "sha256:${GG_MAP_RULES_DIGEST}" STREQUAL "${GG_MAP_RULES_SHA}")
+    message(FATAL_ERROR "External rules text does not match the registered rules identity: ${GG_MAP_RULES_FILE}")
+  endif()
+  set(GG_MAP_REGISTRY_BOUND_CXX true)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_MAP_RULES_FILE}")
+endif()
 # 登记以实际原字节为准，合同输入漂移须产生新的身份。
 string(SHA256 GG_LEGACY_DIGEST "${GG_LEGACY_REGISTRY}")
 string(SHA256 GG_ST01_DIGEST "${GG_ST01_REGISTRY}")
@@ -123,6 +153,14 @@ gg_check_registry_input(engine/graph2-author.schema.json "${GG_GRAPH2_SHA}")
 gg_check_registry_input(core/schema/graph-behavior-2.schema.json "${GG_BEHAVIOR2_SHA}")
 gg_check_registry_input(engine/graph2-transform.compile.schema.json "${GG_COMPILE2_SHA}")
 gg_check_registry_input(engine/node-runtime-projection.json "${GG_NODES2_SHA}")
+string(JSON GG_MAP_BASE GET "${GG_MAP_REGISTRY}" baseRegistryHash)
+if(NOT GG_MAP_BASE STREQUAL "sha256:${GG_ST01_DIGEST}")
+  message(FATAL_ERROR "Text-map registry does not build on the registered ST01 base registry")
+endif()
+string(JSON GG_MAP_DOCUMENTS_SHA GET "${GG_MAP_REGISTRY}" artifacts "documents.schema.json")
+string(JSON GG_MAP_REGISTRATION_SHA GET "${GG_MAP_REGISTRY}" artifacts "registration.json")
+gg_check_registry_input(core/schema/text-map/documents.schema.json "${GG_MAP_DOCUMENTS_SHA}")
+gg_check_registry_input(core/schema/text-map/registration.json "${GG_MAP_REGISTRATION_SHA}")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime_bundle.schema.json" GG_BUNDLE_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime_resources.schema.json" GG_RUNTIME_RESOURCES_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime_port_1_0.schema.json" GG_RUNTIME_PORT_1_0)
@@ -143,7 +181,7 @@ if(GG_HOST_TOOLS_ONLY)
 endif()
 # 两个native入口复用同一作者模型/仓储，不复制迁移或快照读取逻辑。
 add_library(gg_repository STATIC
-  core/document/document.cpp core/document/model_v2.cpp core/storage/sqlite/store.cpp core/storage/sqlite/repository.cpp
+  core/document/document.cpp core/document/model_v2.cpp core/document/map_model.cpp core/document/map_state.cpp core/storage/sqlite/store.cpp core/storage/sqlite/repository.cpp
   core/assets/logical_path.cpp core/assets/metadata.cpp)
 target_include_directories(gg_repository PUBLIC . PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(gg_repository PUBLIC gg_sqlite gg_values gg_compiler gg_unicode)

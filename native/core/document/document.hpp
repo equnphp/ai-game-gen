@@ -2,7 +2,9 @@
 #pragma once
 #include "core/schema/value.hpp"
 #include <map>
+#include <optional>
 #include <set>
+#include <string_view>
 namespace gg {
 struct Document {
     std::string id, version, kind, content_hash;
@@ -30,8 +32,13 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-enum class ModelRegistry { legacy, graph2 };
-void validate_document(const Document& document,ModelRegistry registry=ModelRegistry::graph2);
+enum class ModelRegistry { legacy, graph2, text_map };
+ModelRegistry active_author_registry();
+std::optional<ModelRegistry> registry_from_hash(std::string_view digest);
+void validate_document(const Document& document,ModelRegistry registry);
+inline void validate_document(const Document& document) {
+    validate_document(document,active_author_registry());
+}
 void validate_state(const State& state, const std::string& settings_id,ModelRegistry registry);
 void apply_operations(State& state, const Json& operations);
 Json delta(const State& before, const State& after);

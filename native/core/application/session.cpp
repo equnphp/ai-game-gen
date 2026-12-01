@@ -1,6 +1,7 @@
 // 摘要使用既有text校验后比较，不依赖JSON到std::string的隐式转换。
 // 只有COMMIT成功后返回持久化收据；历史通过版本指针切换保留旧正文。
 #include "core/application/session.hpp"
+#include "core/document/map_model.hpp"
 #include "core/document/model_v2.hpp"
 #include "core/storage/sqlite/repository.hpp"
 #include "core/assets/logical_path.hpp"
@@ -9,7 +10,8 @@
 #include <limits>
 namespace gg {
 const std::string& Session::author_registry_hash() const {
-    return registry_hash(format_==2?ModelRegistry::graph2:ModelRegistry::legacy);
+    // 活动发现和提案共用本机构建身份；持久快照另按完整候选选最小登记。
+    return registry_hash(format_==2?active_author_registry():ModelRegistry::legacy);
 }
 std::int64_t Session::head() { return store_.scalar("SELECT head_revision FROM project WHERE singleton=1").get<std::int64_t>(); }
 void Session::writable() {
@@ -51,13 +53,18 @@ void Session::open_metadata() {
         if (!known_document(d)) known = false;
         else if (registered_model(d)) {
             // 未安装的组件/节点或未来闭合字段只读保留，不能通过打开工程抹掉原文。
-            try {validate_model(d);}catch(const Error&){known=false;}
+            try {validate_model(d,active_author_registry());}catch(const Error&){known=false;}
         }
     }
     if (known) validate_state(state,settings_);
     // 历史包含未知登记时，即使当前 head 只剩空场景也须保留原库。
-    if(format_==2 && !store_.query("SELECT 1 FROM snapshots WHERE manifest_format=2 AND schema_catalog_hash NOT IN (?,?) LIMIT 1",
-        {registry_hash(ModelRegistry::legacy),registry_hash(ModelRegistry::graph2)}).empty())known=false;
+    if(format_==2)
+        for(const auto& row:store_.query("SELECT DISTINCT schema_catalog_hash FROM snapshots WHERE manifest_format=2")) {
+            if(!row[0].is_string() || !registry_from_hash(text(row[0]))) {
+                known=false;
+                break;
+            }
+        }
     if(!known)read_only_.push_back("UNSUPPORTED_SCHEMA");
 }
 void Session::insert_version(const Document& d, std::int64_t revision) {
@@ -144,7 +151,9 @@ std::string Session::commit(const Json& r, const std::string& digest, State next
                             const std::function<void(std::int64_t)>& extra, const std::function<void()>& before_persist,
                             const std::function<void()>& final_check) {
     writable(); expected(r);
-    auto previous = load_state(); validate_state(next,settings_);
+    auto previous = load_state();
+    const auto before_registry=minimum_registry(previous),after_registry=minimum_registry(next);
+    validate_state(next,settings_,after_registry);
     const auto old_head = head(); require(old_head < INT64_MAX, "LIMIT_EXCEEDED"); const auto revision = old_head + 1;
     const auto txid = random_uuid();
     for (auto& [id,d] : next.documents) {
@@ -152,7 +161,12 @@ std::string Session::commit(const Json& r, const std::string& digest, State next
             d.version = random_uuid(); d.content_hash = hash(d.body.dump());
         }
     }
-    const auto forward = delta(previous,next), inverse = delta(next,previous);
+    auto forward = delta(previous,next), inverse = delta(next,previous);
+    if(before_registry==ModelRegistry::text_map || after_registry==ModelRegistry::text_map) {
+        // 只有涉及 C 的新历史扩展该字段；旧 A/B 的事务数据继续按旧格式读取。
+        forward["schemaCatalogHash"]=registry_hash(after_registry);
+        inverse["schemaCatalogHash"]=registry_hash(before_registry);
+    }
     control.checkpoint(); control.commit_gate();
     Transaction tx(store_);
     require(head() == old_head, "REVISION_CONFLICT");
@@ -298,6 +312,8 @@ Json Session::query(const Json& r, const Control&) {
             revision=head();
             d=load_version(id,text(store_.scalar("SELECT version_id FROM document_heads WHERE document_id=?", {id})));
         }
+        // 未绑定 C 的构建可枚举只读工程中的文档，但不能把 C 正文作为已支持模型返回。
+        if(map_model::supports(d))require(active_author_registry()==ModelRegistry::text_map,"UNSUPPORTED_SCHEMA");
         return {{"documentId",id},{"body",d.body},{"kind",d.kind},{"schemaVersion",d.schema},
                 {"versionId",d.version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
     }
@@ -473,6 +489,14 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
             }
         }
         if (format_==2) next=upgrade_legacy_state(std::move(next));
+        if(changes.contains("schemaCatalogHash")) {
+            // 先按原事务记录的登记验证重建状态，再由普通提交路径为新快照选表。
+            require(changes.at("schemaCatalogHash").is_string(),"DATABASE_CORRUPT");
+            const auto original=registry_from_hash(text(changes.at("schemaCatalogHash")));
+            require(original.has_value(),"UNSUPPORTED_SCHEMA");
+            require(*original==minimum_registry(next),"DATABASE_CORRUPT");
+            validate_state(next,settings_,*original);
+        } else require(minimum_registry(next)!=ModelRegistry::text_map,"DATABASE_CORRUPT");
         return commit(r,digest,std::move(next),redo?"redo":"undo",control,text(rows[0][0]));
     }
     if (op=="snapshot.restore") return commit(r,digest,upgrade_legacy_state(load_state(text(p.at("snapshotId")))),"restore",control);

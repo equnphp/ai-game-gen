@@ -65,15 +65,12 @@ State read_repository_state(Store& store,int format,const std::string& project,c
     try{saved=parse(original,8388608);}catch(const Error&){throw Error("SNAPSHOT_CORRUPT");}
     require(saved.is_object() && saved.contains("schemaCatalogHash") && saved.at("schemaCatalogHash")==row[3],"SNAPSHOT_CORRUPT");
     // 先按原始身份选择读者，再加载固定版本。新作者规则不得替换历史行的身份。
-    ModelRegistry registry=ModelRegistry::legacy;
-    if(row[3]!=registry_hash(registry)) {
-        require(row[3]==registry_hash(ModelRegistry::graph2),"SNAPSHOT_CATALOG_UNSUPPORTED");
-        registry=ModelRegistry::graph2;
-    }
+    const auto registry=registry_from_hash(text(row[3]));
+    require(registry.has_value(),"SNAPSHOT_CATALOG_UNSUPPORTED");
     try {
         auto state=read_versions(store,format,snap);
-        require(manifest(state,project,branch,revision,registry)==saved,"SNAPSHOT_CORRUPT");
-        validate_state(state,text(store.scalar("SELECT settings_document_id FROM project WHERE singleton=1")),registry);
+        require(manifest(state,project,branch,revision,*registry)==saved,"SNAPSHOT_CORRUPT");
+        validate_state(state,text(store.scalar("SELECT settings_document_id FROM project WHERE singleton=1")),*registry);
         for(const auto& [id,asset]:state.asset_versions)validate_asset_metadata(asset.metadata);
         return state;
     } catch(const Json::exception&) {throw Error("SNAPSHOT_CORRUPT");}

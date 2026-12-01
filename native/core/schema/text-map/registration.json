@@ -1,0 +1,313 @@
+{
+  "version": "text-map-core-registry.1",
+  "base": "st01",
+  "coreJson": "1.1",
+  "projectFormat": 2,
+  "documentKinds": [
+    {
+      "kind": "map.definition",
+      "schemaVersion": 1,
+      "schemaPointer": "/oneOf/0",
+      "identityDefinitions": [
+        {
+          "path": "/layers/{id}",
+          "type": "map.layer",
+          "kind": "subobject",
+          "scope": "self.id"
+        },
+        {
+          "path": "/planes/{id}",
+          "type": "map.plane",
+          "kind": "subobject",
+          "scope": "self.id"
+        }
+      ],
+      "logicalReferences": [
+        {
+          "sourcePath": "/layers/{id}/planeId",
+          "encoding": "uuid",
+          "targetKind": "subobject",
+          "targetType": "map.plane",
+          "scope": "self.id",
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/chunks/{i}",
+          "encoding": "Reference",
+          "targetKind": "document",
+          "targetType": "map.chunk",
+          "scope": null,
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/navigation",
+          "encoding": "Reference",
+          "targetKind": "document",
+          "targetType": "map.navigation",
+          "scope": null,
+          "ifPresent": false
+        }
+      ],
+      "fixedVersionReferences": [],
+      "mutationPaths": {
+        "set_field": [
+          "/projection",
+          "/tileSize",
+          "/bounds",
+          "/chunkSize",
+          "/layers/{id}",
+          "/planes/{id}",
+          "/chunks",
+          "/navigation"
+        ],
+        "remove_field": [
+          "/layers/{id}",
+          "/planes/{id}"
+        ]
+      }
+    },
+    {
+      "kind": "map.chunk",
+      "schemaVersion": 1,
+      "schemaPointer": "/oneOf/1",
+      "identityDefinitions": [
+        {
+          "path": "/placements/{id}",
+          "type": "map.placement",
+          "kind": "subobject",
+          "scope": "self.id"
+        },
+        {
+          "path": "/regions/{id}",
+          "type": "map.region",
+          "kind": "subobject",
+          "scope": "self.id"
+        }
+      ],
+      "logicalReferences": [
+        {
+          "sourcePath": "/map",
+          "encoding": "Reference",
+          "targetKind": "document",
+          "targetType": "map.definition",
+          "scope": null,
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/cells/{cell}/tile",
+          "encoding": "Reference",
+          "targetKind": "document",
+          "targetType": "asset.tileset",
+          "scope": null,
+          "ifPresent": true
+        },
+        {
+          "sourcePath": "/cells/{cell}/tileId",
+          "encoding": "uuid",
+          "targetKind": "subobject",
+          "targetType": "tileset.tile",
+          "scope": "sibling.tile.id",
+          "ifPresent": true
+        },
+        {
+          "sourcePath": "/cells/{cell}/layerId",
+          "encoding": "uuid",
+          "targetKind": "subobject",
+          "targetType": "map.layer",
+          "scope": "body.map.id",
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/placements/{id}/prefab",
+          "encoding": "Reference",
+          "targetKind": "document",
+          "targetType": "prefab",
+          "scope": null,
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/placements/{id}/planeId",
+          "encoding": "uuid",
+          "targetKind": "subobject",
+          "targetType": "map.plane",
+          "scope": "body.map.id",
+          "ifPresent": false
+        }
+      ],
+      "fixedVersionReferences": [],
+      "mutationPaths": {
+        "set_field": [
+          "/cells/{cell}",
+          "/placements/{id}",
+          "/regions/{id}"
+        ],
+        "remove_field": [
+          "/cells/{cell}",
+          "/placements/{id}",
+          "/regions/{id}"
+        ]
+      }
+    },
+    {
+      "kind": "map.navigation",
+      "schemaVersion": 1,
+      "schemaPointer": "/oneOf/2",
+      "identityDefinitions": [
+        {
+          "path": "/agentProfiles/{id}",
+          "type": "navigation.agent_profile",
+          "kind": "subobject",
+          "scope": "self.id"
+        },
+        {
+          "path": "/links/{id}",
+          "type": "navigation.link",
+          "kind": "subobject",
+          "scope": "self.id"
+        }
+      ],
+      "logicalReferences": [],
+      "fixedVersionReferences": [],
+      "mutationPaths": {
+        "set_field": [
+          "/agentProfiles/{id}",
+          "/links/{id}",
+          "/invalidSurface"
+        ],
+        "remove_field": [
+          "/agentProfiles/{id}",
+          "/links/{id}"
+        ]
+      }
+    },
+    {
+      "kind": "asset.atlas",
+      "schemaVersion": 1,
+      "schemaPointer": "/oneOf/3",
+      "identityDefinitions": [
+        {
+          "path": "/entries/{id}",
+          "type": "asset.frame",
+          "kind": "subobject",
+          "scope": "self.id"
+        }
+      ],
+      "logicalReferences": [
+        {
+          "sourcePath": "/sources/{i}",
+          "encoding": "Reference",
+          "targetKind": "asset",
+          "targetType": "image",
+          "scope": null,
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/entries/{id}/source",
+          "encoding": "Reference",
+          "targetKind": "asset",
+          "targetType": "image",
+          "scope": null,
+          "ifPresent": false
+        }
+      ],
+      "fixedVersionReferences": [],
+      "mutationPaths": {
+        "set_field": [
+          "/name",
+          "/sources",
+          "/maxSize",
+          "/padding",
+          "/allowRotate",
+          "/entries/{id}"
+        ],
+        "remove_field": [
+          "/entries/{id}"
+        ]
+      }
+    },
+    {
+      "kind": "asset.tileset",
+      "schemaVersion": 1,
+      "schemaPointer": "/oneOf/4",
+      "identityDefinitions": [
+        {
+          "path": "/tiles/{id}",
+          "type": "tileset.tile",
+          "kind": "subobject",
+          "scope": "self.id"
+        }
+      ],
+      "logicalReferences": [
+        {
+          "sourcePath": "/atlas",
+          "encoding": "Reference",
+          "targetKind": "document",
+          "targetType": "asset.atlas",
+          "scope": null,
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/tiles/{id}/atlasEntry",
+          "encoding": "uuid",
+          "targetKind": "subobject",
+          "targetType": "asset.frame",
+          "scope": "body.atlas.id",
+          "ifPresent": false
+        },
+        {
+          "sourcePath": "/tiles/{id}/directions/{dir}",
+          "encoding": "uuid",
+          "targetKind": "subobject",
+          "targetType": "tileset.tile",
+          "scope": "self.id",
+          "ifPresent": true
+        },
+        {
+          "sourcePath": "/autotileRules/{i}/result",
+          "encoding": "uuid",
+          "targetKind": "subobject",
+          "targetType": "tileset.tile",
+          "scope": "self.id",
+          "ifPresent": false
+        }
+      ],
+      "fixedVersionReferences": [],
+      "mutationPaths": {
+        "set_field": [
+          "/name",
+          "/atlas",
+          "/tileSize",
+          "/tiles/{id}",
+          "/autotileRules"
+        ],
+        "remove_field": [
+          "/tiles/{id}"
+        ]
+      }
+    }
+  ],
+  "tokens": {
+    "id": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    "cell": "^(0|-?[1-9][0-9]*),(0|-?[1-9][0-9]*),[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    "i": "existing zero-based array index in extractor only",
+    "dir": [
+      "N",
+      "NE",
+      "E",
+      "SE",
+      "S",
+      "SW",
+      "W",
+      "NW"
+    ]
+  },
+  "sampledScalarsAreNotReferences": [
+    "map.chunk cell key (must match layerId)",
+    "map.navigation link endpoints (validated geometry)",
+    "terrain labels",
+    "profile cost map keys",
+    "names",
+    "requiredTags"
+  ],
+  "limitsInherited": true
+}
