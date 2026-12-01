@@ -1,4 +1,9 @@
+mod map_copy;
+mod map_draft_store;
+mod map_preview;
+mod map_workspace;
 mod project;
+mod text_map;
 mod window;
 
 use gamegen_editor_native::{core_host, locations, request};

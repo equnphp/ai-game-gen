@@ -18,6 +18,7 @@ pub enum Action {
 pub struct Snapshot {
     pub folders: Vec<String>,
     pub project_id: Option<String>,
+    pub branch_id: Option<String>,
     pub name: String,
     pub head: String,
     pub read_only: bool,
@@ -112,6 +113,7 @@ impl Snapshot {
                     "directory":format!("{}.ggproject",project),"settingsId":Uuid::new_v4().to_string(),"defaultSceneId":Uuid::new_v4().to_string()}),
                 )?;
                 self.project_id = Some(string(&reply, "projectId")?);
+                self.branch_id = Some(string(&reply, "branchId")?);
             }
             Action::Open(directory, readonly) => {
                 let reply = request(
@@ -122,6 +124,7 @@ impl Snapshot {
                     json!({"directory":directory,"mode":if readonly{"read_only"}else{"read_write"}}),
                 )?;
                 self.project_id = Some(string(&reply, "projectId")?);
+                self.branch_id = Some(string(&reply, "branchId")?);
             }
             Action::Close => {
                 request(host, "project.close", id, None, json!({}))?;

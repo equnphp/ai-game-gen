@@ -1,4 +1,5 @@
 use crate::project::{self, Action, Snapshot, Update};
+use crate::{map_copy, map_workspace::Workspace};
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
 
@@ -14,6 +15,8 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
         "GameGen",
         options,
         Box::new(move |cc| {
+            let map_copy = map_copy::Copy::for_projects(&projects);
+            let projects_root = projects.clone();
             let (commands, updates, worker) =
                 project::connect(bundle, projects, cc.egui_ctx.clone());
             let mut app = Editor {
@@ -27,6 +30,10 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
                 read_only: false,
                 draft: String::new(),
                 notice: String::new(),
+                map_notice: None,
+                projects_root,
+                map_copy,
+                map: None,
             };
             app.send(Action::Refresh);
             Ok(Box::new(app))
@@ -36,6 +43,9 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
 }
 
 struct Editor {
+    projects_root: PathBuf,
+    map_copy: map_copy::Copy,
+    map: Option<Workspace>,
     commands: Option<mpsc::Sender<Action>>,
     worker: Option<std::thread::JoinHandle<()>>,
     updates: mpsc::Receiver<Update>,
@@ -46,6 +56,7 @@ struct Editor {
     read_only: bool,
     draft: String,
     notice: String,
+    map_notice: Option<String>,
 }
 
 impl Editor {
@@ -59,6 +70,9 @@ impl Editor {
             .is_some_and(|tx| tx.send(action).is_ok());
         if !self.busy {
             self.notice = "工程服务已关闭".into();
+            if self.map.is_some() {
+                self.map_notice = Some(self.notice.clone());
+            }
         }
     }
     fn saved_name(&self) -> &str {
@@ -79,12 +93,21 @@ impl Editor {
             match update.result {
                 Ok(status) => {
                     self.notice = status;
+                    self.map_notice = None;
                     self.draft = self.saved_name().to_owned();
                 }
-                Err(error) => self.notice = format!("操作未完成 · {error}"),
+                Err(error) => {
+                    self.notice = format!("操作未完成 · {error}");
+                    if self.map.is_some() {
+                        self.map_notice = Some(self.notice.clone());
+                    }
+                }
             }
             if let Some(error) = update.refresh_error {
                 self.notice = format!("{}  工程视图读取失败 · {error}", self.notice);
+                if self.map.is_some() {
+                    self.map_notice = Some(self.notice.clone());
+                }
             }
         }
     }
@@ -224,7 +247,9 @@ impl Drop for Editor {
 impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive();
-        if ui.ctx().input(|i| i.viewport().close_requested()) && (self.busy || self.dirty()) {
+        if ui.ctx().input(|i| i.viewport().close_requested())
+            && (self.busy || self.dirty() || self.map.as_ref().is_some_and(Workspace::blocks_close))
+        {
             // 窗口退出前保留未提交草稿，用户可保存或明确放弃。
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -234,6 +259,27 @@ impl eframe::App for Editor {
                 "请先保存或放弃当前修改"
             }
             .into();
+            if self.map.is_some() {
+                self.map_notice = Some(self.notice.clone());
+            }
+        }
+        if let Some(map) = self.map.as_mut() {
+            let back = egui::CentralPanel::default()
+                .show(ui, |ui| {
+                    if let Some(message) = &self.map_notice {
+                        ui.colored_label(ui.visuals().warn_fg_color, message);
+                    }
+                    map.show(ui, self.map_copy, &self.view.head)
+                })
+                .inner;
+            let refresh = !self.busy && std::mem::take(&mut map.refresh_requested);
+            if back {
+                self.map = None;
+            }
+            if refresh {
+                self.send(Action::Refresh);
+            }
+            return;
         }
         let open = self.view.project_id.is_some();
         let dirty = self.dirty();
@@ -243,6 +289,24 @@ impl eframe::App for Editor {
                 if open {
                     ui.separator();
                     let writable = self.available && !self.busy && !self.view.read_only;
+                    if let (Some(project), Some(branch)) =
+                        (&self.view.project_id, &self.view.branch_id)
+                        && ui
+                            .add_enabled(
+                                !dirty && !self.busy,
+                                egui::Button::new(self.map_copy.t("map_title")),
+                            )
+                            .clicked()
+                    {
+                        self.map_notice = None;
+                        self.map = Some(Workspace::open(
+                            self.projects_root.clone(),
+                            project.clone(),
+                            branch.clone(),
+                            self.view.head.clone(),
+                            ui.ctx(),
+                        ));
+                    }
                     if ui
                         .add_enabled(
                             writable && dirty && !self.draft.trim().is_empty(),
