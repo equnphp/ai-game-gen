@@ -19,4 +19,4 @@
 
 原生窗口使用 Windows DX12 或 Linux Vulkan。Linux 支持 Wayland 和 X11 窗口后端。工程保存在当前用户数据目录的 `com.aimeta.gamegen.editor/projects` 下。
 
-`editor/` 和根目录浏览器原型保存迁移前的实现。Android 薄桥、游戏运行时及各平台游戏导出有独立的构建入口和交付进度。
+[editor/](editor/README.md) 保存可复用的 Rust 宿主服务、插件核验器和语言资源。Android 薄桥、游戏运行时及各平台游戏导出有独立的构建入口和交付进度。
