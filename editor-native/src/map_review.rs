@@ -1,5 +1,6 @@
 use super::{Read, Workspace, new_id};
 use crate::{
+    map_adoption::{AdoptionState, Observation},
     map_copy::{Copy, LANGUAGES},
     map_draft_store::Scope,
     map_preview,
@@ -48,7 +49,8 @@ pub struct MapContext<'a> {
     pub notice: Option<&'a str>,
     pub available: bool,
     pub map_registry: bool,
-    pub adopted: Option<&'a (String, String)>,
+    pub observation: Option<&'a Observation>,
+    pub inspecting: bool,
     pub busy: bool,
 }
 
@@ -447,8 +449,6 @@ impl Workspace {
         {
             return ReviewIntent::Back;
         }
-        let intent = self.actions(ui, page, copy, facts, action_x, side);
-        self.stages(ui, page, copy, facts, left, status_y, work, compact);
         if compact {
             self.source(
                 ui,
@@ -477,18 +477,28 @@ impl Workspace {
                 busy,
             );
         }
-        if self.details || self.legend_open || self.error.is_some() || facts.notice.is_some() {
+        if self.details
+            || self.legend_open
+            || self.error.is_some()
+            || facts.notice.is_some()
+            || self.receipt(facts).is_some()
+        {
             let y = if compact { 1218.0 } else { 715.0 };
-            let mut child =
-                ui.new_child(egui::UiBuilder::new().max_rect(page.rect(left, y, work, 260.0)));
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("map_diagnostics")
+                    .max_rect(page.rect(left, y, work, 260.0)),
+            );
             self.diagnostics(&mut child, copy, facts);
+            ui.expand_to_include_rect(child.min_rect());
         }
-        intent
+        self.stages(ui, page, copy, facts, left, status_y, work, compact);
+        self.actions(ui, page, copy, facts, action_x, side)
     }
 
     fn stages(
-        &self,
-        ui: &egui::Ui,
+        &mut self,
+        ui: &mut egui::Ui,
         page: Page,
         copy: Copy,
         facts: &MapContext<'_>,
@@ -499,35 +509,49 @@ impl Workspace {
     ) {
         let columns = if compact { 2 } else { 4 };
         let w = (width - (columns as f32 - 1.0) * 8.0) / columns as f32;
-        let saved = self.token.is_some() && !self.dirty();
-        let adopted = facts.adopted.is_some_and(|(id, revision)| {
-            saved
-                && revision == facts.revision
-                && id == &self.scope.draft
-                && self
-                    .requested_adoption
-                    .as_ref()
-                    .is_some_and(|(sent_id, token)| {
-                        sent_id == id && self.token.as_ref() == Some(token)
-                    })
-        });
+        let saved = self.saved_token();
+        let (adoption, original, current, retry) = match saved {
+            None => ("pending", None, false, false),
+            Some(_) if facts.busy || facts.inspecting || self.refresh_requested => {
+                ("map_checking_adoption", None, false, false)
+            }
+            Some(token) => match self.adoption_state(facts.revision, facts.observation) {
+                Some(AdoptionState::Current { revision }) => {
+                    ("adopted", Some(revision.as_str()), true, false)
+                }
+                Some(AdoptionState::Changed { revision }) => (
+                    "map_adoption_changed",
+                    Some(revision.as_str()),
+                    false,
+                    false,
+                ),
+                Some(AdoptionState::Absent { revision }) => {
+                    ("map_adoption_absent", Some(revision.as_str()), false, false)
+                }
+                Some(AdoptionState::Existing) => ("map_adoption_existing", None, false, false),
+                Some(AdoptionState::Never) => ("map_adoption_never", None, false, false),
+                Some(AdoptionState::Unavailable) => ("map_adoption_unavailable", None, false, true),
+                None if facts.revision.is_empty()
+                    || self.inspection_matches(token, facts.revision) =>
+                {
+                    ("map_adoption_unavailable", None, false, true)
+                }
+                None => ("map_checking_adoption", None, false, false),
+            },
+        };
         let entries = [
             (
                 "stageDraft",
-                if saved {
+                if saved.is_some() {
                     "saved"
                 } else if self.dirty() {
                     "unsaved"
                 } else {
                     "pending"
                 },
-                saved,
+                saved.is_some(),
             ),
-            (
-                "stageAdopt",
-                if adopted { "adopted" } else { "pending" },
-                adopted,
-            ),
+            ("stageAdopt", adoption, current),
             ("stagePlay", "pending", false),
             ("stageExport", "pending", false),
         ];
@@ -550,17 +574,94 @@ impl Workspace {
                 4.0,
                 if ready { GREEN } else { BORDER },
             );
-            page.text(
-                ui,
-                copy,
-                x + 10.0,
-                y + 65.0,
-                copy.t(value),
-                11.0,
-                false,
-                INK,
-            );
+            if i == 1
+                && let Some(revision) = original
+            {
+                ui.put(
+                    page.rect(x + 25.0, y + 32.0, w - 35.0, 19.0),
+                    egui::Label::new(
+                        RichText::new(revision)
+                            .font(font(copy, 10.0, false))
+                            .color(MUTED),
+                    )
+                    .truncate()
+                    .halign(egui::Align::Min),
+                )
+                .on_hover_text(revision);
+            }
+            if i == 1 && retry {
+                if button(
+                    ui,
+                    copy,
+                    page.rect(x + 3.0, y + 48.0, w - 6.0, 24.0),
+                    copy.t(value),
+                    true,
+                    ButtonStyle::Link,
+                )
+                .on_hover_text(copy.t("map_retry_adoption"))
+                .clicked()
+                {
+                    self.invalidate_inspection();
+                    self.refresh_requested = true;
+                }
+            } else if i == 1 && value != "pending" {
+                ui.put(
+                    page.rect(x + 10.0, y + 50.0, w - 20.0, 22.0),
+                    egui::Label::new(
+                        RichText::new(copy.t(value))
+                            .font(font(copy, 11.0, false))
+                            .color(INK),
+                    )
+                    .truncate()
+                    .halign(egui::Align::Min),
+                )
+                .on_hover_text(copy.t(value));
+            } else {
+                page.text(
+                    ui,
+                    copy,
+                    x + 10.0,
+                    y + 65.0,
+                    copy.t(value),
+                    11.0,
+                    false,
+                    INK,
+                );
+            }
         }
+    }
+
+    fn can_adopt(&self, facts: &MapContext<'_>) -> bool {
+        !facts.busy
+            && !facts.inspecting
+            && !self.refresh_requested
+            && facts.available
+            && facts.map_registry
+            && self.parsed.issue.is_none()
+            && self.form.base_revision == facts.revision
+            && self.adoption_state(facts.revision, facts.observation) == Some(&AdoptionState::Never)
+    }
+
+    fn receipt(&self, facts: &MapContext<'_>) -> Option<&str> {
+        let (token, message) = self.receipt.as_ref()?;
+        // 写入回执用于补充文字，当前状态始终以同一版本的后台核对为准。
+        if !facts.busy
+            && !facts.inspecting
+            && !self.refresh_requested
+            && self.saved_token() == Some(token.as_str())
+            && matches!(
+                self.adoption_state(facts.revision, facts.observation),
+                Some(AdoptionState::Current { .. })
+            )
+        {
+            Some(message)
+        } else {
+            None
+        }
+    }
+
+    fn conditional_diagnostics(&self) -> bool {
+        self.details && self.parsed.route == Some("route_conditional")
     }
 
     fn actions(
@@ -572,16 +673,16 @@ impl Workspace {
         x: f32,
         width: f32,
     ) -> ReviewIntent {
-        card(ui, page.rect(x, 174.0, width, 381.0), 12, Color32::WHITE);
-        let valid = self.readable && self.parsed.issue.is_none();
+        let conditional = self.conditional_diagnostics();
+        let shift = if conditional { 21.0 } else { 0.0 };
+        card(
+            ui,
+            page.rect(x, 174.0, width, 381.0 + shift),
+            12,
+            Color32::WHITE,
+        );
         let busy = self.job.is_some() || facts.busy;
-        let adopt = valid
-            && !busy
-            && facts.available
-            && facts.map_registry
-            && !self.dirty()
-            && self.token.is_some()
-            && self.form.base_revision == facts.revision;
+        let adopt = self.can_adopt(facts);
         page.text(
             ui,
             copy,
@@ -597,62 +698,85 @@ impl Workspace {
             copy,
             x + 17.0,
             235.0,
-            copy.t("preview"),
+            copy.t(if conditional {
+                "conditional"
+            } else {
+                "preview"
+            }),
             22.0,
             true,
             INK,
         );
-        let description = if !self.readable {
+        let description = if conditional {
+            copy.t("conditionalBody")
+        } else if !self.readable {
             copy.t("map_loading")
         } else if let Some(issue) = &self.parsed.issue {
             copy.t(issue.key)
         } else {
             copy.t("previewBody")
         };
-        let text = ui.painter().layout(
+        let mut body = egui::text::LayoutJob::simple(
             description.to_owned(),
             font(copy, 13.0, false),
             MUTED,
             width - 35.0,
         );
+        if conditional {
+            for section in &mut body.sections {
+                section.format.line_height = Some(21.0);
+            }
+        }
+        let text = ui.fonts_mut(|fonts| fonts.layout_job(body));
         ui.painter()
             .galley(page.origin + vec2(x + 17.0, 267.0), text, MUTED);
-        let target = |y| page.rect(x + 16.0, y, width - 32.0, 44.0);
-        if adopt {
-            if button(
-                ui,
-                copy,
-                target(325.0),
-                copy.t("adoptScope"),
-                true,
-                ButtonStyle::Primary,
-            )
-            .clicked()
-            {
-                self.confirm = true;
-            }
-        } else {
+        let target = |y| page.rect(x + 16.0, y + shift, width - 32.0, 44.0);
+        if conditional {
             button(
                 ui,
                 copy,
                 target(325.0),
-                copy.t("useLevel"),
+                copy.t("openGraph"),
                 false,
                 ButtonStyle::Primary,
             )
-            .on_disabled_hover_text(copy.t("map_level_unavailable"));
-        }
-        if button(
-            ui,
-            copy,
-            target(379.0),
-            copy.t("saveDraft"),
-            !busy && self.readable && self.dirty(),
-            ButtonStyle::Plain,
-        )
-        .clicked()
-        {
-            self.dispatch(Read::Save, ui.ctx());
+            .on_disabled_hover_text(copy.t("map_graph_unavailable"));
+            button(
+                ui,
+                copy,
+                target(379.0),
+                copy.t("verify"),
+                false,
+                ButtonStyle::Plain,
+            )
+            .on_disabled_hover_text(copy.t("map_play_unavailable"));
+        } else {
+            let label = if adopt { "adoptScope" } else { "useLevel" };
+            if button(
+                ui,
+                copy,
+                target(325.0),
+                copy.t(label),
+                adopt,
+                ButtonStyle::Primary,
+            )
+            .on_disabled_hover_text(copy.t("map_level_unavailable"))
+            .clicked()
+            {
+                self.confirm = true;
+            }
+            if button(
+                ui,
+                copy,
+                target(379.0),
+                copy.t("saveDraft"),
+                !busy && self.readable && self.dirty(),
+                ButtonStyle::Plain,
+            )
+            .clicked()
+            {
+                self.dispatch(Read::Save, ui.ctx());
+            }
         }
         if button(
             ui,
@@ -665,12 +789,13 @@ impl Workspace {
         .clicked()
         {
             self.details = !self.details;
+            ui.ctx().request_repaint();
         }
         page.text(
             ui,
             copy,
             x + 17.0,
-            519.0,
+            519.0 + shift,
             copy.t(if busy { "map_loading" } else { "map_kept" }),
             11.0,
             false,
@@ -697,14 +822,10 @@ impl Workspace {
                         .add_enabled(adopt, egui::Button::new(copy.t("useMap")))
                         .clicked()
                     {
-                        if let Some(token) = &self.token {
-                            self.requested_adoption =
-                                Some((self.scope.draft.clone(), token.clone()));
-                            intent = ReviewIntent::Adopt {
-                                scope: self.scope.clone(),
-                                draft: self.form.clone(),
-                            };
-                        }
+                        intent = ReviewIntent::Adopt {
+                            scope: self.scope.clone(),
+                            draft: self.form.clone(),
+                        };
                         self.confirm = false;
                     }
                 });
@@ -744,6 +865,11 @@ impl Workspace {
             }
             ui.fonts_mut(|fonts| fonts.layout_job(job))
         };
+        let focus = if !busy && self.readable {
+            self.focus_cell.take()
+        } else {
+            None
+        };
         let response = egui::ScrollArea::both()
             .id_salt("map_source_scroll")
             .max_height(text_rect.height())
@@ -757,28 +883,39 @@ impl Workspace {
                     .desired_width(text_rect.width())
                     .layouter(&mut layouter)
                     .show(ui);
-                if let Some((x, y)) = self.focus_cell.take() {
-                    // 从格子反解到原文字符，行尾仍保留原始换行长度。
-                    let index = self
-                        .form
-                        .source
-                        .split_inclusive('\n')
+                if let Some((x, y)) = focus {
+                    // 按原文字符计数，缺列时停在该行末尾，换行符仍计入后续行的偏移。
+                    let mut lines = self.form.source.split_inclusive('\n');
+                    let line_start = lines
+                        .by_ref()
                         .take(y)
                         .map(|line| line.chars().count())
-                        .sum::<usize>()
-                        + x;
+                        .sum::<usize>();
+                    let columns = lines
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches(['\r', '\n'])
+                        .chars()
+                        .count();
+                    let cursor = egui::text::CCursor::new(line_start + x.min(columns));
                     edit.state
                         .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(
-                            egui::text::CCursor::new(index.min(self.form.source.chars().count())),
-                        )));
+                        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
                     edit.state.store(ui.ctx(), id);
                     edit.response.request_focus();
-                    edit.response.scroll_to_me(None);
+                    ui.scroll_to_rect(
+                        edit.galley
+                            .pos_from_cursor(cursor)
+                            .translate(edit.galley_pos.to_vec2()),
+                        Some(egui::Align::Center),
+                    );
                 }
                 edit.response
             })
             .inner;
+        if focus.is_some() {
+            ui.scroll_to_rect(text_rect, None);
+        }
         if response.changed() {
             self.parsed = Preview::read(&self.form);
         }
@@ -882,19 +1019,40 @@ impl Workspace {
                 )
                 .clicked()
                 {
-                    self.form.selected = Some((col, row));
                     self.focus_cell = Some((col, row));
+                    ui.ctx().request_repaint();
+                }
+            } else if let Some(index) = issue.binding
+                && let Some(binding) = self.form.legend.get(index)
+            {
+                let label = format!(
+                    "{} · {} {}",
+                    copy.t(binding.tile.key()),
+                    copy.t("map_legend_item"),
+                    index + 1
+                );
+                if button(
+                    ui,
+                    copy,
+                    page.rect(x + 12.0, y + 14.0, width - 24.0, 44.0),
+                    &label,
+                    !busy && self.readable,
+                    ButtonStyle::Link,
+                )
+                .on_hover_text(copy.t(issue.key))
+                .clicked()
+                {
+                    self.legend_open = true;
+                    self.focus_binding = Some(index);
+                    ui.ctx().request_repaint();
                 }
             } else {
-                let label = issue.binding.map(|index| {
-                    format!("{} · {} {}", copy.t(issue.key), copy.t("legend"), index + 1)
-                });
                 page.text(
                     ui,
                     copy,
                     x + 16.0,
                     y + 31.0,
-                    label.as_deref().unwrap_or(copy.t(issue.key)),
+                    copy.t(issue.key),
                     12.0,
                     false,
                     MUTED,
@@ -946,12 +1104,13 @@ impl Workspace {
                     copy,
                     page.rect(x + 10.0, bottom + 28.0, (width * 0.55).min(245.0), 43.0),
                     &label,
-                    true,
+                    !busy,
                     ButtonStyle::Link,
                 )
                 .clicked()
                 {
                     self.focus_cell = Some((col, row));
+                    ui.ctx().request_repaint();
                 }
             }
         }
@@ -987,23 +1146,62 @@ impl Workspace {
         if let Some(message) = facts.notice {
             ui.label(message);
         }
-        if self.legend_open && self.job.is_none() && !facts.busy {
+        let idle = self.job.is_none() && !facts.busy;
+        if self.legend_open {
+            ui.label(RichText::new(copy.t("map_legend")).font(font(copy, 15.0, true)));
+            let issue = self.parsed.issue.as_ref().and_then(|issue| issue.binding);
+            let focus = if idle {
+                self.focus_binding.take()
+            } else {
+                None
+            };
             ui.horizontal_wrapped(|ui| {
                 let mut changed = false;
-                for binding in &mut self.form.legend {
-                    ui.label(copy.t(binding.tile.key()));
-                    changed |= ui
-                        .add(egui::TextEdit::singleline(&mut binding.symbol).desired_width(25.0))
-                        .changed();
+                for (index, binding) in self.form.legend.iter_mut().enumerate() {
+                    let label = ui.label(
+                        RichText::new(copy.t(binding.tile.key()))
+                            .font(font(copy, 12.0, false))
+                            .color(if issue == Some(index) {
+                                ui.visuals().error_fg_color
+                            } else {
+                                INK
+                            }),
+                    );
+                    let id = ui.make_persistent_id(("map_legend_entry", index));
+                    let mut edit = egui::TextEdit::singleline(&mut binding.symbol)
+                        .id(id)
+                        .desired_width(40.0)
+                        .interactive(idle && self.readable)
+                        .show(ui);
+                    edit.response.response = edit.response.response.labelled_by(label.id);
+                    if focus == Some(index) {
+                        // 选中原图例字符，可直接替换，保存仍走同一份草稿。
+                        let end = egui::text::CCursor::new(binding.symbol.chars().count());
+                        edit.state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                end,
+                            )));
+                        edit.state.store(ui.ctx(), id);
+                        edit.response.request_focus();
+                        edit.response.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    changed |= edit.response.changed();
                 }
                 if changed {
                     self.parsed = Preview::read(&self.form);
+                    ui.ctx().request_repaint();
                 }
             });
+        }
+        if let Some(message) = self.receipt(facts) {
+            ui.label(message);
         }
         if !self.details {
             return;
         }
+        ui.add_space(8.0);
         ui.label(format!(
             "{} {} · {} {}",
             copy.t("old_revision"),
@@ -1015,12 +1213,48 @@ impl Workspace {
             ui.colored_label(ui.visuals().warn_fg_color, copy.t("base_changed"));
         }
         if let Some(route) = self.parsed.route {
-            ui.label(copy.t(route));
+            ui.label(RichText::new(copy.t(route)).font(font(copy, 13.0, false)));
+        }
+        if self.conditional_diagnostics() {
+            ui.horizontal_wrapped(|ui| {
+                for &(col, row) in &self.parsed.path {
+                    let tile = self.parsed.rows[row][col];
+                    if !matches!(tile, Tile::Door | Tile::Chest | Tile::Key | Tile::Exit) {
+                        continue;
+                    }
+                    let label = format!("{} · Ground · ({col},{row})", copy.t(tile.key()));
+                    if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
+                        self.form.selected = Some((col, row));
+                        self.focus_cell = Some((col, row));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        self.can_adopt(facts),
+                        egui::Button::new(copy.t("adoptScope")),
+                    )
+                    .clicked()
+                {
+                    self.confirm = true;
+                    ui.ctx().request_repaint();
+                }
+                if ui
+                    .add_enabled(
+                        idle && self.readable && self.dirty(),
+                        egui::Button::new(copy.t("saveDraft")),
+                    )
+                    .clicked()
+                {
+                    self.dispatch(Read::Save, ui.ctx());
+                }
+            });
         }
         if !facts.map_registry {
             ui.label(copy.t("map_scope_unavailable"));
         }
-        let idle = self.job.is_none() && !facts.busy;
         let dirty = self.dirty();
         ui.horizontal_wrapped(|ui| {
             if ui

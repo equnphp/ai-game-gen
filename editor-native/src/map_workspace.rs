@@ -1,4 +1,5 @@
 use crate::{
+    map_adoption::{AdoptionState, Observation},
     map_draft_store::{Scope, Store},
     text_map::{Draft, Preview},
 };
@@ -30,6 +31,12 @@ enum Reply {
     Saved(String),
 }
 
+struct Inspection {
+    scope: Scope,
+    token: String,
+    head: String,
+}
+
 pub struct Workspace {
     pub refresh_requested: bool,
     root: PathBuf,
@@ -44,12 +51,14 @@ pub struct Workspace {
     error: Option<(&'static str, String)>,
     operation: &'static str,
     focus_cell: Option<(usize, usize)>,
+    focus_binding: Option<usize>,
     details: bool,
     legend_open: bool,
     language_menu: bool,
     confirm: bool,
     icons: Vec<egui::TextureHandle>,
-    requested_adoption: Option<(String, String)>,
+    inspection: Option<Inspection>,
+    receipt: Option<(String, String)>,
 }
 
 impl Workspace {
@@ -79,12 +88,14 @@ impl Workspace {
             error: None,
             operation: "load_failed",
             focus_cell: None,
+            focus_binding: None,
             details: false,
             legend_open: false,
             language_menu: false,
             confirm: false,
             icons: Vec::new(),
-            requested_adoption: None,
+            inspection: None,
+            receipt: None,
         };
         workspace.dispatch(Read::Latest, ctx);
         workspace
@@ -94,6 +105,79 @@ impl Workspace {
     }
     pub fn blocks_close(&self) -> bool {
         self.job.is_some() || self.dirty()
+    }
+
+    fn saved_token(&self) -> Option<&str> {
+        if self.readable && self.job.is_none() && !self.dirty() {
+            self.token.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn invalidate_inspection(&mut self) {
+        self.inspection = None;
+    }
+
+    pub fn record_adoption(&mut self, message: &str) {
+        self.receipt = self
+            .saved_token()
+            .map(|token| (token.to_owned(), message.to_owned()));
+    }
+
+    pub fn take_inspection(
+        &mut self,
+        project: Option<&str>,
+        branch: Option<&str>,
+        head: &str,
+    ) -> Option<(Scope, String)> {
+        let token = self.saved_token()?;
+        if head.is_empty()
+            || project != Some(self.scope.project.as_str())
+            || branch != Some(self.scope.branch.as_str())
+            || self.inspection_matches(token, head)
+        {
+            return None;
+        }
+        // 按已保存版本与工程头去重；失败后也只响应显式重试或新的身份。
+        let token = token.to_owned();
+        self.inspection = Some(Inspection {
+            scope: self.scope.clone(),
+            token: token.clone(),
+            head: head.to_owned(),
+        });
+        Some((self.scope.clone(), token))
+    }
+
+    fn inspection_matches(&self, token: &str, head: &str) -> bool {
+        self.inspection.as_ref().is_some_and(|sent| {
+            sent.scope == self.scope && sent.token == token && sent.head == head
+        })
+    }
+
+    pub fn finish_inspection(&mut self, observation: &Observation, head: &str) {
+        // Core 可在同一次查询中读到新 head。已核对该 head 时无需重复读取。
+        if let Some(sent) = &mut self.inspection
+            && observation.scope == sent.scope
+            && observation.token == sent.token
+            && observation.head == head
+        {
+            sent.head = head.to_owned();
+        }
+    }
+
+    fn adoption_state<'a>(
+        &self,
+        head: &str,
+        observation: Option<&'a Observation>,
+    ) -> Option<&'a AdoptionState> {
+        let token = self.saved_token()?;
+        let observation = observation?;
+        (self.inspection_matches(token, head)
+            && observation.scope == self.scope
+            && observation.token == token
+            && observation.head == head)
+            .then_some(&observation.state)
     }
 
     fn dispatch(&mut self, command: Read, ctx: &egui::Context) {
@@ -189,7 +273,10 @@ impl Workspace {
         self.parsed = Preview::read(&self.form);
         self.error = None;
         self.focus_cell = None;
+        self.focus_binding = None;
         self.confirm = false;
+        self.receipt = None;
+        self.invalidate_inspection();
     }
 }
 

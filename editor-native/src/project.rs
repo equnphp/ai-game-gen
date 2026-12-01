@@ -12,6 +12,10 @@ pub enum Action {
     Rename(String),
     Undo,
     Redo,
+    InspectMap {
+        scope: crate::map_draft_store::Scope,
+        token: String,
+    },
     AdoptMap {
         scope: crate::map_draft_store::Scope,
         draft: crate::text_map::Draft,
@@ -31,7 +35,7 @@ pub struct Snapshot {
     pub undo: bool,
     pub redo: bool,
     pub map_registry: bool,
-    pub adopted_map: Option<(String, String)>,
+    pub map_observation: Option<crate::map_adoption::Observation>,
 }
 
 impl Snapshot {
@@ -115,8 +119,49 @@ impl Snapshot {
     ) -> Result<String, String> {
         let id = self.project_id.as_deref();
         match action {
-            Action::Refresh => {}
+            Action::Refresh => {
+                self.map_observation = None;
+            }
+            Action::InspectMap { scope, token } => {
+                use crate::map_adoption::{AdoptionState, Observation};
+                let result = (|| {
+                    if self.project_id.as_ref() != Some(&scope.project)
+                        || self.branch_id.as_ref() != Some(&scope.branch)
+                    {
+                        return Err("草稿所属工程或分支已变化".to_owned());
+                    }
+                    // 在一次后台查询内读取当前文档清单，最后核对 head，防止分页期间跨修订。
+                    self.refresh(host, root)?;
+                    if !self.map_registry {
+                        return Ok(AdoptionState::Unavailable);
+                    }
+                    let store = crate::map_draft_store::Store::for_projects(root)?;
+                    let (draft, saved_token) = store.load(&scope)?.ok_or("原草稿已不存在")?;
+                    if token != saved_token {
+                        return Err("草稿已更新，请重新加载".into());
+                    }
+                    let state =
+                        crate::map_adoption::inspect(host, &scope, &draft, &self.documents)?;
+                    let latest =
+                        request(host, "project.read", Some(&scope.project), None, json!({}))?;
+                    if latest["headRevision"] != self.head {
+                        return Err("核对期间工程已更新，请刷新".into());
+                    }
+                    Ok(state)
+                })();
+                self.map_observation = Some(Observation {
+                    scope,
+                    token,
+                    head: self.head.clone(),
+                    state: result
+                        .as_ref()
+                        .cloned()
+                        .unwrap_or(AdoptionState::Unavailable),
+                });
+                return result.map(|_| String::new());
+            }
             Action::AdoptMap { scope, draft } => {
+                self.map_observation = None;
                 if id != Some(&scope.project) || self.branch_id.as_deref() != Some(&scope.branch) {
                     return Err("草稿所属工程或分支已变化".into());
                 }
@@ -130,7 +175,6 @@ impl Snapshot {
                     return Err("已存草稿发生变化，请重读后再确认".into());
                 }
                 let revision = crate::map_adoption::adopt(host, &scope, &draft)?;
-                self.adopted_map = Some((scope.draft, revision.clone()));
                 return Ok(format!("独立逻辑地图已采用到修订 {revision}"));
             }
             Action::Create(name) => {
@@ -254,8 +298,9 @@ pub fn connect(
             }
         };
         for action in commands {
+            let inspecting = matches!(action, Action::InspectMap { .. });
             let result = view.apply(&mut host, &root, action);
-            let refresh_error = if result.is_ok() {
+            let refresh_error = if result.is_ok() && !inspecting {
                 view.refresh(&mut host, &root).err()
             } else {
                 None

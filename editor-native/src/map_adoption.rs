@@ -8,6 +8,26 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
+#[path = "map_receipt.rs"]
+mod map_receipt;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdoptionState {
+    Never,
+    Current { revision: String },
+    Changed { revision: String },
+    Absent { revision: String },
+    Existing,
+    Unavailable,
+}
+
+#[derive(Clone)]
+pub struct Observation {
+    pub scope: Scope,
+    pub token: String,
+    pub head: String,
+    pub state: AdoptionState,
+}
 
 pub const CATALOG: &str = "sha256:670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19";
 const KINDS: [&str; 5] = [
@@ -119,11 +139,19 @@ pub(crate) fn check_catalog(host: &mut CoreHost, project: &str) -> Result<(), St
 }
 
 fn receipt(data: &Value) -> Result<String, String> {
-    if data["durable"] != true {
+    if data["durable"] != true
+        || !["snapshotId", "transactionId"].iter().all(|key| {
+            data[*key]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .is_some()
+        })
+    {
         return Err("未收到持久化回执".into());
     }
     data["revision"]
         .as_str()
+        .filter(|s| s.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == *s))
         .map(str::to_owned)
         .ok_or_else(|| "缺少持久化修订号".into())
 }
@@ -142,6 +170,7 @@ fn lookup(host: &mut CoreHost, project: &str, id: Uuid) -> Result<Option<String>
     if saved["op"] != "document.commit"
         || saved["status"] != "SUCCEEDED"
         || saved["result"]["requestId"] != id.to_string()
+        || saved["result"]["op"] != "document.commit"
         || saved["result"]["ok"] != true
     {
         return Err("原地图提交的回执无法核对".into());
@@ -149,20 +178,37 @@ fn lookup(host: &mut CoreHost, project: &str, id: Uuid) -> Result<Option<String>
     receipt(&saved["result"]["data"]).map(Some)
 }
 
-pub fn adopt(host: &mut CoreHost, scope: &Scope, draft: &Draft) -> Result<String, String> {
-    let project = Some(scope.project.as_str());
-    let base = Some(draft.base_revision.as_str());
-    let ops = operations(scope, draft)?;
-    let params = json!({"operations":ops});
-    let encoded = serde_json::to_vec(&params).map_err(|e| e.to_string())?;
-    let commit_id = stable_id(
+fn commit_identity(scope: &Scope, draft: &Draft, params: &Value) -> Result<Uuid, String> {
+    // 沿用首次交付的请求字节和命名规则，使升级前已提交的草稿也能找回回执。
+    let encoded = serde_json::to_vec(params).map_err(|e| e.to_string())?;
+    Ok(stable_id(
         scope,
         &format!(
             "commit/{}/{:x}",
             draft.base_revision,
             Sha256::digest(&encoded)
         ),
-    );
+    ))
+}
+
+pub fn inspect(
+    host: &mut CoreHost,
+    scope: &Scope,
+    draft: &Draft,
+    documents: &[Value],
+) -> Result<AdoptionState, String> {
+    let params = json!({"operations":operations(scope, draft)?});
+    let commit_id = commit_identity(scope, draft, &params)?;
+    let revision = lookup(host, &scope.project, commit_id)?;
+    let operations = params["operations"].as_array().ok_or("缺少预期地图操作")?;
+    map_receipt::classify(operations, documents, revision)
+}
+
+pub fn adopt(host: &mut CoreHost, scope: &Scope, draft: &Draft) -> Result<String, String> {
+    let project = Some(scope.project.as_str());
+    let base = Some(draft.base_revision.as_str());
+    let params = json!({"operations":operations(scope, draft)?});
+    let commit_id = commit_identity(scope, draft, &params)?;
     if let Some(revision) = lookup(host, &scope.project, commit_id)? {
         return Ok(revision);
     }

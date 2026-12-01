@@ -30,6 +30,8 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
                 view: Snapshot::default(),
                 available: false,
                 busy: false,
+                map_inspecting: false,
+                map_adopting: false,
                 new_name: String::new(),
                 read_only: false,
                 draft: String::new(),
@@ -56,6 +58,8 @@ struct Editor {
     view: Snapshot,
     available: bool,
     busy: bool,
+    map_inspecting: bool,
+    map_adopting: bool,
     new_name: String,
     read_only: bool,
     draft: String,
@@ -68,10 +72,18 @@ impl Editor {
         if self.busy {
             return;
         }
+        let inspecting = matches!(action, Action::InspectMap { .. });
+        let adopting = matches!(action, Action::AdoptMap { .. });
         self.busy = self
             .commands
             .as_ref()
             .is_some_and(|tx| tx.send(action).is_ok());
+        self.map_inspecting = self.busy && inspecting;
+        self.map_adopting = self.busy && adopting;
+        if inspecting {
+            self.view.map_observation = None;
+            return;
+        }
         if !self.busy {
             self.notice = "工程服务已关闭".into();
             if self.map.is_some() {
@@ -91,13 +103,25 @@ impl Editor {
     }
     fn receive(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
+            let adopting = std::mem::take(&mut self.map_adopting);
             self.busy = false;
             self.available = update.available;
             self.view = update.view;
+            // 只读查询保留编辑内容和最近的写入回执；其结果只更新采用状态。
+            if std::mem::take(&mut self.map_inspecting) {
+                if let (Some(map), Some(observation)) = (&mut self.map, &self.view.map_observation)
+                {
+                    map.finish_inspection(observation, &self.view.head);
+                }
+                continue;
+            }
             match update.result {
                 Ok(status) => {
-                    self.notice = status;
+                    if adopting && let Some(map) = &mut self.map {
+                        map.record_adoption(&status);
+                    }
                     self.map_notice = None;
+                    self.notice = status;
                     self.draft = self.saved_name().to_owned();
                 }
                 Err(error) => {
@@ -252,7 +276,9 @@ impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive();
         if ui.ctx().input(|i| i.viewport().close_requested())
-            && (self.busy || self.dirty() || self.map.as_ref().is_some_and(Workspace::blocks_close))
+            && ((self.busy && !self.map_inspecting)
+                || self.dirty()
+                || self.map.as_ref().is_some_and(Workspace::blocks_close))
         {
             // 窗口退出前保留未提交草稿，用户可保存或明确放弃。
             ui.ctx()
@@ -280,24 +306,35 @@ impl eframe::App for Editor {
                             notice: self.map_notice.as_deref(),
                             available: self.available && !self.view.read_only,
                             map_registry: self.view.map_registry,
-                            adopted: self.view.adopted_map.as_ref(),
-                            busy: self.busy,
+                            observation: self.view.map_observation.as_ref(),
+                            inspecting: self.map_inspecting,
+                            busy: self.busy && !self.map_inspecting,
                         },
                     )
                 })
                 .inner;
-            let refresh = !self.busy && std::mem::take(&mut map.refresh_requested);
             match intent {
-                ReviewIntent::None => {}
                 ReviewIntent::Back => {
                     self.map = None;
                 }
                 ReviewIntent::Adopt { scope, draft } => {
+                    map.invalidate_inspection();
                     self.send(Action::AdoptMap { scope, draft })
                 }
-            }
-            if refresh {
-                self.send(Action::Refresh);
+                ReviewIntent::None if !self.busy => {
+                    if std::mem::take(&mut map.refresh_requested) {
+                        map.invalidate_inspection();
+                        self.send(Action::Refresh);
+                    } else if let Some((scope, token)) = map.take_inspection(
+                        self.view.project_id.as_deref(),
+                        self.view.branch_id.as_deref(),
+                        &self.view.head,
+                    ) {
+                        self.send(Action::InspectMap { scope, token });
+                        ui.ctx().request_repaint();
+                    }
+                }
+                ReviewIntent::None => {}
             }
             return;
         }
