@@ -1,3 +1,4 @@
+mod map_adoption;
 mod map_copy;
 mod map_draft_store;
 mod map_preview;

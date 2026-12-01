@@ -12,6 +12,10 @@ pub enum Action {
     Rename(String),
     Undo,
     Redo,
+    AdoptMap {
+        scope: crate::map_draft_store::Scope,
+        draft: crate::text_map::Draft,
+    },
 }
 
 #[derive(Default, Clone)]
@@ -26,6 +30,8 @@ pub struct Snapshot {
     pub selected: Option<Value>,
     pub undo: bool,
     pub redo: bool,
+    pub map_registry: bool,
+    pub adopted_map: Option<(String, String)>,
 }
 
 impl Snapshot {
@@ -49,6 +55,9 @@ impl Snapshot {
         let info = request(host, "project.read", Some(id), None, json!({}))?;
         self.name = string(&info, "name")?;
         self.head = string(&info, "headRevision")?;
+        self.map_registry = info["schemaCatalogHash"] == crate::map_adoption::CATALOG
+            && info["formatVersion"] == 2
+            && (self.map_registry || crate::map_adoption::check_catalog(host, id).is_ok());
         self.read_only = info["readOnlyReasons"]
             .as_array()
             .is_some_and(|reasons| !reasons.is_empty());
@@ -98,10 +107,32 @@ impl Snapshot {
         self.redo = history["redoCount"].as_u64().unwrap_or(0) > 0;
         Ok(())
     }
-    fn apply(&mut self, host: &mut CoreHost, action: Action) -> Result<String, String> {
+    fn apply(
+        &mut self,
+        host: &mut CoreHost,
+        root: &Path,
+        action: Action,
+    ) -> Result<String, String> {
         let id = self.project_id.as_deref();
         match action {
             Action::Refresh => {}
+            Action::AdoptMap { scope, draft } => {
+                if id != Some(&scope.project) || self.branch_id.as_deref() != Some(&scope.branch) {
+                    return Err("草稿所属工程或分支已变化".into());
+                }
+                if self.read_only || !self.map_registry {
+                    return Err("当前工程未开放地图写入".into());
+                }
+                // 在工作线程核对作者刚确认的已存草稿，避免另一窗口更新后仍采用过期布局。
+                let store = crate::map_draft_store::Store::for_projects(root)?;
+                let (stored, _) = store.load(&scope)?.ok_or("请先保存地图草稿")?;
+                if stored != draft {
+                    return Err("已存草稿发生变化，请重读后再确认".into());
+                }
+                let revision = crate::map_adoption::adopt(host, &scope, &draft)?;
+                self.adopted_map = Some((scope.draft, revision.clone()));
+                return Ok(format!("独立逻辑地图已采用到修订 {revision}"));
+            }
             Action::Create(name) => {
                 let project = Uuid::new_v4().to_string();
                 let reply = request(
@@ -223,7 +254,7 @@ pub fn connect(
             }
         };
         for action in commands {
-            let result = view.apply(&mut host, action);
+            let result = view.apply(&mut host, &root, action);
             let refresh_error = if result.is_ok() {
                 view.refresh(&mut host, &root).err()
             } else {

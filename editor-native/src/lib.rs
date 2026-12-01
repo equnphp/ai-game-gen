@@ -35,7 +35,20 @@ pub fn request(
     revision: Option<&str>,
     params: Value,
 ) -> Result<Value, String> {
-    let mut message = json!({"protocolVersion":"1.1","requestId":Uuid::new_v4().to_string(),"op":op,"params":params});
+    request_with_id(host, Uuid::new_v4(), op, project, revision, params)
+}
+
+// 对持久操作，调用方保留受理身份；断线后可用同一身份查回原回执。
+pub fn request_with_id(
+    host: &mut CoreHost,
+    id: Uuid,
+    op: &str,
+    project: Option<&str>,
+    revision: Option<&str>,
+    params: Value,
+) -> Result<Value, String> {
+    let mut message =
+        json!({"protocolVersion":"1.1","requestId":id.to_string(),"op":op,"params":params});
     if let Some(id) = project {
         message["projectId"] = json!(id);
     }
