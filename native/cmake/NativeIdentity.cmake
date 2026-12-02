@@ -11,6 +11,8 @@ foreach(GG_FILE IN LISTS GG_IDENTITY_FILES)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${GG_FILE}")
 endforeach()
 string(SHA256 GG_SOURCE_HASH "${GG_SOURCE_PREIMAGE}")
+# 注册读者和公有描述由实际编入的合同头决定，外部配置的绝对路径不直接进入身份。
+file(SHA256 "${CMAKE_CURRENT_BINARY_DIR}/generated/contracts.hpp" GG_NATIVE_CONTRACTS_HASH)
 file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/messages.schema.json" GG_REQUEST_1_0_HASH)
 file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/messages_v1_1.schema.json" GG_REQUEST_1_1_HASH)
 file(STRINGS "${GG_VENDOR}/sqlite/sqlite3.h" GG_SQLITE_SOURCE_LINE REGEX "^#define SQLITE_SOURCE_ID +\"")
