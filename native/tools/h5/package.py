@@ -216,8 +216,15 @@ def development_binding(component_root, registry_preimage, compile_proof, files,
             and all(PUBLIC_E[7:].encode() in parts[WINDOWS_ROLES[role]] for role in ("CORE", "ARTIFACT")),
             "Public E reader proof does not match installed Core and Artifact")
     require(compiled["artifactDllSha256"] == records[artifact_name]["sha256"]
-            and compiled["manifestHash"] == ref["manifestHash"] and len(manifest["blocks"]) == 1
-            and compiled["irHash"] == manifest["blocks"][0]["hash"], "H5 ABI build proof does not match the package")
+            and compiled["manifestHash"] == ref["manifestHash"], "H5 ABI build proof does not match the package")
+    # 新实证可附完整块摘要清单。旧单图工具只留下一个摘要，包的块集合始终以已读取的 manifest 为准。
+    actual_hashes = {block["hash"] for block in manifest["blocks"]}
+    if "irHashes" in compiled:
+        proof_hashes = compiled["irHashes"]
+        require(isinstance(proof_hashes, list) and len(proof_hashes) == len(actual_hashes)
+                and set(proof_hashes) == actual_hashes, "H5 ABI proof has a different block set")
+    if "irHash" in compiled:
+        require(compiled["irHash"] in actual_hashes, "H5 ABI proof references an absent block")
 
     def package_file(name):
         return logical_descriptor(name, files[name])
@@ -241,6 +248,46 @@ def development_binding(component_root, registry_preimage, compile_proof, files,
                 "artifactManifestHash": ref["manifestHash"], "scope": "development_only"}
     files["provenance/h5-build-binding.json"] = encode(binding)
     files["provenance/h5-binding-evidence.json"] = encode(evidence)
+
+
+def fixed_partitions(prepare_reply, execute_reply, files, ref, compiler, packager_hash):
+    prepare_raw = read_explicit(prepare_reply, MIB)
+    execute_raw = read_explicit(execute_reply, MIB)
+    prepare, execute = strict_json(prepare_raw), strict_json(execute_raw)
+    require(all(reply["ok"] is True and reply["protocolVersion"] == "1.0"
+                and reply["data"]["diagnostics"] == [] for reply in (prepare, execute))
+            and execute["data"]["artifact"] == ref, "H5 ABI replies do not describe this compiled artifact")
+    prepared = prepare["data"]
+    snapshot, source, options = prepared["snapshot"], prepared["sourceClosure"], prepared["options"]
+    bundle = strict_json(files["data/runtime-bundle.json"])
+    require(snapshot == source["snapshot"] and HASH.fullmatch(snapshot["manifestHash"])
+            and snapshot["schemaCatalogHash"] == bundle["schemaCatalogHash"]
+            and source["format"] == "gg-h5-fixed-source/1" and source["entrySceneId"] == bundle["entrySceneId"]
+            and prepared["sourceClosureHash"] == digest(encode(source)) and prepared["compilerBuild"] == compiler,
+            "H5 fixed source closure does not describe this build")
+    config_id = source["exportConfigDocumentId"]
+    require(UUID.fullmatch(config_id) and options == {
+        "exportConfigDocumentId": config_id, "buildType": "debug", "includeSourceMaps": False,
+        "signingCredentialRef": None, "targetProfileId": "h5-v1", "targetRulesetHash": RULESET,
+    }, "Resolved H5 prepare options are outside the frozen route")
+    configs = [doc for doc in source["documents"] if doc["documentId"] == config_id]
+    require(len(configs) == 1 and configs[0]["kind"] == "project.export" and configs[0]["schemaVersion"] == 2
+            and configs[0]["roles"] == ["export_config"] and UUID.fullmatch(configs[0]["versionId"])
+            and HASH.fullmatch(configs[0]["contentHash"]), "Missing fixed export config identity")
+    lowering = {key: bundle[key] for key in ("entrySceneId", "compilerBuild", "catalogHash",
+                                             "runtimeProfileId", "runtimeProfileHash")}
+    # 与 H5 prepare 相同的计划规范预像把固定快照、已解析选项和本次 lowering 锁在一起。
+    plan = {"planVersion": 1, "route": "gg-h5-graph1-source-2a.dev.1", "planId": prepared["planId"],
+            "snapshot": snapshot, "options": options, "lowering": lowering, "diagnostics": [],
+            "sourceClosureHash": prepared["sourceClosureHash"]}
+    require(UUID.fullmatch(plan["planId"]) and digest(encode(plan)) == prepared["planHash"],
+            "H5 prepare plan digest mismatch")
+    return {"snapshot.schemaCatalogHash": snapshot["schemaCatalogHash"], "manifestHash": snapshot["manifestHash"],
+            "exportConfigVersion": configs[0]["versionId"], "sourceClosureHash": prepared["sourceClosureHash"],
+            "compilerBuild": compiler, "packagerBuildHash": packager_hash, "runtimePairHash": PAIR_HASH,
+            "targetRulesetHash": RULESET, "resolvedOptionsHash": digest(encode(options)),
+            "resolvedOptions": options, "artifactManifestHash": ref["manifestHash"], "planHash": prepared["planHash"],
+            "prepareReplySha256": digest(prepare_raw), "executeReplySha256": digest(execute_raw)}
 
 
 def read_runtime(root):
@@ -440,13 +487,14 @@ def build_inputs(sources):
             "--artifact", "${artifact}", "--licenses", "${licenses}", "--ruleset", "${ruleset}",
             "--route-registration", "${routeRegistration}", "--output", "${output}",
             "--component-root", "${componentRoot}", "--registry-preimage", "${registryPreimage}",
-            "--compile-proof", "${compileProof}",
+            "--compile-proof", "${compileProof}", "--prepare-reply", "${prepareReply}",
+            "--execute-reply", "${executeReply}",
         ]}],
     })
 
 
 def package(tools, runtime, artifact, licenses, ruleset, route_registration, output,
-            component_root=None, registry_preimage=None, compile_proof=None):
+            component_root=None, registry_preimage=None, compile_proof=None, prepare_reply=None, execute_reply=None):
     tools = directory(tools)
     require(Path(__file__).resolve() == (tools / "tools/h5/package.py").resolve(), "Explicit tool root does not own this packager")
     ruleset = read_file(directory(ruleset.parent) / ruleset.name, MIB)
@@ -489,14 +537,19 @@ def package(tools, runtime, artifact, licenses, ruleset, route_registration, out
     })
     require(len({item is None for item in (component_root, registry_preimage, compile_proof)}) == 1,
             "Component root, registry preimage and H5 compile proof must be supplied together")
+    require((prepare_reply is None) == (execute_reply is None), "H5 prepare and execute replies must be supplied together")
     if component_root is not None:
         development_binding(component_root, registry_preimage, compile_proof, files, sources, ref, compiler_build)
+    partitions = None
+    if prepare_reply is not None:
+        partitions = fixed_partitions(prepare_reply, execute_reply, files, ref, compiler_build, digest(identity))
     files["development-receipt.json"] = encode({
         "schema": "gg-h5-development-receipt/1", "scope": "development_only",
         "targetRulesetHash": RULESET, "runtimePairHash": PAIR_HASH, "compilerBuild": compiler_build,
         "packagerBuildHash": digest(identity), "packagerBuildInputs": "provenance/packager-build-inputs.json",
         "artifactManifestHash": ref["manifestHash"], "sourceLicenseVerified": False,
         "componentInstallationBinding": ("development_verified" if component_root is not None else "not_provided"),
+        "partitions": partitions,
         "browserVerification": "not_run",
         "runtimeVerification": "not_run", "release_permitted": False,
     })
@@ -514,12 +567,15 @@ def main():
     parser.add_argument("--component-root", type=Path, help="可选的私有 Windows x64 组件安装根目录")
     parser.add_argument("--registry-preimage", type=Path, help="可选的实际公开 E reader 构建预像")
     parser.add_argument("--compile-proof", type=Path, help="可选的本次 H5 ABI 编译实证 JSON")
+    parser.add_argument("--prepare-reply", type=Path, help="可选的原始 H5 ABI prepare 成功回复")
+    parser.add_argument("--execute-reply", type=Path, help="可选的同一次 H5 ABI execute 成功回复")
     parser.add_argument("--output", type=Path, required=True, help="已存在父目录下的新开发包目录")
     args = parser.parse_args()
     try:
         result = package(args.tool_root, args.runtime, args.artifact, args.licenses,
                          args.ruleset, args.route_registration, args.output,
-                         args.component_root, args.registry_preimage, args.compile_proof)
+                         args.component_root, args.registry_preimage, args.compile_proof,
+                         args.prepare_reply, args.execute_reply)
         print(encode(result).decode("utf-8"))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         parser.exit(1, f"H5 development package: {error}\n")

@@ -1,5 +1,6 @@
-// 开发入口消费两个 document.read 的 data。正式 Artifact 调用直接传入受信快照状态。
+// 开发入口可读取固定快照或使用两份 document.read 的 data 作为 fixture。
 #include "artifact/godot_scene/scene_writer.hpp"
+#include "artifact/godot_scene/snapshot_writer.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -55,7 +56,7 @@ void write_new_directory(const fs::path& output, const std::map<std::string, std
     }
 }
 
-void run(const fs::path& config_file, const fs::path& scene_file, const fs::path& output) {
+godot::SceneProject read_fixture(const fs::path& config_file, const fs::path& scene_file) {
     const auto config_response = read_document(config_file);
     const auto scene_response = read_document(scene_file);
     // 修订相等只用于检查示例输入。正式调用持有 Artifact 的 SnapshotReadPort。
@@ -72,7 +73,10 @@ void run(const fs::path& config_file, const fs::path& scene_file, const fs::path
     state.documents.emplace(config_id, std::move(config));
     state.documents.emplace(scene_id, std::move(scene));
 
-    auto result = godot::emit_scene_project(state, config_id);
+    return godot::emit_scene_project(state, config_id);
+}
+
+void write_result(godot::SceneProject result, const fs::path& output) {
     result.files.emplace("gamegen-export/scene-map.json", result.source_map.dump(2) + "\n");
     auto inventory = gg::Json::array();
     for (const auto& [path, bytes] : result.files) {
@@ -85,13 +89,18 @@ void run(const fs::path& config_file, const fs::path& scene_file, const fs::path
 }
 
 int main(int argc, char** argv) {
-    if (argc != 4) {
-        std::cerr << "Usage: gg-godot-scene-writer export-data.json scene-data.json new-directory\n";
-        return 2;
-    }
     try {
-        run(fs::path(argv[1]), fs::path(argv[2]), fs::path(argv[3]));
-        return 0;
+        if (argc == 6 && std::string_view(argv[1]) == "--snapshot") {
+            write_result(godot::read_snapshot_scene(argv[2], read_document(argv[3]), argv[4]), argv[5]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) != "--snapshot") {
+            write_result(read_fixture(argv[1], argv[2]), argv[3]);
+            return 0;
+        }
+        std::cerr << "Usage: gg-godot-scene-writer export-data.json scene-data.json new-directory\n"
+                  << "   or: gg-godot-scene-writer --snapshot granted-project-dir snapshot-data.json export-id new-directory\n";
+        return 2;
     } catch (const godot::Rejection& error) {
         std::cerr << gg::Json{{"code", error.code}, {"documentId", error.document_id},
                              {"sourcePath", error.source_path}}.dump() << '\n';
