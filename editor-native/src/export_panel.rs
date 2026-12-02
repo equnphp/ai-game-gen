@@ -197,6 +197,8 @@ impl Form {
 }
 #[derive(Default)]
 pub struct ExportPanel {
+    #[cfg(target_os = "android")]
+    signing: crate::android_signing_panel::Panel,
     #[cfg(all(windows, target_arch = "x86_64"))]
     h5: crate::h5_panel::Panel,
     form: Option<Form>,
@@ -213,6 +215,10 @@ pub enum Intent {
     Run(Action),
 }
 impl ExportPanel {
+    #[cfg(target_os = "android")]
+    pub fn dismiss_overlay(&mut self) -> bool {
+        self.signing.dismiss()
+    }
     pub fn dirty(&self) -> bool {
         self.form.as_ref().is_some_and(|f| f.initial != f.edit)
     }
@@ -338,6 +344,10 @@ impl ExportPanel {
                             let active =
                                 self.form.as_ref().is_some_and(|f| f.edit.target == target);
                             if ui.selectable_label(active, label).clicked() {
+                                #[cfg(target_os = "android")]
+                                {
+                                    self.signing = Default::default();
+                                }
                                 self.selected.clear();
                                 self.sent = None;
                                 self.form = Some(
@@ -509,6 +519,10 @@ impl ExportPanel {
                                 }
                             });
                         });
+                        #[cfg(target_os = "android")]
+                        if f.edit.target == "apk" {
+                            self.signing.show(ui, c);
+                        }
                         #[cfg(all(windows, target_arch = "x86_64"))]
                         if f.edit.target == "h5"
                             && let Some(action) = self.h5.show(

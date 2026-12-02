@@ -1,4 +1,11 @@
 {
+  "apkIdentity": ["Device signing identity","本机签名身份","本機簽署身分","端末の署名 ID","기기 서명 ID","Identidad de firma del dispositivo","Identité de signature de l’appareil"],
+  "apkNoIdentity": ["No development signing identity on this device","此设备尚无开发签名身份","此裝置尚無開發簽署身分","この端末には開発用の署名 ID がありません","이 기기에 개발용 서명 ID가 없습니다","Este dispositivo no tiene identidad de firma de desarrollo","Aucune identité de signature de développement sur cet appareil"],
+  "apkSetUp": ["Set up development signing…","配置开发签名…","設定開發簽署…","開発用署名を設定…","개발용 서명 설정…","Configurar la firma de desarrollo…","Configurer la signature de développement…"],
+  "apkKeyScope": ["This device keeps the private key. Clearing app data or losing the device can prevent updates to games signed with it.","私钥保存在此设备。清除应用数据或丢失设备，可能导致使用该身份签名的游戏无法更新。","私鑰儲存在此裝置。清除應用程式資料或遺失裝置，可能使使用此身分簽署的遊戲無法更新。","秘密鍵はこの端末に保存されます。アプリデータを消去したり端末を紛失したりすると、署名したゲームを更新できなくなる場合があります。","개인 키는 이 기기에 저장됩니다. 앱 데이터를 지우거나 기기를 분실하면 이 키로 서명한 게임을 업데이트할 수 없게 될 수 있습니다.","La clave privada se guarda en este dispositivo. Borrar los datos de la aplicación o perder el dispositivo puede impedir la actualización de los juegos firmados.","La clé privée reste sur cet appareil. Effacer les données de l’application ou perdre l’appareil peut empêcher la mise à jour des jeux signés."],
+  "apkCreateIdentity": ["Create on this device","在此设备创建","在此裝置建立","この端末で作成","이 기기에서 만들기","Crear en este dispositivo","Créer sur cet appareil"],
+  "apkCert": ["Development certificate SHA-256","开发证书 SHA-256 指纹","開發憑證 SHA-256 指紋","開発用証明書の SHA-256","개발 인증서 SHA-256","SHA-256 del certificado de desarrollo","Empreinte SHA-256 du certificat de développement"],
+  "apkKeyError": ["Could not verify the device signing identity","无法核验本机签名身份","無法驗證本機簽署身分","端末の署名 ID を確認できません","기기 서명 ID를 확인할 수 없습니다","No se ha podido verificar la identidad de firma","Impossible de vérifier l’identité de signature"],
   "h5Folder": ["Output folder name","输出文件夹名称","輸出資料夾名稱","出力フォルダー名","출력 폴더 이름","Nombre de la carpeta de salida","Nom du dossier de sortie"],
   "h5Choose": ["Choose output location…","选择输出位置…","選擇輸出位置…","出力先を選択…","출력 위치 선택…","Elegir ubicación…","Choisir l’emplacement…"],
   "h5Review": ["Review H5 export","确认 H5 导出","確認 H5 匯出","H5 書き出しの確認","H5 내보내기 확인","Revisar exportación H5","Vérifier l’export H5"],

@@ -4,8 +4,40 @@ use crate::core_host::{
     wire::{Fault, Result as CoreResult},
 };
 use std::cell::RefCell;
-use std::{path::PathBuf, sync::OnceLock};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 use winit::platform::android::activity::AndroidApp;
+static BACK: AtomicBool = AtomicBool::new(false);
+static WINDOW: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+pub(crate) fn attach_window(ctx: &egui::Context) {
+    if let Ok(mut window) = WINDOW.lock() {
+        *window = Some(ctx.clone());
+    }
+}
+pub(crate) fn take_back() -> bool {
+    BACK.swap(false, Ordering::AcqRel)
+}
+
+// AndroidX 在 Java 主线程通知返回；视图状态只能在 egui 线程更新。
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_aimeta_gamegen_GameGenActivity_editorBack(
+    _: *mut jni::sys::JNIEnv,
+    _: jni::sys::jclass,
+) {
+    BACK.store(true, Ordering::Release);
+    if let Ok(window) = WINDOW.lock()
+        && let Some(ctx) = window.as_ref()
+    {
+        ctx.request_repaint();
+    }
+}
 
 thread_local! {
     // 随原生窗口事件循环生灭，不在后台线程或下一个 Activity 使用旧对象。
@@ -19,24 +51,35 @@ pub(crate) enum PickerCall {
 }
 
 pub(crate) fn documents(call: PickerCall, id: uuid::Uuid) -> Result<String, String> {
+    activity_call(Some(call), &id.to_string())
+        .map_err(|_| "ANDROID_DOCUMENT_PICKER_UNAVAILABLE".into())
+}
+
+pub(crate) fn signing_identity(create: bool) -> Result<String, String> {
+    activity_call(None, if create { "create" } else { "status" })
+        .map_err(|_| "ANDROID_SIGNING_UNAVAILABLE".into())
+}
+
+fn activity_call(picker: Option<PickerCall>, argument: &str) -> Result<String, ()> {
     use jni::{
         JValue, jni_sig, jni_str,
         objects::{JObject, JString},
         refs::Global,
     };
     ACTIVE.with_borrow(|current| {
-        let app = current.as_ref().ok_or("ANDROID_CONTEXT_UNAVAILABLE")?;
+        let app = current.as_ref().ok_or(())?;
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
         vm.attach_current_thread(|env| -> jni::errors::Result<String> {
             // GameActivity 拥有该全局引用；借用期不能超过事件循环。
             let raw = app.activity_as_ptr().cast();
             let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
-            let arg = env.new_string(id.to_string())?;
+            let arg = env.new_string(argument)?;
             let args = [JValue::Object(&arg)];
-            let method = match call {
-                PickerCall::Begin => jni_str!("beginSelection"),
-                PickerCall::Poll => jni_str!("pollSelection"),
-                PickerCall::Release => {
+            let method = match picker {
+                None => jni_str!("signingIdentity"),
+                Some(PickerCall::Begin) => jni_str!("beginSelection"),
+                Some(PickerCall::Poll) => jni_str!("pollSelection"),
+                Some(PickerCall::Release) => {
                     env.call_method(
                         activity.as_ref(),
                         jni_str!("releaseSelection"),
@@ -56,7 +99,7 @@ pub(crate) fn documents(call: PickerCall, id: uuid::Uuid) -> Result<String, Stri
                 .l()?;
             env.cast_local::<JString>(value)?.try_to_string(env)
         })
-        .map_err(|_| "ANDROID_DOCUMENT_PICKER_UNAVAILABLE".into())
+        .map_err(|_| ())
     })
 }
 
@@ -107,6 +150,18 @@ fn start(app: AndroidApp) -> Result<(), String> {
         return Err("ANDROID_INSTALLATION_CHANGED".into());
     }
     let (bundle, projects) = locations()?;
+    let mut wgpu_options = eframe::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        let default_descriptor = Arc::clone(&setup.device_descriptor);
+        // Android 适配器可能低于 WebGPU 默认上限，设备请求必须落在实际能力内。
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut descriptor = default_descriptor(adapter);
+            descriptor.required_limits = descriptor
+                .required_limits
+                .or_worse_values_from(&adapter.limits());
+            descriptor
+        });
+    }
     ACTIVE.set(Some(app.clone()));
     let outcome = crate::window::open(
         bundle,
@@ -114,10 +169,15 @@ fn start(app: AndroidApp) -> Result<(), String> {
         eframe::NativeOptions {
             android_app: Some(app),
             renderer: eframe::Renderer::Wgpu,
+            wgpu_options,
             ..Default::default()
         },
     );
     ACTIVE.set(None);
+    if let Ok(mut window) = WINDOW.lock() {
+        *window = None;
+    }
+    BACK.store(false, Ordering::Release);
     outcome
 }
 

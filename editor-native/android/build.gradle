@@ -35,6 +35,8 @@ android {
     }
 
     sourceSets.main {
+        // 编辑器使用同一套本机签名和 APK 回读实现，避免设备适配器与组包规则分叉。
+        java.srcDir('../../native/artifact/android_signer/src/main/java')
         jniLibs.srcDir(new File(staged.orElse(layout.buildDirectory.dir('missing-staging').map { it.asFile.path }).get(), 'jniLibs'))
         assets.srcDir(new File(staged.orElse(layout.buildDirectory.dir('missing-staging').map { it.asFile.path }).get(), 'assets'))
     }

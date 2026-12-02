@@ -28,6 +28,8 @@ pub(crate) fn open(
         "GameGen",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "android")]
+            crate::android_entry::attach_window(&cc.egui_ctx);
             map_workspace::install_fonts(&cc.egui_ctx);
             let map_copy = map_copy::Copy::for_projects(&projects);
             cc.egui_ctx.set_theme(egui::Theme::Light);
@@ -695,23 +697,53 @@ impl eframe::App for Editor {
         {
             apply_theme(ui.ctx(), self.map_copy);
         }
-        if ui.ctx().input(|i| i.viewport().close_requested())
-            && ((self.busy && !self.map_inspecting)
-                || self.dirty()
-                || self
-                    .assets
-                    .as_ref()
-                    .is_some_and(crate::asset_panel::AssetPanel::dirty)
-                || self
-                    .graph
-                    .as_ref()
-                    .is_some_and(crate::graph_panel::GraphPanel::dirty)
-                || self
-                    .exports
-                    .as_ref()
-                    .is_some_and(crate::export_panel::ExportPanel::dirty)
-                || self.map.as_ref().is_some_and(Workspace::blocks_close))
+        let protected = (self.busy && !self.map_inspecting)
+            || self.dirty()
+            || self
+                .assets
+                .as_ref()
+                .is_some_and(crate::asset_panel::AssetPanel::dirty)
+            || self
+                .graph
+                .as_ref()
+                .is_some_and(crate::graph_panel::GraphPanel::dirty)
+            || self
+                .exports
+                .as_ref()
+                .is_some_and(crate::export_panel::ExportPanel::dirty)
+            || self.map.as_ref().is_some_and(Workspace::blocks_close);
+        #[cfg(target_os = "android")]
+        if crate::android_entry::take_back()
+            || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack))
         {
+            if self
+                .exports
+                .as_mut()
+                .is_some_and(|panel| panel.dismiss_overlay())
+            {
+                ui.ctx().request_repaint();
+            } else if protected {
+                self.notice = self
+                    .map_copy
+                    .t(if self.busy { "pBusy" } else { "pDirty" })
+                    .into();
+            } else if self.components.take().is_some()
+                || self.versions.take().is_some()
+                || self.graph.take().is_some()
+                || self.assets.take().is_some()
+                || self.exports.take().is_some()
+                || self.map.take().is_some()
+            {
+                ui.ctx().request_repaint();
+            } else if self.view.project_id.is_some() {
+                self.send(Action::Close);
+            } else if self.home_details {
+                self.home_details = false;
+            } else {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        if ui.ctx().input(|i| i.viewport().close_requested()) && protected {
             // 窗口退出前保留未提交草稿，用户可保存或明确放弃。
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
