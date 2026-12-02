@@ -383,8 +383,11 @@ impl Editor {
                     ui.label(c.t("pSearch"));
                     ui.add_sized(
                         [ui.available_width(), 40.],
-                        egui::TextEdit::singleline(&mut this.search_projects)
-                            .desired_width(ui.available_width()),
+                        crate::editor_text::field(
+                            egui::TextEdit::singleline(&mut this.search_projects)
+                                .desired_width(ui.available_width()),
+                            false,
+                        ),
                     );
                     ui.add_space(12.);
                     ui.label(c.t("pSort"));
@@ -473,10 +476,11 @@ impl Editor {
                             this.send(Action::Refresh);
                         }
                         ui.label(c.t("pNewName"));
-                        ui.add(
+                        ui.add(crate::editor_text::field(
                             egui::TextEdit::singleline(&mut this.new_name)
                                 .desired_width(ui.available_width()),
-                        );
+                            false,
+                        ));
                         let name = this.new_name.trim();
                         if ui
                             .add_enabled(
@@ -606,7 +610,10 @@ impl Editor {
             ui.label(self.map_copy.t("pDocName"));
             ui.add_enabled(
                 !self.view.read_only,
-                egui::TextEdit::singleline(&mut self.draft).desired_width(360.0),
+                crate::editor_text::field(
+                    egui::TextEdit::singleline(&mut self.draft).desired_width(360.0),
+                    false,
+                ),
             );
         }
         let body = &doc["body"];
@@ -642,6 +649,8 @@ impl Editor {
 }
 
 fn apply_theme(ctx: &egui::Context, copy: map_copy::Copy) {
+    #[cfg(target_os = "android")]
+    crate::android_fonts::apply(ctx, copy.locale());
     // 区域字体来自操作系统；按钮和正文沿用设计中的字级和间距。
     let family = if cfg!(windows) {
         let name = match copy.locale() {

@@ -320,7 +320,7 @@ impl GraphPanel {
         ui.separator();
         egui::ScrollArea::vertical().id_salt("graph_workspace").show(ui,|ui|{
             let mut name=s(&self.body,"name");
-            ui.horizontal_wrapped(|ui|{ui.label(c.t("aName"));if ui.add_enabled(writable,egui::TextEdit::singleline(&mut name)).changed(){self.body["name"]=json!(name);}
+            ui.horizontal_wrapped(|ui|{ui.label(c.t("aName"));if ui.add_enabled(writable,crate::editor_text::field(egui::TextEdit::singleline(&mut name), false)).changed(){self.body["name"]=json!(name);}
                 ui.weak(s(&self.body,"executionDomain"));
                 if self.new&&!self.scene.is_empty()&&self.body["graphType"]=="behavior"{
                     let doc=&v.selected.as_ref().unwrap_or(&Value::Null);
@@ -350,7 +350,7 @@ impl GraphPanel {
             });
             if let Some(row)=descriptors.iter().find(|n|n["id"]==self.body["nodes"][&self.selected]["type"]){
                 ui.label(RichText::new(c.t("gParams")).strong());
-                ui.add_enabled(writable,egui::TextEdit::multiline(&mut self.params).code_editor().desired_rows(3).desired_width(f32::INFINITY));
+                ui.add_enabled(writable,crate::editor_text::field(egui::TextEdit::multiline(&mut self.params).code_editor().desired_rows(3).desired_width(f32::INFINITY), true));
                 if ui.add_enabled(writable&&self.params!=self.params_saved,egui::Button::new(c.t("gApply"))).clicked(){match serde_json::from_str::<Value>(&self.params){
                     Ok(v) if v.is_object()=>{self.body["nodes"][&self.selected]["parameters"]=v;self.params_saved=self.params.clone();self.message.clear();}
                     _=>self.message="INVALID_PARAMETER_OBJECT".into()

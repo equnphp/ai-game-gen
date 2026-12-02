@@ -312,7 +312,10 @@ impl Editor {
                         ui.label(RichText::new(c.t("pSearch")).size(12.).color(MUTED));
                         ui.add_sized(
                             [ui.available_width(), 40.],
-                            egui::TextEdit::singleline(&mut self.search_projects),
+                            crate::editor_text::field(
+                                egui::TextEdit::singleline(&mut self.search_projects),
+                                false,
+                            ),
                         );
                         if !self.notice.is_empty() {
                             ui.weak(&self.notice);

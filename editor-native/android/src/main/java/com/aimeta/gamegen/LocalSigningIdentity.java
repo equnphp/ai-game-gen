@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.util.Log;
 
 import com.aimeta.gamegen.signer.AndroidApkSigner;
 
@@ -20,12 +21,14 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.GeneralSecurityException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** 应用私有的一份 APK 开发签名身份。设备引用不会离开 Java 宿主。 */
 public final class LocalSigningIdentity {
+    private static final String LOG_TAG = "GameGenSigningStore";
     private static final String ABSENT = "{\"status\":\"absent\"}";
     private static final String PENDING = "{\"status\":\"pending\"}";
     private static final String REFERENCE = "gg-apk-dev-v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-"
@@ -69,7 +72,7 @@ public final class LocalSigningIdentity {
     private static String execute(Context context, boolean create) {
         String status;
         try {
-            AndroidApkSigner signer = inspect(context, create);
+            AndroidApkSigner signer = inspect(context, create, true);
             status = signer == null ? ABSENT : ready(signer.describe().certificateSha256);
         } catch (Uncertain unknown) {
             status = error("SIGNING_IDENTITY_OUTCOME_UNKNOWN");
@@ -86,12 +89,12 @@ public final class LocalSigningIdentity {
     // 未来本机签名 worker 只取得非导出句柄。该入口既不生成密钥，也不泄露引用。
     static AndroidApkSigner openForSigning(Context context) throws IOException, GeneralSecurityException {
         if (Looper.myLooper() == Looper.getMainLooper()) throw new IOException("SIGNING_REQUIRES_WORKER");
-        AndroidApkSigner signer = inspect(context.getApplicationContext(), false);
+        AndroidApkSigner signer = inspect(context.getApplicationContext(), false, false);
         if (signer == null) throw new GeneralSecurityException("SIGNING_IDENTITY_ABSENT");
         return signer;
     }
 
-    private static AndroidApkSigner inspect(Context context, boolean create)
+    private static AndroidApkSigner inspect(Context context, boolean create, boolean resumeConfirmed)
             throws IOException, GeneralSecurityException {
         // JVM 与文件锁分别保护相同进程和可能的另一宿主进程。
         synchronized (PROCESS_LOCK) {
@@ -103,12 +106,12 @@ public final class LocalSigningIdentity {
                          StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
                  FileLock ignored = lock.lock()) {
                 syncDirectory(root);
-                return inspectLocked(root, create);
+                return inspectLocked(root, create, resumeConfirmed);
             }
         }
     }
 
-    private static AndroidApkSigner inspectLocked(Path root, boolean create)
+    private static AndroidApkSigner inspectLocked(Path root, boolean create, boolean resumeConfirmed)
             throws IOException, GeneralSecurityException {
         Path requestPath = root.resolve("request");
         Path submissionPath = root.resolve("submitted");
@@ -128,6 +131,7 @@ public final class LocalSigningIdentity {
         }
         String reference = request.substring(VERSION.length(), request.length() - 1);
         if (submitted == null) {
+            if (!resumeConfirmed) throw new Uncertain();
             // 已持久化的 request 只可能来自用户确认。即使进程在提交前停止，
             // 下次读取也沿用它继续；提交后只允许按原标识追回已有密钥。
             // provider 只允许在提交标记持久化后调用一次。
@@ -162,16 +166,19 @@ public final class LocalSigningIdentity {
     }
 
     private static String read(Path path) throws IOException {
-        try (FileChannel input = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
-            long size = input.size();
-            if (size < 1 || size > 256 || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-                throw new InvalidRecord();
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            long size = attributes.size();
+            if (!attributes.isRegularFile() || size < 1 || size > 256) throw new InvalidRecord();
+            try (FileChannel input = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                if (input.size() != size) throw new InvalidRecord();
+                ByteBuffer bytes = ByteBuffer.allocate((int) size);
+                while (bytes.hasRemaining()) {
+                    if (input.read(bytes) <= 0) throw new InvalidRecord();
+                }
+                return new String(bytes.array(), StandardCharsets.US_ASCII);
             }
-            ByteBuffer bytes = ByteBuffer.allocate((int) size);
-            while (bytes.hasRemaining()) {
-                if (input.read(bytes) <= 0) throw new InvalidRecord();
-            }
-            return new String(bytes.array(), StandardCharsets.US_ASCII);
         } catch (NoSuchFileException absent) {
             return null;
         }
@@ -187,12 +194,15 @@ public final class LocalSigningIdentity {
                 }
                 output.force(true);
             }
-            // 同目录硬链接为无覆盖提交，既有受损记录也保留原字节。
-            Os.link(temporary.toString(), name.toString());
+            // 应用域可能禁止硬链接。此处已持有跨进程 writer 锁，同目录 move
+            // 沿用默认的目标存在即失败语义；不可加 REPLACE_EXISTING 或 ATOMIC_MOVE。
+            Files.move(temporary, name);
             syncDirectory(directory);
-        } catch (ErrnoException failed) {
-            if (failed.errno == OsConstants.EEXIST) throw new InvalidRecord();
-            throw new IOException("SIGNING_STORE_WRITE_FAILED");
+        } catch (FileAlreadyExistsException existing) {
+            throw new InvalidRecord();
+        } catch (IOException failed) {
+            Log.w(LOG_TAG, "operation=publish-record type=" + failed.getClass().getSimpleName());
+            throw failed;
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -209,6 +219,7 @@ public final class LocalSigningIdentity {
                 Os.close(file);
             }
         } catch (ErrnoException error) {
+            Log.w(LOG_TAG, "operation=sync-directory errno=" + error.errno);
             throw new IOException("SIGNING_STORE_SYNC_FAILED");
         }
     }

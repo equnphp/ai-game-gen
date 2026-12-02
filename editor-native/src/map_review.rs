@@ -44,7 +44,11 @@ pub(crate) const ICONS: [(&str, usize, &[u8]); 16] = [
     ("语言", 19, include_bytes!("map_assets/语言.alpha")),
     ("场景", 32, include_bytes!("map_assets/场景.alpha")),
     ("图层", 32, include_bytes!("map_assets/图层.alpha")),
-    ("工作流节点", 32, include_bytes!("map_assets/工作流节点.alpha")),
+    (
+        "工作流节点",
+        32,
+        include_bytes!("map_assets/工作流节点.alpha"),
+    ),
     ("历史记录", 19, include_bytes!("map_assets/历史记录.alpha")),
     ("文件夹", 19, include_bytes!("map_assets/文件夹.alpha")),
     ("信息", 19, include_bytes!("map_assets/信息.alpha")),
@@ -955,14 +959,17 @@ impl Workspace {
             .max_height(text_rect.height())
             .show(&mut child, |ui| {
                 let id = ui.make_persistent_id("text_map_source");
-                let mut edit = egui::TextEdit::multiline(&mut self.form.source)
-                    .id(id)
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .desired_rows(if compact { 5 } else { 8 })
-                    .desired_width(text_rect.width())
-                    .layouter(&mut layouter)
-                    .show(ui);
+                let mut edit = crate::editor_text::show(
+                    ui,
+                    egui::TextEdit::multiline(&mut self.form.source)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .desired_rows(if compact { 5 } else { 8 })
+                        .desired_width(text_rect.width())
+                        .layouter(&mut layouter),
+                    true,
+                );
                 if let Some((x, y)) = focus {
                     // 按原文字符计数，缺列时停在该行末尾，换行符仍计入后续行的偏移。
                     let mut lines = self.form.source.split_inclusive('\n');
@@ -1285,11 +1292,14 @@ impl Workspace {
                             }),
                     );
                     let id = ui.make_persistent_id(("map_legend_entry", index));
-                    let mut edit = egui::TextEdit::singleline(&mut binding.symbol)
-                        .id(id)
-                        .desired_width(40.0)
-                        .interactive(idle && self.readable)
-                        .show(ui);
+                    let mut edit = crate::editor_text::show(
+                        ui,
+                        egui::TextEdit::singleline(&mut binding.symbol)
+                            .id(id)
+                            .desired_width(40.0)
+                            .interactive(idle && self.readable),
+                        false,
+                    );
                     edit.response.response = edit.response.response.labelled_by(label.id);
                     if focus == Some(index) {
                         // 选中原图例字符，可直接替换，保存仍走同一份草稿。

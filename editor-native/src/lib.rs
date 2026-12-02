@@ -4,7 +4,10 @@ extern crate self as gamegen_editor_native;
 #[cfg(target_os = "android")]
 mod android_entry;
 #[cfg(target_os = "android")]
+mod android_fonts;
+#[cfg(target_os = "android")]
 mod android_signing_panel;
+mod editor_text;
 mod asset_catalog;
 mod asset_library;
 mod asset_panel;

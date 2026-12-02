@@ -68,7 +68,10 @@ impl Panel {
                 if ui
                     .add_enabled(
                         self.job.is_none(),
-                        egui::TextEdit::singleline(&mut self.path).desired_width(560.),
+                        crate::editor_text::field(
+                            egui::TextEdit::singleline(&mut self.path).desired_width(560.),
+                            false,
+                        ),
                     )
                     .changed()
                 {

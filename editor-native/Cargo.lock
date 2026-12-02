@@ -1193,6 +1193,7 @@ dependencies = [
  "flate2",
  "jni",
  "libc",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",

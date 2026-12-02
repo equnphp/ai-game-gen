@@ -34,5 +34,6 @@ wgpu = { version = "=30.0.0", default-features = false, features = ["vulkan", "w
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "=0.37.0", default-features = false, features = ["android-game-activity"] }
 jni = "=0.22.4"
+roxmltree = "=0.21.2"
 libc = "=0.2.191"
 wgpu = { version = "=30.0.0", default-features = false, features = ["vulkan", "wgsl"] }

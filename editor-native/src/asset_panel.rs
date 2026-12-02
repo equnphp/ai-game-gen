@@ -212,9 +212,12 @@ impl AssetPanel {
                     ui.label(copy.t("aDrop"));
                     let edit = ui.add_enabled(
                         !busy,
-                        egui::TextEdit::multiline(paths)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY),
+                        crate::editor_text::field(
+                            egui::TextEdit::multiline(paths)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
+                            true,
+                        ),
                     );
                     if edit.changed() {
                         self.request = None
@@ -277,11 +280,12 @@ impl AssetPanel {
         }
         let entries = view.assets.clone().unwrap_or_else(|| Arc::new(Vec::new()));
         ui.horizontal_wrapped(|ui| {
-            ui.add(
+            ui.add(crate::editor_text::field(
                 egui::TextEdit::singleline(&mut self.search)
                     .hint_text(copy.t("searchAssets"))
                     .desired_width(250.),
-            );
+                false,
+            ));
             ui.checkbox(&mut self.favorites, copy.t("favorite"));
             if ui
                 .add_enabled(
@@ -423,7 +427,10 @@ impl AssetPanel {
                 ] {
                     ui.label(copy.t(key));
                     if ui
-                        .add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY))
+                        .add(crate::editor_text::field(
+                            egui::TextEdit::singleline(value).desired_width(f32::INFINITY),
+                            false,
+                        ))
                         .changed()
                     {
                         self.request = None;
@@ -431,7 +438,10 @@ impl AssetPanel {
                 }
                 ui.label(copy.t("aTags"));
                 if ui
-                    .add(egui::TextEdit::multiline(&mut s.edit.tags).desired_rows(2))
+                    .add(crate::editor_text::field(
+                        egui::TextEdit::multiline(&mut s.edit.tags).desired_rows(2),
+                        true,
+                    ))
                     .changed()
                 {
                     self.request = None;

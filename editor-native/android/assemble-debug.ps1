@@ -1,4 +1,4 @@
-# 用固定的 ARM64 输入写出新的 debug APK，并读回签名、Manifest 和原生字节。
+# 用固定的 ARM64 输入写出新的 debug APK，并读回签名方案、badging、Manifest 与最终 APK 内的原生库符号做身份检查。
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$NativeDir,
@@ -29,6 +29,21 @@ $readelf = "$NdkDir/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe
 foreach ($file in @($libcxx, $apksigner, $aapt, $zipalign, $readelf, "$AndroidSdk/platforms/android-36/android.jar")) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Build input missing: $file" }
 }
+
+# 校验符号表中确有 defined（DEFAULT 可见性且非 UND 节索引）的 android_main、GameActivity JNI 胶水、editorBack 与 editorTextChanged 导出。
+function Assert-NativeEntrySymbols {
+    param([string[]]$Symbols, [string]$Label, [string]$LogPath)
+    $Symbols | Select-String -Pattern ' (android_main|JNI_OnLoad|Java_com_google_androidgamesdk_GameActivity_initializeNativeCode|Java_com_aimeta_gamegen_GameGenActivity_editorBack|Java_com_aimeta_gamegen_GameGenActivity_editorTextChanged)$' |
+        ForEach-Object { $_.Line } | Set-Content -LiteralPath $LogPath -Encoding utf8
+    $entry = $Symbols | Select-String ' FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+android_main$'
+    $gameActivity = $Symbols | Select-String ' FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+(JNI_OnLoad|Java_com_google_androidgamesdk_GameActivity_initializeNativeCode)$'
+    $editorBack = $Symbols | Select-String ' FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+Java_com_aimeta_gamegen_GameGenActivity_editorBack$'
+    $editorTextChanged = $Symbols | Select-String ' FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+Java_com_aimeta_gamegen_GameGenActivity_editorTextChanged$'
+    if (-not $entry -or -not $gameActivity -or -not $editorBack -or -not $editorTextChanged) {
+        throw "$Label lacks defined android_main, GameActivity JNI glue, GameGenActivity_editorBack, or GameGenActivity_editorTextChanged export. See $LogPath"
+    }
+}
+
 if (Test-Path -LiteralPath $OutputDir) { throw "Output already exists: $OutputDir" }
 $out = (New-Item -Path $OutputDir -ItemType Directory).FullName
 $stage = "$out/stage"
@@ -36,16 +51,6 @@ $gradleBuild = "$out/gradle"
 $inputTool = "$PSScriptRoot/package_inputs.py"
 & $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage
 if ($LASTEXITCODE -ne 0) { throw "Input staging failed (exit $LASTEXITCODE)." }
-
-# 记录 Rust 入口及 GameActivity 的 JNI 导出，并确认它们确实由选定共享库提供。
-$rustSymbols = & $readelf --wide --dyn-syms "$stage/jniLibs/arm64-v8a/libgamegen_editor_native.so"
-if ($LASTEXITCODE -ne 0) { throw "Rust shared library inspection failed (exit $LASTEXITCODE)." }
-$symbolLog = "$out/rust-entry-symbols.txt"
-$rustSymbols | Select-String -Pattern ' (android_main|JNI_OnLoad|Java_com_google_androidgamesdk_GameActivity_initializeNativeCode)$' |
-    ForEach-Object { $_.Line } | Set-Content -LiteralPath $symbolLog -Encoding utf8
-$entry = $rustSymbols | Select-String ' FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+android_main$'
-$gameActivity = $rustSymbols | Select-String ' FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+(JNI_OnLoad|Java_com_google_androidgamesdk_GameActivity_initializeNativeCode)$'
-if (-not $entry -or -not $gameActivity) { throw "Rust cdylib lacks an exported Android entry or GameActivity JNI glue. See $symbolLog" }
 
 $previousSdk = $env:ANDROID_HOME
 $previousStage = $env:ORG_GRADLE_PROJECT_gamegenStagedInputs
@@ -70,12 +75,15 @@ if ($built.Count -ne 1) { throw 'Expected a single arm64 debug APK.' }
 $apk = $built[0].FullName
 & $apksigner verify --min-sdk-version 26 --verbose --print-certs $apk *> "$out/apk-signature.log"
 if ($LASTEXITCODE -ne 0) { throw 'APK debug signing verification failed.' }
+# debug 签名不限制 v1/v3 等其他方案；v2 行按 Build Tools 实际输出逐字精确匹配（\r? 兼容 CRLF）。
+$signatureLog = Get-Content -LiteralPath "$out/apk-signature.log" -Raw
+if ($signatureLog -cnotmatch '(?m)^Verified using v2 scheme \(APK Signature Scheme v2\): true\r?$') { throw 'APK is not covered by the v2 signature scheme.' }
 & $zipalign -c -P 16 -v 4 $apk *> "$out/apk-zipalign.log"
 if ($LASTEXITCODE -ne 0) { throw 'APK ZIP alignment verification failed.' }
 & $aapt dump badging $apk *> "$out/apk-badging.log"
 if ($LASTEXITCODE -ne 0) { throw 'APK badging readback failed.' }
 $badging = Get-Content -LiteralPath "$out/apk-badging.log" -Raw
-foreach ($pattern in @("package: name='com\.aimeta\.gamegen'", "sdkVersion:'26'", "(?m)^native-code: 'arm64-v8a'\s*$",
+foreach ($pattern in @("package: name='com\.aimeta\.gamegen'", "sdkVersion:'26'", "targetSdkVersion:'35'", "(?m)^native-code: 'arm64-v8a'\s*$",
                        "launchable-activity: name='com\.aimeta\.gamegen\.GameGenActivity'")) {
     if ($badging -cnotmatch $pattern) { throw "APK declaration differs from $pattern" }
 }
@@ -86,6 +94,23 @@ if ($manifest -cnotmatch 'android:extractNativeLibs[^\r\n]*=\(type 0x12\)0xfffff
     $manifest -cnotmatch 'android\.app\.lib_name[^\r\n]*\r?\n[^\r\n]*"gamegen_editor_native"') {
     throw 'APK Manifest native extraction or GameActivity library declaration differs.'
 }
+# 以最终 APK 为唯一符号来源：解包一次原生库本体再验符号，避免裸暂存输入冒充成品；不再对暂存输入重复跑 readelf。
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$apkNativeLib = Join-Path $out 'libgamegen_editor_native.so'
+$apkZip = [System.IO.Compression.ZipFile]::OpenRead($apk)
+try {
+    $nativeEntry = $apkZip.GetEntry('lib/arm64-v8a/libgamegen_editor_native.so')
+    if ($null -eq $nativeEntry) { throw 'APK lacks lib/arm64-v8a/libgamegen_editor_native.so.' }
+    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($nativeEntry, $apkNativeLib, $true)
+} finally {
+    $apkZip.Dispose()
+}
+$apkNativeSymbols = & $readelf --wide --dyn-syms $apkNativeLib
+$readelfExit = $LASTEXITCODE
+# 仅清理本次输出目录内自己创建的这一份临时解包文件；符号清单按旧名 rust-entry-symbols.txt 保留供审查。
+Remove-Item -LiteralPath $apkNativeLib
+if ($readelfExit -ne 0) { throw "APK native library inspection failed (exit $readelfExit)." }
+Assert-NativeEntrySymbols -Symbols $apkNativeSymbols -Label 'APK libgamegen_editor_native.so' -LogPath "$out/rust-entry-symbols.txt"
 & $Python -B $inputTool verify --apk $apk --stage $stage > "$out/apk-receipt.json"
 if ($LASTEXITCODE -ne 0) { throw 'APK library/manifest digest verification failed.' }
 Write-Output $apk

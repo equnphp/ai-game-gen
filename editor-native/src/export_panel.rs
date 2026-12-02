@@ -543,5 +543,8 @@ impl ExportPanel {
 }
 fn field(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.label(label);
-    ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width().min(480.)));
+    ui.add(crate::editor_text::field(
+        egui::TextEdit::singleline(value).desired_width(ui.available_width().min(480.)),
+        false,
+    ));
 }

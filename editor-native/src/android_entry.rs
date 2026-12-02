@@ -17,6 +17,7 @@ static BACK: AtomicBool = AtomicBool::new(false);
 static WINDOW: Mutex<Option<egui::Context>> = Mutex::new(None);
 
 pub(crate) fn attach_window(ctx: &egui::Context) {
+    crate::editor_text::android::attach(ctx);
     if let Ok(mut window) = WINDOW.lock() {
         *window = Some(ctx.clone());
     }
@@ -32,6 +33,18 @@ extern "system" fn Java_com_aimeta_gamegen_GameGenActivity_editorBack(
     _: jni::sys::jclass,
 ) {
     BACK.store(true, Ordering::Release);
+    wake_window();
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_aimeta_gamegen_GameGenActivity_editorTextChanged(
+    _: *mut jni::sys::JNIEnv,
+    _: jni::sys::jclass,
+) {
+    wake_window();
+}
+
+fn wake_window() {
     if let Ok(window) = WINDOW.lock()
         && let Some(ctx) = window.as_ref()
     {
@@ -51,16 +64,29 @@ pub(crate) enum PickerCall {
 }
 
 pub(crate) fn documents(call: PickerCall, id: uuid::Uuid) -> Result<String, String> {
-    activity_call(Some(call), &id.to_string())
+    activity_call(ActivityMethod::Documents(call), &id.to_string())
         .map_err(|_| "ANDROID_DOCUMENT_PICKER_UNAVAILABLE".into())
 }
 
 pub(crate) fn signing_identity(create: bool) -> Result<String, String> {
-    activity_call(None, if create { "create" } else { "status" })
-        .map_err(|_| "ANDROID_SIGNING_UNAVAILABLE".into())
+    activity_call(
+        ActivityMethod::Signing,
+        if create { "create" } else { "status" },
+    )
+    .map_err(|_| "ANDROID_SIGNING_UNAVAILABLE".into())
 }
 
-fn activity_call(picker: Option<PickerCall>, argument: &str) -> Result<String, ()> {
+enum ActivityMethod {
+    Documents(PickerCall),
+    Signing,
+    Text,
+}
+
+pub(crate) fn edit_text(message: &str) -> Result<String, ()> {
+    activity_call(ActivityMethod::Text, message)
+}
+
+fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
     use jni::{
         JValue, jni_sig, jni_str,
         objects::{JObject, JString},
@@ -75,11 +101,12 @@ fn activity_call(picker: Option<PickerCall>, argument: &str) -> Result<String, (
             let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
             let arg = env.new_string(argument)?;
             let args = [JValue::Object(&arg)];
-            let method = match picker {
-                None => jni_str!("signingIdentity"),
-                Some(PickerCall::Begin) => jni_str!("beginSelection"),
-                Some(PickerCall::Poll) => jni_str!("pollSelection"),
-                Some(PickerCall::Release) => {
+            let method = match call {
+                ActivityMethod::Text => jni_str!("editText"),
+                ActivityMethod::Signing => jni_str!("signingIdentity"),
+                ActivityMethod::Documents(PickerCall::Begin) => jni_str!("beginSelection"),
+                ActivityMethod::Documents(PickerCall::Poll) => jni_str!("pollSelection"),
+                ActivityMethod::Documents(PickerCall::Release) => {
                     env.call_method(
                         activity.as_ref(),
                         jni_str!("releaseSelection"),
@@ -122,7 +149,9 @@ pub fn locations() -> Result<(PathBuf, PathBuf), String> {
         .ok_or("ANDROID_CONTEXT_UNAVAILABLE")?
         .projects;
     std::fs::create_dir_all(projects).map_err(|e| e.to_string())?;
-    Ok((core_host::installed_directory()?, projects.clone()))
+    // Android 的 /data/user/0 与 /data/data 都能指向本应用，Core 的授权根只接收规范路径。
+    let canonical = std::fs::canonicalize(projects).map_err(|e| e.to_string())?;
+    Ok((core_host::installed_directory()?, canonical))
 }
 
 fn start(app: AndroidApp) -> Result<(), String> {
