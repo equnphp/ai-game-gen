@@ -1,4 +1,8 @@
 {
+  "winMinimize": ["Minimize", "最小化", "最小化", "最小化", "최소화", "Minimizar", "Réduire"],
+  "winMaximize": ["Maximize", "最大化", "最大化", "最大化", "최대화", "Maximizar", "Agrandir"],
+  "winRestore": ["Restore", "还原", "還原", "元に戻す", "이전 크기로 복원", "Restaurar", "Restaurer"],
+  "winClose": ["Close window", "关闭窗口", "關閉視窗", "ウインドウを閉じる", "윈도우 닫기", "Cerrar ventana", "Fermer la fenêtre"],
   "hTitle": [
     "Versions and recovery",
     "版本与恢复",

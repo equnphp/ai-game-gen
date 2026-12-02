@@ -8,9 +8,7 @@ use std::{path::PathBuf, sync::mpsc};
 
 pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440.0, 960.0])
-            .with_min_inner_size([390.0, 390.0]),
+        viewport: window_chrome::viewport(),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -46,6 +44,7 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
                 graph: None,
                 exports: None,
                 versions: None,
+                title_glyphs: window_chrome::load_glyphs(&cc.egui_ctx),
                 home_icons: Vec::new(),
                 home_target: None,
                 components: None,
@@ -63,8 +62,11 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
 
 #[path = "project_home.rs"]
 mod project_home;
+#[path = "window_chrome.rs"]
+mod window_chrome;
 struct Editor {
     versions: Option<crate::versions::Panel>,
+    title_glyphs: egui::TextureHandle,
     home_icons: Vec<egui::TextureHandle>,
     home_target: Option<project_home::Target>,
     components: Option<crate::component_panel::Panel>,
@@ -707,6 +709,9 @@ impl eframe::App for Editor {
                 self.map_notice = Some(self.notice.clone());
             }
         }
+        // 所有编辑页共用一个顶层窗口，工程切换和返回工作台都沿用实际窗口状态。
+        let project_title = self.view.project_id.as_ref().map(|_| self.view.name.as_str());
+        window_chrome::show(ui, self.map_copy, project_title, &self.title_glyphs);
         if let Some(panel) = self.versions.as_mut() {
             let intent = egui::CentralPanel::default()
                 .frame(crate::asset_panel::background())
