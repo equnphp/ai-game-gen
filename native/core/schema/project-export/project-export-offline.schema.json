@@ -1,0 +1,160 @@
+{
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "project.export"
+    },
+    "schemaVersion": {
+      "const": 2
+    },
+    "body": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "enum": [
+            "h5",
+            "apk",
+            "wechat",
+            "douyin",
+            "cocos",
+            "laya",
+            "godot"
+          ]
+        },
+        "profileId": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "entryScene": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "document"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "type": {
+              "const": "scene"
+            },
+            "scopeDocumentId": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "type",
+            "scopeDocumentId"
+          ],
+          "additionalProperties": false
+        },
+        "identity": {
+          "type": "object",
+          "properties": {
+            "packageId": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "appId": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "versionName": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "versionCode": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "packageId",
+            "appId",
+            "versionName",
+            "versionCode"
+          ],
+          "additionalProperties": false
+        },
+        "display": {
+          "type": "object",
+          "properties": {
+            "orientation": {
+              "enum": [
+                "portrait",
+                "landscape",
+                "auto"
+              ]
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "fit": {
+              "enum": [
+                "contain",
+                "cover",
+                "expand"
+              ]
+            }
+          },
+          "required": [
+            "orientation",
+            "width",
+            "height",
+            "fit"
+          ],
+          "additionalProperties": false
+        },
+        "moduleOverrides": {
+          "type": "object",
+          "additionalProperties": false,
+          "maxProperties": 0
+        },
+        "environment": {
+          "type": "null"
+        },
+        "publicOptions": {
+          "type": "object",
+          "additionalProperties": false,
+          "maxProperties": 0
+        },
+        "appDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "target",
+        "profileId",
+        "entryScene",
+        "identity",
+        "display",
+        "moduleOverrides",
+        "environment",
+        "publicOptions",
+        "appDisplayName"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "kind",
+    "schemaVersion",
+    "body"
+  ],
+  "additionalProperties": false,
+  "x-family": "PRJ",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:core:project-export:offline:2"
+}

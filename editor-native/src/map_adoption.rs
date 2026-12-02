@@ -30,6 +30,11 @@ pub struct Observation {
 }
 
 pub const CATALOG: &str = "sha256:670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19";
+pub const EXPORT_CATALOG: &str =
+    "sha256:3e3149a321ea5ffcc145a9a090f4bdce55bb7f3e299ecf3cf7b942905a0541b4";
+pub fn supports_catalog(hash: &Value) -> bool {
+    matches!(hash.as_str(), Some(CATALOG | EXPORT_CATALOG))
+}
 const KINDS: [&str; 5] = [
     "map.definition",
     "map.chunk",
@@ -102,7 +107,11 @@ fn operations(scope: &Scope, draft: &Draft) -> Result<Vec<Value>, String> {
     Ok(ops)
 }
 
-pub(crate) fn check_catalog(host: &mut CoreHost, project: &str) -> Result<(), String> {
+pub(crate) fn check_catalog(
+    host: &mut CoreHost,
+    project: &str,
+    expected: &Value,
+) -> Result<(), String> {
     let catalog = request(
         host,
         "schema.catalog.list",
@@ -111,7 +120,7 @@ pub(crate) fn check_catalog(host: &mut CoreHost, project: &str) -> Result<(), St
         json!({"after":null,"limit":100}),
     )?;
     let items = catalog["items"].as_array().ok_or("缺少实际文档目录")?;
-    if catalog["schemaCatalogHash"] != CATALOG {
+    if !supports_catalog(expected) || &catalog["schemaCatalogHash"] != expected {
         return Err("当前 Core 未启用地图注册表".into());
     }
     for kind in KINDS {
@@ -173,7 +182,7 @@ pub fn adopt(host: &mut CoreHost, scope: &Scope, draft: &Draft) -> Result<String
     }
     let info = request(host, "project.read", project, None, json!({}))?;
     if info["headRevision"] != draft.base_revision
-        || info["schemaCatalogHash"] != CATALOG
+        || !supports_catalog(&info["schemaCatalogHash"])
         || info["formatVersion"] != 2
         || !info["readOnlyReasons"]
             .as_array()
@@ -181,7 +190,7 @@ pub fn adopt(host: &mut CoreHost, scope: &Scope, draft: &Draft) -> Result<String
     {
         return Err("工程修订或写入能力有变化，请重新核对草稿".into());
     }
-    check_catalog(host, &scope.project)?;
+    check_catalog(host, &scope.project, &info["schemaCatalogHash"])?;
     crate::author_transaction::commit(
         host,
         &scope.project,

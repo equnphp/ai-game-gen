@@ -1,0 +1,182 @@
+{
+  "xTitle": [
+    "Export settings",
+    "导出配置",
+    "匯出設定",
+    "エクスポート設定",
+    "내보내기 설정",
+    "Ajustes de exportación",
+    "Paramètres d’exportation"
+  ],
+  "xTarget": [
+    "Export target",
+    "导出目标",
+    "匯出目標",
+    "エクスポート先",
+    "내보내기 대상",
+    "Destino",
+    "Cible"
+  ],
+  "xWechat": [
+    "WeChat Mini Game",
+    "微信小游戏",
+    "微信小遊戲",
+    "WeChat ミニゲーム",
+    "위챗 미니게임",
+    "Minijuego de WeChat",
+    "Mini-jeu WeChat"
+  ],
+  "xDouyin": [
+    "Douyin Mini Game",
+    "抖音小游戏",
+    "抖音小遊戲",
+    "Douyin ミニゲーム",
+    "더우인 미니게임",
+    "Minijuego de Douyin",
+    "Mini-jeu Douyin"
+  ],
+  "xNew": [
+    "New configuration",
+    "新建配置",
+    "新增設定",
+    "設定を新規作成",
+    "새 설정",
+    "Nueva configuración",
+    "Nouvelle configuration"
+  ],
+  "xName": [
+    "Application name",
+    "应用名称",
+    "應用程式名稱",
+    "アプリ名",
+    "앱 이름",
+    "Nombre de la aplicación",
+    "Nom de l’application"
+  ],
+  "xScene": [
+    "Entry scene",
+    "入口场景",
+    "進入場景",
+    "初期シーン",
+    "시작 장면",
+    "Escena inicial",
+    "Scène initiale"
+  ],
+  "xPackage": [
+    "Package ID",
+    "包名",
+    "套件識別碼",
+    "パッケージ名",
+    "패키지 ID",
+    "ID del paquete",
+    "Identifiant du paquet"
+  ],
+  "xVersion": [
+    "Version name",
+    "版本名称",
+    "版本名稱",
+    "バージョン名",
+    "버전 이름",
+    "Nombre de versión",
+    "Nom de version"
+  ],
+  "xCode": [
+    "Version code",
+    "版本号",
+    "版本號",
+    "バージョンコード",
+    "버전 코드",
+    "Código de versión",
+    "Code de version"
+  ],
+  "xSize": [
+    "Resolution",
+    "分辨率",
+    "解析度",
+    "解像度",
+    "해상도",
+    "Resolución",
+    "Résolution"
+  ],
+  "xOrientation": [
+    "Orientation",
+    "屏幕方向",
+    "螢幕方向",
+    "画面の向き",
+    "화면 방향",
+    "Orientación",
+    "Orientation"
+  ],
+  "xFit": [
+    "Scaling",
+    "缩放方式",
+    "縮放方式",
+    "拡縮方式",
+    "크기 조절",
+    "Escala",
+    "Mise à l’échelle"
+  ],
+  "xSave": [
+    "Save configuration",
+    "保存配置",
+    "儲存設定",
+    "設定を保存",
+    "설정 저장",
+    "Guardar configuración",
+    "Enregistrer"
+  ],
+  "auto": [
+    "Automatic",
+    "自动",
+    "自動",
+    "自動",
+    "자동",
+    "Automática",
+    "Automatique"
+  ],
+  "landscape": [
+    "Landscape",
+    "横屏",
+    "橫向",
+    "横向き",
+    "가로",
+    "Horizontal",
+    "Paysage"
+  ],
+  "portrait": [
+    "Portrait",
+    "竖屏",
+    "直向",
+    "縦向き",
+    "세로",
+    "Vertical",
+    "Portrait"
+  ],
+  "contain": [
+    "Fit inside",
+    "完整显示",
+    "完整顯示",
+    "全体を表示",
+    "전체 표시",
+    "Encajar",
+    "Ajuster"
+  ],
+  "cover": [
+    "Fill and crop",
+    "填满裁切",
+    "填滿裁切",
+    "全画面に切り抜き",
+    "채우기 및 자르기",
+    "Rellenar y recortar",
+    "Remplir et rogner"
+  ],
+  "expand": [
+    "Expand",
+    "扩展",
+    "擴展",
+    "拡張",
+    "확장",
+    "Ampliar",
+    "Étendre"
+  ]
+}

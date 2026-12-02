@@ -156,7 +156,7 @@ void validate_state(const State& s, const std::string& settings_id,ModelRegistry
                 }
             }
     // C 的几何及资源规则依赖完整候选，须等全局身份和引用全部解析完再执行。
-    if(registry==ModelRegistry::text_map)map_model::validate_state(s);
+    if(includes_maps(registry))map_model::validate_state(s);
 }
 void apply_operations(State& s, const Json& operations) {
     for (const auto& op : operations) {
@@ -164,8 +164,13 @@ void apply_operations(State& s, const Json& operations) {
         if (kind == "create_document") {
             require(!s.documents.contains(id), "INVALID_REFERENCE");
             Document document{id,"",text(op.at("documentKind")),"",op.at("schemaVersion").get<int>(),op.at("body")};
+            if(export_config(document)) {
+                // 离线导出文档只有注册表 D 可写，不能落入旧格式的通用创建分支。
+                require(active_author_registry()==ModelRegistry::project_export,"UNSUPPORTED_SCHEMA");
+                require(s.format==2,"FORMAT_UPGRADE_REQUIRED");
+            }
             if(map_model::supports(document)) {
-                require(active_author_registry()==ModelRegistry::text_map,"UNSUPPORTED_SCHEMA");
+                require(includes_maps(active_author_registry()),"UNSUPPORTED_SCHEMA");
                 require(s.format==2,"FORMAT_UPGRADE_REQUIRED");
             }
             s.documents.emplace(id,std::move(document));

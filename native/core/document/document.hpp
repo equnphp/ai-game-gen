@@ -32,7 +32,11 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-enum class ModelRegistry { legacy, graph2, text_map };
+enum class ModelRegistry { legacy, graph2, text_map, project_export };
+inline bool includes_maps(ModelRegistry registry) {
+    return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export;
+}
+inline bool export_config(const Document& doc) { return doc.kind=="project.export" && doc.schema==2; }
 ModelRegistry active_author_registry();
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest);
 void validate_document(const Document& document,ModelRegistry registry);

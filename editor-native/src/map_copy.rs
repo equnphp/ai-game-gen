@@ -15,6 +15,7 @@ type Strings = BTreeMap<String, [String; LOCALES.len()]>;
 static STRINGS: OnceLock<Strings> = OnceLock::new();
 static REVIEW: OnceLock<Strings> = OnceLock::new();
 static ASSETS: OnceLock<Strings> = OnceLock::new();
+static EXPORTS: OnceLock<Strings> = OnceLock::new();
 static GRAPHS: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
@@ -65,6 +66,14 @@ impl Copy {
                     .get_or_init(|| {
                         serde_json::from_str(include_str!("map_locales/graphs.json"))
                             .expect("embedded graph copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                EXPORTS
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/exports.json"))
+                            .expect("embedded export copy")
                     })
                     .get(key)
             })

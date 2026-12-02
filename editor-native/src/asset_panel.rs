@@ -359,11 +359,26 @@ impl AssetPanel {
                     ("virtualPath", &mut s.edit.path),
                 ] {
                     ui.label(copy.t(key));
-                    ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+                    if ui
+                        .add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY))
+                        .changed()
+                    {
+                        self.request = None;
+                    }
                 }
                 ui.label(copy.t("aTags"));
-                ui.add(egui::TextEdit::multiline(&mut s.edit.tags).desired_rows(2));
-                ui.checkbox(&mut s.edit.favorite, copy.t("favorite"));
+                if ui
+                    .add(egui::TextEdit::multiline(&mut s.edit.tags).desired_rows(2))
+                    .changed()
+                {
+                    self.request = None;
+                }
+                if ui
+                    .checkbox(&mut s.edit.favorite, copy.t("favorite"))
+                    .changed()
+                {
+                    self.request = None;
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(s.edit != s.original, egui::Button::new(copy.t("aSave")))

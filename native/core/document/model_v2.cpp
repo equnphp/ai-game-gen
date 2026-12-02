@@ -16,6 +16,8 @@ namespace {
 constexpr std::string_view map_registry_expected="sha256:670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19";
 const Json& map_schema() {static const auto value=parse(map_documents_json,1048576);return value;}
 const Json& map_registration() {static const auto value=parse(map_registration_json,1048576);return value;}
+const Json& export_schema() {static const auto value=parse(export_schema_json);return value;}
+const Json& export_rules() {static const auto value=parse(export_registration_json);return value;}
 const std::optional<std::string>& bound_map_registry() {
     static const auto result=[]()->std::optional<std::string> {
         if(!map_registry_bound)return std::nullopt;
@@ -50,6 +52,21 @@ const std::optional<std::string>& bound_map_registry() {
     return result;
 }
 }
+namespace {
+const std::optional<std::string>& bound_export_registry() {
+    static const auto result=[]()->std::optional<std::string> {
+        const auto& parent=bound_map_registry();
+        if(!parent)return std::nullopt;
+        const auto preimage=parse(export_registry_json);
+        const auto digest=hash(export_registry_json);
+        require(digest=="sha256:3e3149a321ea5ffcc145a9a090f4bdce55bb7f3e299ecf3cf7b942905a0541b4" &&
+            preimage.at("baseRegistryHash")==*parent && preimage.at("schemaSha256")==hash(export_schema_json) &&
+            preimage.at("registrationSha256")==hash(export_registration_json),"UNSUPPORTED_SCHEMA");
+        return digest;
+    }();
+    return result;
+}
+}
 const Json& model_schema() { static const auto value = parse(document_schema_v2, 1048576); return value; }
 std::string model_catalog_hash() {
     static const auto value=hash(Json{{"documents",model_schema()},{"nodeCatalogHash",compiler::node_catalog_hash()},
@@ -75,11 +92,15 @@ const std::string& registry_hash(ModelRegistry registry) {
         return hash(st01_registry_json);
     }();
     if(registry==ModelRegistry::graph2)return graph2;
+    if(registry==ModelRegistry::project_export) {
+        const auto& config=bound_export_registry();require(config.has_value(),"UNSUPPORTED_SCHEMA");return *config;
+    }
     const auto& map=bound_map_registry();
     require(map.has_value(),"UNSUPPORTED_SCHEMA");
     return *map;
 }
 ModelRegistry active_author_registry() {
+    if(bound_export_registry())return ModelRegistry::project_export;
     return bound_map_registry()?ModelRegistry::text_map:ModelRegistry::graph2;
 }
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
@@ -87,6 +108,8 @@ std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(digest==registry_hash(ModelRegistry::graph2))return ModelRegistry::graph2;
     const auto& map=bound_map_registry();
     if(map && digest==*map)return ModelRegistry::text_map;
+    const auto& config=bound_export_registry();
+    if(config && digest==*config)return ModelRegistry::project_export;
     return std::nullopt;
 }
 Json node_catalogs() {
@@ -103,6 +126,8 @@ bool component_container(const Document& doc) {
 }
 }
 ModelRegistry minimum_registry(const State& state) {
+    // 先判定 D 的存在，顺序不受工程里地图或行为图 UUID 排序影响。
+    for(const auto& entry:state.documents)if(export_config(entry.second))return ModelRegistry::project_export;
     // 独立地图文档也要求 C；其优先级不能被更早遇到的 Graph2 遮盖。
     for(const auto& [id,doc]:state.documents)
         if(map_model::supports(doc))return ModelRegistry::text_map;
@@ -144,6 +169,7 @@ const Json& scene_schema() {
     return value;
 }
 const Json& schema_root(const Document& doc) {
+    if(export_config(doc))return export_schema();
     if(map_model::supports(doc))return map_schema();
     if(doc.kind=="graph" && doc.schema==2) {
         static const auto author=parse(graph2_author_json,1048576);
@@ -152,6 +178,7 @@ const Json& schema_root(const Document& doc) {
     return component_container(doc)?scene_schema():model_schema();
 }
 const Json* descriptor(const Document& doc) {
+    if(export_config(doc))return bound_export_registry()?&export_schema():nullptr;
     if(map_model::supports(doc) && !bound_map_registry())return nullptr;
     const auto& root=schema_root(doc);
     if(doc.kind=="graph" && doc.schema==2)return &root;
@@ -297,9 +324,35 @@ bool registered_model(const Document& doc) { return descriptor(doc) != nullptr; 
 void validate_model(const Document& doc,ModelRegistry registry) {
     require(uuid(doc.id) && registered_model(doc), "UNSUPPORTED_SCHEMA");
     require(doc.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
+    if(export_config(doc)) {
+        require(registry==ModelRegistry::project_export,"UNSUPPORTED_SCHEMA");
+        // x-family 仅用于作者目录分组。检查原身份和 describe 仍使用冻结全文，
+        // 只有执行结构验证时才跳过这个已知注解，未知关键字仍由验证器拒绝。
+        static const Json validation_schema=[] {
+            Json value=export_schema();
+            require(value.at("x-family")=="PRJ","UNSUPPORTED_SCHEMA");
+            value.erase("x-family");
+            return value;
+        }();
+        schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},validation_schema);
+        const auto& body=doc.body;
+        require(export_rules().at("targetProfile").at(text(body.at("target")))==body.at("profileId"),"TYPE_MISMATCH");
+        require(body.at("display").at("width")>0 && body.at("display").at("height")>0,"TYPE_MISMATCH");
+        if(body.at("target")=="apk"){
+            const auto package=text(body.at("identity").at("packageId"));
+            bool first=true,dot=false;
+            for(char c:package){
+                const bool alpha=(c>='a'&&c<='z')||(c>='A'&&c<='Z');
+                if(c=='.'){require(!first,"TYPE_MISMATCH");dot=true;first=true;continue;}
+                require(alpha||(!first&&((c>='0'&&c<='9')||c=='_')),"TYPE_MISMATCH");first=false;
+            }
+            require(dot&&!first&&body.at("identity").at("versionCode")>0,"TYPE_MISMATCH");
+        }
+        return;
+    }
     if(map_model::supports(doc)) {
         // 历史 A/B 即使在支持 C 的构建中也只由原版读者解释。
-        require(registry==ModelRegistry::text_map,"UNSUPPORTED_SCHEMA");
+        require(includes_maps(registry),"UNSUPPORTED_SCHEMA");
         map_model::validate(doc);
         return;
     }
@@ -337,6 +390,7 @@ std::vector<ObjectIdentity> model_identities(const Document& doc) {
     return output;
 }
 std::vector<Reference> model_references(const Document& doc) {
+    if(export_config(doc))return {{"/entryScene","document",text(doc.body.at("entryScene").at("id")),"scene",""}};
     if(map_model::supports(doc))return map_model::references(doc);
     std::vector<Reference> output;
     if(doc.kind=="graph" && doc.schema==2) {
@@ -365,6 +419,11 @@ std::vector<Reference> model_references(const Document& doc) {
     return output;
 }
 std::vector<std::string> model_field_path(const Document& doc, const std::string& path, bool remove) {
+    if(export_config(doc)) {
+        const auto& paths=export_rules().at("set_field");
+        require(!remove&&std::find(paths.begin(),paths.end(),path)!=paths.end(),"INVALID_PATH");
+        return {path.substr(1)};
+    }
     if(map_model::supports(doc))return map_model::field_path(doc,path,remove);
     require(!path.empty() && path.front() == '/', "INVALID_PATH");
     const bool graph2 = doc.kind == "graph" && doc.schema == 2;
@@ -423,6 +482,15 @@ Json describe_model(const std::string& kind,int version) {
     const auto& root=schema_root(document);
     Json concrete=*schema;
     if(root.contains("$defs"))concrete["$defs"]=root.at("$defs");
+    if(export_config(document)){
+        const auto& rule=export_rules();
+        return {{"kind",kind},{"schemaVersion",version},{"namespace","document"},{"status","implemented"},
+            {"schemaJson",concrete},{"schemaHash",hash(concrete.dump())},{"mutablePaths",rule.at("set_field")},
+            {"mutationPaths",{{"set_field",rule.at("set_field")},{"remove_field",rule.at("remove_field")}}},
+            {"referenceRules",rule.at("logicalReferences")},{"componentTypes",Json::array()},
+            {"runtimeProfiles",Json::array()},{"writerProfiles",Json::array()},
+            {"semanticRuleIds",{rule.at("version")}},{"limits",{{"bytes",1048576},{"operations",64}}}};
+    }
     if(map_model::supports(document)) {
         const auto& rules=map_registration().at("documentKinds");
         const auto rule=std::find_if(rules.begin(),rules.end(),[&](const auto& entry){
@@ -469,7 +537,10 @@ Json list_models(const Json& params) {
         auto item=describe_model(kind,version);item.erase("schemaJson");
         entries.emplace(kind+"@"+std::to_string(version),std::move(item));
     }
-    if(registry==ModelRegistry::text_map)
+    if(registry==ModelRegistry::project_export){
+        auto config=describe_model("project.export",2);config.erase("schemaJson");entries.emplace("project.export@2",std::move(config));
+    }
+    if(includes_maps(registry))
         for(const auto& rule:map_registration().at("documentKinds")) {
             const auto kind=text(rule.at("kind"));
             const auto version=rule.at("schemaVersion").get<int>();

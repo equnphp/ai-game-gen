@@ -28,6 +28,9 @@ pub struct GraphPanel {
     from: Option<(String, String, String)>,
     pan: egui::Vec2,
     sent: Option<Uuid>,
+    sent_ops: Vec<Value>,
+    component_id: String,
+    reloading: bool,
     message: String,
     revision: String,
 }
@@ -68,6 +71,9 @@ impl GraphPanel {
             from: None,
             pan: vec2(10., 10.),
             sent: None,
+            sent_ops: Vec::new(),
+            component_id: id(),
+            reloading: false,
             message: String::new(),
             revision: String::new(),
         }
@@ -78,11 +84,31 @@ impl GraphPanel {
             || self.new && !self.entity.is_empty()
     }
     pub fn receive(&mut self, v: &Snapshot, result: &Result<String, String>) {
+        let reloading = std::mem::take(&mut self.reloading);
         if let Err(e) = result {
             self.message = e.clone();
             return;
         }
-        if let Some((id, rev)) = &v.graph_receipt
+        if reloading {
+            if self.new {
+                self.head = v.head.clone();
+            } else if let Some(doc) = v.selected.as_ref().filter(|d| {
+                d["documentId"] == self.target && d["kind"] == "graph" && d["schemaVersion"] == 2
+            }) {
+                self.clean = doc["body"].clone();
+                self.body = self.clean.clone();
+                self.head = v.head.clone();
+                self.selected.clear();
+                self.params.clear();
+                self.params_saved.clear();
+                self.from = None;
+            } else {
+                self.message = "GRAPH_NO_LONGER_AVAILABLE".into();
+                return;
+            }
+            self.message.clear();
+        }
+        if let Some((id, rev)) = &v.document_receipt
             && self.sent == Some(*id)
         {
             self.new = false;
@@ -110,7 +136,7 @@ impl GraphPanel {
                 && !self.scene.is_empty()
                 && self.body["graphType"] == "behavior"
             {
-                let key = id();
+                let key = &self.component_id;
                 let component = json!({"id":key,"type":"graph.behavior","schemaVersion":2,"enabled":true,"data":{"graph":{"kind":"document","id":self.target,"type":"graph","scopeDocumentId":null},"defaultEntryId":null,"initialVariables":{}}});
                 ops.push(json!({"kind":"set_field","documentId":self.scene,"path":format!("/entities/{}/components/{key}",self.entity),"value":component}));
             }
@@ -135,7 +161,12 @@ impl GraphPanel {
         if ops.is_empty() || ops.len() > 64 {
             return Err("OPERATION_LIMIT".into());
         }
-        Ok(Action::WriteGraph {
+        // 修改后的草稿必须用新请求；重试完全相同的操作才能复用原持久回执。
+        if self.sent_ops != ops {
+            self.sent = None;
+            self.sent_ops = ops.clone();
+        }
+        Ok(Action::WriteDocument {
             project: self.project.clone(),
             revision: self.head.clone(),
             target: self.target.clone(),
@@ -249,9 +280,10 @@ impl GraphPanel {
             ui.strong(c.t("gTitle"));
             ui.weak(format!("{} · r{}", v.name, self.head));
             if ui
-                .add_enabled(!busy, egui::Button::new(c.t("aReload")))
+                .add_enabled(!busy && !self.dirty(), egui::Button::new(c.t("aReload")))
                 .clicked()
             {
+                self.reloading = true;
                 intent = Intent::Run(Action::GraphCatalog)
             }
             if ui

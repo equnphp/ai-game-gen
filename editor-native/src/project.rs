@@ -4,8 +4,9 @@ use std::{fs, path::Path, sync::mpsc, thread};
 use uuid::Uuid;
 
 pub enum Action {
+    ExportCatalog,
     GraphCatalog,
-    WriteGraph {
+    WriteDocument {
         project: String,
         revision: String,
         target: String,
@@ -51,7 +52,9 @@ pub enum Action {
 #[derive(Default, Clone)]
 pub struct Snapshot {
     pub graph_nodes: std::sync::Arc<Vec<Value>>,
-    pub graph_receipt: Option<(Uuid, String)>,
+    pub document_receipt: Option<(Uuid, String)>,
+    desired_selection: Option<String>,
+    pub exports: Option<std::sync::Arc<crate::export_panel::Catalog>>,
     directory: String,
     pub assets: Option<std::sync::Arc<Vec<Value>>>,
     pub asset_receipt: Option<(Uuid, String)>,
@@ -90,9 +93,9 @@ impl Snapshot {
         let info = request(host, "project.read", Some(id), None, json!({}))?;
         self.name = string(&info, "name")?;
         self.head = string(&info, "headRevision")?;
-        self.map_registry = info["schemaCatalogHash"] == crate::map_adoption::CATALOG
+        self.map_registry = crate::map_adoption::supports_catalog(&info["schemaCatalogHash"])
             && info["formatVersion"] == 2
-            && (self.map_registry || crate::map_adoption::check_catalog(host, id).is_ok());
+            && crate::map_adoption::check_catalog(host, id, &info["schemaCatalogHash"]).is_ok();
         self.read_only = info["readOnlyReasons"]
             .as_array()
             .is_some_and(|reasons| !reasons.is_empty());
@@ -124,7 +127,10 @@ impl Snapshot {
             .selected
             .as_ref()
             .and_then(|v| v["documentId"].as_str());
-        let selected = prior
+        let desired = self.desired_selection.clone();
+        let selected = desired
+            .as_deref()
+            .or(prior)
             .filter(|key| self.documents.iter().any(|d| d["id"] == *key))
             .or(info["rootDocuments"]["defaultSceneId"].as_str());
         self.selected = match selected {
@@ -137,6 +143,7 @@ impl Snapshot {
             )?),
             None => None,
         };
+        self.desired_selection = None;
         let history = request(host, "history.read", Some(id), None, json!({"limit":1}))?;
         self.undo = history["undoCount"].as_u64().unwrap_or(0) > 0;
         self.redo = history["redoCount"].as_u64().unwrap_or(0) > 0;
@@ -148,8 +155,16 @@ impl Snapshot {
         root: &Path,
         action: Action,
     ) -> Result<String, String> {
-        let id = self.project_id.as_deref();
+        let project_id = self.project_id.clone();
+        let id = project_id.as_deref();
         match action {
+            Action::ExportCatalog => {
+                self.exports = None;
+                self.refresh(host, root)?;
+                let catalog = crate::export_panel::Catalog::load(host, self)?;
+                self.exports = Some(std::sync::Arc::new(catalog));
+                return Ok(String::new());
+            }
             Action::GraphCatalog => {
                 self.graph_nodes = Default::default();
                 self.graph_nodes = std::sync::Arc::new(crate::graph_catalog::nodes(
@@ -158,7 +173,7 @@ impl Snapshot {
                 )?);
                 return Ok(String::new());
             }
-            Action::WriteGraph {
+            Action::WriteDocument {
                 project,
                 revision,
                 target,
@@ -181,14 +196,9 @@ impl Snapshot {
                         json!({"operations":operations}),
                     )?
                 };
-                self.graph_receipt = Some((request_id, saved));
-                self.selected = Some(request(
-                    host,
-                    "document.read",
-                    id,
-                    None,
-                    json!({"documentId":target}),
-                )?);
+                self.document_receipt = Some((request_id, saved));
+                // 持久提交完成后，读回失败单独报告，下一次刷新仍定位原文档。
+                self.desired_selection = Some(target);
             }
             Action::Assets => {
                 self.assets = None;

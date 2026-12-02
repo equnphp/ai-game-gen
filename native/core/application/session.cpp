@@ -162,7 +162,7 @@ std::string Session::commit(const Json& r, const std::string& digest, State next
         }
     }
     auto forward = delta(previous,next), inverse = delta(next,previous);
-    if(before_registry==ModelRegistry::text_map || after_registry==ModelRegistry::text_map) {
+    if(includes_maps(before_registry) || includes_maps(after_registry)) {
         // 只有涉及 C 的新历史扩展该字段；旧 A/B 的事务数据继续按旧格式读取。
         forward["schemaCatalogHash"]=registry_hash(after_registry);
         inverse["schemaCatalogHash"]=registry_hash(before_registry);
@@ -313,7 +313,8 @@ Json Session::query(const Json& r, const Control&) {
             d=load_version(id,text(store_.scalar("SELECT version_id FROM document_heads WHERE document_id=?", {id})));
         }
         // 未绑定 C 的构建可枚举只读工程中的文档，但不能把 C 正文作为已支持模型返回。
-        if(map_model::supports(d))require(active_author_registry()==ModelRegistry::text_map,"UNSUPPORTED_SCHEMA");
+        if(map_model::supports(d))require(includes_maps(active_author_registry()),"UNSUPPORTED_SCHEMA");
+        if(export_config(d))require(active_author_registry()==ModelRegistry::project_export,"UNSUPPORTED_SCHEMA");
         return {{"documentId",id},{"body",d.body},{"kind",d.kind},{"schemaVersion",d.schema},
                 {"versionId",d.version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
     }
@@ -496,7 +497,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
             require(original.has_value(),"UNSUPPORTED_SCHEMA");
             require(*original==minimum_registry(next),"DATABASE_CORRUPT");
             validate_state(next,settings_,*original);
-        } else require(minimum_registry(next)!=ModelRegistry::text_map,"DATABASE_CORRUPT");
+        } else require(!includes_maps(minimum_registry(next)),"DATABASE_CORRUPT");
         return commit(r,digest,std::move(next),redo?"redo":"undo",control,text(rows[0][0]));
     }
     if (op=="snapshot.restore") return commit(r,digest,upgrade_legacy_state(load_state(text(p.at("snapshotId")))),"restore",control);

@@ -105,6 +105,13 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/st01-registry.preimage.json" 
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/map-registry.preimage.json" GG_MAP_REGISTRY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/documents.schema.json" GG_MAP_DOCUMENTS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/registration.json" GG_MAP_REGISTRATION)
+set(GG_EXPORT_SCHEMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/project-export")
+file(READ "${GG_EXPORT_SCHEMA_DIR}/project-export-offline.schema.json" GG_EXPORT_SCHEMA)
+file(READ "${GG_EXPORT_SCHEMA_DIR}/project-export-registration.json" GG_EXPORT_REGISTRATION)
+file(READ "${GG_EXPORT_SCHEMA_DIR}/project-export-registry.preimage.json" GG_EXPORT_REGISTRY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${GG_EXPORT_SCHEMA_DIR}/project-export-offline.schema.json" "${GG_EXPORT_SCHEMA_DIR}/project-export-registration.json"
+  "${GG_EXPORT_SCHEMA_DIR}/project-export-registry.preimage.json")
 # text-map登记以实际原字节为准；原始RULES.md是架构文档，不入库也不改名，规则原文由受控构建经GG_MAP_RULES_FILE显式传入。
 string(SHA256 GG_MAP_DIGEST "${GG_MAP_REGISTRY}")
 if(NOT GG_MAP_DIGEST STREQUAL "670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19")

@@ -11,6 +11,8 @@ const REGISTRY_A: &str = include_str!("../../native/core/schema/legacy-registry.
 const REGISTRY_B: &str = include_str!("../../native/core/schema/st01-registry.preimage.json");
 const REGISTRY_C: &str =
     include_str!("../../native/core/schema/text-map/map-registry.preimage.json");
+const REGISTRY_D: &str =
+    include_str!("../../native/core/schema/project-export/project-export-registry.preimage.json");
 const INVALID_CATALOG: &str = "GRAPH_CATALOG_INVALID";
 const MISMATCH: &str = "GRAPH_CATALOG_MISMATCH";
 const UNAVAILABLE: &str = "GRAPH_CATALOG_UNAVAILABLE";
@@ -23,9 +25,14 @@ pub fn nodes(host: &mut CoreHost, project: &str) -> Result<Vec<Value>, String> {
         return Err(UNAVAILABLE.into());
     }
     let active = info["schemaCatalogHash"].as_str().ok_or(INVALID_CATALOG)?;
-    if ![digest(REGISTRY_A), digest(REGISTRY_B), digest(REGISTRY_C)]
-        .iter()
-        .any(|id| id == active)
+    if ![
+        digest(REGISTRY_A),
+        digest(REGISTRY_B),
+        digest(REGISTRY_C),
+        digest(REGISTRY_D),
+    ]
+    .iter()
+    .any(|id| id == active)
     {
         return Err(MISMATCH.into());
     }

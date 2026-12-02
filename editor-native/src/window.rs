@@ -42,6 +42,7 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
                 map: None,
                 assets: None,
                 graph: None,
+                exports: None,
             };
             app.send(Action::Refresh);
             Ok(Box::new(app))
@@ -51,6 +52,7 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
 }
 
 struct Editor {
+    exports: Option<crate::export_panel::ExportPanel>,
     graph: Option<crate::graph_panel::GraphPanel>,
     assets: Option<crate::asset_panel::AssetPanel>,
     projects_root: PathBuf,
@@ -107,6 +109,9 @@ impl Editor {
     }
     fn receive(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
+            if let Some(panel) = &mut self.exports {
+                panel.receive(&update.view, &update.result);
+            }
             if let Some(panel) = &mut self.graph {
                 panel.receive(&update.view, &update.result);
             }
@@ -296,6 +301,10 @@ impl eframe::App for Editor {
                     .graph
                     .as_ref()
                     .is_some_and(crate::graph_panel::GraphPanel::dirty)
+                || self
+                    .exports
+                    .as_ref()
+                    .is_some_and(crate::export_panel::ExportPanel::dirty)
                 || self.map.as_ref().is_some_and(Workspace::blocks_close))
         {
             // 窗口退出前保留未提交草稿，用户可保存或明确放弃。
@@ -310,6 +319,20 @@ impl eframe::App for Editor {
             if self.map.is_some() {
                 self.map_notice = Some(self.notice.clone());
             }
+        }
+        if let Some(panel) = self.exports.as_mut() {
+            let intent = egui::CentralPanel::default()
+                .frame(crate::asset_panel::background())
+                .show(ui, |ui| {
+                    panel.show(ui, self.map_copy, &self.view, self.busy)
+                })
+                .inner;
+            match intent {
+                crate::export_panel::Intent::Run(action) => self.send(action),
+                crate::export_panel::Intent::Back => self.exports = None,
+                crate::export_panel::Intent::Stay => {}
+            }
+            return;
         }
         if let Some(panel) = self.graph.as_mut() {
             let intent = egui::CentralPanel::default()
@@ -387,11 +410,22 @@ impl eframe::App for Editor {
         let open = self.view.project_id.is_some();
         let dirty = self.dirty();
         egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.strong("GameGen");
                 if open {
                     ui.separator();
                     let writable = self.available && !self.busy && !self.view.read_only;
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("xTitle")),
+                        )
+                        .clicked()
+                    {
+                        self.view.exports = None;
+                        self.exports = Some(Default::default());
+                        self.send(Action::ExportCatalog);
+                    }
                     let selected_graph = self
                         .view
                         .selected

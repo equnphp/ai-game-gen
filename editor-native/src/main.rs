@@ -2,6 +2,7 @@ mod asset_catalog;
 mod asset_library;
 mod asset_panel;
 mod author_transaction;
+mod export_panel;
 mod graph_catalog;
 mod graph_panel;
 mod map_adoption;
