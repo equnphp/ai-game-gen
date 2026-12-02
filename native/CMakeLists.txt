@@ -256,6 +256,13 @@ endif()
 option(GG_BUILD_DRIVER "Build the explicit, non-GUI SDK client" OFF)
 # Godot 场景写出器可单独构建，旧 Artifact 编译入口保留自己的固定 profile。
 add_subdirectory(artifact/godot_scene EXCLUDE_FROM_ALL)
+if(WIN32)
+  # 组件作业提供输出授权和租约回调，静态库负责私有暂存的写入与回读。
+  add_library(gg_h5_staging STATIC EXCLUDE_FROM_ALL artifact/h5/staging.cpp platform/platform.cpp)
+  target_include_directories(gg_h5_staging PUBLIC .)
+  target_compile_definitions(gg_h5_staging PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg_h5_staging PUBLIC gg_values PRIVATE bcrypt)
+endif()
 if(GG_BUILD_DRIVER)
   add_executable(gg-core-driver tools/core-driver/main.cpp)
   target_link_libraries(gg-core-driver PRIVATE ggcore)

@@ -23,10 +23,8 @@ std::map<std::string,std::string> actions_for(const State& state,const Json& ent
     }
     return actions;
 }
-}
-BuildPlan prepare(SnapshotReadPort& source,const std::string& settings_id,const Json& options,const std::function<void()>& checkpoint) {
+BuildPlan prepare_graph1(SnapshotReadPort& source,const std::string& settings_id,const Json& options,const std::function<void()>& checkpoint,ModelRegistry registry) {
     checkpoint();const auto& state=source.state();
-    require(source.reference().at("schemaCatalogHash")==model_catalog_hash(),"SNAPSHOT_CATALOG_UNSUPPORTED");
     require(options.at("catalogHash")==contracts::graph_nodes_hash(),"CATALOG_MISMATCH");
     require(options.at("compilerBuild")==compiler_build,"COMPILER_BUILD_MISMATCH");
     require((options.at("runtimeProfileId")=="gg-wasm32-scalar-js-eh-1" || options.at("runtimeProfileId")=="gg-wasm32-scalar-js-eh-2" ||
@@ -35,7 +33,7 @@ BuildPlan prepare(SnapshotReadPort& source,const std::string& settings_id,const 
     const auto& settings=select_document(state,settings_id,"project.settings",2);
     const auto& scene=select_document(state,text(options.at("entrySceneId")),"scene",2);
     BuildPlan result;result.id=random_uuid();result.options=options;
-    try{validate_state(state,settings_id);}catch(const Error& error){diagnostic(result.diagnostics,error.code,scene.id,"");}
+    try{validate_state(state,settings_id,registry);}catch(const Error& error){diagnostic(result.diagnostics,error.code,scene.id,"");}
     if(!settings.body.at("entryGraphs").empty())diagnostic(result.diagnostics,"CAPABILITY_NOT_IMPLEMENTED",settings.id,"/entryGraphs");
     std::size_t main=0;
     for(auto entity=scene.body.at("entities").begin();entity!=scene.body.at("entities").end();++entity) {
@@ -68,6 +66,74 @@ BuildPlan prepare(SnapshotReadPort& source,const std::string& settings_id,const 
     if(main!=1)diagnostic(result.diagnostics,main==0?"CAMERA_MAIN_MISSING":"CAMERA_MAIN_AMBIGUOUS",scene.id,"/entities");
     result.hash=hash(Json{{"planVersion",1},{"planId",result.id},{"snapshot",source.reference()},{"options",options},{"diagnostics",result.diagnostics}}.dump());
     return result;
+}
+}
+BuildPlan prepare(SnapshotReadPort& source,const std::string& settings_id,const Json& options,const std::function<void()>& checkpoint) {
+    require(source.reference().at("schemaCatalogHash")==model_catalog_hash(),"SNAPSHOT_CATALOG_UNSUPPORTED");
+    return prepare_graph1(source,settings_id,options,checkpoint,ModelRegistry::legacy);
+}
+BuildPlan prepare_h5(SnapshotReadPort& source,const std::string& settings_id,const Json& options,const std::function<void()>& checkpoint) {
+    // 只有已验证的固定 D/E 读者及 game_export consumer 可进入此内部编译路由。
+    checkpoint();
+    require(source.purpose()=="game_export","SNAPSHOT_CONSUMER_INVALID");
+    auto registry=registry_from_hash(text(source.reference().at("schemaCatalogHash")));
+    require(registry==ModelRegistry::public_offline || registry==ModelRegistry::project_export,"SNAPSHOT_CATALOG_UNSUPPORTED");
+    require(options.is_object() && options.size()==6 && options.value("targetProfileId",Json(nullptr))=="h5-v1" &&
+        options.value("targetRulesetHash",Json(nullptr))=="sha256:3fa6272466d4624013a8f24cb57f9ebd815a5ecddd379bd8a624e1c6282f81f5" &&
+        options.value("buildType",Json(nullptr))=="debug" && options.contains("includeSourceMaps") && options.at("includeSourceMaps")==false &&
+        options.contains("signingCredentialRef") && options.at("signingCredentialRef").is_null() &&
+        options.contains("exportConfigDocumentId") && options.at("exportConfigDocumentId").is_string() &&
+        uuid(text(options.at("exportConfigDocumentId"))),"TARGET_PROFILE_UNSUPPORTED");
+    const auto& state=source.state();
+    const auto& config=select_document(state,text(options.at("exportConfigDocumentId")),"project.export",2);
+    require(config.body.at("target")=="h5" && config.body.at("profileId")=="h5-v1","EXPORT_CONFIG_MISMATCH");
+    const auto& scene=select_document(state,text(config.body.at("entryScene").at("id")),"scene",2);
+    Json lowering={{"entrySceneId",scene.id},{"compilerBuild",compiler_build},{"catalogHash",contracts::graph_nodes_hash()},
+        {"runtimeProfileId","gg-wasm32-scalar-js-eh-2a"},{"runtimeProfileHash","sha256:4278b4dffdeeef7f3065478b080386563d0da5392fa09d55f9f9da1f40a14f16"}};
+    auto plan=prepare_graph1(source,settings_id,lowering,checkpoint,*registry);
+    std::map<std::string,std::set<std::string>> roles;
+    roles[settings_id].insert("settings");roles[config.id].insert("export_config");roles[scene.id].insert("entry_scene");
+    std::set<std::string> inactive;
+    for(const auto& [entity_id,entity]:scene.body.at("entities").items()) {
+        for(const auto& [id,component]:entity.at("components").items()) {
+            const auto path="/entities/"+entity_id+"/components/"+id;
+            const auto type=text(component.at("type"));
+            if(!component.at("enabled").get<bool>() && type!="input.controller"){inactive.insert(path);continue;}
+            if(type=="input.controller")roles[text(component.at("data").at("map").at("id"))].insert("input_map");
+            else if(type=="graph.behavior" && component.at("schemaVersion")==1)roles[text(component.at("data").at("graph").at("id"))].insert("behavior_graph");
+            else if(type!="camera2d")diagnostic(plan.diagnostics,"H5_COMPONENT_UNSUPPORTED",scene.id,path);
+        }
+    }
+    Json documents=Json::array();
+    for(const auto& [id,document_roles]:roles) {
+        checkpoint();const auto& doc=state.documents.at(id);
+        // 固定原字节再次逐项读回；路径过滤仅适用于不会参与运行的组件。
+        (void)source.document_bytes(id);
+        documents.push_back({{"documentId",id},{"kind",doc.kind},{"schemaVersion",doc.schema},{"versionId",doc.version},{"contentHash",doc.content_hash},{"roles",document_roles}});
+        if(document_roles.contains("input_map")) {
+            for(const auto& [action_id,action]:doc.body.at("actions").items()) {
+                const auto& bindings=action.at("bindings");
+                for(std::size_t i=0;i<bindings.size();++i)if(bindings.at(i).at("device")!="keyboard")
+                    diagnostic(plan.diagnostics,"H5_INPUT_DEVICE_UNSUPPORTED",id,"/actions/"+action_id+"/bindings/"+std::to_string(i));
+            }
+        }
+        for(const auto& ref:references(doc)) {
+            if(id==scene.id) {
+                const auto start=ref.path.find("/components/");
+                if(start!=std::string::npos && inactive.contains(ref.path.substr(0,ref.path.find('/',start+12))))continue;
+            }
+            // 默认场景是设置元数据；本次游戏的入口由选择的导出配置确定。
+            if(id==settings_id && ref.path=="/defaultSceneId")continue;
+            const bool supported=ref.kind=="document"?roles.contains(ref.target):
+                (ref.kind=="entity" || ref.kind=="subobject") && roles.contains(ref.scope_document);
+            if(!supported)diagnostic(plan.diagnostics,"H5_REFERENCE_UNSUPPORTED",id,ref.path);
+        }
+    }
+    plan.h5_closure={{"format","gg-h5-fixed-source/1"},{"snapshot",source.reference()},{"settingsId",settings_id},
+        {"exportConfigDocumentId",config.id},{"entrySceneId",scene.id},{"documents",documents},{"assets",Json::array()}};
+    plan.hash=hash(Json{{"planVersion",1},{"route","gg-h5-graph1-source-2a.dev.1"},{"planId",plan.id},{"snapshot",source.reference()},
+        {"options",options},{"lowering",lowering},{"sourceClosureHash",hash(plan.h5_closure.dump())},{"diagnostics",plan.diagnostics}}.dump());
+    return plan;
 }
 BundleOutput compile(SnapshotReadPort& source,const std::string& settings_id,const BuildPlan& plan,const std::function<void()>& checkpoint) {
     require(plan.diagnostics.empty(),"PLAN_HAS_ERRORS");checkpoint();const auto& state=source.state();

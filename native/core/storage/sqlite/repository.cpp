@@ -90,6 +90,8 @@ SnapshotReadPort::SnapshotReadPort(Store& store,const Json& reference,const std:
     const auto id=text(reference.at("snapshotId"));
     const auto lease=store_.query("SELECT snapshot_id,purpose FROM snapshot_consumers WHERE consumer_id=?",{consumer});
     require(lease.size()==1 && lease[0][0]==id && (lease[0][1]=="preview" || lease[0][1]=="game_export" || lease[0][1]=="project_writer"),"SNAPSHOT_CONSUMER_INVALID");
+    // 专用导出器核验数据库中已保留的真实用途，不能相信调用方自报。
+    purpose_=text(lease[0][1]);
     const auto saved=store_.query("SELECT revision,manifest_hash,manifest_format,schema_catalog_hash,manifest_json FROM snapshots WHERE snapshot_id=?",{id});
     require(saved.size()==1,"SNAPSHOT_REFERENCE_MISSING");const auto& row=saved.front();
     require(row[2]==2,"SNAPSHOT_FORMAT_UNSUPPORTED");

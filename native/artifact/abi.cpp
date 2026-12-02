@@ -1,6 +1,7 @@
 // FFI不让异常跨越Rust；结果槽在业务调用前预留，发布成功后不再改变已知结果。
 #include "artifact/gg_artifact_v1.h"
 #include "artifact/build.hpp"
+#include "artifact/h5/bridge.h"
 #include "platform/platform.hpp"
 #include "contracts.hpp"
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -58,13 +59,20 @@ int32_t gga_open(const void* utf8,uint32_t size,GgaContext** output) {
     catch(const gg::Json::exception&){return -1;}
     catch(...){return -6;}
 }
-int32_t gga_submit(GgaContext* context,const void* utf8,uint32_t size) {
+static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,bool h5) {
     if(!context || !utf8 || size==0 || size>2097152)return -1;
     if(context->failed)return -6;if(!context->result.empty())return -2;
     gg::Json request;bool accepted=false;std::string id;
     try {
-        request=gg::parse({static_cast<const char*>(utf8),size});check(request,"request");id=gg::text(request.at("requestId"));
-        const auto digest=gg::hash(request.dump());
+        request=gg::parse({static_cast<const char*>(utf8),size});
+        if(h5 && request.is_object() && request.value("method",gg::Json(nullptr))=="prepare") {
+            // 独立路由的 prepare 只复用消息包络；六个选项在 H5 源选择时闭合校验。
+            gg::require(request.size()==4 && request.value("protocolVersion",gg::Json(nullptr))=="1.0" &&
+                request.contains("params") && request.at("params").is_object() && request.contains("requestId") &&
+                request.at("requestId").is_string() && gg::uuid(gg::text(request.at("requestId"))),"INVALID_MESSAGE");
+        } else check(request,"request");
+        id=gg::text(request.at("requestId"));
+        const auto digest=gg::hash((h5?"h5-v1/":"")+request.dump());
         if(context->receipts.contains(id)) {
             gg::require(context->receipts.at(id).digest==digest,"REQUEST_ID_CONFLICT");context->result=context->receipts.at(id).result;return 0;
         }
@@ -74,11 +82,17 @@ int32_t gga_submit(GgaContext* context,const void* utf8,uint32_t size) {
         accepted=true;context->checkpoint();
         gg::Json data;
         if(request.at("method")=="prepare") {
-            auto next=gg::artifact::prepare(*context->source,context->settings,request.at("params"),[context]{context->checkpoint();});
-            data={{"planId",next.id},{"planHash",next.hash},{"snapshot",context->source->reference()},{"options",next.options},{"diagnostics",next.diagnostics}};
+            auto prepare=h5?gg::artifact::prepare_h5:gg::artifact::prepare;
+            auto next=prepare(*context->source,context->settings,request.at("params"),[context]{context->checkpoint();});
+            data={{"planId",next.id},{"planHash",next.hash},{"snapshot",context->source->reference()},{"options",request.at("params")},{"diagnostics",next.diagnostics}};
+            if(h5) {
+                data["sourceClosure"]=next.h5_closure;data["sourceClosureHash"]=gg::hash(next.h5_closure.dump());
+                data["compilerBuild"]=gg::artifact::compiler_build;
+            }
             context->plan=std::move(next);
         } else {
             const auto& params=request.at("params");gg::require(context->plan && context->plan->id==gg::text(params.at("planId")) && context->plan->hash==gg::text(params.at("planHash")),"PLAN_MISMATCH");
+            gg::require(h5==!context->plan->h5_closure.is_null(),"PLAN_MISMATCH");
             auto compiled=gg::artifact::compile(*context->source,context->settings,*context->plan,[context]{context->checkpoint();});
             const auto artifact=gg::random_uuid(),raw=compiled.manifest.dump(),hash=gg::hash(raw);
             std::uint64_t total=raw.size();for(const auto& [key,bytes]:compiled.blocks)total+=bytes.size();
@@ -108,6 +122,12 @@ int32_t gga_submit(GgaContext* context,const void* utf8,uint32_t size) {
         }catch(...){context->failed=true;return -6;}
     }catch(const gg::Json::exception&){context->failed=true;return -1;}
     catch(...){context->failed=true;return -6;}
+}
+int32_t gga_submit(GgaContext* context,const void* utf8,uint32_t size) {
+    return submit_route(context,utf8,size,false);
+}
+int32_t ggh5_submit_v1(GgaContext* context,const void* utf8,uint32_t size) {
+    return submit_route(context,utf8,size,true);
 }
 uint32_t gga_result_size(GgaContext* context){return context?static_cast<uint32_t>(context->result.size()):0;}
 int32_t gga_result_copy(GgaContext* context,void* output,uint32_t capacity) {

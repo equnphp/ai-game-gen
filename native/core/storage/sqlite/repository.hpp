@@ -12,7 +12,7 @@ class SnapshotReadPort {
     Store& store_;
     Json reference_;
     State state_;
-    std::string original_;
+    std::string original_,purpose_;
     std::set<std::string> allowed_blobs_,verified_blobs_;
     std::function<void()> checkpoint_;
     void verify_blob(const std::string& hash);
@@ -20,6 +20,7 @@ public:
     // 调用方先建立只读事务并保持其生命周期；consumer与索引在同一数据库视图核验。
     SnapshotReadPort(Store&,const Json& reference,const std::string& consumer,std::function<void()> checkpoint);
     const std::string& manifest_raw()const{return original_;}
+    const std::string& purpose()const{return purpose_;}
     const State& state()const{return state_;}
     const Json& reference()const{return reference_;}
     std::string document_bytes(const std::string& id);
