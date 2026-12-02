@@ -15,6 +15,8 @@ pub(crate) const TARGET: &str = if cfg!(all(windows, target_arch = "x86_64")) {
     target_arch = "aarch64"
 )) {
     "linux-arm64"
+} else if cfg!(all(target_os = "android", target_arch = "aarch64")) {
+    "android-arm64-v8a"
 } else {
     "unsupported"
 };
@@ -30,23 +32,33 @@ pub(crate) const PLATFORM: &str = if cfg!(all(windows, target_arch = "x86_64")) 
     TARGET
 };
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(
+    all(target_os = "linux", target_env = "gnu"),
+    all(target_os = "android", target_arch = "aarch64")
+))]
 #[path = "native_module/desktop/elf.rs"]
 mod elf;
 
-#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+#[path = "native_module/android.rs"]
+mod android;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub(crate) use android::{LoadSession, installed_directory, symbol};
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    all(target_os = "android", target_arch = "aarch64")
+))]
 mod desktop {
     use crate::core_host::{
         store_io::open_read_bound,
         wire::{Fault, Result, need},
     };
     use sha2::{Digest, Sha256};
-    use std::{
-        ffi::c_void,
-        fs::{self, File},
-        io::Read,
-        path::Path,
-    };
+    #[cfg(not(target_os = "android"))]
+    use std::{ffi::c_void, fs};
+    use std::{fs::File, io::Read, path::Path};
 
     pub(crate) const LINK_SUFFIX: &str = if cfg!(windows) { ".dll" } else { ".so" };
     pub(crate) const CORE: &str = if cfg!(windows) {
@@ -62,8 +74,8 @@ mod desktop {
     const MAX_LIBRARY: u64 = 134217728;
 
     pub(crate) struct Library {
-        #[cfg(windows)]
-        file: File,
+        #[cfg(any(windows, target_os = "android"))]
+        pub(super) file: File,
         #[cfg(target_os = "linux")]
         bytes: Vec<u8>,
     }
@@ -86,7 +98,7 @@ mod desktop {
             )?;
             check_image(path, &bytes)?;
             Ok(Self {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "android"))]
                 file,
                 #[cfg(target_os = "linux")]
                 bytes,
@@ -178,7 +190,7 @@ mod desktop {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn check_image(path: &Path, bytes: &[u8]) -> Result<()> {
         let header = bytes
             .get(..64)
@@ -427,12 +439,15 @@ mod desktop {
     }
     #[cfg(target_os = "linux")]
     pub(crate) use linker::LoadSession;
+    #[cfg(not(target_os = "android"))]
     pub(crate) use linker::symbol;
     #[cfg(windows)]
     pub(crate) use linker::{already_loaded, load};
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn verify_sqlite_binding(module: usize, sqlite: usize, name: &[u8]) -> Result<()> {
+        #[cfg(target_os = "android")]
+        use super::android::symbol;
         let actual = unsafe { symbol(module, name) };
         let expected = unsafe { symbol(sqlite, b"sqlite3_libversion_number\0") };
         need(
@@ -447,5 +462,9 @@ mod desktop {
     }
 }
 
-#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    all(target_os = "android", target_arch = "aarch64")
+))]
 pub(crate) use desktop::*;

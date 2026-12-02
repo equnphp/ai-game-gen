@@ -1,4 +1,4 @@
-// 动态库装载只读文件；Linux 通过 dirfd 固定访问链。
+// 动态库装载只读文件；Linux 与 Android 通过 dirfd 固定访问链。
 use super::wire::*;
 #[cfg(windows)]
 use std::fs::OpenOptions;
@@ -23,9 +23,12 @@ pub(crate) fn safe_metadata(path: &Path) -> std::io::Result<fs::Metadata> {
 pub(crate) fn safe_ancestors(path: &Path) -> bool {
     path.ancestors().all(|p| safe_metadata(p).is_ok())
 }
-// Linux 从根目录逐级 openat，禁止符号链接，后继查找始终相对于已打开的父句柄。
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn linux_open(path: &Path, directory: bool) -> Result<File> {
+// 从根目录逐级 openat，禁止符号链接，后继查找始终相对于已打开的父句柄。
+#[cfg(any(
+    all(target_os = "linux", target_env = "gnu"),
+    all(target_os = "android", target_arch = "aarch64")
+))]
+fn unix_open(path: &Path) -> Result<File> {
     use std::{
         ffi::CString,
         os::{
@@ -43,33 +46,38 @@ fn linux_open(path: &Path, directory: bool) -> Result<File> {
             return Err(Fault::new("PATH_UNSAFE"));
         };
         let name = CString::new(name.as_bytes()).map_err(|_| Fault::new("PATH_UNSAFE"))?;
-        let flags = libc::O_RDONLY
-            | libc::O_CLOEXEC
-            | libc::O_NOFOLLOW
-            | libc::O_NONBLOCK
-            | if directory || parts.peek().is_some() {
-                libc::O_DIRECTORY
+        // Android 的安装路径由系统管理，常见祖先仅允许穿越而不允许读目录。
+        let access = if parts.peek().is_some() {
+            let directory_mode = if cfg!(target_os = "android") {
+                libc::O_PATH
             } else {
-                0
+                libc::O_RDONLY
             };
+            libc::O_DIRECTORY | directory_mode
+        } else {
+            libc::O_RDONLY
+        };
+        let flags = access | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
         need(fd >= 0, "FILE_UNAVAILABLE")?;
         file = unsafe { File::from_raw_fd(fd) };
     }
-    need(
-        file.metadata()
-            .is_ok_and(|m| if directory { m.is_dir() } else { m.is_file() }),
-        "PATH_UNSAFE",
-    )?;
+    need(file.metadata().is_ok_and(|m| m.is_file()), "PATH_UNSAFE")?;
     Ok(file)
 }
 
 // 受控组件与不可变产物共用只读文件租约；Linux 句柄固定 inode，文件内容校验由读取方完成。
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(
+    all(target_os = "linux", target_env = "gnu"),
+    all(target_os = "android", target_arch = "aarch64")
+))]
 pub(crate) fn open_read_bound(path: &Path) -> Result<File> {
-    linux_open(path, false)
+    unix_open(path)
 }
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(not(any(
+    all(target_os = "linux", target_env = "gnu"),
+    all(target_os = "android", target_arch = "aarch64")
+)))]
 pub(crate) fn open_read_bound(path: &Path) -> Result<File> {
     need(
         safe_ancestors(path) && safe_metadata(path).is_ok_and(|m| m.is_file()),

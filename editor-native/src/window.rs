@@ -6,12 +6,24 @@ use crate::{
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
 
+#[cfg(not(target_os = "android"))]
 pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
-    let options = eframe::NativeOptions {
-        viewport: window_chrome::viewport(),
-        renderer: eframe::Renderer::Wgpu,
-        ..Default::default()
-    };
+    open(
+        bundle,
+        projects,
+        eframe::NativeOptions {
+            viewport: window_chrome::viewport(),
+            renderer: eframe::Renderer::Wgpu,
+            ..Default::default()
+        },
+    )
+}
+
+pub(crate) fn open(
+    bundle: PathBuf,
+    projects: PathBuf,
+    options: eframe::NativeOptions,
+) -> Result<(), String> {
     eframe::run_native(
         "GameGen",
         options,
@@ -710,7 +722,11 @@ impl eframe::App for Editor {
             }
         }
         // 所有编辑页共用一个顶层窗口，工程切换和返回工作台都沿用实际窗口状态。
-        let project_title = self.view.project_id.as_ref().map(|_| self.view.name.as_str());
+        let project_title = self
+            .view
+            .project_id
+            .as_ref()
+            .map(|_| self.view.name.as_str());
         window_chrome::show(ui, self.map_copy, project_title, &self.title_glyphs);
         if let Some(panel) = self.versions.as_mut() {
             let intent = egui::CentralPanel::default()

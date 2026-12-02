@@ -40,6 +40,8 @@ pub struct AssetPanel {
     favorites: bool,
     selection: Option<Selection>,
     import: Option<String>,
+    #[cfg(target_os = "android")]
+    picked: Option<mobile::Selection>,
     request: Option<Uuid>,
     reload: bool,
     history: bool,
@@ -50,6 +52,10 @@ pub struct AssetPanel {
 
 impl AssetPanel {
     pub fn dirty(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.picked.is_some() {
+            return true;
+        }
         self.import.is_some()
             || self
                 .selection
@@ -69,6 +75,10 @@ impl AssetPanel {
             self.saved = Some(rev.clone());
             self.request = None;
             self.import = None;
+            #[cfg(target_os = "android")]
+            {
+                self.picked = None;
+            }
             self.selection = None;
             self.reload = true;
         }
@@ -85,7 +95,27 @@ impl AssetPanel {
             self.reload = false;
             return Intent::Run(Action::Assets);
         }
+        #[cfg(target_os = "android")]
+        if let Some(picked) = &mut self.picked {
+            match picked.poll() {
+                Ok(mobile::Status::Pending) => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(200)),
+                Ok(mobile::Status::Ready) => {
+                    self.import.get_or_insert_default();
+                }
+                Ok(mobile::Status::Cancelled) => {
+                    self.picked = None;
+                }
+                Err(e) => {
+                    self.message = e;
+                    self.picked = None;
+                    self.import = None;
+                }
+            }
+        }
         // 拖放只填写导入确认框，作者明确确认之后才打开文件并写入工程。
+        #[cfg(not(target_os = "android"))]
         if !busy && !view.read_only && !self.dirty() {
             let dropped = ui.input(|i| {
                 i.raw
@@ -177,22 +207,40 @@ impl AssetPanel {
             let mut cancel = false;
             card().show(ui, |ui| {
                 ui.strong(copy.t("aImport"));
-                ui.label(copy.t("aDrop"));
-                let edit = ui.add_enabled(
-                    !busy,
-                    egui::TextEdit::multiline(paths)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
-                if edit.changed() {
-                    self.request = None
-                }
+                #[cfg(not(target_os = "android"))]
+                let files: Vec<PathBuf> = {
+                    ui.label(copy.t("aDrop"));
+                    let edit = ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::multiline(paths)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if edit.changed() {
+                        self.request = None
+                    }
+                    paths
+                        .lines()
+                        .filter(|l| !l.is_empty())
+                        .map(PathBuf::from)
+                        .collect()
+                };
+                #[cfg(target_os = "android")]
+                let files = {
+                    let _ = paths;
+                    let files = self
+                        .picked
+                        .as_ref()
+                        .map(|p| p.files.clone())
+                        .unwrap_or_default();
+                    for file in &files {
+                        if let Some(name) = file.file_name() {
+                            ui.label(name.to_string_lossy());
+                        }
+                    }
+                    files
+                };
                 ui.label(copy.t("aRaw"));
-                let files: Vec<PathBuf> = paths
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(PathBuf::from)
-                    .collect();
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
@@ -219,6 +267,10 @@ impl AssetPanel {
             });
             if cancel {
                 self.import = None;
+                #[cfg(target_os = "android")]
+                {
+                    self.picked = None;
+                }
                 self.request = None
             }
             return intent;
@@ -238,7 +290,18 @@ impl AssetPanel {
                 )
                 .clicked()
             {
-                self.import = Some(String::new());
+                #[cfg(not(target_os = "android"))]
+                {
+                    self.import = Some(String::new());
+                }
+                #[cfg(target_os = "android")]
+                match mobile::Selection::new() {
+                    Ok(selection) => {
+                        self.picked = Some(selection);
+                        ui.ctx().request_repaint();
+                    }
+                    Err(e) => self.message = e,
+                }
                 self.request = None
             }
         });
@@ -423,6 +486,82 @@ impl AssetPanel {
             }
             ui.weak(item["contentHash"].as_str().unwrap_or(""));
         });
+    }
+}
+
+#[cfg(target_os = "android")]
+mod mobile {
+    use super::{PathBuf, Uuid};
+    use crate::android_entry::{PickerCall, documents};
+
+    pub(super) enum Status {
+        Pending,
+        Cancelled,
+        Ready,
+    }
+    pub(super) struct Selection {
+        id: Uuid,
+        pub(super) files: Vec<PathBuf>,
+    }
+    impl Selection {
+        pub(super) fn new() -> Result<Self, String> {
+            let id = Uuid::new_v4();
+            let response = documents(PickerCall::Begin, id)?;
+            if response != "ok" {
+                return Err(response);
+            }
+            Ok(Self {
+                id,
+                files: Vec::new(),
+            })
+        }
+        pub(super) fn poll(&mut self) -> Result<Status, String> {
+            if !self.files.is_empty() {
+                return Ok(Status::Ready);
+            }
+            let raw = documents(PickerCall::Poll, self.id)?;
+            let response: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|_| "ANDROID_DOCUMENT_SELECTION_INVALID")?;
+            match response["status"].as_str() {
+                Some("pending") => Ok(Status::Pending),
+                Some("cancelled") => Ok(Status::Cancelled),
+                Some("ready") => {
+                    let names = response["names"]
+                        .as_array()
+                        .filter(|n| (1..=64).contains(&n.len()))
+                        .ok_or("ANDROID_DOCUMENT_SELECTION_INVALID")?;
+                    let (_, projects) = crate::locations()?;
+                    let slot = projects
+                        .parent()
+                        .ok_or("ANDROID_PRIVATE_STORAGE_UNAVAILABLE")?
+                        .join("asset-picker")
+                        .join(self.id.to_string());
+                    // 只接受授权槽内的叶名。UI 显示原名；Core 沿用桌面相同的分块提交与回执。
+                    let mut files = Vec::new();
+                    for (index, value) in names.iter().enumerate() {
+                        let name = value
+                            .as_str()
+                            .filter(|s| {
+                                !s.is_empty()
+                                    && *s != "."
+                                    && *s != ".."
+                                    && !s.contains(['/', '\\'])
+                                    && !s.chars().any(char::is_control)
+                            })
+                            .ok_or("ANDROID_DOCUMENT_SELECTION_INVALID")?;
+                        files.push(slot.join(index.to_string()).join(name));
+                    }
+                    self.files = files;
+                    Ok(Status::Ready)
+                }
+                _ => Err("ANDROID_DOCUMENT_SELECTION_FAILED".into()),
+            }
+        }
+    }
+    impl Drop for Selection {
+        fn drop(&mut self) {
+            let _ = documents(PickerCall::Release, self.id);
+        }
     }
 }
 fn str_at(v: &Value, key: &str) -> String {

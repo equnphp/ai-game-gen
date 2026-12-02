@@ -1,13 +1,43 @@
-//! 桌面编辑器和独立原生示例共用同一工程根、ABI 会话和请求回执。
+//! 桌面和 Android 共用原生编辑器、工程会话和请求回执。
+extern crate self as gamegen_editor_native;
+
+#[cfg(target_os = "android")]
+mod android_entry;
+mod asset_catalog;
+mod asset_library;
+mod asset_panel;
+mod author_transaction;
+mod component_panel;
+mod export_panel;
+mod graph_catalog;
+mod graph_panel;
+mod map_adoption;
+mod map_copy;
+mod map_draft_store;
+mod map_preview;
+mod map_workspace;
+mod project;
+mod text_map;
+mod versions;
+mod window;
+#[cfg(not(target_os = "android"))]
+pub use window::run as run_window;
 pub mod core_host;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod h5_install;
 pub mod opencode_archive;
 
 use core_host::CoreHost;
 use serde_json::{Value, json};
-use std::{env, path::PathBuf};
+use std::path::PathBuf;
 use uuid::Uuid;
 
+#[cfg(target_os = "android")]
+pub use android_entry::locations;
+
+#[cfg(not(target_os = "android"))]
 pub fn locations() -> Result<(PathBuf, PathBuf), String> {
+    use std::env;
     let executable = env::current_exe().map_err(|e| e.to_string())?;
     let directory = executable.parent().ok_or("无法定位程序目录")?;
     let resources = directory.join("native").join(core_host::TARGET);

@@ -106,11 +106,13 @@ pub(super) fn check_dynamic(bytes: &[u8], name: &str) -> Result<()> {
         std::str::from_utf8(&value[..end]).map_err(|_| fail())
     };
     need(read(soname.ok_or_else(fail)?)? == name, "LIBRARY_INVALID")?;
+    #[cfg(target_os = "linux")]
     let loader = if cfg!(target_arch = "aarch64") {
         "ld-linux-aarch64.so.1"
     } else {
         "ld-linux-x86-64.so.2"
     };
+    #[cfg(target_os = "linux")]
     let system = [
         loader,
         "libc.so.6",
@@ -121,6 +123,9 @@ pub(super) fn check_dynamic(bytes: &[u8], name: &str) -> Result<()> {
         "libpthread.so.0",
         "librt.so.1",
     ];
+    // Android 发行按 r27d 实物接受 NDK 系统库及同代私有 SQLite。
+    #[cfg(target_os = "android")]
+    let system = ["libc.so", "libm.so", "libdl.so", "liblog.so"];
     let mut seen = HashSet::new();
     for at in dependencies {
         let dependency = read(at)?;

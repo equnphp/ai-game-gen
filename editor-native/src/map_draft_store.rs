@@ -224,7 +224,7 @@ fn version(bytes: &[u8]) -> String {
 // Linux 对最终路径禁用跟随符号链接；Windows 打开重解析点本身并从句柄核对类型。
 fn open_options(writer_lock: bool) -> OpenOptions {
     let mut options = OpenOptions::new();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options

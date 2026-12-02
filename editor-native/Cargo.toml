@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [[example]]
 name = "lantern-keeper"
 path = "../examples/lantern-keeper/main.rs"
@@ -22,5 +25,11 @@ unicode-width = "=0.2.3"
 wgpu = { version = "=30.0.0", default-features = false, features = ["dx12", "wgsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.191"
+wgpu = { version = "=30.0.0", default-features = false, features = ["vulkan", "wgsl"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["android-game-activity"] }
+jni = "=0.22.4"
 libc = "=0.2.191"
 wgpu = { version = "=30.0.0", default-features = false, features = ["vulkan", "wgsl"] }

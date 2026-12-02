@@ -1,7 +1,9 @@
 mod ffi;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod h5_bridge;
 mod native_module;
 mod store_io;
-mod wire;
+pub(crate) mod wire;
 
 use ffi::{Api, Buffer, Config, bytes};
 use serde_json::{Value, json};
@@ -109,10 +111,68 @@ pub struct CoreHost {
     project_protocol: &'static str,
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl CoreHost {
+    pub fn native_bundle(&self) -> Option<&Value> {
+        self.api.validated_bundle.as_ref()
+    }
+}
+
+/// 安装清单和固定作业回执与 Core 消息使用相同的重复键和字节上限检查。
+pub(crate) fn parse_bound_json(data: &[u8], limit: usize) -> Result<Value, String> {
+    wire::parse(data, limit).map_err(|fault| fault.0)
+}
+
+#[derive(Clone)]
+pub(crate) struct SqliteProvider(Arc<Api>);
+
+impl SqliteProvider {
+    // 仅向设备作业库提供已绑定实例内的 SQLite 符号，不进行动态路径或名称搜索。
+    pub(crate) fn symbol(&self, name: &'static [u8]) -> Result<*mut std::ffi::c_void, String> {
+        if std::ffi::CStr::from_bytes_with_nul(name).is_err() || !name.starts_with(b"sqlite3_") {
+            return Err("SQLITE_RUNTIME_INVALID".into());
+        }
+        #[cfg(any(
+            windows,
+            all(target_os = "linux", target_env = "gnu"),
+            all(target_os = "android", target_arch = "aarch64")
+        ))]
+        {
+            let module = self.0.sqlite_module.ok_or("SQLITE_RUNTIME_INVALID")?;
+            let address = unsafe { native_module::symbol(module, name) };
+            if !address.is_null() {
+                return Ok(address);
+            }
+        }
+        Err("SQLITE_RUNTIME_INVALID".into())
+    }
+}
+
+impl CoreHost {
+    pub(crate) fn sqlite_provider(&self) -> Result<SqliteProvider, String> {
+        self.api.sqlite_module.ok_or("SQLITE_RUNTIME_INVALID")?;
+        Ok(SqliteProvider(self.api.clone()))
+    }
+}
+
 impl CoreHost {
     pub fn open(bundle_dir: &Path, projects_root: &Path) -> Result<Self, String> {
-        let bundle = std::path::absolute(bundle_dir).map_err(|error| error.to_string())?;
-        let api = Api::load(&bundle).map_err(|fault| fault.0)?;
+        #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+        {
+            let _ = bundle_dir;
+            Self::open_installed(projects_root)
+        }
+        #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+        {
+            let bundle = std::path::absolute(bundle_dir).map_err(|error| error.to_string())?;
+            let api = Api::load(&bundle).map_err(|fault| fault.0)?;
+            Self::create(api, projects_root)
+        }
+    }
+
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    pub fn open_installed(projects_root: &Path) -> Result<Self, String> {
+        let api = Api::load_installed().map_err(|fault| fault.0)?;
         Self::create(api, projects_root)
     }
 
@@ -396,6 +456,11 @@ impl CoreHost {
         self.handle = 0;
         Ok(())
     }
+}
+
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub fn installed_directory() -> Result<std::path::PathBuf, String> {
+    native_module::installed_directory().map_err(|fault| fault.0)
 }
 
 impl Drop for CoreHost {

@@ -291,7 +291,11 @@ class Build:
         tokens = iter(args)
         for arg in tokens:
             if arg.startswith("-Wl,"):
-                require(LINK_OPTION.fullmatch(arg), f"Unregistered linker option: {arg}")
+                # NDK r27d 的 Release 链接会回收未使用段；该无参数开关仍按原文计入身份。
+                ndk_release_gc = (arg == "-Wl,--gc-sections" and not compile_mode
+                                  and self.cfg["platform"] == "android-arm64-v8a"
+                                  and self.cfg["buildType"] == "Release")
+                require(LINK_OPTION.fullmatch(arg) or ndk_release_gc, f"Unregistered linker option: {arg}")
             elif arg.startswith("-"):
                 require(DRIVER_OPTION.fullmatch(arg) or arg in ("-I", "-L", "-isystem", "-iquote", "-idirafter",
                                                                 "--sysroot", "-resource-dir"),

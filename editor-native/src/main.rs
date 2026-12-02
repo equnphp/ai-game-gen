@@ -1,24 +1,9 @@
-mod asset_catalog;
-mod asset_library;
-mod asset_panel;
-mod author_transaction;
-mod component_panel;
-mod export_panel;
-mod graph_catalog;
-mod graph_panel;
-mod map_adoption;
-mod map_copy;
-mod map_draft_store;
-mod map_preview;
-mod map_workspace;
-mod project;
-mod text_map;
-mod versions;
-mod window;
-
+#[cfg(not(target_os = "android"))]
 use gamegen_editor_native::{core_host, locations, request};
+#[cfg(not(target_os = "android"))]
 use std::env;
 
+#[cfg(not(target_os = "android"))]
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() == 2 && args[0] == "--check-opencode-archive" {
@@ -54,12 +39,17 @@ fn run() -> Result<(), String> {
             "用法：GameGen [--core-info | --check-opencode-archive <本地归档绝对路径>]".into(),
         );
     }
-    window::run(bundle, projects)
+    gamegen_editor_native::run_window(bundle, projects)
 }
 
+#[cfg(not(target_os = "android"))]
 fn main() {
     if let Err(error) = run() {
         eprintln!("GameGen: {error}");
         std::process::exit(1);
     }
 }
+
+// 手机上的可启动制品是 APK；GameActivity 从共享库进入 android_main。
+#[cfg(target_os = "android")]
+fn main() {}

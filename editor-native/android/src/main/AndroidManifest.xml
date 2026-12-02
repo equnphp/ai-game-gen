@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:label="GameGen"
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+        <!-- GameActivity 根据此字段加载 Rust 共享库，并在专用线程启动 android_main。 -->
+        <activity
+            android:name=".GameGenActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="gamegen_editor_native" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

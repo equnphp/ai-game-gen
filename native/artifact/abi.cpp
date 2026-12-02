@@ -4,7 +4,7 @@
 #include "artifact/h5/bridge.h"
 #include "platform/platform.hpp"
 #include "contracts.hpp"
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
 #include <sqlite3.h>
 #endif
 #include <atomic>
@@ -44,8 +44,8 @@ struct GgaContext {
     void checkpoint(){gg::require(!cancelled.load(std::memory_order_relaxed),"CANCELLED");location->verify();}
 };
 uint32_t gga_abi_version(){return 0x00010000;}
-#if defined(__linux__) && !defined(__ANDROID__)
-// 与 Core 的 Linux 私有探针配对，确认 Artifact 使用同一 SQLite 实例。
+#if defined(__linux__)
+// 与 Core 的 Linux 和 Android 私有探针配对，确认 Artifact 使用同一 SQLite 实例。
 extern "C" GGA_API uintptr_t gga_sqlite_provider_identity(void) {
     return reinterpret_cast<uintptr_t>(&sqlite3_libversion_number);
 }

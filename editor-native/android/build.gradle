@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application' version '8.13.1'
+}
+
+// Rust 的 android-activity 0.6.1 使用 GameActivity 4.4.0 的 Java ABI。
+// JNI glue 已由 Rust crate 编译，宿主工程无需启用 Prefab 或编译第二份 glue。
+dependencies {
+    implementation 'androidx.games:games-activity:4.4.0'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    // 对齐 AndroidX 间接依赖的 Kotlin 标准库，避免旧 jdk7/jdk8 包重复定义类。
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+}
+
+def staged = providers.gradleProperty('gamegenStagedInputs')
+def output = providers.gradleProperty('gamegenBuildDirectory')
+layout.buildDirectory.set(layout.dir(output.map { file(it) }).orElse(layout.projectDirectory.dir('../out/android-editor-debug/gradle')))
+
+android {
+    namespace 'com.aimeta.gamegen'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'com.aimeta.gamegen'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        ndk.abiFilters 'arm64-v8a'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets.main {
+        jniLibs.srcDir(new File(staged.orElse(layout.buildDirectory.dir('missing-staging').map { it.asFile.path }).get(), 'jniLibs'))
+        assets.srcDir(new File(staged.orElse(layout.buildDirectory.dir('missing-staging').map { it.asFile.path }).get(), 'assets'))
+    }
+
+    packaging.jniLibs {
+        // 运行时按清单校验二进制摘要，打包不得 strip；设备安装时解包到 nativeLibraryDir。
+        keepDebugSymbols.add('**/*.so')
+        useLegacyPackaging = true
+    }
+}
+
+tasks.named('preBuild').configure {
+    doFirst {
+        if (!staged.isPresent() || !new File(staged.get(), 'staged-inputs.json').isFile()) {
+            throw new GradleException('Run assemble-debug.ps1 to validate and stage the arm64 inputs.')
+        }
+    }
+}
+
+// 允许在 Rust 库构建期间预取 Java/AAR 依赖，保留后续 --offline 组包路径。
+tasks.register('prepareAndroidDependencies') {
+    doLast {
+        configurations.debugCompileClasspath.files
+        configurations.debugRuntimeClasspath.files
+    }
+}

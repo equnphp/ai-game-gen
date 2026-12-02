@@ -60,7 +60,16 @@ pub struct Api {
     pub free: unsafe extern "C" fn(*mut Buffer) -> i32,
     pub build_id: String,
     pub protocols: Vec<&'static str>,
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // 作业库必须与 Core 共用本次已经校验并初始化的 SQLite 实例。
+    pub(super) sqlite_module: Option<usize>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) h5_library: Option<(std::path::PathBuf, String)>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) validated_bundle: Option<serde_json::Value>,
+    #[cfg(any(
+        all(target_os = "linux", target_env = "gnu"),
+        all(target_os = "android", target_arch = "aarch64")
+    ))]
     _libraries: native::LoadSession,
 }
 struct Lease<'a> {
@@ -114,20 +123,48 @@ impl Api {
     }
     #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
     pub fn load(directory: &Path) -> Result<Arc<Self>> {
+        Self::load_platform(directory)
+    }
+
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    pub fn load_installed() -> Result<Arc<Self>> {
+        // APK 进程只有一个已验证的组件代次。序列化初始化，之后的工程会话复用 SQLite。
+        static INSTALLED: std::sync::Mutex<Option<Arc<Api>>> = std::sync::Mutex::new(None);
+        let mut installed = INSTALLED
+            .lock()
+            .map_err(|_| Fault::new("LIBRARY_INVALID"))?;
+        if let Some(api) = installed.as_ref() {
+            return Ok(api.clone());
+        }
+        let api = Self::load_platform(&native::installed_directory()?)?;
+        *installed = Some(api.clone());
+        Ok(api)
+    }
+
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", target_env = "gnu"),
+        all(target_os = "android", target_arch = "aarch64")
+    ))]
+    fn load_platform(directory: &Path) -> Result<Arc<Self>> {
         use super::native_module::{CORE, LINK_SUFFIX, Library, PLATFORM, SQLITE, TARGET};
-        use std::{collections::HashMap, io::Read};
+        use std::collections::HashMap;
+        #[cfg(not(target_os = "android"))]
+        use std::io::Read;
         need(
             TARGET != "unsupported" && directory.is_dir(),
             "LIBRARY_NOT_FOUND",
         )?;
+        #[cfg(not(target_os = "android"))]
         need(
             directory.is_absolute() && super::store_io::safe_ancestors(&directory),
             "LIBRARY_INVALID",
         )?;
         #[cfg(windows)]
         let directory = fs::canonicalize(directory).map_err(|_| Fault::new("LIBRARY_NOT_FOUND"))?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let directory = directory.to_owned();
+        #[cfg(not(target_os = "android"))]
         let read_manifest = |name: &str| -> Result<serde_json::Value> {
             let file = super::store_io::open_read_bound(&directory.join(name))?;
             let mut data = Vec::new();
@@ -136,7 +173,14 @@ impl Api {
                 .map_err(|_| Fault::new("LIBRARY_INVALID"))?;
             parse(&data, 65536)
         };
+        #[cfg(not(target_os = "android"))]
         let manifest = read_manifest("core-artifact.json")?;
+        #[cfg(target_os = "android")]
+        let (bundle, manifest) = {
+            let bundle = parse(crate::android_entry::bundle_bytes()?, 65536)?;
+            let descriptor = android_descriptor(&bundle)?;
+            (Some(bundle), descriptor)
+        };
         need(
             manifest["abi"] == "1.0" && manifest["target"] == TARGET,
             "LIBRARY_INVALID",
@@ -175,7 +219,7 @@ impl Api {
             // Windows 依赖按组件目录搜索，校验后的整个 DLL 集合保持只读租约直至完成装载。
             #[cfg(windows)]
             windows_leases.push(library);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             drop(library);
         }
         let entry = manifest["entryLibrary"].as_str().unwrap_or(CORE);
@@ -187,6 +231,7 @@ impl Api {
             }) && listed.contains_key(&normalize(entry)),
             "LIBRARY_INVALID",
         )?;
+        #[cfg(not(target_os = "android"))]
         for entry in fs::read_dir(&directory).map_err(|_| Fault::new("LIBRARY_INVALID"))? {
             let name = normalize(
                 &entry
@@ -198,7 +243,7 @@ impl Api {
                 need(listed.contains_key(&name), "LIBRARY_INVALID")?;
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let mut candidate = native::LoadSession::new();
         #[allow(unused_mut)]
         let mut load = |name: &str| -> Result<usize> {
@@ -211,12 +256,15 @@ impl Api {
             return native::load(&path, &library);
             #[cfg(target_os = "linux")]
             return candidate.load(&library);
+            #[cfg(target_os = "android")]
+            return candidate.load(&path, &library);
         };
         let build_id = manifest["buildId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| Fault::new("LIBRARY_INVALID"))?
             .to_owned();
+        #[cfg(not(target_os = "android"))]
         let bundle = match fs::symlink_metadata(directory.join("native-runtime-bundle.json")) {
             Ok(_) => Some(read_manifest("native-runtime-bundle.json")?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -381,7 +429,7 @@ impl Api {
             #[cfg(windows)]
             let initialize_provider =
                 native::already_loaded(SQLITE, &directory.join(SQLITE))?.is_none();
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let initialize_provider = true;
             let module = load(SQLITE)?;
             let version = unsafe { native::symbol(module, b"sqlite3_libversion_number\0") };
@@ -468,7 +516,7 @@ impl Api {
             "SQLITE_RUNTIME_INVALID",
         )?;
         let module = load(entry)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             let sqlite = sqlite_module.ok_or_else(|| Fault::new("SQLITE_RUNTIME_INVALID"))?;
             native::verify_sqlite_binding(module, sqlite, b"gg_sqlite_provider_identity\0")?;
@@ -523,15 +571,76 @@ impl Api {
             ),
             build_id,
             protocols,
-            #[cfg(target_os = "linux")]
+            sqlite_module,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            h5_library: listed
+                .get("ggartifact.dll")
+                .map(|hash| (directory.join("ggartifact.dll"), (*hash).to_owned())),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            validated_bundle: bundle,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             _libraries: candidate,
         };
         need(unsafe { (api.version)() } == 0x10000, "VERSION_MISMATCH")?;
         Ok(Arc::new(api))
     }
-    #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
+    #[cfg(not(any(
+        windows,
+        all(target_os = "linux", target_env = "gnu"),
+        all(target_os = "android", target_arch = "aarch64")
+    )))]
     pub fn load(_: &Path) -> Result<Arc<Self>> {
-        // Android的DT_NEEDED和同NDK运行库另包接入，不借旧JNI创建第二个领域会话。
         Err(Fault::new("UNSUPPORTED"))
     }
+}
+
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+fn android_descriptor(bundle: &serde_json::Value) -> Result<serde_json::Value> {
+    use super::native_module::{CORE, PLATFORM, SQLITE, TARGET};
+    use serde_json::{Value, json};
+
+    // Android 仅接收签名 APK 资产内的 CMake 清单。投影是进程内的数据适配，复用共同校验及 ABI。
+    need(
+        bundle["manifestVersion"] == "gg-native-runtime-bundle-2" && bundle["platform"] == PLATFORM,
+        "LIBRARY_INVALID",
+    )?;
+    let build = bundle["buildId"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("gg-native-"))
+        .filter(|id| {
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(|| Fault::new("LIBRARY_INVALID"))?;
+    let libraries = bundle["libraries"]
+        .as_array()
+        .filter(|libraries| libraries.len() == 3)
+        .ok_or_else(|| Fault::new("LIBRARY_INVALID"))?;
+    let mut files = Vec::<Value>::with_capacity(3);
+    for (id, name) in [
+        ("CORE", CORE),
+        ("ARTIFACT", "libggartifact.so"),
+        ("SQLITE", SQLITE),
+    ] {
+        let item = libraries
+            .iter()
+            .find(|item| item["id"] == id && item["relativeFile"] == name)
+            .ok_or_else(|| Fault::new("LIBRARY_INVALID"))?;
+        let hash = item["sha256"]
+            .as_str()
+            .and_then(|hash| hash.strip_prefix("sha256:"))
+            .ok_or_else(|| Fault::new("LIBRARY_INVALID"))?;
+        files.push(json!({"name": name, "sha256": hash}));
+    }
+    Ok(json!({
+        "abi": "1.0",
+        "target": TARGET,
+        "buildId": format!("gg-native-{build}"),
+        "entryLibrary": CORE,
+        "artifactLibrary": "libggartifact.so",
+        "files": files,
+        "sqliteRuntime": {"name": SQLITE, "version": bundle["sqlite"]["version"]},
+    }))
 }
