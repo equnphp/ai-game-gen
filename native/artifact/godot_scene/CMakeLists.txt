@@ -1,6 +1,6 @@
 # 在 gg_values 定义之后加载；静态库与开发 CLI 不负责选择 Artifact 路由。
-add_library(gg_godot_scene_writer STATIC "${CMAKE_CURRENT_LIST_DIR}/scene_writer.cpp")
-target_link_libraries(gg_godot_scene_writer PUBLIC gg_values)
+add_library(gg_godot_scene_writer STATIC scene_writer.cpp graph_writer.cpp)
+target_link_libraries(gg_godot_scene_writer PUBLIC gg_values PRIVATE gg_compiler)
 target_compile_features(gg_godot_scene_writer PUBLIC cxx_std_20)
 set_target_properties(gg_godot_scene_writer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

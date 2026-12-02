@@ -1,4 +1,4 @@
-// Godot 静态场景写出只消费 Artifact 已冻结的作者状态，交由上层提交产物。
+// Godot 工程写出只消费已冻结的作者状态，交由上层提交产物。
 #pragma once
 
 #include "core/document/document.hpp"
@@ -20,7 +20,7 @@ struct SceneProject {
     Json source_map;
 };
 
-// 第一阶段只处理静态 Scene 2 的节点和项目设置。调用方先核对完整 SEM 闭包和发布条件。
+// 写出受支持的 Scene 2 与 Graph1。调用方负责完整 SEM 门禁与最终产物提交。
 SceneProject emit_scene_project(const State& frozen, const std::string& export_document_id,
                                 const std::function<void()>& checkpoint = {});
 }

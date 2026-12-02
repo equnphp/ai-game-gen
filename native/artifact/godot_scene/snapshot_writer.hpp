@@ -1,4 +1,4 @@
-// 连接已保留的 Core 快照与静态 Godot 场景写出器。
+// 连接已保留的 Core 快照与 Godot 工程写出器。
 #pragma once
 
 #include "artifact/godot_scene/scene_writer.hpp"

@@ -36,11 +36,23 @@ void write_new_directory(const fs::path& output, const std::map<std::string, std
     // 路径来自 emitter，只接受调用方掌控的本机父目录；正式产物需由 Artifact 提交。
     gg::require(fs::create_directory(output), "OUTPUT_EXISTS");
     std::vector<fs::path> created;
+    std::set<fs::path> directories;
     try {
         for (const auto& [relative, bytes] : files) {
-            const auto path = output / relative;
-            const auto parent = path.parent_path();
-            if (parent != output && fs::create_directory(parent)) created.push_back(parent);
+            const auto relative_path = fs::path(relative);
+            gg::require(!relative_path.empty() && !relative_path.has_root_path(), "INVALID_REFERENCE");
+            auto path = output;
+            for (const auto& segment : relative_path.parent_path()) {
+                gg::require(segment != "." && segment != "..", "INVALID_REFERENCE");
+                path /= segment;
+                if (directories.insert(path).second) {
+                    gg::require(fs::create_directory(path), "OUTPUT_EXISTS");
+                    created.push_back(path);
+                }
+            }
+            const auto name = relative_path.filename();
+            gg::require(!name.empty() && name != "." && name != "..", "INVALID_REFERENCE");
+            path /= name;
             std::ofstream stream(path, std::ios::binary);
             gg::require(stream.is_open(), "IO_ERROR");
             created.push_back(path);

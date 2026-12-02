@@ -8,7 +8,16 @@ SceneProject emit_snapshot_scene(SnapshotReadPort& snapshot, const std::string& 
                                  const std::function<void()>& checkpoint) {
     // 用途来自 Core 的实际消费者记录，调用方自报的用途不能扩大权限。
     require(snapshot.purpose() == "project_writer", "SNAPSHOT_CONSUMER_INVALID");
-    return emit_scene_project(snapshot.state(), export_document_id, checkpoint);
+    auto project = emit_scene_project(snapshot.state(), export_document_id, checkpoint);
+    // 只写快照身份和目标版本，快照消费者凭证不属于导出的工程。
+    auto identity = Json::object();
+    for (const auto* field : {"projectId", "branchId", "snapshotId", "headRevision", "manifestHash", "schemaCatalogHash"})
+        identity[field] = snapshot.reference().at(field);
+    const Json provenance = {{"snapshot", identity}, {"manifestFormat", 2},
+                             {"exportDocumentId", export_document_id}, {"profileId", profile_id},
+                             {"targetExactVersion", exact_version}};
+    project.files.emplace("gamegen-export/source-snapshot.json", provenance.dump(2) + "\n");
+    return project;
 }
 
 SceneProject read_snapshot_scene(const std::string& granted_project_root, const Json& capture,
