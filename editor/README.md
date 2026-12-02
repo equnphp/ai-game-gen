@@ -10,4 +10,4 @@
 | [web/src/locales/](web/src/locales/) | 七种语言的目录及翻译数据，迁移前的 Rust 语言服务仍读取目录清单 |
 | [web/public/assets/](web/public/assets/) | 可复用的中文命名图标集和素材来源说明 |
 
-桌面开发便携包由 [Python 组装工具](../editor-native/packaging/README.md)生成。Windows x64 编译器组件与 WASM 运行时的组合仍可用 `native/tools/compiler-identity/package.cjs` 装配，它会核对两端的构建收据并写入组件选择记录。
+桌面开发便携包由 [Python 组装工具](../editor-native/packaging/README.md)生成。Windows x64 编译器组件和 WASM 运行时的组装入口为 `python native/tools/compiler-identity/package.py <原生构建目录> <WASM 构建目录> <私有组件安装目录>`。入口核对两端的构建收据并写入组件选择记录。

@@ -40,10 +40,8 @@ foreach(GG_INDEX RANGE 0 ${GG_VARIANT_LAST})
 endforeach()
 # 完整link参数将在ABI目标使用，静态运行库也采用同一异常/浮点/特性配置。
 add_link_options(-fexceptions)
-set(GG_BUILD_NODE "" CACHE FILEPATH "Explicit managed Node executable for build metadata")
-if(NOT EXISTS "${GG_BUILD_NODE}")
-  message(FATAL_ERROR "Set GG_BUILD_NODE to the managed Node executable")
-endif()
+# 构建身份和离线包装共用宿主 Python，Emscripten 仍从锁定的 SDK 取内部工具。
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GG_TOOLCHAIN_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/toolchain-lock.windows.json" CACHE FILEPATH "Actual acquisition inventory")
 get_filename_component(GG_EMSCRIPTEN_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
 set(GG_TOOL_SUFFIX "")
@@ -59,7 +57,7 @@ if(NOT GG_CLANG_STATUS EQUAL 0 OR NOT GG_WASM_OPT_STATUS EQUAL 0)
 endif()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/clang-report.txt" "${GG_CLANG_REPORT}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/wasm_opt-report.txt" "${GG_WASM_OPT_REPORT}")
-execute_process(COMMAND "${GG_BUILD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/build-profile.cjs" "${CMAKE_CURRENT_SOURCE_DIR}/.."
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/build-profile.py" "${CMAKE_CURRENT_SOURCE_DIR}/.."
   "${CMAKE_CURRENT_SOURCE_DIR}/wasm-toolchain-profile.2a.json" "${GG_TOOLCHAIN_LOCK}" "${GG_RUNTIME_VARIANT}"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime-inventory.json" RESULT_VARIABLE GG_PROFILE_STATUS)
 if(NOT GG_PROFILE_STATUS EQUAL 0)
@@ -111,7 +109,11 @@ foreach(GG_INDEX RANGE 0 ${GG_LINK_LAST})
 endforeach()
 target_link_options(gg_game PRIVATE "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/host-library.js")
 add_custom_command(TARGET gg_game POST_BUILD
+  # 缺少已知包装产物时允许 Ninja 从同一目标重建。
+  BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.generated.wasm"
+    "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.wasm" "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.js"
+    "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.pair.json"
   COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE_DIR:gg_game>/game-runtime.generated.wasm" "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.wasm"
-  COMMAND "${GG_BUILD_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/wrap-runtime.cjs" "${CMAKE_CURRENT_SOURCE_DIR}/factory-wrapper.cjs"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/wrap-runtime.py" "${CMAKE_CURRENT_SOURCE_DIR}/factory-wrapper.cjs"
     "$<TARGET_FILE:gg_game>" "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.js" "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime-inventory.json"
   VERBATIM)
