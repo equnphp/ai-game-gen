@@ -1,0 +1,387 @@
+//! 锁定的 OpenCode 本机生命周期适配。只构造请求及核对回执，服务连接和启动由受管宿主提供。
+
+use crate::core_host::wire;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+#[path = "opencode_session/journal.rs"]
+mod durable;
+pub use durable::{ServiceStoreBinding, SessionJournal, StoredSession};
+
+pub const OPENAPI_SHA256: &str =
+    "sha256:05be7298de072704de1b1d1b7140dab4c42c51cc96be5493b97f576de82c677e";
+const VERSION: &str = "1.3.14";
+const MAX_REPLY: usize = 2 * 1024 * 1024;
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// 相对请求说明不含主机、目录参数、环境变量、令牌或模型调用。
+#[derive(Debug)]
+pub struct Request {
+    method: Method,
+    relative_path: String,
+    body: Option<Vec<u8>>,
+}
+
+impl Request {
+    pub fn method(&self) -> Method {
+        self.method
+    }
+    pub fn relative_path(&self) -> &str {
+        &self.relative_path
+    }
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_deref()
+    }
+}
+
+pub fn health_request() -> Request {
+    Request {
+        method: Method::Get,
+        relative_path: "/global/health".into(),
+        body: None,
+    }
+}
+
+/// 只确认该响应的上游版本，端点所有权、OS 隔离及工具边界仍由宿主独立核验。
+pub fn read_health(status: u16, body: &[u8]) -> Result<()> {
+    let value = read_json(status, body)?;
+    if value["healthy"] == true && value["version"] == VERSION {
+        Ok(())
+    } else {
+        Err("OPENCODE_HEALTH_IDENTITY_MISMATCH".into())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionScope {
+    pub local_project_id: String,
+    pub local_session_id: String,
+    pub service_store_id: String,
+    pub component_version_hash: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnownSession {
+    pub scope: SessionScope,
+    pub upstream_id: String,
+    pub upstream_parent_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Intent {
+    pub request_id: String,
+    pub scope: SessionScope,
+    pub fork_from: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(
+    rename_all = "camelCase",
+    tag = "phase",
+    content = "value",
+    deny_unknown_fields
+)]
+pub enum SessionState {
+    Prepared(Intent),
+    Known {
+        intent: Intent,
+        session: KnownSession,
+    },
+    NeedsConfirmation(Intent),
+}
+
+/// 实现者是设备私有持久表。insert 必须对本地会话键做排它插入，resolve 必须匹配原意图。
+pub trait Journal {
+    fn insert_prepared(&mut self, intent: &Intent) -> Result<()>;
+    fn resolve_prepared(&mut self, intent: &Intent, result: &SessionState) -> Result<()>;
+    fn read(&self, scope: &SessionScope) -> Result<Option<SessionState>>;
+}
+
+/// 只有首次持久插入后才交给宿主一个待发送动作。重开恢复不生成可再次提交的动作。
+pub struct PreparedDispatch {
+    intent: Intent,
+    request: Request,
+}
+
+impl PreparedDispatch {
+    pub fn intent(&self) -> &Intent {
+        &self.intent
+    }
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
+    /// 宿主先核同一服务端点与该次请求。此处再把有界响应与固定目录和原意图对照。
+    pub fn confirm(
+        self,
+        journal: &mut impl Journal,
+        upstream_directory: &str,
+        status: u16,
+        body: &[u8],
+    ) -> Result<KnownSession> {
+        match read_session(&self.intent, upstream_directory, status, body) {
+            Ok(session) => {
+                journal.resolve_prepared(
+                    &self.intent,
+                    &SessionState::Known {
+                        intent: self.intent.clone(),
+                        session: session.clone(),
+                    },
+                )?;
+                Ok(session)
+            }
+            Err(error) => {
+                journal.resolve_prepared(
+                    &self.intent,
+                    &SessionState::NeedsConfirmation(self.intent.clone()),
+                )?;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn mark_unknown(self, journal: &mut impl Journal) -> Result<()> {
+        journal.resolve_prepared(
+            &self.intent,
+            &SessionState::NeedsConfirmation(self.intent.clone()),
+        )
+    }
+}
+
+pub fn prepare_create(journal: &mut impl Journal, scope: SessionScope) -> Result<PreparedDispatch> {
+    prepare_create_with_request_id(journal, scope, &Uuid::new_v4().to_string())
+}
+
+/// 宿主重试入口必须继续传入同一个 LocalAgent1 requestId。
+pub fn prepare_create_with_request_id(
+    journal: &mut impl Journal,
+    scope: SessionScope,
+    request_id: &str,
+) -> Result<PreparedDispatch> {
+    // 单会话拒绝规则只作附加约束。上游 fork 不继承此字段，宿主仍必须实施整个服务槽的隔离。
+    let payload = json!({"permission":[{"permission":"*","pattern":"*","action":"deny"}]});
+    prepare(journal, scope, request_id, None, "/session".into(), payload)
+}
+
+pub fn prepare_fork(
+    journal: &mut impl Journal,
+    scope: SessionScope,
+    parent: &KnownSession,
+) -> Result<PreparedDispatch> {
+    prepare_fork_with_request_id(journal, scope, parent, &Uuid::new_v4().to_string())
+}
+
+pub fn prepare_fork_with_request_id(
+    journal: &mut impl Journal,
+    scope: SessionScope,
+    parent: &KnownSession,
+    request_id: &str,
+) -> Result<PreparedDispatch> {
+    validate_scope(&parent.scope)?;
+    check_upstream_id(&parent.upstream_id, "ses")?;
+    if scope.local_project_id != parent.scope.local_project_id
+        || scope.local_session_id == parent.scope.local_session_id
+        || scope.service_store_id != parent.scope.service_store_id
+        || scope.component_version_hash != parent.scope.component_version_hash
+    {
+        return Err("OPENCODE_FORK_SCOPE_MISMATCH".into());
+    }
+    let persisted = journal.read(&parent.scope)?;
+    if !matches!(persisted, Some(SessionState::Known{session,..}) if session == *parent) {
+        return Err("OPENCODE_FORK_PARENT_NOT_BOUND".into());
+    }
+    prepare(
+        journal,
+        scope,
+        request_id,
+        Some(parent.upstream_id.clone()),
+        format!("/session/{}/fork", parent.upstream_id),
+        json!({}),
+    )
+}
+
+fn prepare(
+    journal: &mut impl Journal,
+    scope: SessionScope,
+    request_id: &str,
+    fork_from: Option<String>,
+    path: String,
+    payload: Value,
+) -> Result<PreparedDispatch> {
+    validate_scope(&scope)?;
+    let intent = Intent {
+        request_id: request_id.into(),
+        scope,
+        fork_from,
+    };
+    check_intent_scope(&intent, &intent.scope)?;
+    let body = serde_json::to_vec(&payload).map_err(|_| "OPENCODE_BAD_LIFECYCLE_REQUEST")?;
+    journal.insert_prepared(&intent)?;
+    Ok(PreparedDispatch {
+        intent,
+        request: Request {
+            method: Method::Post,
+            relative_path: path,
+            body: Some(body),
+        },
+    })
+}
+
+/// 在途意图失联或重启后归为待确认。已锁路由不能唯一认领未回执的 create/fork。
+pub fn recover(journal: &mut impl Journal, scope: &SessionScope) -> Result<Option<SessionState>> {
+    validate_scope(scope)?;
+    let state = journal.read(scope)?;
+    match state {
+        Some(SessionState::Prepared(intent)) => {
+            check_intent_scope(&intent, scope)?;
+            let unknown = SessionState::NeedsConfirmation(intent.clone());
+            journal.resolve_prepared(&intent, &unknown)?;
+            Ok(Some(unknown))
+        }
+        Some(SessionState::NeedsConfirmation(intent)) => {
+            check_intent_scope(&intent, scope)?;
+            Ok(Some(SessionState::NeedsConfirmation(intent)))
+        }
+        Some(SessionState::Known { intent, session }) => {
+            check_intent_scope(&intent, scope)?;
+            check_upstream_id(&session.upstream_id, "ses")?;
+            if session.scope != *scope || session.upstream_parent_id != intent.fork_from {
+                return Err("OPENCODE_JOURNAL_SCOPE_MISMATCH".into());
+            }
+            Ok(Some(SessionState::Known { intent, session }))
+        }
+        None => Ok(None),
+    }
+}
+
+pub fn messages_request(session: &KnownSession, limit: u16) -> Result<Request> {
+    validate_scope(&session.scope)?;
+    check_upstream_id(&session.upstream_id, "ses")?;
+    if limit == 0 {
+        return Err("OPENCODE_MSG_LIMIT_INVALID".into());
+    }
+    Ok(Request {
+        method: Method::Get,
+        relative_path: format!("/session/{}/message?limit={limit}", session.upstream_id),
+        body: None,
+    })
+}
+
+/// 回读原始有界消息数组。识别会话归属和重复 ID，任何工具文本均仅作响应数据。
+pub fn read_messages(session: &KnownSession, status: u16, body: &[u8]) -> Result<Vec<Value>> {
+    validate_scope(&session.scope)?;
+    check_upstream_id(&session.upstream_id, "ses")?;
+    let value = read_json(status, body)?;
+    let Value::Array(messages) = value else {
+        return Err("OPENCODE_MSG_FORMAT".into());
+    };
+    let mut seen = BTreeSet::new();
+    for message in &messages {
+        let info = &message["info"];
+        let id = info["id"].as_str().ok_or("OPENCODE_MSG_ID")?;
+        check_upstream_id(id, "msg")?;
+        if info["sessionID"] != session.upstream_id
+            || !seen.insert(id)
+            || !message["parts"].is_array()
+        {
+            return Err("OPENCODE_MSG_SCOPE_MISMATCH".into());
+        }
+    }
+    Ok(messages)
+}
+
+fn read_session(
+    intent: &Intent,
+    expected_directory: &str,
+    status: u16,
+    body: &[u8],
+) -> Result<KnownSession> {
+    let value = read_json(status, body)?;
+    let id = value["id"].as_str().ok_or("OPENCODE_SESSION_ID")?;
+    check_upstream_id(id, "ses")?;
+    let reported_parent = value
+        .get("parentID")
+        .map(|parent| parent.as_str().ok_or("OPENCODE_SESSION_PARENT"))
+        .transpose()?;
+    // v1.3.14 的 fork 并不一定返回 parentID，原父关系来自宿主持久意图，不代表上游曾记录该关系。
+    if expected_directory.is_empty()
+        || value["directory"] != expected_directory
+        || value["version"] != VERSION
+        || !["slug", "projectID", "title"]
+            .iter()
+            .all(|key| value[*key].is_string())
+        || !value["time"]["created"].is_number()
+        || !value["time"]["updated"].is_number()
+        || reported_parent.is_some_and(|parent| Some(parent) != intent.fork_from.as_deref())
+        || intent.fork_from.as_deref() == Some(id)
+    {
+        return Err("OPENCODE_SESSION_RESPONSE_MISMATCH".into());
+    }
+    Ok(KnownSession {
+        scope: intent.scope.clone(),
+        upstream_id: id.into(),
+        upstream_parent_id: intent.fork_from.clone(),
+    })
+}
+
+fn read_json(status: u16, data: &[u8]) -> Result<Value> {
+    if status != 200 {
+        return Err("OPENCODE_RESPONSE_NOT_CONFIRMED".into());
+    }
+    wire::parse(data, MAX_REPLY).map_err(|_| "OPENCODE_RESPONSE_INVALID".into())
+}
+
+fn validate_scope(scope: &SessionScope) -> Result<()> {
+    if ![
+        &scope.local_project_id,
+        &scope.local_session_id,
+        &scope.service_store_id,
+    ]
+    .into_iter()
+    .all(|id| wire::uuid(id))
+        || !scope
+            .component_version_hash
+            .strip_prefix("sha256:")
+            .is_some_and(|hex| {
+                hex.len() == 64 && hex.bytes().all(|ch| matches!(ch,b'0'..=b'9'|b'a'..=b'f'))
+            })
+    {
+        return Err("OPENCODE_SESSION_SCOPE_INVALID".into());
+    }
+    Ok(())
+}
+
+fn check_intent_scope(intent: &Intent, scope: &SessionScope) -> Result<()> {
+    if intent.scope != *scope || !wire::uuid(&intent.request_id) {
+        return Err("OPENCODE_JOURNAL_SCOPE_MISMATCH".into());
+    }
+    if let Some(parent) = &intent.fork_from {
+        check_upstream_id(parent, "ses")?;
+    }
+    Ok(())
+}
+
+fn check_upstream_id(id: &str, prefix: &str) -> Result<()> {
+    if !id.starts_with(prefix)
+        || id.len() <= prefix.len()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'-')
+    {
+        return Err("OPENCODE_UPSTREAM_ID_INVALID".into());
+    }
+    Ok(())
+}

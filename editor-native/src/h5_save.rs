@@ -6,7 +6,7 @@ mod execution;
 #[path = "h5_save/journal.rs"]
 mod journal;
 #[path = "h5_save/sqlite.rs"]
-mod sqlite;
+pub(crate) mod sqlite;
 
 use crate::{core_host::CoreHost, request};
 use journal::{Journal, only};

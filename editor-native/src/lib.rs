@@ -42,6 +42,8 @@ mod h5_save;
 pub mod opencode_archive;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod opencode_install;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod opencode_session;
 
 use core_host::CoreHost;
 use serde_json::{Value, json};
