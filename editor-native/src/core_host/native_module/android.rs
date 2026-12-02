@@ -136,6 +136,7 @@ impl LoadSession {
         need(!module.is_null(), "LIBRARY_INVALID")?;
         let loaded = Loaded(module as usize);
         let anchor: &[u8] = match path.file_name().and_then(OsStr::to_str) {
+            Some("libc++_shared.so") => b"__cxa_throw\0",
             Some(CORE) => b"gg_abi_version\0",
             Some("libggartifact.so") => b"gga_abi_version\0",
             Some(SQLITE) => b"sqlite3_libversion_number\0",

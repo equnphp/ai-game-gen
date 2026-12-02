@@ -29,7 +29,8 @@ fn file_range(offset: u64, length: u64, maximum: usize) -> Result<Range<usize>> 
 
 pub(super) fn check_dynamic(bytes: &[u8], name: &str) -> Result<()> {
     need(
-        [super::CORE, "libggartifact.so", SQLITE].contains(&name),
+        [super::CORE, "libggartifact.so", SQLITE].contains(&name)
+            || (cfg!(target_os = "android") && name == "libc++_shared.so"),
         "LIBRARY_INVALID",
     )?;
     // 上层已校验 ELF64 小端头、共享对象类型与宿主机器号。
@@ -130,12 +131,17 @@ pub(super) fn check_dynamic(bytes: &[u8], name: &str) -> Result<()> {
     for at in dependencies {
         let dependency = read(at)?;
         need(
-            (system.contains(&dependency) || dependency == SQLITE) && seen.insert(dependency),
+            (system.contains(&dependency)
+                || dependency == SQLITE
+                || (cfg!(target_os = "android")
+                    && dependency == "libc++_shared.so"
+                    && dependency != name))
+                && seen.insert(dependency),
             "LIBRARY_INVALID",
         )?;
     }
     need(
-        seen.contains(SQLITE) == (name != SQLITE),
+        seen.contains(SQLITE) == (name == super::CORE || name == "libggartifact.so"),
         "SQLITE_RUNTIME_INVALID",
     )
 }

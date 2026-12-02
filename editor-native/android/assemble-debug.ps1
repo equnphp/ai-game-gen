@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)] [string]$AndroidSdk,
     [Parameter(Mandatory)] [string]$Gradle,
     [Parameter(Mandatory)] [string]$OutputDir,
+    [string]$Python = 'python',
     [switch]$ResolveOnline
 )
 
@@ -23,8 +24,9 @@ if (-not $ndkRevision) { throw 'Expected NDK r27d (27.3.13750724).' }
 $libcxx = "$NdkDir/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
 $apksigner = "$AndroidSdk/build-tools/36.0.0/apksigner.bat"
 $aapt = "$AndroidSdk/build-tools/36.0.0/aapt.exe"
+$zipalign = "$AndroidSdk/build-tools/36.0.0/zipalign.exe"
 $readelf = "$NdkDir/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe"
-foreach ($file in @($libcxx, $apksigner, $aapt, $readelf, "$AndroidSdk/platforms/android-36/android.jar")) {
+foreach ($file in @($libcxx, $apksigner, $aapt, $zipalign, $readelf, "$AndroidSdk/platforms/android-36/android.jar")) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Build input missing: $file" }
 }
 if (Test-Path -LiteralPath $OutputDir) { throw "Output already exists: $OutputDir" }
@@ -32,7 +34,7 @@ $out = (New-Item -Path $OutputDir -ItemType Directory).FullName
 $stage = "$out/stage"
 $gradleBuild = "$out/gradle"
 $inputTool = "$PSScriptRoot/package_inputs.py"
-& python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage
+& $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage
 if ($LASTEXITCODE -ne 0) { throw "Input staging failed (exit $LASTEXITCODE)." }
 
 # 记录 Rust 入口及 GameActivity 的 JNI 导出，并确认它们确实由选定共享库提供。
@@ -68,6 +70,8 @@ if ($built.Count -ne 1) { throw 'Expected a single arm64 debug APK.' }
 $apk = $built[0].FullName
 & $apksigner verify --min-sdk-version 26 --verbose --print-certs $apk *> "$out/apk-signature.log"
 if ($LASTEXITCODE -ne 0) { throw 'APK debug signing verification failed.' }
+& $zipalign -c -P 16 -v 4 $apk *> "$out/apk-zipalign.log"
+if ($LASTEXITCODE -ne 0) { throw 'APK ZIP alignment verification failed.' }
 & $aapt dump badging $apk *> "$out/apk-badging.log"
 if ($LASTEXITCODE -ne 0) { throw 'APK badging readback failed.' }
 $badging = Get-Content -LiteralPath "$out/apk-badging.log" -Raw
@@ -82,6 +86,6 @@ if ($manifest -cnotmatch 'android:extractNativeLibs[^\r\n]*=\(type 0x12\)0xfffff
     $manifest -cnotmatch 'android\.app\.lib_name[^\r\n]*\r?\n[^\r\n]*"gamegen_editor_native"') {
     throw 'APK Manifest native extraction or GameActivity library declaration differs.'
 }
-& python -B $inputTool verify --apk $apk --stage $stage > "$out/apk-receipt.json"
+& $Python -B $inputTool verify --apk $apk --stage $stage > "$out/apk-receipt.json"
 if ($LASTEXITCODE -ne 0) { throw 'APK library/manifest digest verification failed.' }
 Write-Output $apk

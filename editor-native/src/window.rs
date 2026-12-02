@@ -58,6 +58,8 @@ pub(crate) fn open(
                 versions: None,
                 title_glyphs: window_chrome::load_glyphs(&cc.egui_ctx),
                 home_icons: Vec::new(),
+                #[cfg(target_os = "android")]
+                phone_icons: None,
                 home_target: None,
                 components: None,
                 search_projects: String::new(),
@@ -80,6 +82,8 @@ struct Editor {
     versions: Option<crate::versions::Panel>,
     title_glyphs: egui::TextureHandle,
     home_icons: Vec<egui::TextureHandle>,
+    #[cfg(target_os = "android")]
+    phone_icons: Option<egui::TextureHandle>,
     home_target: Option<project_home::Target>,
     components: Option<crate::component_panel::Panel>,
     search_projects: String,

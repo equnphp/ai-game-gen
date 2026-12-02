@@ -245,6 +245,16 @@ impl Api {
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let mut candidate = native::LoadSession::new();
+        #[cfg(target_os = "android")]
+        {
+            // r27d arm64 的 C++ 运行库由同一签名安装包交付。先核对精确内容和映射对象，再装入依赖它的三库。
+            let path = directory.join("libc++_shared.so");
+            let library = Library::verify(
+                &path,
+                "d523468d62d9b603cb3354294d70d4b2feabf2c3f1e43b0c96c9aabf32813708",
+            )?;
+            candidate.load(&path, &library)?;
+        }
         #[allow(unused_mut)]
         let mut load = |name: &str| -> Result<usize> {
             let digest = listed

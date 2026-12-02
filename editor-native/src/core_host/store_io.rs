@@ -38,6 +38,19 @@ fn unix_open(path: &Path) -> Result<File> {
         path::Component,
     };
     need(path.is_absolute(), "PATH_UNSAFE")?;
+    #[cfg(target_os = "android")]
+    let mut file = {
+        // 系统根目录也只需穿越，避免要求应用列举根目录。
+        let fd = unsafe {
+            libc::open(
+                c"/".as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        need(fd >= 0, "FILE_UNAVAILABLE")?;
+        unsafe { File::from_raw_fd(fd) }
+    };
+    #[cfg(not(target_os = "android"))]
     let mut file = File::open("/").map_err(|_| Fault::new("FILE_UNAVAILABLE"))?;
     let mut parts = path.components().peekable();
     need(parts.next() == Some(Component::RootDir), "PATH_UNSAFE")?;

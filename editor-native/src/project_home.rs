@@ -1,6 +1,9 @@
 //! 项目工作台使用 Core 返回的项目名、修订及目录，侧栏跳转打开当前所选工程。
 use super::{Action, Editor, Workspace, map_copy, map_workspace};
 use eframe::egui::{self, Color32, RichText};
+#[cfg(target_os = "android")]
+#[path = "phone_home.rs"]
+mod phone_home;
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {
@@ -60,6 +63,11 @@ impl Editor {
                         .load_texture(name, image, egui::TextureOptions::LINEAR)
                 })
                 .collect();
+        }
+        #[cfg(target_os = "android")]
+        if ui.available_width() < ui.available_height() {
+            self.phone_home(ui);
+            return;
         }
         let copy = self.map_copy;
         let wide = ui.available_width() >= 1056.;

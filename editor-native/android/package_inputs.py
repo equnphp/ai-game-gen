@@ -17,10 +17,13 @@ LIBRARIES = {
 }
 RUST_NAME = "libgamegen_editor_native.so"
 LIBCXX_NAME = "libc++_shared.so"
+# 与 Android Rust 宿主一致，只接受 NDK r27d 的 ARM64 C++ 运行库。
+LIBCXX_SHA256 = "sha256:d523468d62d9b603cb3354294d70d4b2feabf2c3f1e43b0c96c9aabf32813708"
 BUNDLE_NAME = "native-runtime-bundle.json"
 NDK_ABI = "arm64-v8a"
 APK_ABI_PATH = f"lib/{NDK_ABI}"
-MAX_ELF_HEADER = 64
+ELF_HEADER_BYTES = 64
+PAGE_BYTES = 16_384
 
 
 def digest(stream):
@@ -32,11 +35,32 @@ def digest(stream):
     return {"bytes": size, "sha256": "sha256:" + hasher.hexdigest()}
 
 
+def check_libcxx_digest(info):
+    if info["sha256"] != LIBCXX_SHA256:
+        raise ValueError(f"NDK r27d ARM64 {LIBCXX_NAME} SHA-256 不符，实际为 {info['sha256']}")
+
+
 def check_aarch64(path):
     with path.open("rb") as stream:
-        head = stream.read(MAX_ELF_HEADER)
-    if len(head) != MAX_ELF_HEADER or head[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<HH", head, 16) != (3, 183):
-        raise ValueError(f"要求 AArch64 ELF64 动态库：{path}")
+        head = stream.read(ELF_HEADER_BYTES)
+        if len(head) != ELF_HEADER_BYTES or head[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<HH", head, 16) != (3, 183):
+            raise ValueError(f"要求 AArch64 ELF64 动态库：{path}")
+        table_at = struct.unpack_from("<Q", head, 32)[0]
+        entry_size, count = struct.unpack_from("<HH", head, 54)
+        program = struct.Struct("<IIQQQQQQ")
+        if entry_size != program.size or table_at + entry_size * count > path.stat().st_size:
+            raise ValueError(f"动态库程序头无效：{path}")
+        stream.seek(table_at)
+        loads = []
+        for _ in range(count):
+            kind, _, offset, address, _, _, _, alignment = program.unpack(stream.read(entry_size))
+            if kind == 1:
+                if alignment < PAGE_BYTES or alignment & (alignment - 1) or (offset - address) % PAGE_BYTES:
+                    raise ValueError(f"动态库 LOAD 段不兼容 16 KB 页：{path}")
+                loads.append(alignment)
+        if not loads:
+            raise ValueError(f"动态库缺少 LOAD 段：{path}")
+        return min(loads)
 
 
 def stage(args):
@@ -66,22 +90,27 @@ def stage(args):
         lib.mkdir(parents=True)
         assets.mkdir()
         files = {}
+        alignments = {}
         for name, (source, entry) in sources.items():
             if entry is not None and entry["relativeFile"] != name:
                 raise ValueError(f"原生清单库名不符：{name}")
             copy = lib / name
             shutil.copyfile(source, copy)
-            check_aarch64(copy)
+            apk_name = f"{APK_ABI_PATH}/{name}"
+            alignments[apk_name] = check_aarch64(copy)
             with copy.open("rb") as stream:
                 info = digest(stream)
+            if name == LIBCXX_NAME:
+                check_libcxx_digest(info)
             if entry is not None and (info["sha256"] != entry["sha256"] or str(info["bytes"]) != entry["bytes"]):
                 raise ValueError(f"原生组件与清单不符：{name}")
-            files[f"{APK_ABI_PATH}/{name}"] = info
+            files[apk_name] = info
         asset = assets / BUNDLE_NAME
         asset.write_bytes(manifest_data)
         with asset.open("rb") as stream:
             files[f"assets/{BUNDLE_NAME}"] = digest(stream)
-        receipt = {"nativeBuildId": manifest["buildId"], "abi": NDK_ABI, "files": files}
+        receipt = {"nativeBuildId": manifest["buildId"], "abi": NDK_ABI,
+                   "minimumElfLoadAlignmentBytes": alignments, "files": files}
         (staging / "staged-inputs.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         staging.rename(args.output)
 
@@ -90,6 +119,7 @@ def read_apk(args):
     # 读回五份库和清单，防止 AGP 默认 strip 或依赖引入额外 ABI。
     receipt = json.loads((args.stage / "staged-inputs.json").read_text(encoding="utf-8"))
     expected = receipt["files"]
+    check_libcxx_digest(expected[f"{APK_ABI_PATH}/{LIBCXX_NAME}"])
     with ZipFile(args.apk) as apk:
         names = apk.namelist()
         libraries = [name for name in names if name.startswith("lib/") and name.endswith(".so")]

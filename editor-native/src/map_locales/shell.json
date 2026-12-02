@@ -1,4 +1,8 @@
 {
+  "mScene": ["Scene","画面","畫面","シーン","화면","Escena","Scène"],
+  "mMore": ["More","更多","更多","その他","더 보기","Más","Plus"],
+  "mProperties": ["Properties","属性","屬性","プロパティ","속성","Propiedades","Propriétés"],
+  "mRecentHint": ["Search, filters and recent activity","搜索、筛选和最近使用","搜尋、篩選和最近使用","検索、絞り込み、最近の使用","검색, 필터 및 최근 사용","Búsqueda, filtros y uso reciente","Recherche, filtres et activité récente"],
   "winMinimize": ["Minimize", "最小化", "最小化", "最小化", "최소화", "Minimizar", "Réduire"],
   "winMaximize": ["Maximize", "最大化", "最大化", "最大化", "최대화", "Maximizar", "Agrandir"],
   "winRestore": ["Restore", "还原", "還原", "元に戻す", "이전 크기로 복원", "Restaurar", "Restaurer"],
