@@ -14,6 +14,8 @@ const PROFILE_LIMIT: u64 = 8192;
 type Strings = BTreeMap<String, [String; LOCALES.len()]>;
 static STRINGS: OnceLock<Strings> = OnceLock::new();
 static REVIEW: OnceLock<Strings> = OnceLock::new();
+static ASSETS: OnceLock<Strings> = OnceLock::new();
+static GRAPHS: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
     "简体中文",
@@ -50,6 +52,22 @@ impl Copy {
         review
             .get(key)
             .or_else(|| strings.get(key))
+            .or_else(|| {
+                ASSETS
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/assets.json"))
+                            .expect("embedded asset copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                GRAPHS
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/graphs.json"))
+                            .expect("embedded graph copy")
+                    })
+                    .get(key)
+            })
             .map_or("", |row| row[self.locale].as_str())
     }
 

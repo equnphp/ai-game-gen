@@ -1,0 +1,227 @@
+{
+  "library": [
+    "Asset library",
+    "资源库",
+    "資源庫",
+    "アセットライブラリ",
+    "에셋 라이브러리",
+    "Biblioteca de recursos",
+    "Bibliothèque de ressources"
+  ],
+  "assetSubtitle": [
+    "Find and organize project assets",
+    "找到、组织并定位本地资源",
+    "尋找、整理並定位本機資源",
+    "ローカル素材を検索・整理",
+    "로컬 에셋 검색 및 정리",
+    "Busca y organiza recursos locales",
+    "Rechercher et organiser les ressources locales"
+  ],
+  "searchAssets": [
+    "Search names, paths or tags",
+    "搜索名称、路径或标签",
+    "搜尋名稱、路徑或標籤",
+    "名前・パス・タグを検索",
+    "이름, 경로, 태그 검색",
+    "Buscar nombres, rutas o etiquetas",
+    "Rechercher un nom, chemin ou tag"
+  ],
+  "favorite": [
+    "Favorites",
+    "收藏",
+    "收藏",
+    "お気に入り",
+    "즐겨찾기",
+    "Favoritos",
+    "Favoris"
+  ],
+  "metadata": [
+    "Properties",
+    "当前属性",
+    "目前屬性",
+    "プロパティ",
+    "속성",
+    "Propiedades",
+    "Propriétés"
+  ],
+  "aName": [
+    "Name",
+    "名称",
+    "名稱",
+    "名前",
+    "이름",
+    "Nombre",
+    "Nom"
+  ],
+  "virtualPath": [
+    "Library path",
+    "库内路径",
+    "庫內路徑",
+    "ライブラリ内のパス",
+    "라이브러리 경로",
+    "Ruta en la biblioteca",
+    "Chemin dans la bibliothèque"
+  ],
+  "aTags": [
+    "Tags (one per line)",
+    "标签（每行一个）",
+    "標籤（每行一個）",
+    "タグ（1行に1つ）",
+    "태그(한 줄에 하나)",
+    "Etiquetas (una por línea)",
+    "Tags (un par ligne)"
+  ],
+  "aSource": [
+    "Source",
+    "来源",
+    "來源",
+    "ソース",
+    "출처",
+    "Origen",
+    "Source"
+  ],
+  "aLicense": [
+    "License",
+    "许可",
+    "授權",
+    "ライセンス",
+    "라이선스",
+    "Licencia",
+    "Licence"
+  ],
+  "aUsed": [
+    "References",
+    "引用数",
+    "引用數",
+    "参照数",
+    "참조 수",
+    "Referencias",
+    "Références"
+  ],
+  "aImport": [
+    "Import local files",
+    "导入本地文件",
+    "匯入本機檔案",
+    "ローカルファイルを取り込む",
+    "로컬 파일 가져오기",
+    "Importar archivos locales",
+    "Importer des fichiers locaux"
+  ],
+  "aDrop": [
+    "Drop files here or enter one absolute path per line.",
+    "拖入文件，或每行输入一个绝对路径。",
+    "拖入檔案，或每行輸入一個絕對路徑。",
+    "ファイルをドロップするか、絶対パスを1行に1つ入力してください。",
+    "파일을 놓거나 한 줄에 절대 경로 하나를 입력하세요.",
+    "Arrastra archivos o escribe una ruta absoluta por línea.",
+    "Déposez des fichiers ou saisissez un chemin absolu par ligne."
+  ],
+  "aRaw": [
+    "Files are stored as original bytes. Commercial use is unconfirmed.",
+    "按原始文件入库，商用许可待确认。",
+    "以原始檔案入庫，商用授權待確認。",
+    "元データを保存します。商用利用は未確認です。",
+    "원본 파일을 저장합니다. 상업적 이용 권한은 미확인입니다.",
+    "Se guardan los originales. Uso comercial sin confirmar.",
+    "Les originaux sont conservés. Usage commercial à confirmer."
+  ],
+  "aSave": [
+    "Save changes",
+    "保存修改",
+    "儲存變更",
+    "変更を保存",
+    "변경 저장",
+    "Guardar cambios",
+    "Enregistrer"
+  ],
+  "aDiscard": [
+    "Discard changes",
+    "放弃修改",
+    "捨棄變更",
+    "変更を破棄",
+    "변경 취소",
+    "Descartar cambios",
+    "Abandonner les modifications"
+  ],
+  "aBack": [
+    "Back to project",
+    "返回工程",
+    "返回專案",
+    "プロジェクトに戻る",
+    "프로젝트로 돌아가기",
+    "Volver al proyecto",
+    "Retour au projet"
+  ],
+  "aReload": [
+    "Refresh",
+    "刷新",
+    "重新整理",
+    "更新",
+    "새로 고침",
+    "Actualizar",
+    "Actualiser"
+  ],
+  "aEmpty": [
+    "No matching assets",
+    "没有匹配的资源",
+    "沒有符合的資源",
+    "該当する素材がありません",
+    "일치하는 에셋 없음",
+    "No hay recursos coincidentes",
+    "Aucune ressource correspondante"
+  ],
+  "aConfirm": [
+    "Confirm import",
+    "确认导入",
+    "確認匯入",
+    "取り込みを確定",
+    "가져오기 확인",
+    "Confirmar importación",
+    "Confirmer l’importation"
+  ],
+  "aCancel": [
+    "Cancel",
+    "取消",
+    "取消",
+    "キャンセル",
+    "취소",
+    "Cancelar",
+    "Annuler"
+  ],
+  "aSaved": [
+    "Saved at revision",
+    "已保存到修订",
+    "已儲存至修訂",
+    "保存済みリビジョン",
+    "저장된 리비전",
+    "Guardado en la revisión",
+    "Enregistré à la révision"
+  ],
+  "aBytes": [
+    "Bytes",
+    "字节数",
+    "位元組數",
+    "バイト数",
+    "바이트",
+    "Bytes",
+    "Octets"
+  ],
+  "aUndo": [
+    "Undo",
+    "撤销",
+    "復原",
+    "元に戻す",
+    "실행 취소",
+    "Deshacer",
+    "Annuler la modification"
+  ],
+  "aRedo": [
+    "Redo",
+    "重做",
+    "重做",
+    "やり直す",
+    "다시 실행",
+    "Rehacer",
+    "Rétablir"
+  ]
+}

@@ -1,0 +1,119 @@
+{
+  "gTitle": [
+    "Graph editor",
+    "图编辑器",
+    "圖編輯器",
+    "グラフエディター",
+    "그래프 편집기",
+    "Editor de grafos",
+    "Éditeur de graphes"
+  ],
+  "gBehavior": [
+    "New behavior",
+    "新建行为图",
+    "新增行為圖",
+    "動作グラフを作成",
+    "동작 그래프 만들기",
+    "Crear comportamiento",
+    "Créer un comportement"
+  ],
+  "gWorkflow": [
+    "New local workflow",
+    "新建本地工作流",
+    "新增本機工作流程",
+    "ローカルフロー作成",
+    "로컬 워크플로 만들기",
+    "Crear flujo local",
+    "Créer un flux local"
+  ],
+  "gAttach": [
+    "Attach to entity",
+    "挂接到实体",
+    "掛接至實體",
+    "エンティティに接続",
+    "엔티티에 연결",
+    "Asociar con entidad",
+    "Associer à une entité"
+  ],
+  "gStandalone": [
+    "Standalone graph",
+    "独立图",
+    "獨立圖",
+    "独立グラフ",
+    "독립 그래프",
+    "Grafo independiente",
+    "Graphe indépendant"
+  ],
+  "gAdd": [
+    "Add node",
+    "添加节点",
+    "新增節點",
+    "ノードを追加",
+    "노드 추가",
+    "Añadir nodo",
+    "Ajouter un nœud"
+  ],
+  "gNode": [
+    "Select node",
+    "选择节点",
+    "選取節點",
+    "ノードを選択",
+    "노드 선택",
+    "Elegir nodo",
+    "Sélectionner un nœud"
+  ],
+  "gParams": [
+    "Node parameters",
+    "节点参数",
+    "節點參數",
+    "ノードパラメーター",
+    "노드 매개변수",
+    "Parámetros del nodo",
+    "Paramètres du nœud"
+  ],
+  "gApply": [
+    "Apply parameters",
+    "应用参数",
+    "套用參數",
+    "パラメーターを適用",
+    "매개변수 적용",
+    "Aplicar parámetros",
+    "Appliquer les paramètres"
+  ],
+  "gOutputs": [
+    "From output",
+    "起始输出端口",
+    "起始輸出連接埠",
+    "出力元",
+    "출력 포트",
+    "Desde la salida",
+    "Depuis la sortie"
+  ],
+  "gInputs": [
+    "To input",
+    "目标输入端口",
+    "目標輸入連接埠",
+    "入力先",
+    "입력 포트",
+    "Hacia la entrada",
+    "Vers l’entrée"
+  ],
+  "gRemove": [
+    "Remove node",
+    "移除节点",
+    "移除節點",
+    "ノードを削除",
+    "노드 제거",
+    "Eliminar nodo",
+    "Retirer le nœud"
+  ],
+  "gDisconnect": [
+    "Disconnect",
+    "断开连线",
+    "中斷連線",
+    "接続を解除",
+    "연결 해제",
+    "Desconectar",
+    "Déconnecter"
+  ]
+}

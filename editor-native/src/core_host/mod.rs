@@ -15,15 +15,89 @@ use std::{
 const ABI_V1: u32 = 0x10000;
 const REQUEST_LIMIT: usize = 2 * 1024 * 1024;
 const RESULT_LIMIT: usize = 8 * 1024 * 1024;
+const UPLOAD_BLOCK_LIMIT: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const TARGET: &str = native_module::TARGET;
 
+/// 只读打开经调用方选择的绝对本机文件，返回绑定到该对象的句柄。
+pub fn open_selected_file(path: &Path) -> Result<std::fs::File, String> {
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err("PATH_UNSAFE".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::{os::windows::ffi::OsStrExt, path::Prefix};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let letter = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+                _ => return Err("PATH_UNSAFE".into()),
+            },
+            _ => return Err("PATH_UNSAFE".into()),
+        };
+        let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        // 排除 UNC、映射网络驱动器、设备路径以及 NTFS 命名数据流。
+        if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3 | 5 | 6)
+            || path.components().skip(2).any(|part| match part {
+                Component::Normal(name) => name
+                    .encode_wide()
+                    .any(|unit| unit == 0 || unit == b':' as u16),
+                _ => true,
+            })
+        {
+            return Err("PATH_UNSAFE".into());
+        }
+    }
+    let file = store_io::open_read_bound(path).map_err(|fault| fault.0)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // 从实际文件句柄复核，避免把校验路径与已打开的重解析点混用。
+        let metadata = file.metadata().map_err(|_| "FILE_UNAVAILABLE")?;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("PATH_UNSAFE".into());
+        }
+    }
+    Ok(file)
+}
+
 struct Pending {
     handle: u64,
-    request_id: String,
-    op: String,
-    bytes: Vec<u8>,
+    input: PendingInput,
+}
+
+enum PendingInput {
+    Message {
+        protocol: &'static str,
+        request_id: String,
+        op: String,
+        bytes: Vec<u8>,
+    },
+    Upload {
+        upload_id: String,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+}
+
+impl Pending {
+    fn wait_error(&self) -> String {
+        match &self.input {
+            PendingInput::Message { request_id, .. } => {
+                format!("CORE_RESULT_PENDING ({request_id})")
+            }
+            PendingInput::Upload {
+                upload_id, offset, ..
+            } => {
+                format!("CORE_RESULT_PENDING ({upload_id}@{offset})")
+            }
+        }
+    }
 }
 
 /// 单一调用方持有本机 Core 会话。JSON 请求沿用冻结的 Core wire；原生错误回执原样返回。
@@ -32,14 +106,24 @@ pub struct CoreHost {
     handle: u64,
     pending: Option<Pending>,
     project_id: Option<String>,
+    project_protocol: &'static str,
 }
 
 impl CoreHost {
     pub fn open(bundle_dir: &Path, projects_root: &Path) -> Result<Self, String> {
         let bundle = std::path::absolute(bundle_dir).map_err(|error| error.to_string())?;
+        let api = Api::load(&bundle).map_err(|fault| fault.0)?;
+        Self::create(api, projects_root)
+    }
+
+    /// 复用已装载的组件，创建独立 Core 句柄。调用方可在该句柄打开只读工程并及时关闭。
+    pub fn sibling(&self, projects_root: &Path) -> Result<CoreHost, String> {
+        Self::create(self.api.clone(), projects_root)
+    }
+
+    fn create(api: Arc<Api>, projects_root: &Path) -> Result<Self, String> {
         let root = std::path::absolute(projects_root).map_err(|error| error.to_string())?;
         let root = root.to_str().ok_or("PROJECT_ROOT_INVALID")?;
-        let api = Api::load(&bundle).map_err(|fault| fault.0)?;
         let config = Config {
             size: std::mem::size_of::<Config>() as u32,
             abi: ABI_V1,
@@ -59,6 +143,7 @@ impl CoreHost {
             handle,
             pending: None,
             project_id: None,
+            project_protocol: "1.0",
         };
         let capabilities = host.call("core.capabilities", json!({}))?;
         if capabilities["ok"] != true || capabilities["data"]["capabilities"]["localCore"] != true {
@@ -96,15 +181,21 @@ impl CoreHost {
         let protocol = request["protocolVersion"]
             .as_str()
             .ok_or("INVALID_MESSAGE")?;
-        if !self.api.protocols.contains(&protocol) {
-            return Err("UNSUPPORTED_PROTOCOL".into());
-        }
+        let protocol = self
+            .api
+            .protocols
+            .iter()
+            .copied()
+            .find(|value| *value == protocol)
+            .ok_or("UNSUPPORTED_PROTOCOL")?;
         let encoded = serde_json::to_vec(request).map_err(|_| "INVALID_MESSAGE")?;
         wire::parse(&encoded, REQUEST_LIMIT).map_err(|fault| fault.0)?;
         if let Some(pending) = &self.pending {
             // 同一请求超时后继续观察原任务；任何其他请求都不能绕过未确认的结果。
-            if pending.bytes != encoded {
-                return Err(format!("CORE_RESULT_PENDING ({})", pending.request_id));
+            match &pending.input {
+                PendingInput::Message { bytes, .. } if *bytes == encoded => {}
+                PendingInput::Message { .. } => return Err("CORE_OTHER_TASK_PENDING".into()),
+                PendingInput::Upload { .. } => return Err("CORE_OTHER_TASK_PENDING".into()),
             }
         } else {
             let mut task = 0;
@@ -117,12 +208,88 @@ impl CoreHost {
             }
             self.pending = Some(Pending {
                 handle: task,
-                request_id: request_id.into(),
-                op: op.into(),
-                bytes: encoded,
+                input: PendingInput::Message {
+                    protocol,
+                    request_id: request_id.into(),
+                    op: op.into(),
+                    bytes: encoded,
+                },
             });
         }
         self.finish_pending(Instant::now() + REQUEST_TIMEOUT)
+    }
+
+    /// 写入一个暂存上传块，成功返回原生 `data` 对象中的十进制字符串 `nextOffset`。
+    /// 结果待确认时使用相同上传 ID、偏移和字节重查该任务。
+    pub fn upload_write(
+        &mut self,
+        upload_id: &str,
+        offset: u64,
+        block: &[u8],
+    ) -> Result<Value, String> {
+        if !wire::uuid(upload_id) {
+            return Err("INVALID_MESSAGE".into());
+        }
+        if block.len() > UPLOAD_BLOCK_LIMIT {
+            return Err("LIMIT_EXCEEDED".into());
+        }
+        if block.is_empty() {
+            return Err("RANGE_ERROR".into());
+        }
+        let next = offset
+            .checked_add(block.len() as u64)
+            .ok_or("RANGE_ERROR")?
+            .to_string();
+        if let Some(pending) = &self.pending {
+            match &pending.input {
+                PendingInput::Upload {
+                    upload_id: id,
+                    offset: at,
+                    bytes,
+                } if id.as_str() == upload_id && *at == offset && bytes.as_slice() == block => {}
+                _ => return Err("CORE_OTHER_TASK_PENDING".into()),
+            }
+        } else {
+            let input = PendingInput::Upload {
+                upload_id: upload_id.to_owned(),
+                offset,
+                bytes: block.to_vec(),
+            };
+            let mut task = 0;
+            let mut error = Buffer::default();
+            let status = unsafe {
+                (self.api.upload_write)(
+                    self.handle,
+                    bytes(upload_id.as_bytes()),
+                    offset,
+                    bytes(block),
+                    &mut task,
+                    &mut error,
+                )
+            };
+            self.api.checked(status, error).map_err(|fault| fault.0)?;
+            if task == 0 {
+                return Err("CORE_CONTRACT_VIOLATION".into());
+            }
+            self.pending = Some(Pending {
+                handle: task,
+                input,
+            });
+        }
+        let reply = self.finish_pending(Instant::now() + REQUEST_TIMEOUT)?;
+        if reply["ok"] == false {
+            return Err(reply["error"]["code"]
+                .as_str()
+                .ok_or("CORE_CONTRACT_VIOLATION")?
+                .to_owned());
+        }
+        let data = &reply["data"];
+        if !data.as_object().is_some_and(|fields| fields.len() == 1)
+            || data["nextOffset"].as_str() != Some(next.as_str())
+        {
+            return Err("CORE_CONTRACT_VIOLATION".into());
+        }
+        Ok(data.clone())
     }
 
     fn finish_pending(&mut self, deadline: Instant) -> Result<Value, String> {
@@ -148,7 +315,7 @@ impl CoreHost {
                 return Err("CORE_CONTRACT_VIOLATION".into());
             }
             if Instant::now() >= deadline {
-                return Err(format!("CORE_RESULT_PENDING ({})", pending.request_id));
+                return Err(pending.wait_error());
             }
             thread::sleep(Duration::from_millis(2));
         }
@@ -168,23 +335,38 @@ impl CoreHost {
         binary.map_err(|fault| fault.0)?;
         let result = wire::parse(&output.map_err(|fault| fault.0)?, RESULT_LIMIT)
             .map_err(|fault| fault.0)?;
-        if result["requestId"] != pending.request_id
-            || result["op"] != pending.op
-            || !result["ok"].is_boolean()
-        {
-            return Err("CORE_CONTRACT_VIOLATION".into());
-        }
-        if result["ok"] == true {
-            match pending.op.as_str() {
-                "project.create" | "project.open" => {
-                    let id = result["data"]["projectId"]
-                        .as_str()
-                        .filter(|s| wire::uuid(s))
-                        .ok_or("CORE_CONTRACT_VIOLATION")?;
-                    self.project_id = Some(id.into());
+        let success = result["ok"].as_bool().ok_or("CORE_CONTRACT_VIOLATION")?;
+        match pending.input {
+            PendingInput::Message {
+                request_id,
+                op,
+                protocol,
+                ..
+            } => {
+                if result["requestId"] != request_id || result["op"] != op {
+                    return Err("CORE_CONTRACT_VIOLATION".into());
                 }
-                "project.close" => self.project_id = None,
-                _ => {}
+                if success {
+                    match op.as_str() {
+                        "project.create" | "project.open" => {
+                            let id = result["data"]["projectId"]
+                                .as_str()
+                                .filter(|s| wire::uuid(s))
+                                .ok_or("CORE_CONTRACT_VIOLATION")?;
+                            self.project_id = Some(id.into());
+                            self.project_protocol = protocol;
+                        }
+                        "project.close" => self.project_id = None,
+                        _ => {}
+                    }
+                }
+            }
+            PendingInput::Upload { .. } => {
+                // 写块以任务句柄关联；SDK 只为成功回执填写操作名，两个分支的请求号均为空。
+                let expected_op = if success { "asset.upload_write" } else { "" };
+                if result["requestId"] != "" || result["op"] != expected_op {
+                    return Err("CORE_CONTRACT_VIOLATION".into());
+                }
             }
         }
         Ok(result)
@@ -197,8 +379,10 @@ impl CoreHost {
         if self.pending.is_some() {
             self.finish_pending(Instant::now() + Duration::from_millis(500))?;
         }
-        if self.project_id.is_some() {
-            let result = self.call("project.close", json!({}))?;
+        if let Some(project) = &self.project_id {
+            // 关闭沿用打开工程的协议，格式 2 的读视图不能用旧 1.0 请求释放。
+            let close = json!({"protocolVersion":self.project_protocol,"op":"project.close","requestId":wire::id(),"projectId":project,"params":{}});
+            let result = self.request(&close)?;
             if result["ok"] != true {
                 return Err(result["error"]["code"]
                     .as_str()

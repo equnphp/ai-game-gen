@@ -40,6 +40,8 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
                 projects_root,
                 map_copy,
                 map: None,
+                assets: None,
+                graph: None,
             };
             app.send(Action::Refresh);
             Ok(Box::new(app))
@@ -49,6 +51,8 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
 }
 
 struct Editor {
+    graph: Option<crate::graph_panel::GraphPanel>,
+    assets: Option<crate::asset_panel::AssetPanel>,
     projects_root: PathBuf,
     map_copy: map_copy::Copy,
     map: Option<Workspace>,
@@ -103,6 +107,12 @@ impl Editor {
     }
     fn receive(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
+            if let Some(panel) = &mut self.graph {
+                panel.receive(&update.view, &update.result);
+            }
+            if let Some(panel) = &mut self.assets {
+                panel.receive(&update.view, &update.result);
+            }
             let adopting = std::mem::take(&mut self.map_adopting);
             self.busy = false;
             self.available = update.available;
@@ -278,6 +288,14 @@ impl eframe::App for Editor {
         if ui.ctx().input(|i| i.viewport().close_requested())
             && ((self.busy && !self.map_inspecting)
                 || self.dirty()
+                || self
+                    .assets
+                    .as_ref()
+                    .is_some_and(crate::asset_panel::AssetPanel::dirty)
+                || self
+                    .graph
+                    .as_ref()
+                    .is_some_and(crate::graph_panel::GraphPanel::dirty)
                 || self.map.as_ref().is_some_and(Workspace::blocks_close))
         {
             // 窗口退出前保留未提交草稿，用户可保存或明确放弃。
@@ -292,6 +310,34 @@ impl eframe::App for Editor {
             if self.map.is_some() {
                 self.map_notice = Some(self.notice.clone());
             }
+        }
+        if let Some(panel) = self.graph.as_mut() {
+            let intent = egui::CentralPanel::default()
+                .frame(crate::asset_panel::background())
+                .show(ui, |ui| {
+                    panel.show(ui, self.map_copy, &self.view, self.busy)
+                })
+                .inner;
+            match intent {
+                crate::graph_panel::Intent::Run(a) => self.send(a),
+                crate::graph_panel::Intent::Back => self.graph = None,
+                crate::graph_panel::Intent::Stay => {}
+            }
+            return;
+        }
+        if let Some(panel) = self.assets.as_mut() {
+            let intent = egui::CentralPanel::default()
+                .frame(crate::asset_panel::background())
+                .show(ui, |ui| {
+                    panel.show(ui, self.map_copy, &self.view, self.busy)
+                })
+                .inner;
+            match intent {
+                crate::asset_panel::Intent::Run(action) => self.send(action),
+                crate::asset_panel::Intent::Back => self.assets = None,
+                crate::asset_panel::Intent::Stay => {}
+            }
+            return;
         }
         if let Some(map) = self.map.as_mut() {
             let intent = egui::CentralPanel::default()
@@ -346,6 +392,39 @@ impl eframe::App for Editor {
                 if open {
                     ui.separator();
                     let writable = self.available && !self.busy && !self.view.read_only;
+                    let selected_graph = self
+                        .view
+                        .selected
+                        .as_ref()
+                        .is_some_and(|d| d["kind"] == "graph" && d["schemaVersion"] == 2);
+                    for (key, workflow) in [("gBehavior", false), ("gWorkflow", true)] {
+                        if selected_graph && workflow {
+                            continue;
+                        }
+                        let label = if selected_graph {
+                            self.map_copy.t("gTitle")
+                        } else {
+                            self.map_copy.t(key)
+                        };
+                        if ui
+                            .add_enabled(!dirty && !self.busy, egui::Button::new(label))
+                            .clicked()
+                        {
+                            self.graph =
+                                Some(crate::graph_panel::GraphPanel::open(&self.view, workflow));
+                            self.send(Action::GraphCatalog);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("library")),
+                        )
+                        .clicked()
+                    {
+                        self.assets = Some(crate::asset_panel::AssetPanel::default());
+                        self.send(Action::Assets);
+                    }
                     if let (Some(project), Some(branch)) =
                         (&self.view.project_id, &self.view.branch_id)
                         && ui

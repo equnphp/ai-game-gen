@@ -4,6 +4,32 @@ use std::{fs, path::Path, sync::mpsc, thread};
 use uuid::Uuid;
 
 pub enum Action {
+    GraphCatalog,
+    WriteGraph {
+        project: String,
+        revision: String,
+        target: String,
+        operations: Vec<Value>,
+        request_id: Uuid,
+    },
+    Assets,
+    ImportAssets {
+        project: String,
+        head: String,
+        files: Vec<std::path::PathBuf>,
+        request_id: Uuid,
+    },
+    EditAsset {
+        project: String,
+        head: String,
+        asset: String,
+        version: String,
+        name: String,
+        path: String,
+        tags: Vec<String>,
+        favorite: bool,
+        request_id: Uuid,
+    },
     Refresh,
     Create(String),
     Open(String, bool),
@@ -24,6 +50,11 @@ pub enum Action {
 
 #[derive(Default, Clone)]
 pub struct Snapshot {
+    pub graph_nodes: std::sync::Arc<Vec<Value>>,
+    pub graph_receipt: Option<(Uuid, String)>,
+    directory: String,
+    pub assets: Option<std::sync::Arc<Vec<Value>>>,
+    pub asset_receipt: Option<(Uuid, String)>,
     pub folders: Vec<String>,
     pub project_id: Option<String>,
     pub branch_id: Option<String>,
@@ -119,6 +150,106 @@ impl Snapshot {
     ) -> Result<String, String> {
         let id = self.project_id.as_deref();
         match action {
+            Action::GraphCatalog => {
+                self.graph_nodes = Default::default();
+                self.graph_nodes = std::sync::Arc::new(crate::graph_catalog::nodes(
+                    host,
+                    id.ok_or("PROJECT_REQUIRED")?,
+                )?);
+                return Ok(String::new());
+            }
+            Action::WriteGraph {
+                project,
+                revision,
+                target,
+                operations,
+                request_id,
+            } => {
+                if self.read_only || id != Some(&project) {
+                    return Err("WRITE_UNAVAILABLE".into());
+                }
+                let saved = if let Some(rev) =
+                    crate::author_transaction::lookup(host, &project, request_id)?
+                {
+                    rev
+                } else {
+                    crate::author_transaction::commit(
+                        host,
+                        &project,
+                        &revision,
+                        request_id,
+                        json!({"operations":operations}),
+                    )?
+                };
+                self.graph_receipt = Some((request_id, saved));
+                self.selected = Some(request(
+                    host,
+                    "document.read",
+                    id,
+                    None,
+                    json!({"documentId":target}),
+                )?);
+            }
+            Action::Assets => {
+                self.assets = None;
+                let entries = crate::asset_library::browse(
+                    host,
+                    root,
+                    &self.directory,
+                    id.ok_or("PROJECT_REQUIRED")?,
+                    self.branch_id.as_deref().ok_or("BRANCH_REQUIRED")?,
+                )?;
+                self.assets = Some(std::sync::Arc::new(entries));
+                return Ok(String::new());
+            }
+            Action::ImportAssets {
+                project,
+                head,
+                files,
+                request_id,
+            } => {
+                if self.read_only || id != Some(&project) {
+                    return Err("WRITE_UNAVAILABLE".into());
+                }
+                let revision =
+                    crate::asset_library::import(host, &project, &head, &files, request_id)?;
+                self.asset_receipt = Some((request_id, revision));
+                self.assets = None;
+            }
+            Action::EditAsset {
+                project,
+                head,
+                asset,
+                version,
+                name,
+                path,
+                tags,
+                favorite,
+                request_id,
+            } => {
+                if self.read_only || id != Some(&project) {
+                    return Err("WRITE_UNAVAILABLE".into());
+                }
+                let revision = if let Some(saved) =
+                    crate::author_transaction::lookup(host, &project, request_id)?
+                {
+                    saved
+                } else {
+                    let current = request(host, "asset.read", id, None, json!({"assetId":asset}))?;
+                    if current["versionId"] != version {
+                        return Err("VERSION_MISMATCH".into());
+                    }
+                    let mut meta = current["metadata"].clone();
+                    meta["name"] = json!(name);
+                    meta["logicalPath"] = json!(path);
+                    meta["tags"] = json!(tags);
+                    meta["favorite"] = json!(favorite);
+                    let params = json!({"operations":[{"kind":"set_asset_metadata","assetId":asset,"expectedVersionId":version,"metadata":meta}]});
+                    crate::author_transaction::commit(host, &project, &head, request_id, params)?
+                };
+                self.asset_receipt = Some((request_id, revision));
+                self.assets = None;
+            }
             Action::Refresh => {
                 self.map_observation = None;
             }
@@ -179,14 +310,16 @@ impl Snapshot {
             }
             Action::Create(name) => {
                 let project = Uuid::new_v4().to_string();
+                let directory = format!("{project}.ggproject");
                 let reply = request(
                     host,
                     "project.create",
                     None,
                     None,
                     json!({"projectId":project,"name":name,
-                    "directory":format!("{}.ggproject",project),"settingsId":Uuid::new_v4().to_string(),"defaultSceneId":Uuid::new_v4().to_string()}),
+                    "directory":directory,"settingsId":Uuid::new_v4().to_string(),"defaultSceneId":Uuid::new_v4().to_string()}),
                 )?;
+                self.directory = directory;
                 self.project_id = Some(string(&reply, "projectId")?);
                 self.branch_id = Some(string(&reply, "branchId")?);
             }
@@ -198,6 +331,7 @@ impl Snapshot {
                     None,
                     json!({"directory":directory,"mode":if readonly{"read_only"}else{"read_write"}}),
                 )?;
+                self.directory = directory;
                 self.project_id = Some(string(&reply, "projectId")?);
                 self.branch_id = Some(string(&reply, "branchId")?);
             }

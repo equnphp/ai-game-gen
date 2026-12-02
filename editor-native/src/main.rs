@@ -1,3 +1,9 @@
+mod asset_catalog;
+mod asset_library;
+mod asset_panel;
+mod author_transaction;
+mod graph_catalog;
+mod graph_panel;
 mod map_adoption;
 mod map_copy;
 mod map_draft_store;

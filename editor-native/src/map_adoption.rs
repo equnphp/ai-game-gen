@@ -3,7 +3,7 @@ use crate::{
     map_draft_store::Scope,
     text_map::{Draft, Preview, Tile},
 };
-use gamegen_editor_native::{core_host::CoreHost, request, request_with_id};
+use gamegen_editor_native::{core_host::CoreHost, request};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -138,46 +138,6 @@ pub(crate) fn check_catalog(host: &mut CoreHost, project: &str) -> Result<(), St
     Ok(())
 }
 
-fn receipt(data: &Value) -> Result<String, String> {
-    if data["durable"] != true
-        || !["snapshotId", "transactionId"].iter().all(|key| {
-            data[*key]
-                .as_str()
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .is_some()
-        })
-    {
-        return Err("未收到持久化回执".into());
-    }
-    data["revision"]
-        .as_str()
-        .filter(|s| s.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == *s))
-        .map(str::to_owned)
-        .ok_or_else(|| "缺少持久化修订号".into())
-}
-
-fn lookup(host: &mut CoreHost, project: &str, id: Uuid) -> Result<Option<String>, String> {
-    let saved = request(
-        host,
-        "request.lookup",
-        Some(project),
-        None,
-        json!({"targetRequestId":id.to_string()}),
-    )?;
-    if saved["status"] == "not_found" {
-        return Ok(None);
-    }
-    if saved["op"] != "document.commit"
-        || saved["status"] != "SUCCEEDED"
-        || saved["result"]["requestId"] != id.to_string()
-        || saved["result"]["op"] != "document.commit"
-        || saved["result"]["ok"] != true
-    {
-        return Err("原地图提交的回执无法核对".into());
-    }
-    receipt(&saved["result"]["data"]).map(Some)
-}
-
 fn commit_identity(scope: &Scope, draft: &Draft, params: &Value) -> Result<Uuid, String> {
     // 沿用首次交付的请求字节和命名规则，使升级前已提交的草稿也能找回回执。
     let encoded = serde_json::to_vec(params).map_err(|e| e.to_string())?;
@@ -199,17 +159,16 @@ pub fn inspect(
 ) -> Result<AdoptionState, String> {
     let params = json!({"operations":operations(scope, draft)?});
     let commit_id = commit_identity(scope, draft, &params)?;
-    let revision = lookup(host, &scope.project, commit_id)?;
+    let revision = crate::author_transaction::lookup(host, &scope.project, commit_id)?;
     let operations = params["operations"].as_array().ok_or("缺少预期地图操作")?;
     map_receipt::classify(operations, documents, revision)
 }
 
 pub fn adopt(host: &mut CoreHost, scope: &Scope, draft: &Draft) -> Result<String, String> {
     let project = Some(scope.project.as_str());
-    let base = Some(draft.base_revision.as_str());
     let params = json!({"operations":operations(scope, draft)?});
     let commit_id = commit_identity(scope, draft, &params)?;
-    if let Some(revision) = lookup(host, &scope.project, commit_id)? {
+    if let Some(revision) = crate::author_transaction::lookup(host, &scope.project, commit_id)? {
         return Ok(revision);
     }
     let info = request(host, "project.read", project, None, json!({}))?;
@@ -223,28 +182,11 @@ pub fn adopt(host: &mut CoreHost, scope: &Scope, draft: &Draft) -> Result<String
         return Err("工程修订或写入能力有变化，请重新核对草稿".into());
     }
     check_catalog(host, &scope.project)?;
-    let proposal = request(host, "document.propose", project, base, params)?;
-    let validated = request(
+    crate::author_transaction::commit(
         host,
-        "document.validate",
-        project,
-        None,
-        json!({"proposalId":proposal["proposalId"],
-        "proposalHash":proposal["proposalHash"]}),
-    )?;
-    let commit = request_with_id(
-        host,
+        &scope.project,
+        &draft.base_revision,
         commit_id,
-        "document.commit",
-        project,
-        base,
-        json!({"proposalId":proposal["proposalId"],
-        "validatedHash":validated["validatedHash"]}),
+        params,
     )
-    .and_then(|r| receipt(&r));
-    match commit {
-        Ok(revision) => Ok(revision),
-        // 同一事务可能已持久化。仅查询原号，从不在此处分拆或重发创建操作。
-        Err(error) => lookup(host, &scope.project, commit_id)?.ok_or(error),
-    }
 }
