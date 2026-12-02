@@ -117,41 +117,58 @@ pub fn difference(
     head: &str,
     document: &str,
     snapshot: &str,
+    right: Option<&str>,
 ) -> Result<Value, String> {
-    let live = request(
-        host,
-        "document.read",
-        Some(id),
-        None,
-        json!({"documentId":document}),
-    )?;
-    if live["revision"] != head {
-        return Err("VERSION_MISMATCH".into());
-    }
-    let before = match request(
-        host,
-        "document.read",
-        Some(id),
-        None,
-        json!({"snapshotId":snapshot,"documentId":document}),
-    ) {
-        Ok(doc) => Some(doc),
-        Err(e) if e == "NOT_FOUND" => None,
-        Err(e) => return Err(e),
+    let read = |host: &mut CoreHost, fixed: Option<&str>| -> Result<Option<Value>, String> {
+        let mut params = json!({"documentId":document});
+        if let Some(snapshot) = fixed {
+            params["snapshotId"] = json!(snapshot);
+        }
+        match request(host, "document.read", Some(id), None, params) {
+            Ok(value) => {
+                if fixed.is_none() && value["revision"] != head {
+                    return Err("VERSION_MISMATCH".into());
+                }
+                Ok(Some(value))
+            }
+            Err(e) if e == "NOT_FOUND" && fixed.is_some() => Ok(None),
+            Err(e) => Err(e),
+        }
     };
+    let before = read(host, Some(snapshot))?;
+    let after = read(host, right)?;
+    if before.is_none() && after.is_none() {
+        return Err("DOCUMENT_ABSENT_IN_BOTH".into());
+    }
     let old = before.as_ref().and_then(|d| d["body"].as_object());
-    let current = live["body"].as_object().ok_or("HISTORY_INVALID")?;
-    let fields: Vec<_> = current
-        .keys()
-        .chain(old.into_iter().flat_map(|o| o.keys()))
-        .collect::<BTreeSet<_>>()
+    let new = after.as_ref().and_then(|d| d["body"].as_object());
+    let keys = old
         .into_iter()
-        .filter(|k| old.and_then(|o| o.get(*k)) != current.get(*k))
-        .collect();
+        .flat_map(|v| v.keys())
+        .chain(new.into_iter().flat_map(|v| v.keys()))
+        .collect::<BTreeSet<_>>();
+    let mut changed = Vec::new();
+    for key in keys {
+        let left = old.and_then(|o| o.get(key));
+        let right = new.and_then(|o| o.get(key));
+        if left != right {
+            let mut row = json!({"field":key});
+            // 缺失字段与实际 JSON null 在两侧独立表示。
+            if let Some(v) = left {
+                row["left"] = v.clone();
+            }
+            if let Some(v) = right {
+                row["right"] = v.clone();
+            }
+            changed.push(row);
+        }
+    }
     Ok(
-        json!({"documentId":document,"snapshotId":snapshot,"head":head,"previousHash":before.as_ref().map(|d|&d["contentHash"]),"currentHash":live["contentHash"],"changedFields":fields}),
+        json!({"documentId":document,"snapshotId":snapshot,"rightSnapshot":right,"head":head,
+        "previousHash":before.as_ref().map(|d|&d["contentHash"]),"currentHash":after.as_ref().map(|d|&d["contentHash"]),"fields":changed}),
     )
 }
+
 pub fn restore(
     host: &mut CoreHost,
     project: &str,
@@ -180,6 +197,7 @@ pub fn restore(
 #[derive(Default)]
 pub struct Panel {
     selected: String,
+    comparison: Option<String>,
     confirm: bool,
     sent: Option<Uuid>,
     message: String,
@@ -302,6 +320,30 @@ impl Panel {
             {
                 ui.separator();
                 if let Some(doc) = v.selected.as_ref().and_then(|v| v["documentId"].as_str()) {
+                    ui.label(c.t("hRight"));
+                    let selected = self
+                        .comparison
+                        .as_ref()
+                        .and_then(|id| h.snapshots.iter().find(|r| r["snapshotId"] == *id))
+                        .and_then(|r| r["revision"].as_str())
+                        .map(|rev| format!("r{rev}"))
+                        .unwrap_or_else(|| c.t("hCurrent").into());
+                    egui::ComboBox::from_id_salt("comparison-right")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.comparison, None, c.t("hCurrent"));
+                            for row in &h.snapshots {
+                                if let (Some(id), Some(rev)) =
+                                    (row["snapshotId"].as_str(), row["revision"].as_str())
+                                {
+                                    ui.selectable_value(
+                                        &mut self.comparison,
+                                        Some(id.to_owned()),
+                                        format!("r{rev}  {id}"),
+                                    );
+                                }
+                            }
+                        });
                     if ui
                         .add_enabled(!busy, egui::Button::new(c.t("hCompare")))
                         .clicked()
@@ -311,24 +353,61 @@ impl Panel {
                             head: h.head.clone(),
                             document: doc.into(),
                             snapshot: self.selected.clone(),
+                            comparison: self.comparison.clone(),
                         })
                     }
                     if let Some(diff) = v.version_diff.as_ref().filter(|d| {
                         d["snapshotId"] == self.selected
+                            && d["rightSnapshot"].as_str() == self.comparison.as_deref()
                             && d["documentId"] == doc
                             && d["head"] == v.head
                     }) {
                         ui.weak(doc);
-                        let fields = diff["changedFields"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>();
-                        if fields.is_empty() {
-                            ui.label(c.t("hSame"));
-                        } else {
-                            ui.label(format!("{}  {}", c.t("hChanged"), fields.join(", ")));
+                        if let Some(fields) = diff["fields"].as_array() {
+                            if fields.is_empty() {
+                                ui.label(c.t("hSame"));
+                            }
+                            for row in fields {
+                                let key = row["field"].as_str().unwrap_or("");
+                                ui.collapsing(key, |ui| {
+                                    ui.columns(2, |columns| {
+                                        for (col, (side, title)) in columns
+                                            .iter_mut()
+                                            .zip([("left", "hLeft"), ("right", "hRight")])
+                                        {
+                                            col.strong(c.t(title));
+                                            if let Some(value) = row.get(side) {
+                                                let body = serde_json::to_string_pretty(value)
+                                                    .unwrap_or_default();
+                                                egui::ScrollArea::both()
+                                                    .id_salt((key, side))
+                                                    .max_height(260.)
+                                                    .show(col, |ui| {
+                                                        let lines: Vec<_> = body.lines().collect();
+                                                        let height = ui.text_style_height(
+                                                            &egui::TextStyle::Monospace,
+                                                        );
+                                                        egui::ScrollArea::vertical()
+                                                            .id_salt(("lines", key, side))
+                                                            .max_height(235.)
+                                                            .show_rows(
+                                                                ui,
+                                                                height,
+                                                                lines.len(),
+                                                                |ui, visible| {
+                                                                    for n in visible {
+                                                                        ui.monospace(lines[n]);
+                                                                    }
+                                                                },
+                                                            );
+                                                    });
+                                            } else {
+                                                col.weak(c.t("hAbsent"));
+                                            }
+                                        }
+                                    });
+                                });
+                            }
                         }
                         for key in ["previousHash", "currentHash"] {
                             if let Some(hash) = diff[key].as_str() {

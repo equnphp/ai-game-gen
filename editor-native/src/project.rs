@@ -10,6 +10,7 @@ pub enum Action {
         head: String,
         document: String,
         snapshot: String,
+        comparison: Option<String>,
     },
     RestoreVersion {
         project: String,
@@ -238,12 +239,18 @@ impl Snapshot {
                 head,
                 document,
                 snapshot,
+                comparison,
             } => {
                 if id != Some(&project) {
                     return Err("PROJECT_CHANGED".into());
                 }
                 self.version_diff = Some(crate::versions::difference(
-                    host, &project, &head, &document, &snapshot,
+                    host,
+                    &project,
+                    &head,
+                    &document,
+                    &snapshot,
+                    comparison.as_deref(),
                 )?);
                 return Ok(String::new());
             }

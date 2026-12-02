@@ -511,5 +511,41 @@
     "설정 및 확장",
     "Preferencias y extensiones",
     "Préférences et extensions"
+  ],
+  "hLeft": [
+    "Left version",
+    "左侧版本",
+    "左側版本",
+    "左側のバージョン",
+    "왼쪽 버전",
+    "Versión izquierda",
+    "Version de gauche"
+  ],
+  "hRight": [
+    "Right version",
+    "右侧版本",
+    "右側版本",
+    "右側のバージョン",
+    "오른쪽 버전",
+    "Versión derecha",
+    "Version de droite"
+  ],
+  "hAbsent": [
+    "Field absent",
+    "此版本没有该字段",
+    "此版本沒有該欄位",
+    "この版にはこのフィールドがありません",
+    "이 버전에 없는 필드",
+    "Campo ausente",
+    "Champ absent"
+  ],
+  "hCurrent": [
+    "Current revision",
+    "当前工程修订",
+    "目前專案修訂",
+    "現在のリビジョン",
+    "현재 리비전",
+    "Revisión actual",
+    "Révision actuelle"
   ]
 }
