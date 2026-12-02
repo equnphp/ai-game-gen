@@ -69,6 +69,7 @@ pub struct ProjectCard {
     pub title: String,
     pub revision: Option<String>,
     pub issue: Option<String>,
+    pub modified: Option<std::time::SystemTime>,
 }
 #[derive(Default, Clone)]
 pub struct Snapshot {
@@ -206,6 +207,13 @@ impl Snapshot {
                 title,
                 revision,
                 issue,
+                // WAL 中尚未 checkpoint 的作者修订也参与本机最近修改排序。
+                modified: ["project.sqlite", "project.sqlite-wal"]
+                    .iter()
+                    .filter_map(|name| fs::symlink_metadata(root.join(directory).join(name)).ok())
+                    .filter(|file| file.is_file())
+                    .filter_map(|file| file.modified().ok())
+                    .max(),
             });
         }
         self.more_projects = self.projects.len() < self.folders.len();

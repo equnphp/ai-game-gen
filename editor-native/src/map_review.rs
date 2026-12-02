@@ -29,7 +29,7 @@ const NAV: [&str; 6] = [
     "navAssets",
     "navExport",
 ];
-pub(crate) const ICONS: [(&str, usize, &[u8]); 8] = [
+pub(crate) const ICONS: [(&str, usize, &[u8]); 16] = [
     ("品牌节点", 21, include_bytes!("map_assets/品牌节点.alpha")),
     ("项目", 19, include_bytes!("map_assets/项目.alpha")),
     ("对话", 19, include_bytes!("map_assets/对话.alpha")),
@@ -42,6 +42,14 @@ pub(crate) const ICONS: [(&str, usize, &[u8]); 8] = [
         include_bytes!("map_assets/发布与导出.alpha"),
     ),
     ("语言", 19, include_bytes!("map_assets/语言.alpha")),
+    ("场景", 32, include_bytes!("map_assets/场景.alpha")),
+    ("图层", 32, include_bytes!("map_assets/图层.alpha")),
+    ("工作流节点", 32, include_bytes!("map_assets/工作流节点.alpha")),
+    ("历史记录", 19, include_bytes!("map_assets/历史记录.alpha")),
+    ("文件夹", 19, include_bytes!("map_assets/文件夹.alpha")),
+    ("信息", 19, include_bytes!("map_assets/信息.alpha")),
+    ("设置", 19, include_bytes!("map_assets/设置.alpha")),
+    ("隐私保护", 19, include_bytes!("map_assets/隐私保护.alpha")),
 ];
 
 pub struct MapContext<'a> {

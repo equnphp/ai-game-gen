@@ -50,6 +50,8 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
                 home_target: None,
                 components: None,
                 search_projects: String::new(),
+                sort_by_name: false,
+                home_details: false,
                 project_choice: String::new(),
             };
             app.send(Action::Refresh);
@@ -67,6 +69,8 @@ struct Editor {
     home_target: Option<project_home::Target>,
     components: Option<crate::component_panel::Panel>,
     search_projects: String,
+    sort_by_name: bool,
+    home_details: bool,
     project_choice: String,
     exports: Option<crate::export_panel::ExportPanel>,
     graph: Option<crate::graph_panel::GraphPanel>,
@@ -188,7 +192,17 @@ impl Editor {
     }
     fn projects(&mut self, ui: &mut egui::Ui) {
         let c = self.map_copy;
-        ui.heading(c.t("pDesk"));
+        ui.horizontal(|ui| {
+            ui.heading(c.t("pDesk"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_sized([128., 34.], egui::Button::new(c.t("pAllProperties")))
+                    .clicked()
+                {
+                    self.home_details = !self.home_details;
+                }
+            });
+        });
         ui.add_space(4.);
         ui.weak(c.t("pSubtitle"));
         ui.add_space(2.);
@@ -205,11 +219,22 @@ impl Editor {
                 })
                 .collect::<Vec<_>>();
             results.sort_by(|a, b| {
+                if !this.sort_by_name && a.modified != b.modified {
+                    return b.modified.cmp(&a.modified);
+                }
                 a.title
                     .cmp(&b.title)
                     .then_with(|| a.directory.cmp(&b.directory))
             });
-            ui.label(egui::RichText::new(c.t("pLocal")).size(16.).strong());
+            ui.label(
+                egui::RichText::new(c.t(if this.sort_by_name {
+                    "pLocal"
+                } else {
+                    "pRecent"
+                }))
+                .size(16.)
+                .strong(),
+            );
             ui.weak(c.t("pFind"));
             ui.add_space(12.);
             if results.is_empty() {
@@ -218,6 +243,9 @@ impl Editor {
                 } else {
                     "pNoMatches"
                 }));
+                if search.is_empty() && ui.button(c.t("pCreate")).clicked() {
+                    this.home_details = true;
+                }
             }
             egui::ScrollArea::vertical()
                 .id_salt("projects-grid")
@@ -259,18 +287,23 @@ impl Editor {
                                         egui::Sense::hover(),
                                     );
                                     ui.painter().rect_filled(rect, 5, thumb);
-                                    if let Some(icon) = this.home_icons.get(1) {
+                                    let variant = (index * columns + i) % 3;
+                                    if let Some(icon) = this.home_icons.get(8 + variant) {
                                         ui.painter().image(
                                             icon.id(),
                                             egui::Rect::from_center_size(
                                                 rect.center(),
-                                                egui::vec2(24., 24.),
+                                                egui::vec2(32., 32.),
                                             ),
                                             egui::Rect::from_min_max(
                                                 egui::pos2(0., 0.),
                                                 egui::pos2(1., 1.),
                                             ),
-                                            egui::Color32::from_rgb(79, 106, 132),
+                                            [
+                                                egui::Color32::from_rgb(36, 107, 238),
+                                                egui::Color32::from_rgb(0, 134, 110),
+                                                egui::Color32::from_rgb(121, 98, 212),
+                                            ][variant],
                                         );
                                     }
                                     ui.add(
@@ -313,75 +346,175 @@ impl Editor {
                 .fill(egui::Color32::WHITE)
                 .inner_margin(16)
                 .corner_radius(12)
+                .stroke(egui::Stroke::new(
+                    1.,
+                    egui::Color32::from_rgb(226, 233, 242),
+                ))
                 .show(ui, |ui| {
+                    ui.set_min_height(if ui.available_width() > 230. {
+                        652.
+                    } else {
+                        0.
+                    });
                     ui.strong(c.t("pProperties"));
-                    ui.add_space(12.);
+                    ui.weak(c.t("pDesk"));
+                    ui.separator();
+                    ui.add_space(8.);
                     ui.label(c.t("pSearch"));
-                    ui.add(
+                    ui.add_sized(
+                        [ui.available_width(), 40.],
                         egui::TextEdit::singleline(&mut this.search_projects)
                             .desired_width(ui.available_width()),
                     );
-                    ui.checkbox(&mut this.read_only, c.t("pReadonly"));
-                    if ui.button(c.t("aReload")).clicked() {
-                        this.send(Action::Refresh);
-                    }
-                    ui.separator();
+                    ui.add_space(12.);
+                    ui.label(c.t("pSort"));
+                    egui::ComboBox::from_id_salt("projects-sort")
+                        .width(ui.available_width())
+                        .selected_text(c.t(if this.sort_by_name {
+                            "pDocName"
+                        } else {
+                            "pModified"
+                        }))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut this.sort_by_name, false, c.t("pModified"));
+                            ui.selectable_value(&mut this.sort_by_name, true, c.t("pDocName"));
+                        });
+                    ui.add_space(12.);
+                    ui.label(c.t("pLocation"));
+                    ui.label(
+                        egui::RichText::new(this.projects_root.display().to_string()).size(12.),
+                    );
+                    ui.add_space(12.);
+                    ui.label(c.t("pSelected"));
+                    let chosen = this
+                        .view
+                        .projects
+                        .iter()
+                        .find(|p| p.directory == this.project_choice)
+                        .map_or(c.t("pPick"), |p| p.title.as_str());
+                    egui::ComboBox::from_id_salt("project-picker")
+                        .width(ui.available_width())
+                        .selected_text(chosen)
+                        .show_ui(ui, |ui| {
+                            for row in &this.view.projects {
+                                ui.selectable_value(
+                                    &mut this.project_choice,
+                                    row.directory.clone(),
+                                    &row.title,
+                                );
+                            }
+                        });
                     if let Some(p) = this
                         .view
                         .projects
                         .iter()
                         .find(|p| p.directory == this.project_choice)
                     {
-                        ui.label(&p.title);
-                        ui.weak(&p.directory);
                         if let Some(rev) = &p.revision {
                             ui.label(format!("{} {rev}", c.t("pRevision")));
                         }
                         if let Some(e) = &p.issue {
                             ui.colored_label(ui.visuals().error_fg_color, e);
                         }
-                        if ui.button(c.t("pOpen")).clicked() {
-                            *open = Some(p.directory.clone());
-                        }
-                    } else {
-                        ui.weak(c.t("pPick"));
                     }
-                    ui.separator();
-                    ui.label(c.t("pNewName"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut this.new_name)
-                            .desired_width(ui.available_width()),
-                    );
-                    let name = this.new_name.trim();
+                    ui.add_space(12.);
+                    ui.checkbox(&mut this.read_only, c.t("pReadonly"));
+                    ui.add_space(if ui.available_width() > 230. {
+                        110.
+                    } else {
+                        12.
+                    });
+                    let width = ui.available_width();
+                    if ui
+                        .add_sized([width, 36.], egui::Button::new(c.t("pAllProperties")))
+                        .clicked()
+                    {
+                        this.home_details = !this.home_details;
+                    }
                     if ui
                         .add_enabled(
-                            !name.is_empty() && name.chars().count() <= 80,
-                            egui::Button::new(c.t("pCreate")),
+                            !this.project_choice.is_empty(),
+                            egui::Button::new(
+                                egui::RichText::new(c.t("pOpen")).color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(36, 107, 238))
+                            .min_size(egui::vec2(width, 38.)),
                         )
                         .clicked()
                     {
-                        this.send(Action::Create(name.to_owned()));
+                        *open = Some(this.project_choice.clone());
                     }
                 });
+            if this.home_details {
+                egui::Window::new(c.t("pAllProperties"))
+                    .collapsible(false)
+                    .show(ui.ctx(), |ui| {
+                        if ui.button(c.t("aReload")).clicked() {
+                            this.send(Action::Refresh);
+                        }
+                        ui.label(c.t("pNewName"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut this.new_name)
+                                .desired_width(ui.available_width()),
+                        );
+                        let name = this.new_name.trim();
+                        if ui
+                            .add_enabled(
+                                !name.is_empty() && name.chars().count() <= 80,
+                                egui::Button::new(c.t("pCreate")),
+                            )
+                            .clicked()
+                        {
+                            this.send(Action::Create(name.to_owned()));
+                        }
+                        if ui.button(c.t("aBack")).clicked() {
+                            this.home_details = false;
+                        }
+                    });
+            }
         };
         if ui.available_width() > 760. {
             let width = (ui.available_width() - 312.).max(380.);
             ui.horizontal_top(|ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::WHITE)
-                    .corner_radius(12)
-                    .inner_margin(18)
-                    .stroke(egui::Stroke::new(
-                        1.,
-                        egui::Color32::from_rgb(226, 233, 242),
-                    ))
-                    .show(ui, |ui| {
-                        ui.set_width(width - 38.);
-                        ui.set_min_height((ui.available_height() - 74.).clamp(280., 582.));
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                            list(self, ui, &mut open)
+                ui.vertical(|ui| {
+                    egui::Frame::new()
+                        .fill(egui::Color32::WHITE)
+                        .corner_radius(12)
+                        .inner_margin(18)
+                        .stroke(egui::Stroke::new(
+                            1.,
+                            egui::Color32::from_rgb(226, 233, 242),
+                        ))
+                        .show(ui, |ui| {
+                            ui.set_width(width - 38.);
+                            ui.set_min_height((ui.available_height() - 74.).clamp(280., 582.));
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                list(self, ui, &mut open)
+                            });
                         });
-                    });
+                    ui.add_space(16.);
+                    egui::Frame::new()
+                        .fill(egui::Color32::WHITE)
+                        .inner_margin(16)
+                        .corner_radius(9)
+                        .stroke(egui::Stroke::new(
+                            1.,
+                            egui::Color32::from_rgb(226, 233, 242),
+                        ))
+                        .show(ui, |ui| {
+                            ui.set_width(width - 34.);
+                            ui.horizontal(|ui| {
+                                if let Some(icon) = self.home_icons.get(13) {
+                                    ui.add(
+                                        egui::Image::new((icon.id(), egui::vec2(18., 18.)))
+                                            .tint(egui::Color32::from_rgb(36, 107, 238)),
+                                    );
+                                }
+                                ui.label(c.t("pSubtitle"));
+                            });
+                            ui.weak(c.t("pLocalHint"));
+                        });
+                });
                 ui.add_space(8.);
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 2.).max(220.));

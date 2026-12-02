@@ -430,5 +430,86 @@
     "로컬 파일을 읽을 수 없습니다",
     "No se puede leer el archivo local",
     "Impossible de lire le fichier local"
+  ],
+  "pAllProperties": [
+    "All properties",
+    "全部属性",
+    "全部屬性",
+    "すべてのプロパティ",
+    "모든 속성",
+    "Todas las propiedades",
+    "Toutes les propriétés"
+  ],
+  "pRecent": [
+    "Recent projects",
+    "最近项目",
+    "最近專案",
+    "最近のプロジェクト",
+    "최근 프로젝트",
+    "Proyectos recientes",
+    "Projets récents"
+  ],
+  "pSort": [
+    "Sort by",
+    "名称/最近修改",
+    "名稱／最近修改",
+    "並べ替え",
+    "정렬 기준",
+    "Ordenar por",
+    "Trier par"
+  ],
+  "pModified": [
+    "Last modified",
+    "最近修改",
+    "最近修改",
+    "更新日時",
+    "최근 수정",
+    "Última modificación",
+    "Dernière modification"
+  ],
+  "pLocation": [
+    "Authorized project location",
+    "授权项目位置",
+    "授權專案位置",
+    "許可された保存先",
+    "승인된 프로젝트 위치",
+    "Ubicación autorizada",
+    "Emplacement autorisé"
+  ],
+  "pSelected": [
+    "Selected project",
+    "选中项目",
+    "選取的專案",
+    "選択中のプロジェクト",
+    "선택한 프로젝트",
+    "Proyecto seleccionado",
+    "Projet sélectionné"
+  ],
+  "pLocalHint": [
+    "Projects are stored on this device. Read-only access preserves your saved revision.",
+    "项目仅保存在本机。只读打开可查看已保存的修订。",
+    "專案僅儲存在本機。唯讀開啟可查看已儲存的修訂。",
+    "プロジェクトはこの端末に保存されます。読み取り専用で保存済みの版を確認できます。",
+    "프로젝트는 이 기기에 저장됩니다. 읽기 전용으로 저장된 버전을 볼 수 있습니다.",
+    "Los proyectos se guardan en este dispositivo. El modo de solo lectura permite consultar la revisión guardada.",
+    "Les projets sont conservés sur cet appareil. Le mode lecture seule permet de consulter la révision enregistrée."
+  ],
+  "pWorkspace": [
+    "Local workspace",
+    "本地工作区",
+    "本機工作區",
+    "ローカル作業領域",
+    "로컬 작업 공간",
+    "Espacio local",
+    "Espace local"
+  ],
+  "pPreferences": [
+    "Preferences and extensions",
+    "偏好与扩展",
+    "偏好與擴充",
+    "設定と拡張",
+    "설정 및 확장",
+    "Preferencias y extensiones",
+    "Préférences et extensions"
   ]
 }

@@ -85,7 +85,14 @@ impl Editor {
                             });
                         ui.label(RichText::new("GameGen").size(20.).strong());
                     });
-                    ui.add_space(40.);
+                    ui.add_space(10.);
+                    ui.label(
+                        RichText::new("AIMETA · GAME STUDIO")
+                            .size(10.)
+                            .strong()
+                            .color(Color32::from_rgb(106, 123, 147)),
+                    );
+                    ui.add_space(16.);
                     for (index, key, target) in [
                         (1, "navProject", Target::Project),
                         (3, "navMap", Target::Map),
@@ -94,7 +101,7 @@ impl Editor {
                         (6, "navExport", Target::Export),
                     ] {
                         let selected = matches!(target, Target::Project);
-                        let enabled = !self.busy && !self.project_choice.is_empty();
+                        let enabled = !self.busy && (selected || !self.project_choice.is_empty());
                         let image =
                             egui::Image::new((self.home_icons[index].id(), egui::vec2(19., 19.)))
                                 .tint(if selected {
@@ -106,22 +113,41 @@ impl Editor {
                             .selected(selected)
                             .frame(selected)
                             .min_size(egui::vec2(160., 39.));
-                        if ui.add_enabled(enabled, button).clicked() {
+                        if ui.add_enabled(enabled, button).clicked() && !selected {
                             next = Some(target);
                         }
                     }
                     ui.separator();
+                    ui.weak(copy.t("pWorkspace"));
                     if ui
                         .add_enabled(
                             !self.busy && !self.project_choice.is_empty(),
-                            egui::Button::new(copy.t("hTitle")),
+                            egui::Button::image_and_text(
+                                egui::Image::new((self.home_icons[11].id(), egui::vec2(19., 19.)))
+                                    .tint(Color32::from_rgb(106, 123, 147)),
+                                copy.t("hTitle"),
+                            )
+                            .frame(false),
                         )
                         .clicked()
                     {
                         next = Some(Target::Versions);
                     }
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                        if ui.button(copy.t("sComponents")).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::image_and_text(
+                                    egui::Image::new((
+                                        self.home_icons[14].id(),
+                                        egui::vec2(19., 19.),
+                                    ))
+                                    .tint(Color32::from_rgb(106, 123, 147)),
+                                    copy.t("pPreferences"),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
                             self.components = Some(Default::default());
                         }
                     });
@@ -136,8 +162,35 @@ impl Editor {
                         ui.strong("GameGen");
                         ui.separator();
                     }
+                    ui.add(
+                        egui::Image::new((self.home_icons[12].id(), egui::vec2(18., 18.)))
+                            .tint(Color32::from_rgb(106, 123, 147)),
+                    );
+                    if let Some(row) = self
+                        .view
+                        .projects
+                        .iter()
+                        .find(|p| p.directory == self.project_choice)
+                    {
+                        ui.strong(&row.title);
+                        ui.label("/");
+                    }
                     ui.strong(copy.t("navProject"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if wide
+                            && ui
+                                .add_enabled(
+                                    !self.busy && !self.project_choice.is_empty(),
+                                    egui::Button::new(
+                                        RichText::new(copy.t("navExport")).color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(36, 107, 238))
+                                    .min_size(egui::vec2(124., 38.)),
+                                )
+                                .clicked()
+                        {
+                            next = Some(Target::Export);
+                        }
                         egui::ComboBox::from_id_salt("project-language")
                             .selected_text(map_copy::LANGUAGES[copy.locale()])
                             .show_ui(ui, |ui| {
