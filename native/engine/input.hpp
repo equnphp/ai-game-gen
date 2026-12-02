@@ -33,10 +33,15 @@ class InputRouter {
     struct Key {
         unsigned player;
         std::string device, source, channel, action;
+        bool captured=false;
         auto operator<=>(const Key&) const = default;
     };
     struct Channel { double value; std::uint64_t sequence; bool position; InputFamily family;std::uint64_t receive_order; };
     std::map<Key, Channel> channels_;
+    // 保留历史 physical_input 的任意合法 source_id；捕获源与它拥有独立的身份空间。
+    friend class TouchRouter;
+    void feed(const InputSource& source, bool captured);
+    void release_source(unsigned player,const std::string& device,const std::string& source,bool captured);
 public:
     void feed(const InputSource& source);
     void gamepad_stick(unsigned player, const std::string& source, unsigned stick, engine::Vec2 axes, std::uint64_t sequence);
@@ -46,6 +51,6 @@ public:
     void release_source(unsigned player, const std::string& device, const std::string& source);
     void release_all();
     void finish_tick();
-    std::set<std::tuple<unsigned,std::string,std::string>> sources()const;
+    std::set<std::tuple<unsigned,std::string,std::string,bool>> sources()const;
 };
 }

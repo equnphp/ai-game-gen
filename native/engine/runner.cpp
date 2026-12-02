@@ -102,6 +102,7 @@ public:
     // 调度表只在创建 World 时生成，保存 VM 的入口索引，暂停时无需重建订阅。
     std::map<std::string,std::vector<Invocation>> lifecycle,signals;
     InputRouter input;
+    TouchRouter touch;
     std::optional<InputRouter> paused_physical;
     PlayerActions rpc_actions;
     std::map<std::uint64_t,PlayerActions> injected;
@@ -385,6 +386,7 @@ InputResetReceipt WorldRunner::reset_input(){
     InputResetReceipt receipt;receipt.sources=sources.size();
     for(const auto& [player,actions]:impl_->rpc_actions)receipt.sources+=actions.size();
     for(const auto& [tick,players]:impl_->injected)for(const auto& [player,actions]:players)receipt.future_updates+=actions.size();
+    impl_->touch.cancel(impl_->input);
     impl_->input.release_all();impl_->paused_physical.reset();impl_->rpc_actions.clear();impl_->injected.clear();return receipt;
 }
 void WorldRunner::discard_candidate_tick(){impl_->rollback();}
@@ -396,6 +398,43 @@ void WorldRunner::physical_input(const InputSource& source){
     require(impl_->state==RunState::running || impl_->state==RunState::paused,"RUNTIME_STATE_INVALID");
     if(impl_->state==RunState::paused && describe_control(source.device,source.control).family==InputFamily::delta)return;
     require(impl_->receive_sequence<UINT64_MAX,"INPUT_SEQUENCE_EXHAUSTED");auto value=source;value.receive_order=++impl_->receive_sequence;impl_->input.feed(value);
+}
+void WorldRunner::present_touch_frame(TouchFrame frame) {
+    require(impl_->scene && impl_->state!=RunState::failed && impl_->state!=RunState::stopped,"RUNTIME_STATE_INVALID");
+    require(frame.world==impl_->scene->id(),"TOUCH_WORLD_MISMATCH");
+    for(const auto& item:frame.items) {
+        if(item.kind==TouchKind::pass || item.kind==TouchKind::block || !item.enabled || !item.visible) continue;
+        bool resolved=false;
+        const bool button=item.kind==TouchKind::button;
+        const std::string base=item.kind==TouchKind::stick?"virtual/stick":"virtual/dpad";
+        for(const auto& [id,component]:impl_->components) {
+            if(component.at("type")!="input.controller" || !component.at("enabled").get<bool>()) continue;
+            const auto& data=component.at("data");
+            if(data.at("player")!=item.player) continue;
+            const auto& actions=impl_->bundle.at("inputMaps").at(text(data.at("map").at("id"))).at("actions");
+            if(!actions.contains(item.action)) continue;
+            const auto& action=actions.at(item.action);
+            unsigned channels=0;
+            for(const auto& binding:action.at("bindings")) if(binding.at("device")=="touch") {
+                const auto control=text(binding.at("control"));
+                if(button && control=="virtual/button/pressed") channels=3;
+                if(!button && control==base+"/x") channels|=1;
+                if(!button && control==base+"/y") channels|=2;
+            }
+            require((button ? action_family(action)==InputFamily::button : action.at("valueType")=="vec2") && channels==3,
+                "TOUCH_ACTION_BINDING_INVALID");
+            resolved=true;
+        }
+        require(resolved,"INPUT_ACTION_UNRESOLVED");
+    }
+    impl_->touch.present(std::move(frame),impl_->input,impl_->receive_sequence);
+}
+void WorldRunner::touch_pointer(const TouchPointer& event) {
+    require(impl_->state==RunState::running || impl_->state==RunState::paused,"RUNTIME_STATE_INVALID");
+    impl_->touch.pointer(event,impl_->input,impl_->receive_sequence);
+}
+void WorldRunner::cancel_touch(std::uint64_t generation) {
+    impl_->touch.cancel(generation,impl_->input);
 }
 std::uint64_t WorldRunner::inject(std::uint64_t at,unsigned player,const Json& actions) {
     require(impl_->state==RunState::running && player<8 && actions.is_object(),"RUNTIME_STATE_INVALID");

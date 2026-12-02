@@ -48,6 +48,14 @@ public:
         if(contracts::native_st01_profile(config.profile_id))
             require(config.adapter=="native" && config.development,"INVALID_PORT_CONFIG");
     }
+    WorldRunner& touch_world(const std::string& runtime,const std::string& world) {
+        auto it=instances.find(runtime);
+        require(it!=instances.end() && it->second.world &&
+            (it->second.state=="READY" || it->second.state=="RUNNING" || it->second.state=="PAUSED"),"RUNTIME_STATE_INVALID");
+        auto& runner=*it->second.world;
+        require(runner.published_scene().id()==world,"TOUCH_WORLD_MISMATCH");
+        return runner;
+    }
     void event(Instance& instance,const std::string& kind,const Json& data) {
         require(instance.seq<UINT64_MAX,"EVENT_SEQUENCE_EXHAUSTED");
         Json item={{"seq",std::to_string(instance.seq+1)},{"runtimeId",instance.id},{"bundleHash",instance.artifact.at("manifestHash")},
@@ -238,6 +246,16 @@ bool RuntimePort::accepts_completion(const Json& result)const {
     if(!result.is_object() || !result.contains("runtimeId") || !result.at("runtimeId").is_string())return false;
     const auto id=text(result.at("runtimeId"));const auto found=impl_->instances.find(id);
     return found!=impl_->instances.end() && found->second.state=="LOADING" && found->second.loader && found->second.loader->accepts(result);
+}
+void RuntimePort::present_touch_frame(const std::string& runtime,TouchFrame frame) {
+    auto& runner=impl_->touch_world(runtime,frame.world);
+    runner.present_touch_frame(std::move(frame));
+}
+void RuntimePort::touch_pointer(const std::string& runtime,const std::string& world,const TouchPointer& point) {
+    impl_->touch_world(runtime,world).touch_pointer(point);
+}
+void RuntimePort::cancel_touch(const std::string& runtime,const std::string& world,std::uint64_t generation) {
+    impl_->touch_world(runtime,world).cancel_touch(generation);
 }
 unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
     require(std::isfinite(elapsed) && elapsed>=0 && maximum<=5,"INVALID_FRAME_TIME");unsigned total=0;

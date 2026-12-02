@@ -22,5 +22,9 @@ public:
     unsigned advance(double elapsed_ms,unsigned maximum_steps);
     unsigned pending_flags()const;
     void lifecycle(unsigned event);
+    // 只供持有当前实例与世界身份的宿主调用；外部 RuntimePort JSON 和 Game ABI 保持原版本。
+    void present_touch_frame(const std::string& runtime,TouchFrame frame);
+    void touch_pointer(const std::string& runtime,const std::string& world,const TouchPointer& point);
+    void cancel_touch(const std::string& runtime,const std::string& world,std::uint64_t surface_generation);
 };
 }

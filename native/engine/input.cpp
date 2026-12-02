@@ -85,6 +85,9 @@ InputFamily action_family(const Json& action) {
     const auto& binding=action.at("bindings").front();return describe_control(text(binding.at("device")),text(binding.at("control"))).family;
 }
 void InputRouter::feed(const InputSource& source) {
+    feed(source,false);
+}
+void InputRouter::feed(const InputSource& source,bool captured) {
     require(source.player < 8 && !source.source_id.empty() && source.source_id.size() <= 128 &&
         (source.action.empty() || uuid(source.action)) && std::isfinite(source.value), "INVALID_MESSAGE");
     const auto control = describe_control(source.device,source.control);
@@ -92,7 +95,7 @@ void InputRouter::feed(const InputSource& source) {
     if (control.family == InputFamily::button) require(source.value >= 0 && source.value <= 1, "RANGE_ERROR");
     if (control.family == InputFamily::axis) require(source.value >= -1 && source.value <= 1, "RANGE_ERROR");
     // 后缀只决定输出分量，键盘/手柄保存的是同一物理通道，避免重复按下或重复deadzone。
-    const Key key{source.player,source.device,source.source_id,control.channel,source.action};
+    const Key key{source.player,source.device,source.source_id,control.channel,source.action,captured};
     const auto existing = channels_.find(key);
     if (existing != channels_.end() && source.sequence <= existing->second.sequence) return;
     auto value = source.value;
@@ -120,7 +123,7 @@ InputSample InputRouter::sample_sources(unsigned player,const Json& input_map)co
         bool pressed = false;
         const auto family=action_family(action);
         struct Position {engine::Vec2 value{};std::uint64_t sequence=0;unsigned axes=0;};
-        std::map<std::pair<std::string,std::string>,Position> positions;
+        std::map<std::tuple<std::string,std::string,bool>,Position> positions;
         for (const auto& binding : action.at("bindings")) {
             const auto device = text(binding.at("device"));
             const auto control = describe_control(device,text(binding.at("control")));
@@ -130,7 +133,7 @@ InputSample InputRouter::sample_sources(unsigned player,const Json& input_map)co
                     (!key.action.empty() && key.action != name)) continue;
                 const auto value = channel.value * scale;
                 if (control.family == InputFamily::position) {
-                    auto& position = positions[{key.device,key.source}];
+                    auto& position = positions[{key.device,key.source,key.captured}];
                     (control.component == 0 ? position.value.x : position.value.y) = value;
                     position.sequence = std::max(position.sequence,channel.receive_order);
                     position.axes |= 1u << control.component;
@@ -166,14 +169,17 @@ Json InputRouter::sample(unsigned player,const Json& map)const {
     return output;
 }
 void InputRouter::release_source(unsigned player, const std::string& device, const std::string& source) {
-    std::erase_if(channels_,[&](const auto& entry) { return entry.first.player == player && entry.first.device == device && entry.first.source == source; });
+    release_source(player,device,source,false);
+}
+void InputRouter::release_source(unsigned player,const std::string& device,const std::string& source,bool captured) {
+    std::erase_if(channels_,[&](const auto& entry) { return entry.first.player == player && entry.first.device == device && entry.first.source == source && entry.first.captured==captured; });
 }
 void InputRouter::release_all() { channels_.clear(); }
 void InputRouter::finish_tick() {
     std::erase_if(channels_,[](const auto& entry) { return entry.second.family == InputFamily::delta; });
 }
-std::set<std::tuple<unsigned,std::string,std::string>> InputRouter::sources()const {
-    std::set<std::tuple<unsigned,std::string,std::string>> result;
-    for(const auto& [key,channel]:channels_)result.emplace(key.player,key.device,key.source);return result;
+std::set<std::tuple<unsigned,std::string,std::string,bool>> InputRouter::sources()const {
+    std::set<std::tuple<unsigned,std::string,std::string,bool>> result;
+    for(const auto& [key,channel]:channels_)result.emplace(key.player,key.device,key.source,key.captured);return result;
 }
 }

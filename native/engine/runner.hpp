@@ -1,6 +1,7 @@
 // 固定步单写执行器；发布帧、入口候选和宿主外部输出分开，暂停不会重复执行指令。
 #pragma once
 #include "engine/input.hpp"
+#include "engine/touch.hpp"
 #include "engine/vm.hpp"
 #include "engine/world.hpp"
 #include <memory>
@@ -28,6 +29,10 @@ public:
     InputResetReceipt reset_input();
     void discard_candidate_tick();
     void physical_input(const InputSource& source);
+    // 私有渲染/宿主入口；暂停时到达的触点只影响未来采样，不改变当前断点的输入。
+    void present_touch_frame(TouchFrame frame);
+    void touch_pointer(const TouchPointer& event);
+    void cancel_touch(std::uint64_t surface_generation);
     std::uint64_t inject(std::uint64_t at_tick,unsigned player,const Json& actions);
     TickReceipt fixed_step(const DebugControl& debug={});
     const SceneWorld& published_scene()const;

@@ -6,7 +6,7 @@ add_library(gg_values STATIC "${GG_SOURCE_ROOT}/core/schema/value.cpp" "${GG_SOU
 target_include_directories(gg_values PUBLIC "${GG_SOURCE_ROOT}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(gg_values PUBLIC gg_json gg_hash)
 add_library(gg_runtime STATIC "${GG_SOURCE_ROOT}/engine/input.cpp" "${GG_SOURCE_ROOT}/engine/ir.cpp" "${GG_SOURCE_ROOT}/engine/vm.cpp" "${GG_SOURCE_ROOT}/engine/world.cpp" "${GG_SOURCE_ROOT}/engine/camera.cpp")
-target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/runner.cpp")
+target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/runner.cpp" "${GG_SOURCE_ROOT}/engine/touch.cpp")
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/resource.cpp")
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/port.cpp")
 target_include_directories(gg_runtime PUBLIC "${GG_SOURCE_ROOT}")
