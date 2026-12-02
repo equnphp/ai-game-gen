@@ -24,7 +24,19 @@ mod window;
 pub use window::run as run_window;
 pub mod core_host;
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod h5_export;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod h5_install;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod h5_output;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod h5_panel;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod h5_process;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod h5_receipt;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod h5_save;
 pub mod opencode_archive;
 
 use core_host::CoreHost;

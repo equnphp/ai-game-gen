@@ -1,0 +1,15 @@
+[package]
+name = "gg-h5-packager"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+serde = "=1.0.228"
+serde_json = { version = "=1.0.145", features = ["float_roundtrip"] }
+sha2 = "=0.10.9"
+
+[profile.release]
+panic = "abort"
+strip = "symbols"

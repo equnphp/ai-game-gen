@@ -197,6 +197,8 @@ impl Form {
 }
 #[derive(Default)]
 pub struct ExportPanel {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    h5: crate::h5_panel::Panel,
     form: Option<Form>,
     sent: Option<(Uuid, Vec<Value>)>,
     reload: bool,
@@ -234,7 +236,14 @@ impl ExportPanel {
             self.reload = true;
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, c: Copy, v: &Snapshot, busy: bool) -> Intent {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: Copy,
+        v: &Snapshot,
+        busy: bool,
+        #[cfg(all(windows, target_arch = "x86_64"))] hwnd: isize,
+    ) -> Intent {
         if self.reload && !busy {
             self.reload = false;
             return Intent::Run(Action::ExportCatalog);
@@ -242,6 +251,16 @@ impl ExportPanel {
         let mut intent = Intent::Stay;
         ui.style_mut().visuals = egui::Visuals::light();
         let dirty = self.dirty();
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if crate::h5_panel::Panel::active(v) {
+            if !self.message.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &self.message);
+            }
+            return self
+                .h5
+                .show(ui, c, v, None, busy, hwnd)
+                .map_or(Intent::Stay, Intent::Run);
+        }
         let icon = self.icon.get_or_insert_with(|| {
             let alpha = include_bytes!("map_assets/发布与导出.alpha");
             ui.ctx().load_texture(
@@ -297,6 +316,7 @@ impl ExportPanel {
                 cat.documents
                     .iter()
                     .find(|(id, _)| id == &self.selected)
+                    .or_else(|| cat.documents.iter().find(|(_, body)| body.target == "h5"))
                     .map(|(id, b)| Form {
                         doc: id.clone(),
                         existing: true,
@@ -489,6 +509,19 @@ impl ExportPanel {
                                 }
                             });
                         });
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        if f.edit.target == "h5"
+                            && let Some(action) = self.h5.show(
+                                ui,
+                                c,
+                                v,
+                                (f.existing && !dirty).then_some(f.doc.as_str()),
+                                busy,
+                                hwnd,
+                            )
+                        {
+                            intent = Intent::Run(action);
+                        }
                     });
             });
         intent

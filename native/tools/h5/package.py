@@ -1,12 +1,13 @@
 """组装固定 Graph1/2a 的本机 H5 开发包。"""
 
 import argparse
-import ctypes
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import sys
 import tempfile
@@ -88,7 +89,15 @@ def read_file(path, limit):
 def directory(path):
     path = path.absolute()
     require(".." not in path.parts, f"Parent traversal in directory: {path}")
-    for parent in (*reversed(path.parents), path):
+    ancestors = (*reversed(path.parents), path)
+    # Windows 启动器已从宿主校验作业槽的父目录。受限 worker 只检查它有权访问的槽内路径。
+    slot = os.environ.get("GG_H5_PRIVATE_WORKER_SLOT")
+    if slot is not None:
+        scope = Path(slot)
+        require(os.name == "nt" and scope.is_absolute() and ".." not in scope.parts
+                and scope in ancestors, f"Directory is outside the private H5 worker slot: {path}")
+        ancestors = ancestors[ancestors.index(scope):]
+    for parent in ancestors:
         metadata = parent.lstat()
         require(stat.S_ISDIR(metadata.st_mode)
                 and not getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
@@ -409,6 +418,8 @@ def rename_exclusive(source, target):
     if os.name == "nt":
         os.rename(source, target)
         return
+    import ctypes
+
     libc = ctypes.CDLL(None, use_errno=True)
     old, new = os.fsencode(source), os.fsencode(target)
     if sys.platform == "linux":
@@ -424,6 +435,22 @@ def rename_exclusive(source, target):
     if status != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), target)
+
+
+@contextmanager
+def private_staging(parent):
+    if "GG_H5_PRIVATE_WORKER_SLOT" not in os.environ:
+        with tempfile.TemporaryDirectory(prefix=".gamegen-h5-", dir=parent) as temporary:
+            yield Path(temporary)
+        return
+    # Python 的 0700 目录会改写 Windows ACL。受限作业须继承宿主已设置的私有出槽 ACL。
+    temporary = parent / (".gamegen-h5-" + os.urandom(16).hex())
+    temporary.mkdir(exist_ok=False)
+    try:
+        yield directory(temporary)
+    finally:
+        directory(temporary)
+        shutil.rmtree(temporary)
 
 
 def assemble(files, output, rules):
@@ -450,8 +477,8 @@ def assemble(files, output, rules):
     require(output.name not in {"", ".", ".."} and not os.path.lexists(output),
             f"Choose a new output directory: {output}")
     # 工作目录位于目标同一文件系统。公开目录在所有文件完成回读后才出现。
-    with tempfile.TemporaryDirectory(prefix=".gamegen-h5-", dir=parent) as temporary:
-        staging = Path(temporary) / "package"
+    with private_staging(parent) as temporary:
+        staging = temporary / "package"
         staging.mkdir()
         for row in rows:
             target = staging / row["path"]

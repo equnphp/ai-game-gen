@@ -753,10 +753,25 @@ impl eframe::App for Editor {
             return;
         }
         if let Some(panel) = self.exports.as_mut() {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let hwnd = {
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match _frame.window_handle().map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                    _ => 0,
+                }
+            };
             let intent = egui::CentralPanel::default()
                 .frame(crate::asset_panel::background())
                 .show(ui, |ui| {
-                    panel.show(ui, self.map_copy, &self.view, self.busy)
+                    panel.show(
+                        ui,
+                        self.map_copy,
+                        &self.view,
+                        self.busy,
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        hwnd,
+                    )
                 })
                 .inner;
             match intent {

@@ -4,6 +4,8 @@ use std::{fs, path::Path, sync::mpsc, thread};
 use uuid::Uuid;
 
 pub enum Action {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    H5(crate::h5_panel::Command),
     Versions(crate::versions::Page),
     CompareVersion {
         project: String,
@@ -81,7 +83,9 @@ pub struct Snapshot {
     pub document_receipt: Option<(Uuid, String)>,
     desired_selection: Option<String>,
     pub exports: Option<std::sync::Arc<crate::export_panel::Catalog>>,
-    directory: String,
+    pub(crate) directory: String,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) h5: crate::h5_panel::State,
     pub assets: Option<std::sync::Arc<Vec<Value>>>,
     pub asset_receipt: Option<(Uuid, String)>,
     folders: Vec<String>,
@@ -224,10 +228,22 @@ impl Snapshot {
         host: &mut CoreHost,
         root: &Path,
         action: Action,
+        #[cfg(all(windows, target_arch = "x86_64"))] exporter: &mut Option<
+            crate::h5_export::ExportWorker,
+        >,
     ) -> Result<String, String> {
         let project_id = self.project_id.clone();
         let id = project_id.as_deref();
         match action {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Action::H5(command) => {
+                return crate::h5_panel::execute(
+                    exporter.as_mut().ok_or("H5_COMPONENT_REQUIRED")?,
+                    host,
+                    self,
+                    command,
+                );
+            }
             Action::Versions(page) => {
                 self.history
                     .load(host, id.ok_or("PROJECT_REQUIRED")?, page)?;
@@ -279,6 +295,8 @@ impl Snapshot {
                 self.refresh(host, root)?;
                 let catalog = crate::export_panel::Catalog::load(host, self)?;
                 self.exports = Some(std::sync::Arc::new(catalog));
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                crate::h5_panel::inspect(exporter, host, root, self);
                 return Ok(String::new());
             }
             Action::GraphCatalog => {
@@ -560,9 +578,17 @@ pub fn connect(
                 return;
             }
         };
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let mut exporter = None;
         for action in commands {
             let inspecting = matches!(action, Action::InspectMap { .. });
-            let result = view.apply(&mut host, &root, action);
+            let result = view.apply(
+                &mut host,
+                &root,
+                action,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                &mut exporter,
+            );
             let refresh_error = if result.is_ok() && !inspecting {
                 view.refresh(&mut host, &root).err()
             } else {
@@ -580,6 +606,10 @@ pub fn connect(
                 break;
             }
             ctx.request_repaint();
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(mut exporter) = exporter {
+            let _ = exporter.close(&mut host);
         }
         let _ = host.shutdown();
     });

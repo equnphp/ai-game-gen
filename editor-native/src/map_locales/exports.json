@@ -1,4 +1,15 @@
 {
+  "h5Folder": ["Output folder name","输出文件夹名称","輸出資料夾名稱","出力フォルダー名","출력 폴더 이름","Nombre de la carpeta de salida","Nom du dossier de sortie"],
+  "h5Choose": ["Choose output location…","选择输出位置…","選擇輸出位置…","出力先を選択…","출력 위치 선택…","Elegir ubicación…","Choisir l’emplacement…"],
+  "h5Review": ["Review H5 export","确认 H5 导出","確認 H5 匯出","H5 書き出しの確認","H5 내보내기 확인","Revisar exportación H5","Vérifier l’export H5"],
+  "h5Build": ["Generate H5 site","生成 H5 站点","產生 H5 網站","H5 サイトを生成","H5 사이트 생성","Generar sitio H5","Générer le site H5"],
+  "h5Created": ["H5 site generated","H5 站点已生成","H5 網站已產生","H5 サイトを生成しました","H5 사이트 생성 완료","Sitio H5 generado","Site H5 généré"],
+  "h5Component": ["H5 export component unavailable","H5 导出组件不可用","H5 匯出元件無法使用","H5 書き出しコンポーネントを利用できません","H5 내보내기 구성 요소를 사용할 수 없습니다","Componente de exportación H5 no disponible","Composant d’export H5 indisponible"],
+  "h5Recover": ["Review previous export","核对上次导出结果","核對上次匯出結果","前回の書き出しを確認","이전 내보내기 확인","Revisar la exportación anterior","Vérifier l’export précédent"],
+  "h5Prepare": ["Preparing snapshot","正在准备快照","正在準備快照","スナップショットを準備中","스냅샷 준비 중","Preparando la instantánea","Préparation de l’instantané"],
+  "h5Compiling": ["Compiling game","正在编译游戏","正在編譯遊戲","ゲームをコンパイル中","게임 컴파일 중","Compilando el juego","Compilation du jeu"],
+  "h5Packaging": ["Packaging site","正在组装站点","正在組裝網站","サイトを作成中","사이트 패키징 중","Empaquetando el sitio","Assemblage du site"],
+  "h5Publishing": ["Checking output files","正在回读输出文件","正在讀回輸出檔案","出力ファイルを確認中","출력 파일 확인 중","Verificando archivos","Vérification des fichiers"],
   "xTitle": [
     "Export settings",
     "导出配置",
