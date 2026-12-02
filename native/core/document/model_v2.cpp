@@ -16,8 +16,17 @@ namespace {
 constexpr std::string_view map_registry_expected="sha256:670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19";
 const Json& map_schema() {static const auto value=parse(map_documents_json,1048576);return value;}
 const Json& map_registration() {static const auto value=parse(map_registration_json,1048576);return value;}
-const Json& export_schema() {static const auto value=parse(export_schema_json);return value;}
-const Json& export_rules() {static const auto value=parse(export_registration_json);return value;}
+const Json& export_schema() {static const auto value=parse(public_export_schema_json);return value;}
+const Json& old_export_schema() {
+    static const Json value=[] {
+        Json schema=parse(export_schema_json);
+        require(schema.at("x-family")=="PRJ","UNSUPPORTED_SCHEMA");
+        schema.erase("x-family");
+        return schema;
+    }();
+    return value;
+}
+const Json& export_rules() {static const auto value=parse(public_export_rules_json);return value;}
 const std::optional<std::string>& bound_map_registry() {
     static const auto result=[]()->std::optional<std::string> {
         if(!map_registry_bound)return std::nullopt;
@@ -56,7 +65,7 @@ namespace {
 const std::optional<std::string>& bound_export_registry() {
     static const auto result=[]()->std::optional<std::string> {
         const auto& parent=bound_map_registry();
-        if(!parent)return std::nullopt;
+        if(!parent || export_registry_json[0]==0)return std::nullopt;
         const auto preimage=parse(export_registry_json);
         const auto digest=hash(export_registry_json);
         require(digest=="sha256:3e3149a321ea5ffcc145a9a090f4bdce55bb7f3e299ecf3cf7b942905a0541b4" &&
@@ -92,6 +101,18 @@ const std::string& registry_hash(ModelRegistry registry) {
         return hash(st01_registry_json);
     }();
     if(registry==ModelRegistry::graph2)return graph2;
+    if(registry==ModelRegistry::public_offline) {
+        static const std::string identity=[&]{
+            const auto preimage=parse(public_registry_json);
+            const auto result=hash(public_registry_json);
+            require(result=="sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec" &&
+                preimage.at("baseRegistryHash")==graph2 && preimage.at("exportModelSha256")==hash(public_export_model_json) &&
+                hash(public_export_schema_json)=="sha256:5f2d807ca6a0531fbe94e40511e46b3501c417ae18f8eb297d002742a45cee30" &&
+                hash(public_export_rules_json)=="sha256:48e7d78dcf92b8e202fc7952a89d96c8e5ad732f4811564a6ad48ee7fc910e1f","UNSUPPORTED_SCHEMA");
+            return result;
+        }();
+        return identity;
+    }
     if(registry==ModelRegistry::project_export) {
         const auto& config=bound_export_registry();require(config.has_value(),"UNSUPPORTED_SCHEMA");return *config;
     }
@@ -100,10 +121,10 @@ const std::string& registry_hash(ModelRegistry registry) {
     return *map;
 }
 ModelRegistry active_author_registry() {
-    if(bound_export_registry())return ModelRegistry::project_export;
-    return bound_map_registry()?ModelRegistry::text_map:ModelRegistry::graph2;
+    return ModelRegistry::public_offline;
 }
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
+    if(digest==registry_hash(ModelRegistry::public_offline))return ModelRegistry::public_offline;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
     if(digest==registry_hash(ModelRegistry::graph2))return ModelRegistry::graph2;
     const auto& map=bound_map_registry();
@@ -125,12 +146,14 @@ bool component_container(const Document& doc) {
     return (doc.kind=="scene" && doc.schema==2) || (doc.kind=="prefab" && doc.schema==1);
 }
 }
-ModelRegistry minimum_registry(const State& state) {
+ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
+    // 历史 delta 以保存时的代次判定；当下的新修订由公开写策略选 E。
+    const bool publish=generation==ModelRegistry::public_offline;
     // 先判定 D 的存在，顺序不受工程里地图或行为图 UUID 排序影响。
-    for(const auto& entry:state.documents)if(export_config(entry.second))return ModelRegistry::project_export;
+    for(const auto& entry:state.documents)if(export_config(entry.second))return publish?ModelRegistry::public_offline:ModelRegistry::project_export;
     // 独立地图文档也要求 C；其优先级不能被更早遇到的 Graph2 遮盖。
     for(const auto& [id,doc]:state.documents)
-        if(map_model::supports(doc))return ModelRegistry::text_map;
+        if(map_model::supports(doc))return publish?ModelRegistry::public_offline:ModelRegistry::text_map;
     for(const auto& [id,doc]:state.documents) {
         if(doc.kind=="graph" && doc.schema==2)return ModelRegistry::graph2;
         if(!component_container(doc))continue;
@@ -178,8 +201,7 @@ const Json& schema_root(const Document& doc) {
     return component_container(doc)?scene_schema():model_schema();
 }
 const Json* descriptor(const Document& doc) {
-    if(export_config(doc))return bound_export_registry()?&export_schema():nullptr;
-    if(map_model::supports(doc) && !bound_map_registry())return nullptr;
+    if(export_config(doc))return &export_schema();
     const auto& root=schema_root(doc);
     if(doc.kind=="graph" && doc.schema==2)return &root;
     for (const auto& schema : root.at("oneOf")) {
@@ -325,18 +347,16 @@ void validate_model(const Document& doc,ModelRegistry registry) {
     require(uuid(doc.id) && registered_model(doc), "UNSUPPORTED_SCHEMA");
     require(doc.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
     if(export_config(doc)) {
-        require(registry==ModelRegistry::project_export,"UNSUPPORTED_SCHEMA");
-        // x-family 仅用于作者目录分组。检查原身份和 describe 仍使用冻结全文，
-        // 只有执行结构验证时才跳过这个已知注解，未知关键字仍由验证器拒绝。
-        static const Json validation_schema=[] {
-            Json value=export_schema();
-            require(value.at("x-family")=="PRJ","UNSUPPORTED_SCHEMA");
-            value.erase("x-family");
-            return value;
-        }();
-        schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},validation_schema);
+        require(registry==ModelRegistry::project_export || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        // 存储摘要选定原读者，D 必须实际具备冻结资料，不能用 E 解释历史 D 正文。
+        const bool historical=registry==ModelRegistry::project_export;
+        if(historical)require(bound_export_registry().has_value(),"UNSUPPORTED_SCHEMA");
+        schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},historical?old_export_schema():export_schema());
         const auto& body=doc.body;
-        require(export_rules().at("targetProfile").at(text(body.at("target")))==body.at("profileId"),"TYPE_MISMATCH");
+        if(historical){
+            static const Json old_rules=parse(export_registration_json);
+            require(old_rules.at("targetProfile").at(text(body.at("target")))==body.at("profileId"),"TYPE_MISMATCH");
+        }else require(export_rules().at("targetProfiles").at(text(body.at("target")))==body.at("profileId"),"TYPE_MISMATCH");
         require(body.at("display").at("width")>0 && body.at("display").at("height")>0,"TYPE_MISMATCH");
         if(body.at("target")=="apk"){
             const auto package=text(body.at("identity").at("packageId"));
@@ -420,8 +440,8 @@ std::vector<Reference> model_references(const Document& doc) {
 }
 std::vector<std::string> model_field_path(const Document& doc, const std::string& path, bool remove) {
     if(export_config(doc)) {
-        const auto& paths=export_rules().at("set_field");
-        require(!remove&&std::find(paths.begin(),paths.end(),path)!=paths.end(),"INVALID_PATH");
+        const auto& keys=export_rules().at("atomicSets");
+        require(!remove && path.starts_with("/") && std::find(keys.begin(),keys.end(),path.substr(1))!=keys.end(),"INVALID_PATH");
         return {path.substr(1)};
     }
     if(map_model::supports(doc))return map_model::field_path(doc,path,remove);
@@ -484,12 +504,17 @@ Json describe_model(const std::string& kind,int version) {
     if(root.contains("$defs"))concrete["$defs"]=root.at("$defs");
     if(export_config(document)){
         const auto& rule=export_rules();
+        Json paths=Json::array();
+        for(const auto& key:rule.at("atomicSets"))paths.push_back("/"+text(key));
+        Json refs=Json::array();
+        for(const auto& [field,ref]:rule.at("referenceFields").items())
+            refs.push_back({{"path","/"+field},{"kind",ref.at(0)},{"type",ref.at(1)},{"scopeDocumentId",ref.at(2)}});
         return {{"kind",kind},{"schemaVersion",version},{"namespace","document"},{"status","implemented"},
-            {"schemaJson",concrete},{"schemaHash",hash(concrete.dump())},{"mutablePaths",rule.at("set_field")},
-            {"mutationPaths",{{"set_field",rule.at("set_field")},{"remove_field",rule.at("remove_field")}}},
-            {"referenceRules",rule.at("logicalReferences")},{"componentTypes",Json::array()},
+            {"schemaJson",concrete},{"schemaHash",hash(concrete.dump())},{"mutablePaths",paths},
+            {"mutationPaths",{{"set_field",paths},{"remove_field",rule.at("removals")}}},
+            {"referenceRules",refs},{"componentTypes",Json::array()},
             {"runtimeProfiles",Json::array()},{"writerProfiles",Json::array()},
-            {"semanticRuleIds",{rule.at("version")}},{"limits",{{"bytes",1048576},{"operations",64}}}};
+            {"semanticRuleIds",{"core-model.public-offline.1"}},{"limits",{{"bytes",1048576},{"operations",64}}}};
     }
     if(map_model::supports(document)) {
         const auto& rules=map_registration().at("documentKinds");
@@ -537,7 +562,7 @@ Json list_models(const Json& params) {
         auto item=describe_model(kind,version);item.erase("schemaJson");
         entries.emplace(kind+"@"+std::to_string(version),std::move(item));
     }
-    if(registry==ModelRegistry::project_export){
+    if(registry==ModelRegistry::public_offline){
         auto config=describe_model("project.export",2);config.erase("schemaJson");entries.emplace("project.export@2",std::move(config));
     }
     if(includes_maps(registry))

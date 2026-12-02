@@ -5,6 +5,10 @@ namespace gg {
 inline constexpr char legacy_registry_json[]=R"GGREG(@GG_LEGACY_REGISTRY@)GGREG";
 inline constexpr char st01_registry_json[]=R"GGREG(@GG_ST01_REGISTRY@)GGREG";
 inline constexpr char map_registry_json[]=R"GGMAPREG(@GG_MAP_REGISTRY@)GGMAPREG";
+inline constexpr char public_registry_json[]=R"GGPRE(@GG_PUBLIC_REGISTRY@)GGPRE";
+inline constexpr char public_export_model_json[]=R"GGPM(@GG_PUBLIC_MODEL@)GGPM";
+inline constexpr char public_export_schema_json[]=R"GGPS(@GG_PUBLIC_EXPORT_SCHEMA@)GGPS";
+inline constexpr char public_export_rules_json[]=R"GGPR(@GG_PUBLIC_EXPORT_RULES@)GGPR";
 inline constexpr char export_registry_json[]=R"GGEXPREG(@GG_EXPORT_REGISTRY@)GGEXPREG";
 inline constexpr char export_schema_json[]=R"GGEXPSCHEMA(@GG_EXPORT_SCHEMA@)GGEXPSCHEMA";
 inline constexpr char export_registration_json[]=R"GGEXPRULES(@GG_EXPORT_REGISTRATION@)GGEXPRULES";

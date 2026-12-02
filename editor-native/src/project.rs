@@ -4,6 +4,20 @@ use std::{fs, path::Path, sync::mpsc, thread};
 use uuid::Uuid;
 
 pub enum Action {
+    Versions(crate::versions::Page),
+    CompareVersion {
+        project: String,
+        head: String,
+        document: String,
+        snapshot: String,
+    },
+    RestoreVersion {
+        project: String,
+        head: String,
+        snapshot: String,
+        id: Uuid,
+    },
+    MoreProjects,
     ExportCatalog,
     GraphCatalog,
     WriteDocument {
@@ -49,8 +63,18 @@ pub enum Action {
     },
 }
 
+#[derive(Clone)]
+pub struct ProjectCard {
+    pub directory: String,
+    pub title: String,
+    pub revision: Option<String>,
+    pub issue: Option<String>,
+}
 #[derive(Default, Clone)]
 pub struct Snapshot {
+    pub history: crate::versions::History,
+    pub version_diff: Option<Value>,
+    pub restore_receipt: Option<(Uuid, String)>,
     pub graph_nodes: std::sync::Arc<Vec<Value>>,
     pub document_receipt: Option<(Uuid, String)>,
     desired_selection: Option<String>,
@@ -58,7 +82,9 @@ pub struct Snapshot {
     directory: String,
     pub assets: Option<std::sync::Arc<Vec<Value>>>,
     pub asset_receipt: Option<(Uuid, String)>,
-    pub folders: Vec<String>,
+    folders: Vec<String>,
+    pub projects: Vec<ProjectCard>,
+    pub more_projects: bool,
     pub project_id: Option<String>,
     pub branch_id: Option<String>,
     pub name: String,
@@ -74,20 +100,25 @@ pub struct Snapshot {
 
 impl Snapshot {
     fn refresh(&mut self, host: &mut CoreHost, root: &Path) -> Result<(), String> {
-        let mut folders = Vec::new();
-        for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-                if let Ok(name) = entry.file_name().into_string() {
-                    if name.ends_with(".ggproject") {
-                        folders.push(name);
-                    }
+        let Some(id) = self.project_id.as_deref() else {
+            let mut folders = Vec::new();
+            for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if entry.file_type().map_err(|e| e.to_string())?.is_dir()
+                    && let Ok(name) = entry.file_name().into_string()
+                    && name.ends_with(".ggproject")
+                {
+                    folders.push(name);
                 }
             }
-        }
-        folders.sort();
-        self.folders = folders;
-        let Some(id) = self.project_id.as_deref() else {
+            folders.sort();
+            if self.folders != folders {
+                self.projects.clear();
+                self.folders = folders;
+            }
+            if self.projects.is_empty() {
+                self.more(host, root);
+            }
             return Ok(());
         };
         let info = request(host, "project.read", Some(id), None, json!({}))?;
@@ -149,6 +180,36 @@ impl Snapshot {
         self.redo = history["redoCount"].as_u64().unwrap_or(0) > 0;
         Ok(())
     }
+    fn more(&mut self, host: &CoreHost, root: &Path) {
+        // 只读会话按批释放，坏工程保留可定位的目录名，其余工程仍可浏览。
+        for directory in self.folders.iter().skip(self.projects.len()).take(24) {
+            let metadata = (|| -> Result<(String, String), String> {
+                let mut reader = host.sibling(root)?;
+                let opened = request(
+                    &mut reader,
+                    "project.open",
+                    None,
+                    None,
+                    json!({"directory":directory,"mode":"read_only"}),
+                )?;
+                let id = string(&opened, "projectId")?;
+                let info = request(&mut reader, "project.read", Some(&id), None, json!({}))?;
+                reader.shutdown()?;
+                Ok((string(&info, "name")?, string(&info, "headRevision")?))
+            })();
+            let (title, revision, issue) = match metadata {
+                Ok((title, rev)) => (title, Some(rev), None),
+                Err(e) => (directory.clone(), None, Some(e)),
+            };
+            self.projects.push(ProjectCard {
+                directory: directory.clone(),
+                title,
+                revision,
+                issue,
+            });
+        }
+        self.more_projects = self.projects.len() < self.folders.len();
+    }
     fn apply(
         &mut self,
         host: &mut CoreHost,
@@ -158,6 +219,46 @@ impl Snapshot {
         let project_id = self.project_id.clone();
         let id = project_id.as_deref();
         match action {
+            Action::Versions(page) => {
+                self.history
+                    .load(host, id.ok_or("PROJECT_REQUIRED")?, page)?;
+                self.version_diff = None;
+                return Ok(String::new());
+            }
+            Action::CompareVersion {
+                project,
+                head,
+                document,
+                snapshot,
+            } => {
+                if id != Some(&project) {
+                    return Err("PROJECT_CHANGED".into());
+                }
+                self.version_diff = Some(crate::versions::difference(
+                    host, &project, &head, &document, &snapshot,
+                )?);
+                return Ok(String::new());
+            }
+            Action::RestoreVersion {
+                project,
+                head,
+                snapshot,
+                id: request_id,
+            } => {
+                if self.read_only || id != Some(&project) {
+                    return Err("WRITE_UNAVAILABLE".into());
+                }
+                let revision =
+                    crate::versions::restore(host, &project, &head, &snapshot, request_id)?;
+                self.restore_receipt = Some((request_id, revision));
+                self.version_diff = None;
+            }
+            Action::MoreProjects => {
+                if id.is_none() {
+                    self.more(host, root);
+                }
+                return Ok(String::new());
+            }
             Action::ExportCatalog => {
                 self.exports = None;
                 self.refresh(host, root)?;
@@ -261,6 +362,9 @@ impl Snapshot {
                 self.assets = None;
             }
             Action::Refresh => {
+                if id.is_none() {
+                    self.projects.clear();
+                }
                 self.map_observation = None;
             }
             Action::InspectMap { scope, token } => {

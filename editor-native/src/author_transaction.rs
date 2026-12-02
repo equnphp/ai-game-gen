@@ -2,7 +2,7 @@
 use gamegen_editor_native::{core_host::CoreHost, request, request_with_id};
 use serde_json::{Value, json};
 use uuid::Uuid;
-fn receipt(data: &Value) -> Result<String, String> {
+pub(crate) fn receipt(data: &Value) -> Result<String, String> {
     if data["durable"] != true
         || !["snapshotId", "transactionId"].iter().all(|key| {
             data[*key]
@@ -21,6 +21,15 @@ fn receipt(data: &Value) -> Result<String, String> {
 }
 
 pub fn lookup(host: &mut CoreHost, project: &str, id: Uuid) -> Result<Option<String>, String> {
+    lookup_for(host, project, id, "document.commit")
+}
+
+pub fn lookup_for(
+    host: &mut CoreHost,
+    project: &str,
+    id: Uuid,
+    op: &str,
+) -> Result<Option<String>, String> {
     let saved = request(
         host,
         "request.lookup",
@@ -31,10 +40,10 @@ pub fn lookup(host: &mut CoreHost, project: &str, id: Uuid) -> Result<Option<Str
     if saved["status"] == "not_found" {
         return Ok(None);
     }
-    if saved["op"] != "document.commit"
+    if saved["op"] != op
         || saved["status"] != "SUCCEEDED"
         || saved["result"]["requestId"] != id.to_string()
-        || saved["result"]["op"] != "document.commit"
+        || saved["result"]["op"] != op
         || saved["result"]["ok"] != true
     {
         return Err("原提交的回执无法核对".into());

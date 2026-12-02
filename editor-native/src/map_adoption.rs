@@ -32,8 +32,9 @@ pub struct Observation {
 pub const CATALOG: &str = "sha256:670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19";
 pub const EXPORT_CATALOG: &str =
     "sha256:3e3149a321ea5ffcc145a9a090f4bdce55bb7f3e299ecf3cf7b942905a0541b4";
+pub const PUBLIC_CATALOG:&str="sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec";
 pub fn supports_catalog(hash: &Value) -> bool {
-    matches!(hash.as_str(), Some(CATALOG | EXPORT_CATALOG))
+    matches!(hash.as_str(), Some(CATALOG | EXPORT_CATALOG | PUBLIC_CATALOG))
 }
 const KINDS: [&str; 5] = [
     "map.definition",

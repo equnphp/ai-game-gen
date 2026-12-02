@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 #[path = "map_review.rs"]
 mod review;
+pub(crate) use review::ICONS;
 pub use review::{MapContext, ReviewIntent, install_fonts};
 
 enum Read {

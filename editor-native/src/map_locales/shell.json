@@ -1,0 +1,434 @@
+{
+  "hTitle": [
+    "Versions and recovery",
+    "版本与恢复",
+    "版本與復原",
+    "バージョンと復元",
+    "버전 및 복구",
+    "Versiones y recuperación",
+    "Versions et restauration"
+  ],
+  "hTransactions": [
+    "Project revisions",
+    "工程修订",
+    "專案修訂",
+    "プロジェクトのリビジョン",
+    "프로젝트 리비전",
+    "Revisiones del proyecto",
+    "Révisions du projet"
+  ],
+  "hSnapshots": [
+    "Saved snapshots",
+    "已存快照",
+    "已存快照",
+    "保存済みスナップショット",
+    "저장된 스냅샷",
+    "Instantáneas guardadas",
+    "Instantanés enregistrés"
+  ],
+  "hMore": [
+    "Load more",
+    "加载更多",
+    "載入更多",
+    "さらに読み込む",
+    "더 불러오기",
+    "Cargar más",
+    "Charger davantage"
+  ],
+  "hCompare": [
+    "Compare selected document",
+    "比较选中文档",
+    "比較所選文件",
+    "選択したドキュメントを比較",
+    "선택 문서 비교",
+    "Comparar documento seleccionado",
+    "Comparer le document sélectionné"
+  ],
+  "hSame": [
+    "Document content matches",
+    "文档内容一致",
+    "文件內容一致",
+    "内容は一致しています",
+    "문서 내용이 일치합니다",
+    "El contenido coincide",
+    "Le contenu est identique"
+  ],
+  "hChanged": [
+    "Changed fields",
+    "变更字段",
+    "變更欄位",
+    "変更されたフィールド",
+    "변경된 필드",
+    "Campos modificados",
+    "Champs modifiés"
+  ],
+  "hRestore": [
+    "Restore project snapshot",
+    "恢复工程快照",
+    "還原專案快照",
+    "プロジェクトを復元",
+    "프로젝트 스냅샷 복원",
+    "Restaurar instantánea",
+    "Restaurer l’instantané"
+  ],
+  "hConfirm": [
+    "Restore the whole project as a new revision?",
+    "将整个工程恢复到此快照并生成新修订？",
+    "將整個專案還原至此快照並建立新修訂？",
+    "プロジェクト全体を新しいリビジョンとして復元しますか？",
+    "프로젝트 전체를 새 리비전으로 복원할까요?",
+    "¿Restaurar todo el proyecto como una nueva revisión?",
+    "Restaurer tout le projet dans une nouvelle révision ?"
+  ],
+  "pFind": [
+    "Search and select a project",
+    "搜索并选择本机项目",
+    "搜尋並選取本機專案",
+    "プロジェクトを検索して選択",
+    "프로젝트 검색 및 선택",
+    "Buscar y seleccionar un proyecto",
+    "Rechercher et sélectionner un projet"
+  ],
+  "pDocument": [
+    "Document",
+    "文档",
+    "文件",
+    "ドキュメント",
+    "문서",
+    "Documento",
+    "Document"
+  ],
+  "pPickDoc": [
+    "Choose a document",
+    "请选择文档",
+    "請選取文件",
+    "ドキュメントを選択",
+    "문서를 선택하세요",
+    "Selecciona un documento",
+    "Sélectionnez un document"
+  ],
+  "pDocName": [
+    "Document name",
+    "文档名称",
+    "文件名稱",
+    "ドキュメント名",
+    "문서 이름",
+    "Nombre del documento",
+    "Nom du document"
+  ],
+  "pEntities": [
+    "Scene entities",
+    "场景实体",
+    "場景實體",
+    "シーンのエンティティ",
+    "장면 엔티티",
+    "Entidades de la escena",
+    "Entités de la scène"
+  ],
+  "pNodes": [
+    "Graph nodes",
+    "图节点",
+    "圖表節點",
+    "グラフノード",
+    "그래프 노드",
+    "Nodos del grafo",
+    "Nœuds du graphe"
+  ],
+  "pNoObjects": [
+    "No objects",
+    "暂无内容",
+    "尚無內容",
+    "オブジェクトはありません",
+    "개체가 없습니다",
+    "Sin objetos",
+    "Aucun objet"
+  ],
+  "pObject": [
+    "Object",
+    "对象",
+    "物件",
+    "オブジェクト",
+    "개체",
+    "Objeto",
+    "Objet"
+  ],
+  "pClose": [
+    "Close project",
+    "关闭项目",
+    "關閉專案",
+    "プロジェクトを閉じる",
+    "프로젝트 닫기",
+    "Cerrar proyecto",
+    "Fermer le projet"
+  ],
+  "pBusy": [
+    "Wait for the current operation",
+    "请等待当前操作结束",
+    "請等待目前操作完成",
+    "実行中の操作が終わるまでお待ちください",
+    "진행 중인 작업이 끝날 때까지 기다려 주세요",
+    "Espera a que termine la operación",
+    "Attendez la fin de l’opération"
+  ],
+  "pDirty": [
+    "Save or discard your changes first",
+    "请先保存或放弃当前修改",
+    "請先儲存或捨棄變更",
+    "変更を保存するか破棄してください",
+    "먼저 변경 사항을 저장하거나 취소하세요",
+    "Guarda o descarta primero los cambios",
+    "Enregistrez ou annulez d’abord vos modifications"
+  ],
+  "pService": [
+    "Project service closed",
+    "工程服务已关闭",
+    "專案服務已關閉",
+    "プロジェクトサービスが終了しました",
+    "프로젝트 서비스가 종료되었습니다",
+    "Servicio del proyecto cerrado",
+    "Service du projet fermé"
+  ],
+  "pError": [
+    "Operation failed",
+    "操作未完成",
+    "操作未完成",
+    "操作に失敗しました",
+    "작업을 완료하지 못했습니다",
+    "Operación fallida",
+    "Échec de l’opération"
+  ],
+  "pRefreshError": [
+    "Could not read the project view",
+    "工程视图读取失败",
+    "專案檢視讀取失敗",
+    "プロジェクトを読み込めません",
+    "프로젝트 보기를 읽을 수 없습니다",
+    "No se pudo leer la vista del proyecto",
+    "Impossible de lire la vue du projet"
+  ],
+  "pProtected": [
+    "Read-only project",
+    "只读项目",
+    "唯讀專案",
+    "読み取り専用のプロジェクト",
+    "읽기 전용 프로젝트",
+    "Proyecto de solo lectura",
+    "Projet en lecture seule"
+  ],
+  "pDesk": [
+    "Project workspace",
+    "项目工作台与项目操作",
+    "專案工作台與專案操作",
+    "プロジェクトワークスペース",
+    "프로젝트 작업 공간",
+    "Área de proyectos",
+    "Espace des projets"
+  ],
+  "pSubtitle": [
+    "Find and open a local project",
+    "找到并打开正确本地项目",
+    "尋找並開啟本機專案",
+    "ローカルプロジェクトを選んで開く",
+    "로컬 프로젝트 찾아 열기",
+    "Busca y abre un proyecto local",
+    "Rechercher et ouvrir un projet local"
+  ],
+  "pSearch": [
+    "Search projects",
+    "搜索项目",
+    "搜尋專案",
+    "プロジェクトを検索",
+    "프로젝트 검색",
+    "Buscar proyectos",
+    "Rechercher un projet"
+  ],
+  "pReadonly": [
+    "Open read-only",
+    "只读打开",
+    "唯讀開啟",
+    "読み取り専用で開く",
+    "읽기 전용으로 열기",
+    "Abrir en modo lectura",
+    "Ouvrir en lecture seule"
+  ],
+  "pLocal": [
+    "Local projects",
+    "本机项目",
+    "本機專案",
+    "ローカルプロジェクト",
+    "로컬 프로젝트",
+    "Proyectos locales",
+    "Projets locaux"
+  ],
+  "pMore": [
+    "Load more projects",
+    "读取更多项目",
+    "載入更多專案",
+    "さらに読み込む",
+    "더 불러오기",
+    "Cargar más proyectos",
+    "Charger plus de projets"
+  ],
+  "pEmpty": [
+    "No local projects yet",
+    "本机还没有项目",
+    "本機尚無專案",
+    "ローカルプロジェクトはありません",
+    "로컬 프로젝트가 없습니다",
+    "Aún no hay proyectos locales",
+    "Aucun projet local"
+  ],
+  "pNoMatches": [
+    "No matching projects",
+    "没有匹配的项目",
+    "沒有相符的專案",
+    "一致するプロジェクトはありません",
+    "일치하는 프로젝트가 없습니다",
+    "Ningún proyecto coincide",
+    "Aucun projet correspondant"
+  ],
+  "pProperties": [
+    "Current properties",
+    "当前属性",
+    "目前屬性",
+    "プロパティ",
+    "현재 속성",
+    "Propiedades actuales",
+    "Propriétés"
+  ],
+  "pRevision": [
+    "Revision",
+    "修订",
+    "修訂",
+    "リビジョン",
+    "리비전",
+    "Revisión",
+    "Révision"
+  ],
+  "pOpen": [
+    "Open",
+    "打开",
+    "開啟",
+    "開く",
+    "열기",
+    "Abrir",
+    "Ouvrir"
+  ],
+  "pPick": [
+    "Select a project",
+    "选择一个项目",
+    "選擇專案",
+    "プロジェクトを選択",
+    "프로젝트 선택",
+    "Selecciona un proyecto",
+    "Sélectionnez un projet"
+  ],
+  "pNewName": [
+    "New project name",
+    "新项目名称",
+    "新專案名稱",
+    "新規プロジェクト名",
+    "새 프로젝트 이름",
+    "Nombre del nuevo proyecto",
+    "Nom du nouveau projet"
+  ],
+  "pCreate": [
+    "Create project",
+    "创建项目",
+    "建立專案",
+    "プロジェクトを作成",
+    "프로젝트 만들기",
+    "Crear proyecto",
+    "Créer un projet"
+  ],
+  "sComponents": [
+    "Components",
+    "本机组件",
+    "本機元件",
+    "ローカルコンポーネント",
+    "로컬 구성 요소",
+    "Componentes locales",
+    "Composants locaux"
+  ],
+  "sDescription": [
+    "Check an offline package before installation.",
+    "安装前核对本机离线包。",
+    "安裝前核對本機離線套件。",
+    "インストール前にオフラインパッケージを確認します。",
+    "설치 전에 오프라인 패키지를 확인합니다.",
+    "Comprueba el paquete sin conexión antes de instalarlo.",
+    "Vérifiez le paquet hors ligne avant son installation."
+  ],
+  "sArchive": [
+    "Offline package path",
+    "离线归档路径",
+    "離線封存檔路徑",
+    "オフラインパッケージのパス",
+    "오프라인 패키지 경로",
+    "Ruta del paquete local",
+    "Chemin du paquet local"
+  ],
+  "sInspect": [
+    "Check package",
+    "校验归档",
+    "檢查封存檔",
+    "パッケージを確認",
+    "패키지 확인",
+    "Comprobar paquete",
+    "Vérifier le paquet"
+  ],
+  "sMatched": [
+    "Archive matches the locked version",
+    "归档与锁定版本一致",
+    "封存檔符合鎖定版本",
+    "固定バージョンと一致しました",
+    "고정 버전과 일치합니다",
+    "El archivo coincide con la versión fijada",
+    "L’archive correspond à la version fixée"
+  ],
+  "sHash": [
+    "Package checksum differs",
+    "归档摘要不匹配",
+    "封存檔摘要不相符",
+    "パッケージのハッシュが一致しません",
+    "패키지 체크섬이 일치하지 않습니다",
+    "La suma de comprobación no coincide",
+    "L’empreinte du paquet diffère"
+  ],
+  "sSize": [
+    "Package size differs",
+    "归档大小不匹配",
+    "封存檔大小不相符",
+    "パッケージのサイズが一致しません",
+    "패키지 크기가 일치하지 않습니다",
+    "El tamaño del paquete no coincide",
+    "La taille du paquet diffère"
+  ],
+  "sChanged": [
+    "The file changed during the check",
+    "文件在校验时被修改",
+    "檢查時檔案已變更",
+    "確認中にファイルが変更されました",
+    "확인 중 파일이 변경되었습니다",
+    "El archivo cambió durante la comprobación",
+    "Le fichier a changé pendant la vérification"
+  ],
+  "sUnsupported": [
+    "No package for this platform",
+    "当前平台缺少匹配归档",
+    "目前平台缺少相符封存檔",
+    "この環境用のパッケージがありません",
+    "이 플랫폼용 패키지가 없습니다",
+    "No hay paquete para esta plataforma",
+    "Aucun paquet pour cette plateforme"
+  ],
+  "sUnreadable": [
+    "Cannot read this local file",
+    "无法读取本机文件",
+    "無法讀取本機檔案",
+    "ローカルファイルを読み込めません",
+    "로컬 파일을 읽을 수 없습니다",
+    "No se puede leer el archivo local",
+    "Impossible de lire le fichier local"
+  ]
+}

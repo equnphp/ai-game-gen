@@ -9,18 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const SCHEMA: &str =
-    include_str!("../../native/core/schema/project-export/project-export-offline.schema.json");
-const REGISTRATION: &str =
-    include_str!("../../native/core/schema/project-export/project-export-registration.json");
-const TARGETS: [(&str, &str); 7] = [
-    ("h5", "H5"),
-    ("apk", "Android APK"),
-    ("wechat", "xWechat"),
-    ("douyin", "xDouyin"),
-    ("cocos", "Cocos Creator 3.8.7"),
-    ("laya", "LayaAir 3.3.11"),
-    ("godot", "Godot 4.5.1"),
+use sha2::{Digest, Sha256};
+const TARGETS: [(&str, &str, &str); 7] = [
+    ("h5", "H5", "h5-v1"),
+    ("apk", "Android APK", "apk-webview-v1"),
+    ("wechat", "xWechat", "wechat-v1"),
+    ("douyin", "xDouyin", "douyin-v1"),
+    ("cocos", "Cocos Creator 3.8.7", "cocos-creator-3.8"),
+    ("laya", "LayaAir 3.3.11", "layaair-3.3"),
+    ("godot", "Godot 4.5.1", "godot-4.5"),
 ];
 const INK: Color32 = Color32::from_rgb(23, 43, 77);
 const BLUE: Color32 = Color32::from_rgb(36, 107, 238);
@@ -60,7 +57,6 @@ pub struct Catalog {
     name: String,
     scenes: Vec<(String, String)>,
     documents: Vec<(String, Body)>,
-    profiles: Value,
 }
 impl Catalog {
     pub fn load(host: &mut CoreHost, view: &Snapshot) -> Result<Self, String> {
@@ -68,9 +64,16 @@ impl Catalog {
         let read =
             |h: &mut CoreHost, op: &str, params: Value| request(h, op, Some(project), None, params);
         let info = read(host, "project.read", json!({}))?;
-        if info["schemaCatalogHash"] != crate::map_adoption::EXPORT_CATALOG
-            || info["formatVersion"] != 2
-        {
+        let expected = match info["schemaCatalogHash"].as_str() {
+            Some(crate::map_adoption::EXPORT_CATALOG) => {
+                "sha256:ccdf76796d988404f5985a32f47e1c3ad8ea6c35c992580d59eff67d319c224e"
+            }
+            Some(crate::map_adoption::PUBLIC_CATALOG) => {
+                "sha256:5f2d807ca6a0531fbe94e40511e46b3501c417ae18f8eb297d002742a45cee30"
+            }
+            _ => return Err("EXPORT_SCHEMA_UNAVAILABLE".into()),
+        };
+        if info["formatVersion"] != 2 {
             return Err("EXPORT_SCHEMA_UNAVAILABLE".into());
         }
         let desc = read(
@@ -78,11 +81,22 @@ impl Catalog {
             "schema.describe",
             json!({"kind":"project.export","schemaVersion":2}),
         )?;
-        let schema: Value = serde_json::from_str(SCHEMA).map_err(|e| e.to_string())?;
-        let rules: Value = serde_json::from_str(REGISTRATION).map_err(|e| e.to_string())?;
-        if desc["schemaJson"] != schema
+        let actual = format!(
+            "sha256:{:x}",
+            Sha256::digest(serde_json::to_vec(&desc["schemaJson"]).map_err(|e| e.to_string())?)
+        );
+        let mut paths: Vec<_> = desc["mutationPaths"]["set_field"]
+            .as_array()
+            .ok_or("EXPORT_SCHEMA_MISMATCH")?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        paths.sort_unstable();
+        if actual != expected
+            || desc["schemaHash"] != expected
             || desc["status"] != "implemented"
-            || desc["mutationPaths"]["set_field"] != rules["set_field"]
+            || paths != ["/appDisplayName", "/display", "/entryScene", "/identity"]
+            || desc["mutationPaths"]["remove_field"] != json!([])
         {
             return Err("EXPORT_SCHEMA_MISMATCH".into());
         }
@@ -123,7 +137,6 @@ impl Catalog {
             head: view.head.clone(),
             scenes,
             documents,
-            profiles: rules["targetProfile"].clone(),
         })
     }
 }
@@ -138,7 +151,12 @@ impl Form {
         let scene = cat.scenes.first().map(|s| s.0.as_str()).unwrap_or("");
         let edit = Body {
             target: target.into(),
-            profile_id: cat.profiles[target].as_str().unwrap_or("").into(),
+            profile_id: TARGETS
+                .iter()
+                .find(|t| t.0 == target)
+                .map(|t| t.2)
+                .unwrap_or_default()
+                .into(),
             app_display_name: cat.name.clone(),
             entry_scene: json!({"kind":"document","type":"scene","scopeDocumentId":null,"id":scene}),
             identity: Identity {
@@ -295,7 +313,7 @@ impl ExportPanel {
                 ui.add_enabled_ui(!busy && !dirty, |ui| {
                     ui.label(c.t("xTarget"));
                     ui.horizontal_wrapped(|ui| {
-                        for (target, key) in TARGETS {
+                        for (target, key, _) in TARGETS {
                             let label = if key.starts_with('x') { c.t(key) } else { key };
                             let active =
                                 self.form.as_ref().is_some_and(|f| f.edit.target == target);

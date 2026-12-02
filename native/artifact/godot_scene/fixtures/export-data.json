@@ -1,0 +1,34 @@
+{
+  "documentId": "0000000b-0000-4000-8000-00000000000b",
+  "versionId": "00000015-0000-4000-8000-000000000015",
+  "kind": "project.export",
+  "schemaVersion": 2,
+  "contentHash": "sha256:7f959f6f55625f1b7812f6de753a2d15e945cb33d880f49e1bad12c1032ce6e3",
+  "revision": "1",
+  "body": {
+    "target": "godot",
+    "profileId": "godot-4.5",
+    "entryScene": {
+      "kind": "document",
+      "type": "scene",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "scopeDocumentId": null
+    },
+    "identity": {
+      "packageId": "",
+      "appId": "",
+      "versionName": "0.1",
+      "versionCode": 0
+    },
+    "display": {
+      "orientation": "landscape",
+      "width": 960,
+      "height": 540,
+      "fit": "contain"
+    },
+    "moduleOverrides": {},
+    "environment": null,
+    "publicOptions": {},
+    "appDisplayName": "写出开发样本"
+  }
+}

@@ -29,7 +29,7 @@ const NAV: [&str; 6] = [
     "navAssets",
     "navExport",
 ];
-const ICONS: [(&str, usize, &[u8]); 8] = [
+pub(crate) const ICONS: [(&str, usize, &[u8]); 8] = [
     ("品牌节点", 21, include_bytes!("map_assets/品牌节点.alpha")),
     ("项目", 19, include_bytes!("map_assets/项目.alpha")),
     ("对话", 19, include_bytes!("map_assets/对话.alpha")),

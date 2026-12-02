@@ -166,7 +166,7 @@ void apply_operations(State& s, const Json& operations) {
             Document document{id,"",text(op.at("documentKind")),"",op.at("schemaVersion").get<int>(),op.at("body")};
             if(export_config(document)) {
                 // 离线导出文档只有注册表 D 可写，不能落入旧格式的通用创建分支。
-                require(active_author_registry()==ModelRegistry::project_export,"UNSUPPORTED_SCHEMA");
+                require(active_author_registry()==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
                 require(s.format==2,"FORMAT_UPGRADE_REQUIRED");
             }
             if(map_model::supports(document)) {

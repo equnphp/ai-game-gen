@@ -10,7 +10,7 @@
 
 Windows 和 Android 使用 CMake 3.31.12、Ninja，Windows 使用 LLVM-MinGW UCRT 20261104 / Clang 23.1.5，Android 使用 NDK r27d 27.3.13750724、API26、arm64-v8a。Windows x64 和 Windows 主机上的 Android 构建使用 Python 3.10 或更新版本登记编译器身份，必要时通过 `-DPython3_EXECUTABLE=<受控解释器绝对路径>` 选择工具。Linux 开发构建使用 CMake 3.28 及以上、Ninja、Python 3.11 或更新版本和 GNU C/C++ 工具链，依赖 glibc。
 
-构建带地图作者注册表 C 的 Core 时，在首次 CMake 配置命令中追加 `-DGG_MAP_RULES_FILE=<受控构建提供的 RULES.md 绝对路径>`。CMake 会将原文摘要与仓库内的地图注册预像核对。省略此参数时保留 A/B 读写能力，可继续使用编辑器本机草稿。
+默认构建从仓库源码生成公开注册表 E，支持地图和七目标导出配置，并能读取 A/B 快照。要读取历史 C 快照，配置时传入 `-DGG_MAP_RULES_FILE=<原 C 规则文件的绝对路径>`。读取历史 D 还需 `-DGG_LEGACY_EXPORT_DIR=<原 D 注册资料目录>`。CMake 核对历史输入摘要。缺少原读者时，含对应历史记录的工程以只读方式打开。新地图或导出配置快照写入 E。
 
 在仓库根目录、固定工具链已配置后，Windows 构建命令为：
 

@@ -1,5 +1,6 @@
 //! 桌面编辑器和独立原生示例共用同一工程根、ABI 会话和请求回执。
 pub mod core_host;
+pub mod opencode_archive;
 
 use core_host::CoreHost;
 use serde_json::{Value, json};

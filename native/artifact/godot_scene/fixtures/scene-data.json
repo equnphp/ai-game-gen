@@ -1,0 +1,70 @@
+{
+  "documentId": "0000000a-0000-4000-8000-00000000000a",
+  "versionId": "00000014-0000-4000-8000-000000000014",
+  "kind": "scene",
+  "schemaVersion": 2,
+  "contentHash": "sha256:e397c96457dba3df7653ed5c0e3f08f66077e9a7cfc458983ec40e2583dd31ec",
+  "revision": "1",
+  "body": {
+    "name": "开发场景",
+    "planes": {
+      "0000000c-0000-4000-8000-00000000000c": {
+        "name": "Default",
+        "baseHeight": 0
+      }
+    },
+    "entities": {
+      "0000000d-0000-4000-8000-00000000000d": {
+        "name": "子节点",
+        "parentId": "0000000e-0000-4000-8000-00000000000e",
+        "transform": {
+          "x": -5,
+          "y": 9,
+          "rotation": 0,
+          "scaleX": 1,
+          "scaleY": 1
+        },
+        "spatial": {
+          "planeId": "0000000c-0000-4000-8000-00000000000c",
+          "heightOffset": 0,
+          "vertical": {
+            "min": 0,
+            "max": 0
+          },
+          "visualOffset": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "components": {},
+        "extensions": {}
+      },
+      "0000000e-0000-4000-8000-00000000000e": {
+        "name": "父节点",
+        "parentId": null,
+        "transform": {
+          "x": 120,
+          "y": 32,
+          "rotation": 90,
+          "scaleX": 2,
+          "scaleY": 1
+        },
+        "spatial": {
+          "planeId": "0000000c-0000-4000-8000-00000000000c",
+          "heightOffset": 0,
+          "vertical": {
+            "min": 0,
+            "max": 0
+          },
+          "visualOffset": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "components": {},
+        "extensions": {}
+      }
+    },
+    "extensions": {}
+  }
+}

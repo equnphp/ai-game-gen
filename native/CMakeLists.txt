@@ -105,13 +105,45 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/st01-registry.preimage.json" 
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/map-registry.preimage.json" GG_MAP_REGISTRY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/documents.schema.json" GG_MAP_DOCUMENTS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/registration.json" GG_MAP_REGISTRATION)
-set(GG_EXPORT_SCHEMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/project-export")
-file(READ "${GG_EXPORT_SCHEMA_DIR}/project-export-offline.schema.json" GG_EXPORT_SCHEMA)
-file(READ "${GG_EXPORT_SCHEMA_DIR}/project-export-registration.json" GG_EXPORT_REGISTRATION)
-file(READ "${GG_EXPORT_SCHEMA_DIR}/project-export-registry.preimage.json" GG_EXPORT_REGISTRY)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${GG_EXPORT_SCHEMA_DIR}/project-export-offline.schema.json" "${GG_EXPORT_SCHEMA_DIR}/project-export-registration.json"
-  "${GG_EXPORT_SCHEMA_DIR}/project-export-registry.preimage.json")
+# 公开作者注册表只依赖本仓库的模型代码。C/D 旧读者仅由受控历史输入启用。
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+set(GG_PUBLIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/public-model")
+set(GG_PUBLIC_GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/model-registry/generate.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_PUBLIC_GENERATOR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/st01-registry.preimage.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/document/map_model.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/document/map_model.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/document/map_state.cpp")
+execute_process(COMMAND "${Python3_EXECUTABLE}" -I -B "${GG_PUBLIC_GENERATOR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${GG_PUBLIC_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${GG_PUBLIC_DIR}/public-registry.preimage.json" GG_PUBLIC_REGISTRY)
+file(READ "${GG_PUBLIC_DIR}/public-export-model.json" GG_PUBLIC_MODEL)
+file(READ "${GG_PUBLIC_DIR}/public-export.schema.json" GG_PUBLIC_EXPORT_SCHEMA)
+file(READ "${GG_PUBLIC_DIR}/public-export.rules.json" GG_PUBLIC_EXPORT_RULES)
+set(GG_LEGACY_EXPORT_DIR "" CACHE PATH "Optional frozen project.export D reader inputs (requires GG_MAP_RULES_FILE)")
+set(GG_EXPORT_SCHEMA "")
+set(GG_EXPORT_REGISTRATION "")
+set(GG_EXPORT_REGISTRY "")
+if(GG_LEGACY_EXPORT_DIR)
+  if(NOT GG_MAP_RULES_FILE)
+    message(FATAL_ERROR "The legacy D reader requires the original C rules file")
+  endif()
+  foreach(name IN ITEMS project-export-offline.schema.json project-export-registration.json project-export-registry.preimage.json)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_LEGACY_EXPORT_DIR}/${name}")
+  endforeach()
+  file(READ "${GG_LEGACY_EXPORT_DIR}/project-export-offline.schema.json" GG_EXPORT_SCHEMA)
+  file(READ "${GG_LEGACY_EXPORT_DIR}/project-export-registration.json" GG_EXPORT_REGISTRATION)
+  file(READ "${GG_LEGACY_EXPORT_DIR}/project-export-registry.preimage.json" GG_EXPORT_REGISTRY)
+  string(SHA256 GG_D_HASH "${GG_EXPORT_REGISTRY}")
+  string(SHA256 GG_D_SCHEMA_HASH "${GG_EXPORT_SCHEMA}")
+  string(SHA256 GG_D_RULE_HASH "${GG_EXPORT_REGISTRATION}")
+  string(JSON GG_D_SCHEMA_EXPECTED GET "${GG_EXPORT_REGISTRY}" schemaSha256)
+  string(JSON GG_D_RULE_EXPECTED GET "${GG_EXPORT_REGISTRY}" registrationSha256)
+  if(NOT GG_D_HASH STREQUAL "3e3149a321ea5ffcc145a9a090f4bdce55bb7f3e299ecf3cf7b942905a0541b4" OR
+     NOT "sha256:${GG_D_SCHEMA_HASH}" STREQUAL GG_D_SCHEMA_EXPECTED OR NOT "sha256:${GG_D_RULE_HASH}" STREQUAL GG_D_RULE_EXPECTED)
+    message(FATAL_ERROR "Frozen legacy D reader inputs do not match")
+  endif()
+endif()
 # text-map登记以实际原字节为准；原始RULES.md是架构文档，不入库也不改名，规则原文由受控构建经GG_MAP_RULES_FILE显式传入。
 string(SHA256 GG_MAP_DIGEST "${GG_MAP_REGISTRY}")
 if(NOT GG_MAP_DIGEST STREQUAL "670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd6018dc00de4d0d2f19")
@@ -222,6 +254,8 @@ else()
   target_link_options(ggartifact PRIVATE "-Wl,--exclude-libs,ALL")
 endif()
 option(GG_BUILD_DRIVER "Build the explicit, non-GUI SDK client" OFF)
+# Godot 场景写出器可单独构建，旧 Artifact 编译入口保留自己的固定 profile。
+add_subdirectory(artifact/godot_scene EXCLUDE_FROM_ALL)
 if(GG_BUILD_DRIVER)
   add_executable(gg-core-driver tools/core-driver/main.cpp)
   target_link_libraries(gg-core-driver PRIVATE ggcore)

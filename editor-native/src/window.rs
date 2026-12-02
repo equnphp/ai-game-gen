@@ -20,6 +20,8 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
         Box::new(move |cc| {
             map_workspace::install_fonts(&cc.egui_ctx);
             let map_copy = map_copy::Copy::for_projects(&projects);
+            cc.egui_ctx.set_theme(egui::Theme::Light);
+            apply_theme(&cc.egui_ctx, map_copy);
             let projects_root = projects.clone();
             let (commands, updates, worker) =
                 project::connect(bundle, projects, cc.egui_ctx.clone());
@@ -43,6 +45,12 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
                 assets: None,
                 graph: None,
                 exports: None,
+                versions: None,
+                home_icons: Vec::new(),
+                home_target: None,
+                components: None,
+                search_projects: String::new(),
+                project_choice: String::new(),
             };
             app.send(Action::Refresh);
             Ok(Box::new(app))
@@ -51,7 +59,15 @@ pub fn run(bundle: PathBuf, projects: PathBuf) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+#[path = "project_home.rs"]
+mod project_home;
 struct Editor {
+    versions: Option<crate::versions::Panel>,
+    home_icons: Vec<egui::TextureHandle>,
+    home_target: Option<project_home::Target>,
+    components: Option<crate::component_panel::Panel>,
+    search_projects: String,
+    project_choice: String,
     exports: Option<crate::export_panel::ExportPanel>,
     graph: Option<crate::graph_panel::GraphPanel>,
     assets: Option<crate::asset_panel::AssetPanel>,
@@ -91,11 +107,17 @@ impl Editor {
             return;
         }
         if !self.busy {
-            self.notice = "工程服务已关闭".into();
+            self.notice = self.map_copy.t("pService").into();
             if self.map.is_some() {
                 self.map_notice = Some(self.notice.clone());
             }
         }
+    }
+    fn open_versions(&mut self) {
+        self.view.history = Default::default();
+        self.view.version_diff = None;
+        self.versions = Some(Default::default());
+        self.send(Action::Versions(crate::versions::Page::First));
     }
     fn saved_name(&self) -> &str {
         self.view
@@ -109,6 +131,9 @@ impl Editor {
     }
     fn receive(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
+            if let Some(panel) = &mut self.versions {
+                panel.receive(&update.view, &update.result);
+            }
             if let Some(panel) = &mut self.exports {
                 panel.receive(&update.view, &update.result);
             }
@@ -120,6 +145,9 @@ impl Editor {
             }
             let adopting = std::mem::take(&mut self.map_adopting);
             self.busy = false;
+            if update.result.is_err() {
+                self.home_target = None;
+            }
             self.available = update.available;
             self.view = update.view;
             // 只读查询保留编辑内容和最近的写入回执；其结果只更新采用状态。
@@ -140,14 +168,18 @@ impl Editor {
                     self.draft = self.saved_name().to_owned();
                 }
                 Err(error) => {
-                    self.notice = format!("操作未完成 · {error}");
+                    self.notice = format!("{} · {error}", self.map_copy.t("pError"));
                     if self.map.is_some() {
                         self.map_notice = Some(self.notice.clone());
                     }
                 }
             }
             if let Some(error) = update.refresh_error {
-                self.notice = format!("{}  工程视图读取失败 · {error}", self.notice);
+                self.notice = format!(
+                    "{}  {} · {error}",
+                    self.notice,
+                    self.map_copy.t("pRefreshError")
+                );
                 if self.map.is_some() {
                     self.map_notice = Some(self.notice.clone());
                 }
@@ -155,50 +187,225 @@ impl Editor {
         }
     }
     fn projects(&mut self, ui: &mut egui::Ui) {
-        ui.heading("工程");
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label("新工程名称");
-            ui.text_edit_singleline(&mut self.new_name);
-            let name = self.new_name.trim();
-            if ui
-                .add_enabled(
-                    !name.is_empty() && name.chars().count() <= 80,
-                    egui::Button::new("创建工程"),
-                )
-                .clicked()
-            {
-                self.send(Action::Create(name.to_owned()));
-            }
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.strong("本机工程");
-            if ui.button("刷新").clicked() {
-                self.send(Action::Refresh);
-            }
-            ui.checkbox(&mut self.read_only, "只读打开");
-        });
-        if self.view.folders.is_empty() {
-            ui.label("当前工程目录为空。");
-        }
+        let c = self.map_copy;
+        ui.heading(c.t("pDesk"));
+        ui.add_space(4.);
+        ui.weak(c.t("pSubtitle"));
+        ui.add_space(2.);
         let mut open = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for folder in &self.view.folders {
-                if ui.button(folder).clicked() {
-                    open = Some(folder.clone());
-                }
+        let list = |this: &mut Self, ui: &mut egui::Ui, open: &mut Option<String>| {
+            let search = this.search_projects.to_lowercase();
+            let mut results = this
+                .view
+                .projects
+                .iter()
+                .filter(|p| {
+                    p.title.to_lowercase().contains(&search)
+                        || p.directory.to_lowercase().contains(&search)
+                })
+                .collect::<Vec<_>>();
+            results.sort_by(|a, b| {
+                a.title
+                    .cmp(&b.title)
+                    .then_with(|| a.directory.cmp(&b.directory))
+            });
+            ui.label(egui::RichText::new(c.t("pLocal")).size(16.).strong());
+            ui.weak(c.t("pFind"));
+            ui.add_space(12.);
+            if results.is_empty() {
+                ui.label(c.t(if search.is_empty() {
+                    "pEmpty"
+                } else {
+                    "pNoMatches"
+                }));
             }
-        });
-        if let Some(folder) = open {
-            self.send(Action::Open(folder, self.read_only));
+            egui::ScrollArea::vertical()
+                .id_salt("projects-grid")
+                .max_height((ui.available_height() - 60.).max(96.))
+                .show(ui, |ui| {
+                    let columns = if ui.available_width() >= 660. {
+                        3
+                    } else if ui.available_width() >= 410. {
+                        2
+                    } else {
+                        1
+                    };
+                    let colors = [
+                        egui::Color32::from_rgb(223, 237, 240),
+                        egui::Color32::from_rgb(229, 240, 231),
+                        egui::Color32::from_rgb(237, 240, 250),
+                    ];
+                    for (index, batch) in results.chunks(columns).enumerate() {
+                        ui.columns(columns, |cols| {
+                            for (i, row) in batch.iter().enumerate() {
+                                let col = &mut cols[i];
+                                let thumb = colors[(index * columns + i) % colors.len()];
+                                let selected = row.directory == this.project_choice;
+                                let surface = egui::Frame::new()
+                                    .fill(egui::Color32::WHITE)
+                                    .stroke(egui::Stroke::new(
+                                        1.,
+                                        if selected {
+                                            egui::Color32::from_rgb(36, 107, 238)
+                                        } else {
+                                            egui::Color32::from_rgb(226, 233, 242)
+                                        },
+                                    ))
+                                    .corner_radius(9)
+                                    .inner_margin(8);
+                                let frame = surface.show(col, |ui| {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 66.),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(rect, 5, thumb);
+                                    if let Some(icon) = this.home_icons.get(1) {
+                                        ui.painter().image(
+                                            icon.id(),
+                                            egui::Rect::from_center_size(
+                                                rect.center(),
+                                                egui::vec2(24., 24.),
+                                            ),
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(0., 0.),
+                                                egui::pos2(1., 1.),
+                                            ),
+                                            egui::Color32::from_rgb(79, 106, 132),
+                                        );
+                                    }
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(&row.title).size(13.))
+                                            .truncate(),
+                                    );
+                                });
+                                let response = col
+                                    .interact(
+                                        frame.response.rect,
+                                        col.scope_id().with(&row.directory),
+                                        egui::Sense::click(),
+                                    )
+                                    .on_hover_text(&row.directory);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        true,
+                                        selected,
+                                        &row.title,
+                                    )
+                                });
+                                if response.clicked() {
+                                    this.project_choice = row.directory.clone();
+                                }
+                                if response.double_clicked() {
+                                    *open = Some(row.directory.clone());
+                                }
+                            }
+                        });
+                    }
+                });
+            if this.view.more_projects && ui.button(c.t("pMore")).clicked() {
+                this.send(Action::MoreProjects);
+            }
+        };
+        ui.add_space(16.);
+        let details = |this: &mut Self, ui: &mut egui::Ui, open: &mut Option<String>| {
+            egui::Frame::new()
+                .fill(egui::Color32::WHITE)
+                .inner_margin(16)
+                .corner_radius(12)
+                .show(ui, |ui| {
+                    ui.strong(c.t("pProperties"));
+                    ui.add_space(12.);
+                    ui.label(c.t("pSearch"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut this.search_projects)
+                            .desired_width(ui.available_width()),
+                    );
+                    ui.checkbox(&mut this.read_only, c.t("pReadonly"));
+                    if ui.button(c.t("aReload")).clicked() {
+                        this.send(Action::Refresh);
+                    }
+                    ui.separator();
+                    if let Some(p) = this
+                        .view
+                        .projects
+                        .iter()
+                        .find(|p| p.directory == this.project_choice)
+                    {
+                        ui.label(&p.title);
+                        ui.weak(&p.directory);
+                        if let Some(rev) = &p.revision {
+                            ui.label(format!("{} {rev}", c.t("pRevision")));
+                        }
+                        if let Some(e) = &p.issue {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                        }
+                        if ui.button(c.t("pOpen")).clicked() {
+                            *open = Some(p.directory.clone());
+                        }
+                    } else {
+                        ui.weak(c.t("pPick"));
+                    }
+                    ui.separator();
+                    ui.label(c.t("pNewName"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut this.new_name)
+                            .desired_width(ui.available_width()),
+                    );
+                    let name = this.new_name.trim();
+                    if ui
+                        .add_enabled(
+                            !name.is_empty() && name.chars().count() <= 80,
+                            egui::Button::new(c.t("pCreate")),
+                        )
+                        .clicked()
+                    {
+                        this.send(Action::Create(name.to_owned()));
+                    }
+                });
+        };
+        if ui.available_width() > 760. {
+            let width = (ui.available_width() - 312.).max(380.);
+            ui.horizontal_top(|ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::WHITE)
+                    .corner_radius(12)
+                    .inner_margin(18)
+                    .stroke(egui::Stroke::new(
+                        1.,
+                        egui::Color32::from_rgb(226, 233, 242),
+                    ))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 38.);
+                        ui.set_min_height((ui.available_height() - 74.).clamp(280., 582.));
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            list(self, ui, &mut open)
+                        });
+                    });
+                ui.add_space(8.);
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 2.).max(220.));
+                    details(self, ui, &mut open);
+                });
+            });
+        } else {
+            list(self, ui, &mut open);
+            ui.add_space(12.);
+            details(self, ui, &mut open);
+        }
+        if let Some(directory) = open {
+            self.send(Action::Open(directory, self.read_only));
         }
     }
     fn documents(&mut self, ui: &mut egui::Ui) {
         ui.heading(&self.view.name);
-        ui.label(format!("修订 {}", self.view.head));
+        ui.label(format!(
+            "{} {}",
+            self.map_copy.t("pRevision"),
+            self.view.head
+        ));
         if self.view.read_only {
-            ui.label("只读工程");
+            ui.label(self.map_copy.t("pProtected"));
         }
         ui.separator();
         let mut select = None;
@@ -228,10 +435,14 @@ impl Editor {
     }
     fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = self.view.selected.as_ref() else {
-            ui.label("请选择文档。");
+            ui.label(self.map_copy.t("pPickDoc"));
             return;
         };
-        ui.heading(doc["body"]["name"].as_str().unwrap_or("文档"));
+        ui.heading(
+            doc["body"]["name"]
+                .as_str()
+                .unwrap_or(self.map_copy.t("pDocument")),
+        );
         ui.weak(format!(
             "{}  ·  v{}",
             doc["kind"].as_str().unwrap_or(""),
@@ -239,7 +450,7 @@ impl Editor {
         ));
         ui.separator();
         if doc["body"]["name"].is_string() {
-            ui.label("文档名称");
+            ui.label(self.map_copy.t("pDocName"));
             ui.add_enabled(
                 !self.view.read_only,
                 egui::TextEdit::singleline(&mut self.draft).desired_width(360.0),
@@ -253,12 +464,12 @@ impl Editor {
         if let Some(rows) = rows {
             ui.separator();
             ui.strong(if body.get("entities").is_some() {
-                "场景实体"
+                self.map_copy.t("pEntities")
             } else {
-                "图节点"
+                self.map_copy.t("pNodes")
             });
             if rows.is_empty() {
-                ui.label("暂无内容");
+                ui.label(self.map_copy.t("pNoObjects"));
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (id, item) in rows {
@@ -267,7 +478,7 @@ impl Editor {
                             item["name"]
                                 .as_str()
                                 .or_else(|| item["type"].as_str())
-                                .unwrap_or("对象"),
+                                .unwrap_or(self.map_copy.t("pObject")),
                         );
                         ui.weak(id);
                     });
@@ -277,6 +488,42 @@ impl Editor {
     }
 }
 
+fn apply_theme(ctx: &egui::Context, copy: map_copy::Copy) {
+    // 区域字体来自操作系统；按钮和正文沿用设计中的字级和间距。
+    let family = if cfg!(windows) {
+        let name = match copy.locale() {
+            1 | 2 => "zh",
+            3 => "ja",
+            4 => "ko",
+            _ => "latin",
+        };
+        egui::FontFamily::Name(format!("map-{name}-0").into())
+    } else {
+        egui::FontFamily::Proportional
+    };
+    ctx.global_style_mut(|style| {
+        for (key, size) in [
+            (egui::TextStyle::Heading, 23.),
+            (egui::TextStyle::Body, 13.),
+            (egui::TextStyle::Button, 13.),
+            (egui::TextStyle::Small, 11.),
+        ] {
+            style
+                .text_styles
+                .insert(key, egui::FontId::new(size, family.clone()));
+        }
+        style.spacing.item_spacing = egui::vec2(8., 8.);
+        style.visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1., egui::Color32::from_rgb(226, 233, 242));
+        style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
+        style.spacing.button_padding = egui::vec2(12., 6.);
+        style.visuals.panel_fill = egui::Color32::from_rgb(245, 247, 251);
+        style.visuals.selection.bg_fill = egui::Color32::from_rgb(237, 244, 255);
+        style.visuals.selection.stroke.color = egui::Color32::from_rgb(36, 107, 238);
+        style.visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(23, 43, 77);
+    });
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("theme-locale"), copy.locale()));
+}
 impl Drop for Editor {
     fn drop(&mut self) {
         // 先结束命令队列，等工作线程关闭工程、释放 Core 后再退出进程。
@@ -290,6 +537,13 @@ impl Drop for Editor {
 impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive();
+        if ui
+            .ctx()
+            .data(|d| d.get_temp::<usize>(egui::Id::unique("theme-locale")))
+            != Some(self.map_copy.locale())
+        {
+            apply_theme(ui.ctx(), self.map_copy);
+        }
         if ui.ctx().input(|i| i.viewport().close_requested())
             && ((self.busy && !self.map_inspecting)
                 || self.dirty()
@@ -311,14 +565,38 @@ impl eframe::App for Editor {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.notice = if self.busy {
-                "请等待当前操作结束"
+                self.map_copy.t("pBusy")
             } else {
-                "请先保存或放弃当前修改"
+                self.map_copy.t("pDirty")
             }
             .into();
             if self.map.is_some() {
                 self.map_notice = Some(self.notice.clone());
             }
+        }
+        if let Some(panel) = self.versions.as_mut() {
+            let intent = egui::CentralPanel::default()
+                .frame(crate::asset_panel::background())
+                .show(ui, |ui| {
+                    panel.show(ui, self.map_copy, &self.view, self.busy)
+                })
+                .inner;
+            match intent {
+                crate::versions::Intent::Run(a) => self.send(a),
+                crate::versions::Intent::Back => self.versions = None,
+                crate::versions::Intent::Stay => {}
+            }
+            return;
+        }
+        if let Some(panel) = self.components.as_mut() {
+            if egui::CentralPanel::default()
+                .frame(crate::asset_panel::background())
+                .show(ui, |ui| panel.show(ui, self.map_copy))
+                .inner
+            {
+                self.components = None;
+            }
+            return;
         }
         if let Some(panel) = self.exports.as_mut() {
             let intent = egui::CentralPanel::default()
@@ -408,12 +686,51 @@ impl eframe::App for Editor {
             return;
         }
         let open = self.view.project_id.is_some();
+        if !open {
+            self.show_home(ui);
+            return;
+        }
+        if let Some(target) = self.home_target.take() {
+            self.navigate(target, ui.ctx());
+            ui.ctx().request_repaint();
+        }
         let dirty = self.dirty();
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("GameGen");
+                egui::ComboBox::from_id_salt("editor-language")
+                    .selected_text(map_copy::LANGUAGES[self.map_copy.locale()])
+                    .show_ui(ui, |ui| {
+                        for (i, label) in map_copy::LANGUAGES.iter().enumerate() {
+                            if ui
+                                .selectable_label(i == self.map_copy.locale(), *label)
+                                .clicked()
+                                && let Err(e) = self.map_copy.select(i, &self.projects_root)
+                            {
+                                self.notice = e;
+                            }
+                        }
+                    });
+                if ui
+                    .add_enabled(
+                        !dirty && !self.busy,
+                        egui::Button::new(self.map_copy.t("sComponents")),
+                    )
+                    .clicked()
+                {
+                    self.components = Some(Default::default());
+                }
                 if open {
                     ui.separator();
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("hTitle")),
+                        )
+                        .clicked()
+                    {
+                        self.open_versions();
+                    }
                     let writable = self.available && !self.busy && !self.view.read_only;
                     if ui
                         .add_enabled(
@@ -480,14 +797,17 @@ impl eframe::App for Editor {
                     if ui
                         .add_enabled(
                             writable && dirty && !self.draft.trim().is_empty(),
-                            egui::Button::new("保存"),
+                            egui::Button::new(self.map_copy.t("aSave")),
                         )
                         .clicked()
                     {
                         self.send(Action::Rename(self.draft.clone()));
                     }
                     if ui
-                        .add_enabled(dirty && !self.busy, egui::Button::new("放弃修改"))
+                        .add_enabled(
+                            dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("aDiscard")),
+                        )
                         .clicked()
                     {
                         self.draft = self.saved_name().to_owned();
@@ -495,7 +815,7 @@ impl eframe::App for Editor {
                     if ui
                         .add_enabled(
                             writable && !dirty && self.view.undo,
-                            egui::Button::new("撤销"),
+                            egui::Button::new(self.map_copy.t("aUndo")),
                         )
                         .clicked()
                     {
@@ -504,20 +824,26 @@ impl eframe::App for Editor {
                     if ui
                         .add_enabled(
                             writable && !dirty && self.view.redo,
-                            egui::Button::new("重做"),
+                            egui::Button::new(self.map_copy.t("aRedo")),
                         )
                         .clicked()
                     {
                         self.send(Action::Redo);
                     }
                     if ui
-                        .add_enabled(!dirty && !self.busy, egui::Button::new("刷新"))
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("aReload")),
+                        )
                         .clicked()
                     {
                         self.send(Action::Refresh);
                     }
                     if ui
-                        .add_enabled(!dirty && !self.busy, egui::Button::new("关闭工程"))
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("pClose")),
+                        )
                         .clicked()
                     {
                         self.send(Action::Close);

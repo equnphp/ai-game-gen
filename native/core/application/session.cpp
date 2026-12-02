@@ -59,7 +59,7 @@ void Session::open_metadata() {
     if (known) validate_state(state,settings_);
     // 历史包含未知登记时，即使当前 head 只剩空场景也须保留原库。
     if(format_==2)
-        for(const auto& row:store_.query("SELECT DISTINCT schema_catalog_hash FROM snapshots WHERE manifest_format=2")) {
+        for(const auto& row:store_.query("SELECT schema_catalog_hash FROM snapshots WHERE manifest_format=2 UNION SELECT json_extract(forward_json,'$.schemaCatalogHash') FROM transactions WHERE json_type(forward_json,'$.schemaCatalogHash') IS NOT NULL UNION SELECT json_extract(inverse_json,'$.schemaCatalogHash') FROM transactions WHERE json_type(inverse_json,'$.schemaCatalogHash') IS NOT NULL")) {
             if(!row[0].is_string() || !registry_from_hash(text(row[0]))) {
                 known=false;
                 break;
@@ -314,7 +314,7 @@ Json Session::query(const Json& r, const Control&) {
         }
         // 未绑定 C 的构建可枚举只读工程中的文档，但不能把 C 正文作为已支持模型返回。
         if(map_model::supports(d))require(includes_maps(active_author_registry()),"UNSUPPORTED_SCHEMA");
-        if(export_config(d))require(active_author_registry()==ModelRegistry::project_export,"UNSUPPORTED_SCHEMA");
+        if(export_config(d))require(active_author_registry()==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
         return {{"documentId",id},{"body",d.body},{"kind",d.kind},{"schemaVersion",d.schema},
                 {"versionId",d.version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
     }
@@ -495,7 +495,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
             require(changes.at("schemaCatalogHash").is_string(),"DATABASE_CORRUPT");
             const auto original=registry_from_hash(text(changes.at("schemaCatalogHash")));
             require(original.has_value(),"UNSUPPORTED_SCHEMA");
-            require(*original==minimum_registry(next),"DATABASE_CORRUPT");
+            require(*original==minimum_registry(next,*original),"DATABASE_CORRUPT");
             validate_state(next,settings_,*original);
         } else require(!includes_maps(minimum_registry(next)),"DATABASE_CORRUPT");
         return commit(r,digest,std::move(next),redo?"redo":"undo",control,text(rows[0][0]));

@@ -32,9 +32,9 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-enum class ModelRegistry { legacy, graph2, text_map, project_export };
+enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline };
 inline bool includes_maps(ModelRegistry registry) {
-    return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export;
+    return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export || registry == ModelRegistry::public_offline;
 }
 inline bool export_config(const Document& doc) { return doc.kind=="project.export" && doc.schema==2; }
 ModelRegistry active_author_registry();
@@ -46,7 +46,7 @@ inline void validate_document(const Document& document) {
 void validate_state(const State& state, const std::string& settings_id,ModelRegistry registry);
 void apply_operations(State& state, const Json& operations);
 Json delta(const State& before, const State& after);
-ModelRegistry minimum_registry(const State& state);
+ModelRegistry minimum_registry(const State& state, ModelRegistry generation=ModelRegistry::public_offline);
 inline void validate_state(const State& state,const std::string& settings_id) {
     validate_state(state,settings_id,minimum_registry(state));
 }

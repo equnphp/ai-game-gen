@@ -70,6 +70,8 @@ State read_repository_state(Store& store,int format,const std::string& project,c
     try {
         auto state=read_versions(store,format,snap);
         require(manifest(state,project,branch,revision,*registry)==saved,"SNAPSHOT_CORRUPT");
+        // 新旧登记各按其冻结的最小类型集还原；绝不把旧 C/D 清单改挂到公开 E。
+        if(includes_maps(*registry))require(minimum_registry(state,*registry)==*registry,"SNAPSHOT_CORRUPT");
         validate_state(state,text(store.scalar("SELECT settings_document_id FROM project WHERE singleton=1")),*registry);
         for(const auto& [id,asset]:state.asset_versions)validate_asset_metadata(asset.metadata);
         return state;
