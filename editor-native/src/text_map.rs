@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+#[path = "map_traversal.rs"]
+mod map_traversal;
+use map_traversal::Tree;
 use unicode_width::UnicodeWidthChar;
 
 pub const MAX_SIDE: usize = 128;
@@ -86,35 +89,138 @@ pub struct Issue {
     pub binding: Option<usize>,
 }
 
+type Cell = (usize, usize);
+
+pub struct ExitRoute {
+    pub cell: Cell,
+    pub route: &'static str,
+}
+
+// 开放条件障碍后，可达钥匙与出生点属于同一连通分量；共用一棵树即可显示经钥匙的假设路线。
+struct Routes {
+    base: Tree,
+    conditional: Option<Tree>,
+    to_key: Vec<Cell>,
+}
+
+impl Routes {
+    fn new(rows: &[Vec<Tile>], spawn: Cell, exits: &[Cell]) -> Self {
+        let base = Tree::walk(rows, spawn, false);
+        let mut to_key = Vec::new();
+        let conditional = exits.iter().any(|&exit| !base.reaches(exit)).then(|| {
+            let key = rows.iter().enumerate().find_map(|(y, row)| {
+                row.iter().enumerate().find_map(|(x, tile)| {
+                    (*tile == Tile::Key && base.reaches((x, y))).then_some((x, y))
+                })
+            });
+            if let Some(key) = key {
+                to_key = base.path_to(key);
+            }
+            Tree::walk(rows, key.unwrap_or(spawn), true)
+        });
+        Self {
+            base,
+            conditional,
+            to_key,
+        }
+    }
+
+    fn classify(&self, cell: Cell) -> &'static str {
+        if self.base.reaches(cell) {
+            "route_static"
+        } else if self.conditional.as_ref().is_some_and(|t| t.reaches(cell)) {
+            "route_conditional"
+        } else {
+            "route_closed"
+        }
+    }
+
+    fn path(&self, cell: Cell) -> Vec<Cell> {
+        if self.base.reaches(cell) {
+            return self.base.path_to(cell);
+        }
+        let Some(tree) = &self.conditional else {
+            return Vec::new();
+        };
+        let tail = tree.path_to(cell);
+        if tail.is_empty() || self.to_key.is_empty() {
+            return tail;
+        }
+        let mut path = self.to_key.clone();
+        path.extend(tail.into_iter().skip(1));
+        path
+    }
+}
+
 pub struct Preview {
     pub rows: Vec<Vec<Tile>>,
     pub route: Option<&'static str>,
-    pub path: Vec<(usize, usize)>,
+    pub path: Vec<Cell>,
     pub issue: Option<Issue>,
+    pub exits: Vec<ExitRoute>,
+    pub active_exit: Option<Cell>,
+    routes: Option<Routes>,
 }
 
 impl Preview {
     pub fn read(draft: &Draft) -> Self {
         match parse(draft) {
-            Ok((rows, route, path)) => Self {
-                rows,
-                route: Some(route),
-                path,
-                issue: None,
-            },
+            Ok((rows, spawn, cells)) => {
+                let routes = Routes::new(&rows, spawn, &cells);
+                let exits: Vec<_> = cells
+                    .into_iter()
+                    .map(|cell| ExitRoute {
+                        cell,
+                        route: routes.classify(cell),
+                    })
+                    .collect();
+                // 解析保证至少一个出口。同级按原文顺序，默认高亮使全图结论成立的首个出口。
+                let worst = exits
+                    .iter()
+                    .find(|exit| exit.route == "route_closed")
+                    .or_else(|| exits.iter().find(|exit| exit.route == "route_conditional"))
+                    .unwrap_or(&exits[0]);
+                let route = Some(worst.route);
+                let active = draft
+                    .selected
+                    .filter(|&(x, y)| rows.get(y).and_then(|row| row.get(x)) == Some(&Tile::Exit))
+                    .unwrap_or(worst.cell);
+                let path = routes.path(active);
+                Self {
+                    rows,
+                    route,
+                    path,
+                    issue: None,
+                    exits,
+                    active_exit: Some(active),
+                    routes: Some(routes),
+                }
+            }
             Err(issue) => Self {
                 rows: Vec::new(),
                 route: None,
                 path: Vec::new(),
                 issue: Some(issue),
+                exits: Vec::new(),
+                active_exit: None,
+                routes: None,
             },
+        }
+    }
+
+    // 选择普通格保留当前出口；只为真正切换的出口重建一条路线。
+    pub fn select_exit(&mut self, cell: Cell) {
+        if self.active_exit != Some(cell)
+            && self.rows.get(cell.1).and_then(|row| row.get(cell.0)) == Some(&Tile::Exit)
+            && let Some(routes) = &self.routes
+        {
+            self.path = routes.path(cell);
+            self.active_exit = Some(cell);
         }
     }
 }
 
-type Cell = (usize, usize);
-
-fn parse(draft: &Draft) -> Result<(Vec<Vec<Tile>>, &'static str, Vec<Cell>), Issue> {
+fn parse(draft: &Draft) -> Result<(Vec<Vec<Tile>>, Cell, Vec<Cell>), Issue> {
     let error = |key, cell| Issue {
         key,
         cell,
@@ -184,84 +290,5 @@ fn parse(draft: &Draft) -> Result<(Vec<Vec<Tile>>, &'static str, Vec<Cell>), Iss
     if exits.is_empty() {
         return Err(error("exit_count", None));
     }
-    let closed = trace(&rows, start, false);
-    let (route, mut path) = if exits
-        .iter()
-        .all(|&cell| closed[cell.1 * rows[0].len() + cell.0].is_some())
-    {
-        (
-            "route_static",
-            restore_path(&closed, rows[0].len(), exits[0]),
-        )
-    } else {
-        let open = trace(&rows, start, true);
-        if exits
-            .iter()
-            .all(|&cell| open[cell.1 * rows[0].len() + cell.0].is_some())
-        {
-            (
-                "route_conditional",
-                restore_path(&open, rows[0].len(), exits[0]),
-            )
-        } else {
-            ("route_closed", Vec::new())
-        }
-    };
-    // 可达钥匙作为条件路线的经过点，路线仍仅表示同层通行假设。
-    if route == "route_conditional" {
-        let width = rows[0].len();
-        if let Some(key) = rows.iter().enumerate().find_map(|(y, row)| {
-            row.iter().enumerate().find_map(|(x, tile)| {
-                (*tile == Tile::Key && closed[y * width + x].is_some()).then_some((x, y))
-            })
-        }) {
-            let mut first = restore_path(&closed, width, key);
-            let second = restore_path(&trace(&rows, key, true), width, exits[0]);
-            if !second.is_empty() {
-                first.extend(second.into_iter().skip(1));
-                path = first;
-            }
-        }
-    }
-    Ok((rows, route, path))
-}
-
-fn trace(rows: &[Vec<Tile>], start: Cell, doors_open: bool) -> Vec<Option<Cell>> {
-    // 仅计算当前草图的同层四邻接，条件门第二次才放行。该结果不构成试玩或导出证据。
-    let width = rows[0].len();
-    let mut visited = vec![None; width * rows.len()];
-    let mut queue = VecDeque::from([start]);
-    visited[start.1 * width + start.0] = Some(start);
-    while let Some((x, y)) = queue.pop_front() {
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let (Some(nx), Some(ny)) = (x.checked_add_signed(dx), y.checked_add_signed(dy)) else {
-                continue;
-            };
-            let Some(&tile) = rows.get(ny).and_then(|r| r.get(nx)) else {
-                continue;
-            };
-            if tile == Tile::Wall
-                || (matches!(tile, Tile::Door | Tile::Chest) && !doors_open)
-                || visited[ny * width + nx].is_some()
-            {
-                continue;
-            }
-            visited[ny * width + nx] = Some((x, y));
-            queue.push_back((nx, ny));
-        }
-    }
-    visited
-}
-
-fn restore_path(visited: &[Option<Cell>], width: usize, mut cell: Cell) -> Vec<Cell> {
-    let mut path = Vec::new();
-    while let Some(previous) = visited[cell.1 * width + cell.0] {
-        path.push(cell);
-        if previous == cell {
-            break;
-        }
-        cell = previous;
-    }
-    path.reverse();
-    path
+    Ok((rows, start, exits))
 }

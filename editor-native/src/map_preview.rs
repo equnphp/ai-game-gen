@@ -1,18 +1,39 @@
 //! 字符布局和两种投影使用同一份已解析的格子与选区。
 
-use crate::text_map::{Preview, Tile};
+use crate::text_map::{ExitRoute, Preview, Tile};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 const BORDER: Color32 = Color32::from_rgb(226, 233, 242);
 const BLUE: Color32 = Color32::from_rgb(36, 107, 238);
+const ROUTE_DASH: Color32 = Color32::from_rgb(157, 100, 29);
 
-pub fn grid(
+pub(super) fn active_exit(preview: &Preview) -> Option<&ExitRoute> {
+    let (col, row) = preview.active_exit?;
+    // 出口索引按原文行列排列，绘制和诊断共用同一个目标结果。
+    let index = preview
+        .exits
+        .binary_search_by_key(&(row, col), |exit| (exit.cell.1, exit.cell.0))
+        .ok()?;
+    preview.exits.get(index)
+}
+
+pub(super) fn exit_color(route: &str) -> Color32 {
+    match route {
+        "route_static" => Color32::from_rgb(22, 129, 107),
+        "route_conditional" => Color32::from_rgb(183, 121, 31),
+        "route_closed" => Color32::from_rgb(216, 76, 98),
+        _ => Color32::from_rgb(106, 123, 147),
+    }
+}
+
+pub(super) fn grid(
     ui: &mut egui::Ui,
     canvas: Rect,
-    preview: &Preview,
-    selected: Option<(usize, usize)>,
+    preview: &mut Preview,
+    selected: &mut Option<(usize, usize)>,
     isometric: bool,
-) -> Option<(usize, usize)> {
+    editable: bool,
+) {
     let painter = ui
         .painter()
         .with_clip_rect(canvas.intersect(ui.clip_rect()));
@@ -23,26 +44,29 @@ pub fn grid(
         Stroke::new(1.0, BORDER),
         StrokeKind::Inside,
     );
-    let rows = &preview.rows;
-    let cols = rows.first()?.len();
+    let Some(first_row) = preview.rows.first() else {
+        return;
+    };
+    let cols = first_row.len();
+    let rows = preview.rows.len();
     let viewport = Rect::from_min_max(canvas.min + vec2(16.0, 17.0), canvas.max - vec2(16.0, 33.0));
     if !viewport.is_positive() {
-        return None;
+        return;
     }
     let projection = if isometric {
-        let size = (cols + rows.len()) as f32;
+        let size = (cols + rows) as f32;
         let half = (viewport.width() / size).min(viewport.height() * 2.0 / size);
         let width = half * size;
         Projection {
             origin: pos2(
-                viewport.center().x - width / 2.0 + rows.len() as f32 * half,
+                viewport.center().x - width / 2.0 + rows as f32 * half,
                 viewport.top() + half / 2.0,
             ),
             cell: half,
             isometric,
         }
     } else {
-        let cell = (viewport.width() / cols as f32).min(viewport.height() / rows.len() as f32);
+        let cell = (viewport.width() / cols as f32).min(viewport.height() / rows as f32);
         Projection {
             origin: pos2(
                 viewport.center().x - (cols as f32 - 1.0) * cell / 2.0,
@@ -52,7 +76,25 @@ pub fn grid(
             isometric,
         }
     };
-    for (y, row) in rows.iter().enumerate() {
+    if editable {
+        let response = ui.interact(
+            viewport,
+            ui.scope_id().with("map_cells"),
+            egui::Sense::click(),
+        );
+        if response.clicked()
+            && let Some(cell) = response
+                .interact_pointer_pos()
+                .and_then(|pos| projection.hit(pos))
+            && cell.0 < cols
+            && cell.1 < rows
+        {
+            *selected = Some(cell);
+            // 先更新目标再绘制。普通格仍可选中，底层会保留正在查看的出口。
+            preview.select_exit(cell);
+        }
+    }
+    for (y, row) in preview.rows.iter().enumerate() {
         for (x, &tile) in row.iter().enumerate() {
             let center = projection.center(x, y);
             if !viewport.contains(center) {
@@ -85,11 +127,34 @@ pub fn grid(
         .iter()
         .map(|&(x, y)| projection.center(x, y))
         .collect();
+    let target = if preview.exits.len() > 1 {
+        active_exit(preview)
+    } else {
+        None
+    };
     if route.len() > 1 {
-        let stroke = Stroke::new(3.0, Color32::from_rgb(157, 100, 29));
-        painter.extend(egui::Shape::dashed_line(&route, stroke, 5.0, 4.0));
+        if target.is_some_and(|exit| exit.route == "route_static") {
+            painter.add(egui::Shape::line(
+                route,
+                Stroke::new(3.0, exit_color("route_static")),
+            ));
+        } else {
+            painter.extend(egui::Shape::dashed_line(
+                &route,
+                Stroke::new(3.0, ROUTE_DASH),
+                5.0,
+                4.0,
+            ));
+        }
     }
-    if let Some((x, y)) = selected.filter(|&(x, y)| rows.get(y).is_some_and(|row| x < row.len())) {
+    if let Some(exit) = target {
+        painter.circle_stroke(
+            projection.center(exit.cell.0, exit.cell.1),
+            projection.cell * if isometric { 0.35 } else { 0.42 },
+            Stroke::new(1.5, exit_color(exit.route)),
+        );
+    }
+    if let Some((x, y)) = selected.filter(|&(x, y)| x < cols && y < rows) {
         projection.shape(
             &painter,
             projection.center(x, y),
@@ -98,17 +163,6 @@ pub fn grid(
             Stroke::new(2.0, BLUE),
         );
     }
-    let response = ui.interact(
-        viewport,
-        ui.scope_id().with("map_cells"),
-        egui::Sense::click(),
-    );
-    let clicked = response
-        .interact_pointer_pos()
-        .filter(|_| response.clicked())?;
-    let (x, y) = projection.hit(clicked)?;
-    rows.get(y)?.get(x)?;
-    Some((x, y))
 }
 
 fn marker(tile: Tile) -> Option<(&'static str, Color32)> {

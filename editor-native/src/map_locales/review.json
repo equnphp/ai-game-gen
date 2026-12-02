@@ -448,5 +448,68 @@
     "반영 상태 다시 확인",
     "Volver a consultar la adopción",
     "Revérifier l’adoption"
+  ],
+  "map_active_exit": [
+    "Target exit",
+    "路线目标出口",
+    "路線目標出口",
+    "経路の目的出口",
+    "경로의 목표 출구",
+    "Salida de destino",
+    "Sortie cible"
+  ],
+  "map_all_exits": [
+    "Overall reachability",
+    "全图通路结论",
+    "全圖通路結論",
+    "マップ全体の到達判定",
+    "지도 전체 통행 결과",
+    "Accesibilidad general",
+    "Accessibilité de la carte"
+  ],
+  "map_exit_diagnostics": [
+    "Results by exit",
+    "逐出口诊断",
+    "逐出口診斷",
+    "出口ごとの診断",
+    "출구별 진단",
+    "Resultados por salida",
+    "Résultats par sortie"
+  ],
+  "map_exit_static": [
+    "Reachable",
+    "可直接到达",
+    "可直接到達",
+    "到達可能",
+    "바로 도달 가능",
+    "Accesible",
+    "Accessible"
+  ],
+  "map_exit_conditional": [
+    "Conditionally reachable",
+    "条件可达",
+    "條件可達",
+    "条件付きで到達可能",
+    "조건부 도달 가능",
+    "Accesible con condiciones",
+    "Accessible sous conditions"
+  ],
+  "map_exit_closed": [
+    "No route found",
+    "未找到通路",
+    "未找到通路",
+    "経路が見つかりません",
+    "경로를 찾을 수 없음",
+    "Sin ruta encontrada",
+    "Aucun itinéraire trouvé"
+  ],
+  "map_active_exit_conditional_body": [
+    "The target exit is reachable if doors and chests are treated as passable. Verify it in a playtest.",
+    "将门和宝箱格视为可通行时才能到达目标出口，请试玩验证。",
+    "將門和寶箱格視為可通行時才能到達目標出口，請試玩驗證。",
+    "ドアと宝箱のマスを通れる場合にのみ、目的の出口に到達できます。試遊で確認してください。",
+    "문과 보물 상자 칸을 통과할 수 있다고 가정하면 목표 출구에 도달합니다. 플레이 테스트로 확인하세요.",
+    "La salida de destino es accesible si se puede pasar por puertas y cofres. Compruébalo en una prueba de juego.",
+    "La sortie cible est accessible si les portes et les coffres sont franchissables. Vérifiez-le en jeu."
   ]
 }

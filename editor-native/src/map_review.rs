@@ -9,6 +9,7 @@ use crate::{
 use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, pos2, vec2,
 };
+#[cfg(windows)]
 use std::sync::Arc;
 
 const INK: Color32 = Color32::from_rgb(23, 43, 77);
@@ -221,6 +222,65 @@ enum ButtonStyle {
     Primary,
 }
 
+fn cell_label(copy: Copy, (col, row): (usize, usize)) -> String {
+    format!(
+        "{} {} · {} {}",
+        copy.t("line"),
+        row + 1,
+        copy.t("column"),
+        col + 1
+    )
+}
+
+fn exit_result_key(route: &str) -> &'static str {
+    match route {
+        "route_static" => "map_exit_static",
+        "route_conditional" => "map_exit_conditional",
+        "route_closed" => "map_exit_closed",
+        _ => "pending",
+    }
+}
+
+fn diagnostic_locations(
+    ui: &mut egui::Ui,
+    id: (&str, &str),
+    copy: Copy,
+    count: usize,
+    enabled: bool,
+    mut row: impl FnMut(usize) -> ((usize, usize), String, bool),
+) -> Option<(usize, usize)> {
+    const ROW_HEIGHT: f32 = 44.0;
+    const LIST_HEIGHT: f32 = 192.0;
+    // 只布局可见条目。滚动仍可访问全部出口与途经对象。
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(LIST_HEIGHT)
+        .min_scrolled_height(LIST_HEIGHT)
+        .auto_shrink([false, true])
+        .show_rows(ui, ROW_HEIGHT, count, |ui, rows| {
+            let mut picked = None;
+            for index in rows {
+                let (cell, label, selected) = row(index);
+                let button = egui::Button::selectable(
+                    selected,
+                    RichText::new(&label).font(font(copy, 13.0, false)),
+                )
+                .min_size(vec2(ui.available_width(), ROW_HEIGHT))
+                .corner_radius(8)
+                .wrap();
+                if ui
+                    .add_enabled(enabled, button)
+                    .on_hover_text(label)
+                    .clicked()
+                {
+                    picked = Some(cell);
+                }
+            }
+            picked
+        })
+        .inner
+}
+
 impl Workspace {
     pub fn show(
         &mut self,
@@ -429,6 +489,11 @@ impl Workspace {
         let action_x = if compact { left } else { left + work + 18.0 };
         let status_y = if compact { 572.0 } else { 174.0 };
         let map_y = if compact { 743.0 } else { 264.0 };
+        let compact_target_space = if compact && self.parsed.exits.len() > 1 {
+            56.0
+        } else {
+            0.0
+        };
         let layout_w = if compact {
             0.0
         } else {
@@ -450,13 +515,9 @@ impl Workspace {
             return ReviewIntent::Back;
         }
         if compact {
-            self.source(
-                ui,
-                page.rect(left, map_y + 245.0, work, 215.0),
-                copy,
-                busy,
-                true,
-            );
+            let source = page.rect(left, map_y + 245.0 + compact_target_space, work, 215.0);
+            self.source(ui, source, copy, busy, true);
+            ui.expand_to_include_rect(source);
             self.preview(ui, page, copy, left, map_y, work, 180.0, busy);
         } else {
             self.source(
@@ -483,7 +544,11 @@ impl Workspace {
             || facts.notice.is_some()
             || self.receipt(facts).is_some()
         {
-            let y = if compact { 1218.0 } else { 715.0 };
+            let y = if compact {
+                1218.0 + compact_target_space
+            } else {
+                715.0
+            };
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("map_diagnostics")
@@ -661,7 +726,10 @@ impl Workspace {
     }
 
     fn conditional_diagnostics(&self) -> bool {
-        self.details && self.parsed.route == Some("route_conditional")
+        // 全图可能没有完整通路，当前目标仍然可以有条件路线。
+        self.details
+            && map_preview::active_exit(&self.parsed)
+                .is_some_and(|exit| exit.route == "route_conditional")
     }
 
     fn actions(
@@ -708,7 +776,11 @@ impl Workspace {
             INK,
         );
         let description = if conditional {
-            copy.t("conditionalBody")
+            copy.t(if self.parsed.exits.len() > 1 {
+                "map_active_exit_conditional_body"
+            } else {
+                "conditionalBody"
+            })
         } else if !self.readable {
             copy.t("map_loading")
         } else if let Some(issue) = &self.parsed.issue {
@@ -917,6 +989,7 @@ impl Workspace {
             ui.scroll_to_rect(text_rect, None);
         }
         if response.changed() {
+            // 重新分析时按当前草稿恢复已选出口，或重新评定最严重的目标。
             self.parsed = Preview::read(&self.form);
         }
         if self.form.source.is_empty()
@@ -989,26 +1062,17 @@ impl Workspace {
         height: f32,
         busy: bool,
     ) {
-        if let Some((col, row)) = map_preview::grid(
+        map_preview::grid(
             ui,
             page.rect(x, y, width, height),
-            &self.parsed,
-            self.form.selected,
+            &mut self.parsed,
+            &mut self.form.selected,
             self.form.isometric,
-        ) {
-            if !busy {
-                self.form.selected = Some((col, row));
-            }
-        }
+            !busy,
+        );
         if let Some(issue) = &self.parsed.issue {
             if let Some((col, row)) = issue.cell {
-                let label = format!(
-                    "{} {} · {} {}",
-                    copy.t("line"),
-                    row + 1,
-                    copy.t("column"),
-                    col + 1
-                );
+                let label = cell_label(copy, (col, row));
                 if button(
                     ui,
                     copy,
@@ -1079,7 +1143,16 @@ impl Workspace {
             );
         }
         let bottom = y + height + 15.0;
-        let box_height = if height == 315.0 { 105.0 } else { 54.0 };
+        let target = (self.parsed.exits.len() > 1)
+            .then(|| map_preview::active_exit(&self.parsed))
+            .flatten();
+        let box_height = if height == 315.0 {
+            105.0
+        } else if target.is_some() {
+            100.0
+        } else {
+            54.0
+        };
         card(
             ui,
             page.rect(x, bottom, width, box_height),
@@ -1098,7 +1171,11 @@ impl Workspace {
         );
         if let Some((col, row)) = self.form.selected {
             if let Some(tile) = self.parsed.rows.get(row).and_then(|r| r.get(col)) {
-                let label = format!("{} · Ground · ({col},{row})", copy.t(tile.key()));
+                let label = format!(
+                    "{} · Ground · {}",
+                    copy.t(tile.key()),
+                    cell_label(copy, (col, row))
+                );
                 if button(
                     ui,
                     copy,
@@ -1107,12 +1184,37 @@ impl Workspace {
                     !busy,
                     ButtonStyle::Link,
                 )
+                .on_hover_text(&label)
                 .clicked()
                 {
                     self.focus_cell = Some((col, row));
                     ui.ctx().request_repaint();
                 }
             }
+        }
+        if let Some(exit) = target {
+            let label = format!(
+                "{} · {} · {}",
+                copy.t("map_active_exit"),
+                copy.t(exit_result_key(exit.route)),
+                cell_label(copy, exit.cell),
+            );
+            ui.painter().circle_filled(
+                page.origin + vec2(x + 18.0, bottom + 76.0),
+                3.0,
+                map_preview::exit_color(exit.route),
+            );
+            ui.put(
+                page.rect(x + 26.0, bottom + 67.0, width - 42.0, 32.0),
+                egui::Label::new(
+                    RichText::new(&label)
+                        .font(font(copy, 11.0, false))
+                        .color(INK),
+                )
+                .wrap()
+                .halign(egui::Align::Min),
+            )
+            .on_hover_text(label);
         }
         let label = copy.t(if self.form.isometric {
             "isometric"
@@ -1136,6 +1238,13 @@ impl Workspace {
         {
             self.form.isometric = !self.form.isometric;
         }
+    }
+
+    fn locate_cell(&mut self, cell: (usize, usize), ctx: &egui::Context) {
+        self.form.selected = Some(cell);
+        self.parsed.select_exit(cell);
+        self.focus_cell = Some(cell);
+        ctx.request_repaint();
     }
 
     fn diagnostics(&mut self, ui: &mut egui::Ui, copy: Copy, facts: &MapContext<'_>) {
@@ -1212,24 +1321,93 @@ impl Workspace {
         if self.form.base_revision != facts.revision {
             ui.colored_label(ui.visuals().warn_fg_color, copy.t("base_changed"));
         }
+        let multi_exit = self.parsed.exits.len() > 1;
         if let Some(route) = self.parsed.route {
+            if multi_exit {
+                ui.label(RichText::new(copy.t("map_all_exits")).font(font(copy, 13.0, true)));
+            }
             ui.label(RichText::new(copy.t(route)).font(font(copy, 13.0, false)));
         }
+        if multi_exit {
+            ui.add_space(8.0);
+            ui.label(RichText::new(copy.t("map_exit_diagnostics")).font(font(copy, 13.0, true)));
+            let picked = diagnostic_locations(
+                ui,
+                ("map_exit_diagnostics", &self.scope.draft),
+                copy,
+                self.parsed.exits.len(),
+                idle,
+                |index| {
+                    let exit = &self.parsed.exits[index];
+                    let label = format!(
+                        "{} · {}",
+                        cell_label(copy, exit.cell),
+                        copy.t(exit_result_key(exit.route)),
+                    );
+                    (exit.cell, label, self.parsed.active_exit == Some(exit.cell))
+                },
+            );
+            if let Some(cell) = picked {
+                self.locate_cell(cell, ui.ctx());
+            }
+        }
         if self.conditional_diagnostics() {
-            ui.horizontal_wrapped(|ui| {
-                for &(col, row) in &self.parsed.path {
+            let waypoints: Vec<_> = self
+                .parsed
+                .path
+                .iter()
+                .copied()
+                .filter_map(|cell @ (col, row)| {
                     let tile = self.parsed.rows[row][col];
-                    if !matches!(tile, Tile::Door | Tile::Chest | Tile::Key | Tile::Exit) {
-                        continue;
+                    (matches!(tile, Tile::Door | Tile::Chest | Tile::Key)
+                        || Some(cell) == self.parsed.active_exit)
+                        .then_some((cell, tile))
+                })
+                .collect();
+            let waypoint = |index| {
+                let (cell, tile): (_, Tile) = waypoints[index];
+                let label = format!(
+                    "{} · Ground · {}",
+                    copy.t(tile.key()),
+                    cell_label(copy, cell)
+                );
+                (cell, label, self.form.selected == Some(cell))
+            };
+            let picked = if waypoints.len() > 6 {
+                diagnostic_locations(
+                    ui,
+                    ("map_route_waypoints", &self.scope.draft),
+                    copy,
+                    waypoints.len(),
+                    idle,
+                    waypoint,
+                )
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    let mut picked = None;
+                    for index in 0..waypoints.len() {
+                        let (cell, label, selected) = waypoint(index);
+                        if ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::selectable(
+                                    selected,
+                                    RichText::new(label).font(font(copy, 13.0, false)),
+                                )
+                                .corner_radius(8),
+                            )
+                            .clicked()
+                        {
+                            picked = Some(cell);
+                        }
                     }
-                    let label = format!("{} · Ground · ({col},{row})", copy.t(tile.key()));
-                    if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
-                        self.form.selected = Some((col, row));
-                        self.focus_cell = Some((col, row));
-                        ui.ctx().request_repaint();
-                    }
-                }
-            });
+                    picked
+                })
+                .inner
+            };
+            if let Some(cell) = picked {
+                self.locate_cell(cell, ui.ctx());
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
