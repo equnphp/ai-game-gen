@@ -749,7 +749,7 @@ impl eframe::App for Editor {
         if let Some(panel) = self.components.as_mut() {
             if egui::CentralPanel::default()
                 .frame(crate::asset_panel::background())
-                .show(ui, |ui| panel.show(ui, self.map_copy))
+                .show(ui, |ui| panel.show(ui, self.map_copy, &self.projects_root))
                 .inner
             {
                 self.components = None;

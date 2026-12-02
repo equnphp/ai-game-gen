@@ -38,6 +38,8 @@ mod h5_receipt;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod h5_save;
 pub mod opencode_archive;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod opencode_install;
 
 use core_host::CoreHost;
 use serde_json::{Value, json};

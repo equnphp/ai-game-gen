@@ -3,15 +3,20 @@ use crate::map_copy::Copy;
 use eframe::egui::{self, Color32, RichText};
 use gamegen_editor_native::opencode_archive::{self, ArchiveReceipt};
 use std::{path::PathBuf, sync::mpsc};
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "component_install_panel.rs"]
+mod installation;
 
 #[derive(Default)]
 pub struct Panel {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    install: installation::Panel,
     path: String,
     job: Option<mpsc::Receiver<Result<ArchiveReceipt, String>>>,
     result: Option<Result<ArchiveReceipt, String>>,
 }
 impl Panel {
-    pub fn show(&mut self, ui: &mut egui::Ui, c: Copy) -> bool {
+    pub fn show(&mut self, ui: &mut egui::Ui, c: Copy, _projects: &std::path::Path) -> bool {
         if let Some(worker) = &self.job {
             match worker.try_recv() {
                 Ok(result) => {
@@ -115,6 +120,16 @@ impl Panel {
                     }
                 }
             });
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(root) = _projects.parent() {
+            self.install.show(
+                ui,
+                c,
+                root,
+                &self.path,
+                self.result.as_ref().is_some_and(|r| r.is_ok()),
+            );
+        }
         back
     }
 }

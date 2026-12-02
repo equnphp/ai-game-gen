@@ -1,4 +1,9 @@
 {
+  "ocInstall": ["Install this package","安装此组件包","安裝此元件包","パッケージをインストール","이 패키지 설치","Instalar este paquete","Installer ce paquet"],
+  "ocSelect": ["Select version","选择版本","選擇版本","バージョンを選択","버전 선택","Seleccionar versión","Sélectionner la version"],
+  "ocSelected": ["Selected on this device","已在此设备选择","已在此裝置選取","この端末で選択済み","이 기기에서 선택됨","Seleccionada en este dispositivo","Sélectionnée sur cet appareil"],
+  "ocRollback": ["Restore previous selection","恢复上次选择","還原上次選擇","前の選択に戻す","이전 선택 복원","Restaurar la selección anterior","Rétablir la sélection précédente"],
+  "ocDisable": ["Deselect version","停用此版本","停用此版本","選択を解除","선택 해제","Desactivar esta versión","Désactiver cette version"],
   "mScene": ["Scene","画面","畫面","シーン","화면","Escena","Scène"],
   "mMore": ["More","更多","更多","その他","더 보기","Más","Plus"],
   "mProperties": ["Properties","属性","屬性","プロパティ","속성","Propiedades","Propriétés"],
