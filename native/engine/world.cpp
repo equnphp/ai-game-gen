@@ -70,6 +70,11 @@ SceneWorld::SceneWorld(std::string world,std::vector<EntityDefinition> definitio
 const EntityState& SceneWorld::entity(const std::string& id)const {
     require(entities_.contains(id),"RUNTIME_ENTITY_MISSING");return entities_.at(id);
 }
+std::size_t SceneWorld::matrix_index(const std::string& id)const {
+    const auto it=topology_->indices.find(id);
+    require(it!=topology_->indices.end(),"RUNTIME_ENTITY_MISSING");
+    return it->second;
+}
 Json SceneWorld::entity_reference(const std::string& id)const {
     (void)entity(id);return {{"kind","entity"},{"id",id},{"type","entity"},{"scopeDocumentId",world_id_}};
 }

@@ -1,6 +1,7 @@
 // 合同来自构建时嵌入资源，游戏包不能用项目文件替换验证器的指令定义。
 #include "engine/catalog.hpp"
 #include "contracts.hpp"
+#include <set>
 namespace gg::contracts {
 // 编译、校验和装载选用同一份冻结目录；作者图的编译子集只嵌入原生编译器。
 const Json& graph_ir_1_3() {static const auto value=parse(graph_ir_13_json,1048576);return value;}
@@ -35,14 +36,33 @@ bool native_st01_profile(const std::string& profile) {
 #endif
     require(profile==expected,"BUNDLE_PROFILE_MISMATCH");return true;
 }
-bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
+BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
     const bool mixed=native_st01_profile(profile);
-    require(bundle.at("bundleFormat")==(mixed?"gg-runtime-bundle-1.1":"gg-runtime-bundle-1"),"BUNDLE_PROFILE_MISMATCH");
-    schema_check(bundle,mixed?runtime_bundle_1_1():runtime_bundle());
+    const bool sprites=profile=="gg-wasm32-graph1-sprite-png-dev-1";
+    if(sprites) {
+        require(bundle.at("bundleFormat")=="gg-runtime-bundle-1.2","BUNDLE_PROFILE_MISMATCH");
+        static const auto schema=parse(bundle_12_json,1048576);
+        schema_check(bundle,schema);
+        require(bundle.at("schemaCatalogHash")=="sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec",
+            "BUNDLE_PROFILE_MISMATCH");
+        // 只有此开发配置处理 Graph1 整图精灵；不允许通过包中的能力字段启用其他服务。
+        const std::set<std::string> supported{"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"};
+        require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==supported &&
+            bundle.at("audio").at("buffers").empty() && bundle.at("audio").at("sources").empty() &&
+            bundle.at("audio").at("listenerEntityId").is_null(),"BUNDLE_CAPABILITY_MISMATCH");
+        for(const auto& block:bundle.at("blocks")) {
+            const auto& purpose=block.at("purpose");
+            require(purpose=="asset" || purpose=="texture_pixels" || purpose=="graph_ir","BUNDLE_CAPABILITY_MISMATCH");
+        }
+    } else {
+        require(bundle.at("bundleFormat")==(mixed?"gg-runtime-bundle-1.1":"gg-runtime-bundle-1"),"BUNDLE_PROFILE_MISMATCH");
+        schema_check(bundle,mixed?runtime_bundle_1_1():runtime_bundle());
+    }
     require(content_hash(profile_hash) && bundle.at("runtimeProfileId")==profile &&
         bundle.at("runtimeProfileHash")==profile_hash && bundle.at("catalogHash")==
         (mixed?graph2_nodes_hash():graph_nodes_hash()),"BUNDLE_PROFILE_MISMATCH");
-    return mixed;
+    if(sprites)return BundleProfile::sprite_png;
+    return mixed?BundleProfile::mixed_st01:BundleProfile::graph1;
 }
 }

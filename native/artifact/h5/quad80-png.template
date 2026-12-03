@@ -1,0 +1,184 @@
+// 仅供 H5 成品的整图 PNG 支路。纹理描述符由已校验的 Bundle 提供，布局与投影由 C++ 生成。
+export function createSpritePresenter(canvas, generation, width, height) {
+  const check = (ok, code) => { if (!ok) throw new Error(code); };
+  const u64 = n => typeof n === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(n)
+    && BigInt(n) <= 18446744073709551615n;
+  const integer = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
+  const digest = async bytes => 'sha256:' + Array.from(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
+  check(u64(generation) && integer(width, 16384) && integer(height, 16384), 'RENDER_TARGET_INVALID');
+  const gl = canvas.getContext('webgl', {alpha:true, premultipliedAlpha:true, antialias:false,
+    depth:false, stencil:false, preserveDrawingBuffer:false});
+  check(gl && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision > 0, 'RENDER_PROFILE_UNSUPPORTED');
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+  check(w > 0 && h > 0 && w*h <= 4194304 && Math.max(w,h) <= gl.getParameter(gl.MAX_TEXTURE_SIZE), 'RENDER_TARGET_INVALID');
+  const ratio = Math.min(w/width,h/height);
+  const vw = Math.max(1,Math.round(width*ratio)), vh = Math.max(1,Math.round(height*ratio));
+  const vx = Math.floor((w-vw)/2), vy = h-Math.floor((h-vh)/2)-vh;
+  const textures = new Map(), programs = [], buffers = [], targets = [];
+  let busy = false, closed = false, bytesUsed = 0, lastId = -1n;
+  const active = () => check(!closed && !gl.isContextLost() &&
+    gl.drawingBufferWidth === w && gl.drawingBufferHeight === h, 'RENDER_CONTEXT_STALE');
+  const glOK = () => check(gl.getError() === gl.NO_ERROR, 'RENDER_GL_FAILED');
+  const onLoss = event => { event.preventDefault(); release(); };
+  function release() {
+    if (closed) return;
+    closed = true;
+    canvas.removeEventListener('webglcontextlost', onLoss);
+    for (const entry of textures.values()) gl.deleteTexture(entry.texture);
+    for (const target of targets) { gl.deleteFramebuffer(target.fbo); gl.deleteTexture(target.texture); }
+    for (const buffer of buffers) gl.deleteBuffer(buffer);
+    for (const program of programs) gl.deleteProgram(program);
+    textures.clear();
+  }
+  function program(vertex, fragment) {
+    const p = gl.createProgram();
+    check(p, 'RENDER_GL_FAILED');
+    programs.push(p);
+    for (const [kind, source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+      const shader = gl.createShader(kind);
+      check(shader, 'RENDER_GL_FAILED');
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      const compiled = gl.getShaderParameter(shader,gl.COMPILE_STATUS);
+      if (compiled) gl.attachShader(p,shader);
+      gl.deleteShader(shader);
+      check(compiled, 'RENDER_SHADER_COMPILE');
+    }
+    gl.bindAttribLocation(p,0,'p'); gl.bindAttribLocation(p,1,'uv');
+    gl.linkProgram(p);
+    check(gl.getProgramParameter(p,gl.LINK_STATUS),'RENDER_PROGRAM_LINK');
+    return p;
+  }
+  function texture() {
+    const t = gl.createTexture();
+    check(t, 'RENDER_GL_FAILED');
+    gl.bindTexture(gl.TEXTURE_2D,t);
+    for (const prop of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D,prop,gl.NEAREST);
+    for (const prop of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D,prop,gl.CLAMP_TO_EDGE);
+    return t;
+  }
+  function buffer() {
+    const b = gl.createBuffer();
+    check(b,'RENDER_GL_FAILED'); buffers.push(b); return b;
+  }
+  let scene, blit, vertices, indices, screen, tint, front, back;
+  try {
+    scene = program('attribute vec2 p,uv;uniform vec2 size;varying highp vec2 tc;void main(){tc=uv;gl_Position=vec4(p/size*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);}',
+      'precision highp float;varying vec2 tc;uniform sampler2D img;uniform vec4 tint;void main(){vec4 c=texture2D(img,tc)*tint;gl_FragColor=vec4(c.rgb*c.a,c.a);}');
+    blit = program('attribute vec2 p;varying highp vec2 tc;void main(){tc=(p+1.)*.5;gl_Position=vec4(p,0.,1.);}',
+      'precision highp float;varying vec2 tc;uniform sampler2D img;void main(){gl_FragColor=texture2D(img,tc);}');
+    vertices=buffer(); indices=buffer(); screen=buffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indices);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array([0,1,2,0,2,3]),gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER,screen);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+    gl.useProgram(scene); gl.uniform2f(gl.getUniformLocation(scene,'size'),width,height);
+    tint=gl.getUniformLocation(scene,'tint');
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT,1); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false); gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+    for (let i=0;i<2;i++) {
+      const target={texture:texture(),fbo:null}; targets.push(target);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+      target.fbo=gl.createFramebuffer(); check(target.fbo,'RENDER_GL_FAILED');
+      gl.bindFramebuffer(gl.FRAMEBUFFER,target.fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,target.texture,0);
+      check(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,'RENDER_FRAMEBUFFER_INCOMPLETE');
+    }
+    [front,back]=targets;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null); glOK();
+    canvas.addEventListener('webglcontextlost',onLoss);
+  } catch (error) { release(); throw error; }
+
+  async function loadTexture(key, descriptor, bytes) {
+    active(); check(!busy,'RENDER_BUSY'); busy=true;
+    try {
+      const d=descriptor, size=d.sourceSize, level=d.levels[0];
+      check(/^sha256:[0-9a-f]{64}$/.test(key) && d.descriptorVersion==='gg-texture-rgba8-1' &&
+        d.colorSpace==='srgb' && d.alphaMode==='straight' && d.filter==='nearest' && d.wrap==='clamp' && d.mipmaps===false &&
+        d.levels.length===1 && level.level===0 && size.width===level.size.width && size.height===level.size.height &&
+        integer(size.width,2048) && integer(size.height,2048),'RENDER_TEXTURE_INVALID');
+      check(bytes instanceof Uint8Array && bytes.length===size.width*size.height*4 &&
+        level.block.bytes===String(bytes.length),'RENDER_TEXTURE_SIZE_MISMATCH');
+      // 异步摘要与随后上传必须针对同一份不可变像素。
+      const pixels=bytes.slice();
+      check(await digest(pixels)===level.block.hash,'HASH_MISMATCH'); active();
+      const previous=textures.get(key);
+      const receipt={textureKey:key,contextGeneration:generation,allocationBytes:String(pixels.length)};
+      if (previous) {
+        check(previous.hash===level.block.hash && previous.width===size.width && previous.height===size.height,
+          'RENDER_TEXTURE_KEY_MISMATCH');
+        return {...receipt,state:'already_ready'};
+      }
+      check(textures.size<2048 && bytesUsed+pixels.length<=128*1024*1024,'RENDER_TEXTURE_LIMIT');
+      const t=texture();
+      try {
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,size.width,size.height,0,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+        glOK();
+      } catch (error) { gl.deleteTexture(t); throw error; }
+      textures.set(key,{texture:t,hash:level.block.hash,width:size.width,height:size.height,bytes:pixels.length});
+      bytesUsed+=pixels.length;
+      return {...receipt,state:'ready'};
+    } finally { busy=false; }
+  }
+
+  async function submit(raw) {
+    active(); check(!busy,'RENDER_BUSY'); busy=true;
+    try {
+      const f=structuredClone(raw), g=f.geometry, clip=f.clips[0], plane=f.inputPlaneFromViewport;
+      check(f.targetId==='main' && f.contextGeneration===generation && u64(f.frameId) && BigInt(f.frameId)>lastId &&
+        u64(f.tick) && Number.isFinite(f.alpha) && f.alpha>=0 && f.alpha<=1 &&
+        f.logicalSize.width===width && f.logicalSize.height===height && /^#[0-9a-f]{8}$/.test(f.clearColor) &&
+        ['a','b','c','d','tx','ty'].every(k=>Number.isFinite(plane[k])),'RENDER_FRAME_INVALID');
+      check(f.clips.length===1 && clip.x===0 && clip.y===0 && clip.width===width && clip.height===height,'RENDER_CLIP_UNSUPPORTED');
+      check(Array.isArray(f.textures) && f.textures.length<=2048 && f.textures.every(k=>textures.has(k)),'RENDER_TEXTURE_MISSING');
+      check(g.format==='gg-quad80-le-1' && Number.isInteger(g.quadCount) && g.quadCount>=0 && g.quadCount<=8192 &&
+        g.decodedBytes===80*g.quadCount && typeof g.base64==='string' && g.base64.length===4*Math.ceil(g.decodedBytes/3),'RENDER_GEOMETRY_INVALID');
+      const binary=atob(g.base64);
+      check(binary.length===g.decodedBytes && btoa(binary)===g.base64,'RENDER_GEOMETRY_INVALID');
+      const data=Uint8Array.from(binary,c=>c.charCodeAt(0)), v=new DataView(data.buffer);
+      check(await digest(data)===g.sha256,'HASH_MISMATCH'); active();
+      for(let i=0;i<g.quadCount;i++) {
+        const o=i*80;
+        check(v.getUint16(o,true)<f.textures.length && v.getUint16(o+2,true)===0 &&
+          v.getUint32(o+4,true)===i && v.getUint32(o+76,true)===0,'RENDER_GEOMETRY_INVALID');
+        for(let j=0;j<16;j++){
+          const n=v.getFloat32(o+8+j*4,true);
+          check(Number.isFinite(n) && (j%4<2 || (n>=0 && n<=1)),'RENDER_VERTEX_RANGE');
+        }
+      }
+      // 所有记录校验成功才写 back。裁剪仅接整视口，像素中心与设备视口边界一致。
+      gl.bindFramebuffer(gl.FRAMEBUFFER,back.fbo); gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.DEPTH_TEST); gl.disable(gl.STENCIL_TEST); gl.disable(gl.CULL_FACE);
+      gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+      const color=f.clearColor.slice(1).match(/../g).map(s=>parseInt(s,16)/255);
+      gl.enable(gl.SCISSOR_TEST); gl.scissor(vx,vy,vw,vh); gl.viewport(vx,vy,vw,vh);
+      gl.clearColor(color[0]*color[3],color[1]*color[3],color[2]*color[3],color[3]); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(scene); gl.activeTexture(gl.TEXTURE0); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indices); gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
+      gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW); gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1);
+      for(let i=0;i<g.quadCount;i++) {
+        const o=i*80;
+        gl.bindTexture(gl.TEXTURE_2D,textures.get(f.textures[v.getUint16(o,true)]).texture);
+        gl.vertexAttribPointer(0,2,gl.FLOAT,false,16,o+8); gl.vertexAttribPointer(1,2,gl.FLOAT,false,16,o+16);
+        gl.uniform4f(tint,data[o+72]/255,data[o+73]/255,data[o+74]/255,data[o+75]/255);
+        gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);
+      }
+      glOK();
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND);
+      gl.viewport(0,0,w,h); gl.useProgram(blit); gl.bindTexture(gl.TEXTURE_2D,back.texture);
+      gl.bindBuffer(gl.ARRAY_BUFFER,screen); gl.disableVertexAttribArray(1);
+      gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0); gl.drawArrays(gl.TRIANGLE_STRIP,0,4); glOK();
+      [front,back]=[back,front]; lastId=BigInt(f.frameId);
+      return {frameId:f.frameId,status:'submitted',contextGeneration:generation,
+        quadCount:g.quadCount,batchCount:g.quadCount,geometryHash:g.sha256};
+    } finally { busy=false; }
+  }
+  function releaseTexture(key) {
+    active(); check(!busy,'RENDER_BUSY');
+    const entry=textures.get(key);
+    if (entry) { gl.deleteTexture(entry.texture); textures.delete(key); bytesUsed-=entry.bytes; }
+    return {textureKey:key,released:Boolean(entry)};
+  }
+  return {loadTexture,releaseTexture,submit,release};
+}

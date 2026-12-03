@@ -22,6 +22,7 @@ inline constexpr char graph2_author_json[]=R"GGSCHEMA(@GG_GRAPH2_AUTHOR@)GGSCHEM
 inline constexpr char graph2_catalog_json[]=R"GGSCHEMA(@GG_GRAPH2_NODES@)GGSCHEMA";
 inline constexpr char graph_ir_13_json[]=R"GGSCHEMA(@GG_IR_13@)GGSCHEMA";
 inline constexpr char bundle_11_json[]=R"GGSCHEMA(@GG_BUNDLE_11@)GGSCHEMA";
+inline constexpr char bundle_12_json[]=R"GGSCHEMA(@GG_BUNDLE_12@)GGSCHEMA";
 inline constexpr char graph2_compile_json[]=R"GGSCHEMA(@GG_GRAPH2_COMPILE@)GGSCHEMA";
 inline constexpr char runtime_port_1_0_schema[]=R"GGRPC10(@GG_RUNTIME_PORT_1_0@)GGRPC10";
 inline constexpr char runtime_port_1_1_schema[]=R"GGRPC11(@GG_RUNTIME_PORT_1_1@)GGRPC11";

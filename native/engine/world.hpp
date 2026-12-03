@@ -45,6 +45,8 @@ public:
     const std::string& id()const{return world_id_;}
     const std::map<std::string,EntityState>& entities()const{return entities_;}
     const EntityState& entity(const std::string& id)const;
+    // 插值矩阵按父子拓扑输出，实体的字典顺序不等于绘制时的矩阵索引。
+    std::size_t matrix_index(const std::string& id)const;
     Json entity_reference(const std::string& id) const;
     Json bind_entity(const Json& author_reference,const std::map<std::pair<std::string,std::string>,std::string>& overrides={}) const;
     void begin_fixed_step();

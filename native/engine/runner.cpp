@@ -1,5 +1,6 @@
 // 固定订阅集合按作者ordinal排序；入口失败只撤销入口，全局失败交换回上一发布帧。
 #include "engine/runner.hpp"
+#include "engine/sprite_binding.hpp"
 #include "engine/catalog.hpp"
 #include <algorithm>
 #include <cmath>
@@ -96,6 +97,7 @@ class WorldRunner::Impl {
 public:
     Json bundle;
     std::shared_ptr<SceneWorld> scene;
+    std::optional<SpriteScene> sprite_layout;
     std::map<std::string,Json> components;
     std::map<std::string,std::string> assets,documents;
     std::vector<Behavior> behaviors;
@@ -113,7 +115,10 @@ public:
     std::uint64_t tick=0,signal_sequence=0;
     Impl(std::string world,const Json& data,const std::map<std::string,std::string>& blocks,const std::string& profile,const std::string& profile_hash):bundle(data) {
         require(bundle.dump().size()<=8388608,"BUNDLE_LIMIT_EXCEEDED");
-        const bool mixed=contracts::check_bundle_profile(bundle,profile,profile_hash);
+        const auto selected=contracts::check_bundle_profile(bundle,profile,profile_hash);
+        const bool mixed=selected==contracts::BundleProfile::mixed_st01;
+        const bool sprites=selected==contracts::BundleProfile::sprite_png;
+        if(sprites)sprite_layout=bind_sprite_scene(bundle);
         const auto scene_id=text(bundle.at("scene").at("documentId"));require(bundle.at("entrySceneId")==scene_id,"BUNDLE_SCENE_MISMATCH");
         std::set<std::string> identities{scene_id};
         documents[scene_id]="scene";
@@ -139,7 +144,7 @@ public:
             if(!mixed)require(ir.contains("irRevision") && ir.at("irRevision")==2,"IR_REVISION_UNSUPPORTED");
             auto verified=std::make_shared<const VerifiedProgram>(verify_ir(ir,profile));
             const bool graph2=ir.at("irRevision")==3;
-            if(mixed) {
+            if(mixed || sprites) {
                 require(graph.at("irRevision")==ir.at("irRevision") && graph.at("sourceSchemaVersion")==
                     (graph2?2:1),"BUNDLE_IR_MISMATCH");
                 // 旧 IR 没有能力字段，统一使用逐块校验时从实际指令推导的集合。
@@ -186,7 +191,7 @@ public:
                         value.at("data").at("map").at("scopeDocumentId").is_null(),"INPUT_CONTEXT_MISSING");
                     controller=component.key();require(bundle.at("inputMaps").contains(text(value.at("data").at("map").at("id"))),"INPUT_CONTEXT_MISSING");
                 }
-                if(mixed && type=="graph.behavior") {
+                if((mixed || sprites) && type=="graph.behavior") {
                     const auto& data=value.at("data");
                     const auto graph=programs.find(text(data.at("graphIRHash")));
                     require(graph!=programs.end() && graph->second->ir().at("documentId")==data.at("graphId"),"BUNDLE_IR_MISMATCH");
@@ -201,6 +206,8 @@ public:
                     }
                 }
                 if(!value.at("enabled").get<bool>())continue;
+                if(sprites)require(type=="camera2d" || type=="input.controller" || type=="graph.behavior" ||
+                    type=="sprite2d","CAPABILITY_NOT_IMPLEMENTED");
                 if(type=="camera2d" && !value.at("data").at("followEntity").is_null()) {
                     const auto& follow=value.at("data").at("followEntity");
                     require(follow.at("kind")=="entity" && follow.at("type")=="entity" && follow.at("scopeDocumentId")==scene_id &&
@@ -494,6 +501,10 @@ TickReceipt WorldRunner::fixed_step(const DebugControl& debug) {
     catch(...){impl_->rollback();impl_->state=RunState::failed;throw;}
 }
 const SceneWorld& WorldRunner::published_scene()const {require(impl_->scene!=nullptr,"RUNTIME_STOPPED");return impl_->work?*impl_->work->previous:*impl_->scene;}
+SpriteFrame WorldRunner::sprite_frame(double alpha,std::uint64_t frame_id,std::uint64_t generation)const {
+    require(impl_->sprite_layout.has_value(),"RENDER_PROFILE_UNSUPPORTED");
+    return render_sprite_frame(*impl_->sprite_layout,published_scene(),alpha,impl_->tick,frame_id,generation);
+}
 Json WorldRunner::variables(const std::string& entity,const std::string& component)const {
     for(const auto& behavior:impl_->behaviors)if(behavior.entity==entity && behavior.component==component)return behavior.vm->variables();
     throw Error("RUNTIME_COMPONENT_MISSING");

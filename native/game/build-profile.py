@@ -77,10 +77,11 @@ def input_hashes(root):
         "cmake/game-build.hpp.in", "cmake/gg_mbedtls_config.h", "core/schema/value.cpp",
         "core/schema/value.hpp", "core/schema/validator.cpp", "third_party/json/nlohmann/json.hpp",
     }
-    for name in ("math2d", "input", "catalog", "ir", "vm", "world", "camera", "runner", "resource", "port"):
+    for name in ("math2d", "input", "catalog", "ir", "vm", "world", "camera", "runner", "resource", "port",
+                 "touch", "sprite_binding", "sprite_frame"):
         files.update((f"engine/{name}.cpp", f"engine/{name}.hpp"))
     for name in (
-        "node-runtime-projection.json", "ir1.3.schema.json", "runtime-bundle-1.1.schema.json",
+        "node-runtime-projection.json", "ir1.3.schema.json", "runtime-bundle-1.1.schema.json", "runtime-bundle-1.2.schema.json",
         "node-catalog.json", "ir1_2.schema.json", "runtime_bundle.schema.json", "runtime_resources.schema.json",
         "runtime_port_1_0.schema.json", "runtime_port_1_1.schema.json",
     ):

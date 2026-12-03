@@ -12,7 +12,8 @@ const Json& runtime_bundle_1_1();
 // ST01 的保留配置由当前编译目标决定，不能借用另一台宿主的预览身份。
 bool native_st01_profile(const std::string& profile);
 // 两种装载入口都先按已选运行配置限定包格式，再核该格式的图目录。
-bool check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
+enum class BundleProfile { graph1, mixed_st01, sprite_png };
+BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
 const Json& runtime_bundle();
 const Json& runtime_resources();
 const Json& runtime_port(const std::string& protocol_version);

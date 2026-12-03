@@ -4,6 +4,7 @@
 #include "engine/touch.hpp"
 #include "engine/vm.hpp"
 #include "engine/world.hpp"
+#include "engine/sprite_frame.hpp"
 #include <memory>
 namespace gg::runtime {
 enum class RunState {ready,running,paused,stopped,failed};
@@ -36,6 +37,7 @@ public:
     std::uint64_t inject(std::uint64_t at_tick,unsigned player,const Json& actions);
     TickReceipt fixed_step(const DebugControl& debug={});
     const SceneWorld& published_scene()const;
+    SpriteFrame sprite_frame(double alpha,std::uint64_t frame_id,std::uint64_t generation)const;
     Json variables(const std::string& entity,const std::string& component)const;
 };
 }

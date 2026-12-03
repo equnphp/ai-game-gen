@@ -1,0 +1,2832 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamegen.local/contracts/runtime-bundle-1.2",
+  "type": "object",
+  "properties": {
+    "bundleFormat": {
+      "const": "gg-runtime-bundle-1.2"
+    },
+    "capabilitySet": {
+      "const": "scene2-media-physics-1"
+    },
+    "unitsVersion": {
+      "const": "gg-plane-down-radian-runtime-1"
+    },
+    "compilerBuild": {
+      "type": "string",
+      "minLength": 1
+    },
+    "catalogHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "schemaCatalogHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "runtimeProfileId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runtimeProfileHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "fixedStepHz": {
+      "enum": [
+        30,
+        60,
+        120
+      ]
+    },
+    "entrySceneId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "scene": {
+      "type": "object",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "planes": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "baseHeight": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "baseHeight"
+            ],
+            "additionalProperties": false
+          },
+          "maxProperties": 64
+        },
+        "entities": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "parentId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "scheduleOrdinal": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "transform": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "rotationRadians": {
+                    "type": "number"
+                  },
+                  "scaleX": {
+                    "type": "number"
+                  },
+                  "scaleY": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "rotationRadians",
+                  "scaleX",
+                  "scaleY"
+                ],
+                "additionalProperties": false
+              },
+              "spatial": {
+                "type": "object",
+                "properties": {
+                  "planeId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "heightOffset": {
+                    "type": "number"
+                  },
+                  "vertical": {
+                    "type": "object",
+                    "properties": {
+                      "min": {
+                        "type": "number"
+                      },
+                      "max": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "min",
+                      "max"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "visualOffset": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "planeId",
+                  "heightOffset",
+                  "vertical",
+                  "visualOffset"
+                ],
+                "additionalProperties": false
+              },
+              "components": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "camera2d"
+                        },
+                        "schemaVersion": {
+                          "const": 1
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "viewport": {
+                              "type": "object",
+                              "properties": {
+                                "width": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 16384
+                                },
+                                "height": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 16384
+                                }
+                              },
+                              "required": [
+                                "width",
+                                "height"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "zoom": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 100
+                            },
+                            "projection": {
+                              "enum": [
+                                "orthographic",
+                                "isometric"
+                              ]
+                            },
+                            "followEntity": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "enum": [
+                                        "document",
+                                        "entity",
+                                        "asset",
+                                        "subobject"
+                                      ]
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                    },
+                                    "type": {
+                                      "type": "string"
+                                    },
+                                    "scopeDocumentId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "type",
+                                    "scopeDocumentId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "main": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "viewport",
+                            "zoom",
+                            "projection",
+                            "followEntity",
+                            "main"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "input.controller"
+                        },
+                        "schemaVersion": {
+                          "const": 1
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "map": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "enum": [
+                                    "document",
+                                    "entity",
+                                    "asset",
+                                    "subobject"
+                                  ]
+                                },
+                                "id": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "scopeDocumentId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "id",
+                                "type",
+                                "scopeDocumentId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "player": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 7
+                            },
+                            "enabledWhenPaused": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "map",
+                            "player",
+                            "enabledWhenPaused"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "audio.source"
+                        },
+                        "schemaVersion": {
+                          "const": 1
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "clip": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "enum": [
+                                    "document",
+                                    "entity",
+                                    "asset",
+                                    "subobject"
+                                  ]
+                                },
+                                "id": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "scopeDocumentId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "id",
+                                "type",
+                                "scopeDocumentId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "bus": {
+                              "type": "string"
+                            },
+                            "volume": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "loop": {
+                              "type": "boolean"
+                            },
+                            "playOnStart": {
+                              "type": "boolean"
+                            },
+                            "spatial": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "clip",
+                            "bus",
+                            "volume",
+                            "loop",
+                            "playOnStart",
+                            "spatial"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "physics.body2d"
+                        },
+                        "schemaVersion": {
+                          "const": 1
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "enum": [
+                                "static",
+                                "kinematic",
+                                "dynamic"
+                              ]
+                            },
+                            "mass": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "gravityScale": {
+                              "type": "number"
+                            },
+                            "linearDamping": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "angularDamping": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "fixedRotation": {
+                              "type": "boolean"
+                            },
+                            "continuous": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "mass",
+                            "gravityScale",
+                            "linearDamping",
+                            "angularDamping",
+                            "fixedRotation",
+                            "continuous"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "physics.collider2d"
+                        },
+                        "schemaVersion": {
+                          "const": 1
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "shape": {
+                              "enum": [
+                                "box",
+                                "circle",
+                                "polygon"
+                              ]
+                            },
+                            "center": {
+                              "type": "object",
+                              "properties": {
+                                "x": {
+                                  "type": "number"
+                                },
+                                "y": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "x",
+                                "y"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "size": {
+                              "type": "object",
+                              "properties": {
+                                "x": {
+                                  "type": "number"
+                                },
+                                "y": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "x",
+                                "y"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "radius": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "vertices": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "x": {
+                                    "type": "number"
+                                  },
+                                  "y": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "x",
+                                  "y"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 64
+                            },
+                            "sensor": {
+                              "type": "boolean"
+                            },
+                            "material": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "enum": [
+                                        "document",
+                                        "entity",
+                                        "asset",
+                                        "subobject"
+                                      ]
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                    },
+                                    "type": {
+                                      "type": "string"
+                                    },
+                                    "scopeDocumentId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "type",
+                                    "scopeDocumentId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "category": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            },
+                            "mask": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{8}$"
+                            }
+                          },
+                          "required": [
+                            "shape",
+                            "center",
+                            "size",
+                            "radius",
+                            "vertices",
+                            "sensor",
+                            "material",
+                            "category",
+                            "mask"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "$schema": "https://json-schema.org/draft/2020-12/schema",
+                      "$id": "urn:gamegen:component:sprite2d:2",
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "sprite2d"
+                        },
+                        "schemaVersion": {
+                          "const": 2
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "asset": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "enum": [
+                                    "document",
+                                    "entity",
+                                    "asset",
+                                    "subobject"
+                                  ]
+                                },
+                                "id": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "scopeDocumentId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "id",
+                                "type",
+                                "scopeDocumentId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "tint": {
+                              "type": "string",
+                              "pattern": "^#[0-9a-f]{8}$"
+                            },
+                            "anchor": {
+                              "type": "object",
+                              "properties": {
+                                "x": {
+                                  "type": "number"
+                                },
+                                "y": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "x",
+                                "y"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "layer": {
+                              "type": "integer",
+                              "minimum": -32768,
+                              "maximum": 32767
+                            },
+                            "order": {
+                              "type": "integer",
+                              "minimum": -32768,
+                              "maximum": 32767
+                            },
+                            "flipX": {
+                              "type": "boolean"
+                            },
+                            "flipY": {
+                              "type": "boolean"
+                            },
+                            "frame": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "const": "subobject"
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                    },
+                                    "type": {
+                                      "const": "asset.frame"
+                                    },
+                                    "scopeDocumentId": {
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "type",
+                                    "scopeDocumentId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "anchorMode": {
+                              "enum": [
+                                "component",
+                                "frame"
+                              ]
+                            },
+                            "renderMode": {
+                              "enum": [
+                                "simple",
+                                "sliced"
+                              ]
+                            },
+                            "size": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "x": {
+                                      "type": "number"
+                                    },
+                                    "y": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "x",
+                                    "y"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "asset",
+                            "tint",
+                            "anchor",
+                            "layer",
+                            "order",
+                            "flipX",
+                            "flipY",
+                            "frame",
+                            "anchorMode",
+                            "renderMode",
+                            "size"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "type": {
+                          "const": "graph.behavior"
+                        },
+                        "schemaVersion": {
+                          "const": 1
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "graphId": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "graphIRHash": {
+                              "type": "string",
+                              "pattern": "^sha256:[0-9a-f]{64}$"
+                            },
+                            "defaultEntry": {
+                              "enum": [
+                                "onStart",
+                                "onTick",
+                                "onInput",
+                                "onSignal"
+                              ]
+                            },
+                            "inputControllerId": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "uuid"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "initialVariables": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "additionalProperties": {
+                                "$ref": "#/$defs/value"
+                              },
+                              "maxProperties": 256
+                            }
+                          },
+                          "required": [
+                            "graphId",
+                            "graphIRHash",
+                            "defaultEntry",
+                            "inputControllerId",
+                            "initialVariables"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "graph.behavior"
+                        },
+                        "schemaVersion": {
+                          "const": 2
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "graphId": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                            },
+                            "graphIRHash": {
+                              "type": "string",
+                              "pattern": "^sha256:[0-9a-f]{64}$"
+                            },
+                            "defaultEntryId": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "inputControllerId": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "initialVariables": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                              },
+                              "additionalProperties": {
+                                "$ref": "#/$defs/value"
+                              },
+                              "maxProperties": 256
+                            }
+                          },
+                          "required": [
+                            "graphId",
+                            "graphIRHash",
+                            "defaultEntryId",
+                            "inputControllerId",
+                            "initialVariables"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        "type": {
+                          "const": "audio.source"
+                        },
+                        "schemaVersion": {
+                          "const": 2
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "clip": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "const": "document"
+                                },
+                                "id": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                                },
+                                "type": {
+                                  "const": "audio.clip"
+                                },
+                                "scopeDocumentId": {
+                                  "type": "null"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "id",
+                                "type",
+                                "scopeDocumentId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "bus": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "volume": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "loop": {
+                              "type": "boolean"
+                            },
+                            "playOnStart": {
+                              "type": "boolean"
+                            },
+                            "spatial": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "clip",
+                            "bus",
+                            "volume",
+                            "loop",
+                            "playOnStart",
+                            "spatial"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "schemaVersion",
+                        "enabled",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "maxProperties": 64
+              }
+            },
+            "required": [
+              "parentId",
+              "scheduleOrdinal",
+              "transform",
+              "spatial",
+              "components"
+            ],
+            "additionalProperties": false
+          },
+          "maxProperties": 10000
+        },
+        "activeCamera": {
+          "type": "object",
+          "properties": {
+            "entityId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "componentId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "entityId",
+            "componentId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "documentId",
+        "planes",
+        "entities",
+        "activeCamera"
+      ],
+      "additionalProperties": false
+    },
+    "inputMaps": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "actions": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "valueType": {
+                  "enum": [
+                    "bool",
+                    "f64",
+                    "vec2"
+                  ]
+                },
+                "bindings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "device": {
+                        "enum": [
+                          "keyboard",
+                          "pointer",
+                          "touch",
+                          "gamepad",
+                          "virtual"
+                        ]
+                      },
+                      "control": {
+                        "type": "string"
+                      },
+                      "scale": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "device",
+                      "control",
+                      "scale"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 32
+                },
+                "family": {
+                  "enum": [
+                    "button",
+                    "axis",
+                    "position",
+                    "delta"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "valueType",
+                "bindings",
+                "family"
+              ],
+              "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "family": {
+                        "const": "button"
+                      }
+                    },
+                    "required": [
+                      "family"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "valueType": {
+                        "enum": [
+                          "bool",
+                          "f64"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "family": {
+                        "const": "axis"
+                      }
+                    },
+                    "required": [
+                      "family"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "valueType": {
+                        "enum": [
+                          "f64",
+                          "vec2"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "family": {
+                        "const": "position"
+                      }
+                    },
+                    "required": [
+                      "family"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "valueType": {
+                        "enum": [
+                          "vec2"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "family": {
+                        "const": "delta"
+                      }
+                    },
+                    "required": [
+                      "family"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "valueType": {
+                        "enum": [
+                          "f64",
+                          "vec2"
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "maxProperties": 128
+          }
+        },
+        "required": [
+          "actions"
+        ],
+        "additionalProperties": false
+      },
+      "maxProperties": 10000
+    },
+    "graphs": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "documentId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sourceVersion": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "graphIRHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "irExecutionHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "irVersion": {
+                "const": 1
+              },
+              "irRevision": {
+                "const": 2
+              },
+              "sourceSchemaVersion": {
+                "const": 1
+              }
+            },
+            "required": [
+              "documentId",
+              "sourceVersion",
+              "graphIRHash",
+              "irExecutionHash",
+              "irVersion",
+              "irRevision",
+              "sourceSchemaVersion"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "documentId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "sourceVersion": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "graphIRHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "irExecutionHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "irVersion": {
+                "const": 1
+              },
+              "irRevision": {
+                "const": 3
+              },
+              "sourceSchemaVersion": {
+                "const": 2
+              }
+            },
+            "required": [
+              "documentId",
+              "sourceVersion",
+              "graphIRHash",
+              "irExecutionHash",
+              "irVersion",
+              "irRevision",
+              "sourceSchemaVersion"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "maxItems": 2048
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assetVersionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sourceBlobHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "sourceMetadataHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "cookProfileId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "blockHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "mediaType": {
+            "type": "string",
+            "minLength": 1
+          },
+          "bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          }
+        },
+        "required": [
+          "assetId",
+          "assetVersionId",
+          "sourceBlobHash",
+          "sourceMetadataHash",
+          "cookProfileId",
+          "blockHash",
+          "mediaType",
+          "bytes"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 10000
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "mediaType": {
+            "type": "string",
+            "minLength": 1
+          },
+          "purpose": {
+            "enum": [
+              "graph_ir",
+              "asset",
+              "texture_pixels",
+              "audio_pcm",
+              "audio_native"
+            ]
+          }
+        },
+        "required": [
+          "hash",
+          "bytes",
+          "mediaType",
+          "purpose"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 20000
+    },
+    "requiredCapabilities": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "graph1.base.v1",
+          "graph2.events.v1",
+          "scene.transform.v1",
+          "audio.source.play.v1",
+          "host.io.1.1",
+          "render.webgl1.quad80.v1",
+          "audio.io.v1",
+          "physics.box2d.core.v1"
+        ]
+      }
+    },
+    "inputPolicy": {
+      "const": "gg-action-state-1"
+    },
+    "unitsPerMeter": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 100000
+    },
+    "render": {
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "const": "gg-webgl1-quad80-1"
+        },
+        "clearColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{8}$"
+        },
+        "textures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "textureKey": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "descriptor": {
+                "type": "object",
+                "properties": {
+                  "descriptorVersion": {
+                    "const": "gg-texture-rgba8-1"
+                  },
+                  "cookKey": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "sourceAssetId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "sourceAssetVersionId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "sourceBlobHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "sourceMetadataHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "sourceSize": {
+                    "type": "object",
+                    "properties": {
+                      "width": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 16384
+                      },
+                      "height": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 16384
+                      }
+                    },
+                    "required": [
+                      "width",
+                      "height"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "pixelsPerMeter": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "colorSpace": {
+                    "enum": [
+                      "srgb",
+                      "linear"
+                    ]
+                  },
+                  "alphaMode": {
+                    "enum": [
+                      "straight",
+                      "premultiplied"
+                    ]
+                  },
+                  "filter": {
+                    "enum": [
+                      "nearest",
+                      "linear"
+                    ]
+                  },
+                  "wrap": {
+                    "enum": [
+                      "clamp",
+                      "repeat",
+                      "mirror"
+                    ]
+                  },
+                  "mipmaps": {
+                    "type": "boolean"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 15,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "level": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 14
+                        },
+                        "size": {
+                          "type": "object",
+                          "properties": {
+                            "width": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 16384
+                            },
+                            "height": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 16384
+                            }
+                          },
+                          "required": [
+                            "width",
+                            "height"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "block": {
+                          "type": "object",
+                          "properties": {
+                            "hash": {
+                              "type": "string",
+                              "pattern": "^sha256:[0-9a-f]{64}$"
+                            },
+                            "bytes": {
+                              "type": "string",
+                              "pattern": "^(0|[1-9][0-9]*)$"
+                            }
+                          },
+                          "required": [
+                            "hash",
+                            "bytes"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "level",
+                        "size",
+                        "block"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "descriptorVersion",
+                  "cookKey",
+                  "sourceAssetId",
+                  "sourceAssetVersionId",
+                  "sourceBlobHash",
+                  "sourceMetadataHash",
+                  "sourceSize",
+                  "pixelsPerMeter",
+                  "colorSpace",
+                  "alphaMode",
+                  "filter",
+                  "wrap",
+                  "mipmaps",
+                  "levels"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "textureKey",
+              "descriptor"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 2048
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "entityId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "componentId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "textureKey": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "naturalSizeUnits": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              },
+              "uvCorners": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "anchor": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              },
+              "footpoint": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              },
+              "borderUnits": {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "number"
+                  },
+                  "top": {
+                    "type": "number"
+                  },
+                  "right": {
+                    "type": "number"
+                  },
+                  "bottom": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              "renderMode": {
+                "enum": [
+                  "simple",
+                  "sliced"
+                ]
+              },
+              "sizeUnits": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tint": {
+                "type": "string",
+                "pattern": "^#[0-9a-f]{8}$"
+              },
+              "flipX": {
+                "type": "boolean"
+              },
+              "flipY": {
+                "type": "boolean"
+              },
+              "layer": {
+                "type": "integer",
+                "minimum": -32768,
+                "maximum": 32767
+              },
+              "order": {
+                "type": "integer",
+                "minimum": -32768,
+                "maximum": 32767
+              }
+            },
+            "required": [
+              "entityId",
+              "componentId",
+              "textureKey",
+              "naturalSizeUnits",
+              "uvCorners",
+              "anchor",
+              "footpoint",
+              "borderUnits",
+              "renderMode",
+              "sizeUnits",
+              "tint",
+              "flipX",
+              "flipY",
+              "layer",
+              "order"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "profileId",
+        "clearColor",
+        "textures",
+        "bindings"
+      ],
+      "additionalProperties": false
+    },
+    "audio": {
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "const": "gg-audio-io-1"
+        },
+        "buffers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "bufferKey": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "descriptor": {
+                "type": "object",
+                "properties": {
+                  "descriptorVersion": {
+                    "const": "gg-audio-pcm-1"
+                  },
+                  "cookKey": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "clipDocumentId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sourceAssetId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "sourceAssetVersionId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "sourceBlobHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "sourceMetadataHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "format": {
+                    "const": "f32le_interleaved"
+                  },
+                  "sampleRateHz": {
+                    "type": "integer",
+                    "minimum": 8000,
+                    "maximum": 192000
+                  },
+                  "channels": {
+                    "enum": [
+                      1,
+                      2
+                    ]
+                  },
+                  "once": {
+                    "type": "object",
+                    "properties": {
+                      "frames": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$"
+                      },
+                      "chunks": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "firstFrame": {
+                              "type": "string",
+                              "pattern": "^(0|[1-9][0-9]*)$"
+                            },
+                            "frameCount": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 16384
+                            },
+                            "block": {
+                              "type": "object",
+                              "properties": {
+                                "hash": {
+                                  "type": "string",
+                                  "pattern": "^sha256:[0-9a-f]{64}$"
+                                },
+                                "bytes": {
+                                  "type": "string",
+                                  "pattern": "^(0|[1-9][0-9]*)$"
+                                }
+                              },
+                              "required": [
+                                "hash",
+                                "bytes"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "firstFrame",
+                            "frameCount",
+                            "block"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "maxItems": 131072
+                      }
+                    },
+                    "required": [
+                      "frames",
+                      "chunks"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "intro": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "frames": {
+                            "type": "string",
+                            "pattern": "^(0|[1-9][0-9]*)$"
+                          },
+                          "chunks": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "firstFrame": {
+                                  "type": "string",
+                                  "pattern": "^(0|[1-9][0-9]*)$"
+                                },
+                                "frameCount": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 16384
+                                },
+                                "block": {
+                                  "type": "object",
+                                  "properties": {
+                                    "hash": {
+                                      "type": "string",
+                                      "pattern": "^sha256:[0-9a-f]{64}$"
+                                    },
+                                    "bytes": {
+                                      "type": "string",
+                                      "pattern": "^(0|[1-9][0-9]*)$"
+                                    }
+                                  },
+                                  "required": [
+                                    "hash",
+                                    "bytes"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "firstFrame",
+                                "frameCount",
+                                "block"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "maxItems": 131072
+                          }
+                        },
+                        "required": [
+                          "frames",
+                          "chunks"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "loop": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "frames": {
+                            "type": "string",
+                            "pattern": "^(0|[1-9][0-9]*)$"
+                          },
+                          "chunks": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "firstFrame": {
+                                  "type": "string",
+                                  "pattern": "^(0|[1-9][0-9]*)$"
+                                },
+                                "frameCount": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 16384
+                                },
+                                "block": {
+                                  "type": "object",
+                                  "properties": {
+                                    "hash": {
+                                      "type": "string",
+                                      "pattern": "^sha256:[0-9a-f]{64}$"
+                                    },
+                                    "bytes": {
+                                      "type": "string",
+                                      "pattern": "^(0|[1-9][0-9]*)$"
+                                    }
+                                  },
+                                  "required": [
+                                    "hash",
+                                    "bytes"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "firstFrame",
+                                "frameCount",
+                                "block"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "maxItems": 131072
+                          }
+                        },
+                        "required": [
+                          "frames",
+                          "chunks"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "loopPolicy": {
+                    "type": "object",
+                    "properties": {
+                      "regionStartFrame": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$"
+                      },
+                      "regionEndFrame": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$"
+                      },
+                      "crossfadeFrames": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$"
+                      },
+                      "fullClipLoop": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "regionStartFrame",
+                      "regionEndFrame",
+                      "crossfadeFrames",
+                      "fullClipLoop"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "stream": {
+                    "type": "boolean"
+                  },
+                  "envelope": {
+                    "type": "object",
+                    "properties": {
+                      "fadeInFrames": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$"
+                      },
+                      "fadeOutFrames": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$"
+                      }
+                    },
+                    "required": [
+                      "fadeInFrames",
+                      "fadeOutFrames"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "descriptorVersion",
+                  "cookKey",
+                  "clipDocumentId",
+                  "sourceAssetId",
+                  "sourceAssetVersionId",
+                  "sourceBlobHash",
+                  "sourceMetadataHash",
+                  "format",
+                  "sampleRateHz",
+                  "channels",
+                  "once",
+                  "intro",
+                  "loop",
+                  "loopPolicy",
+                  "stream",
+                  "envelope"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "bufferKey",
+              "descriptor"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 1024
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "entityId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "componentId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "bufferKey": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "busId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "volume": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "loop": {
+                "type": "boolean"
+              },
+              "playOnStart": {
+                "type": "boolean"
+              },
+              "spatial": {
+                "type": "boolean"
+              },
+              "nativeTransport": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "transportKey": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      "format": {
+                        "const": "wav_pcm16_le"
+                      },
+                      "bakedGain": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "once": {
+                        "type": "object",
+                        "properties": {
+                          "hash": {
+                            "type": "string",
+                            "pattern": "^sha256:[0-9a-f]{64}$"
+                          },
+                          "bytes": {
+                            "type": "string",
+                            "pattern": "^(0|[1-9][0-9]*)$"
+                          }
+                        },
+                        "required": [
+                          "hash",
+                          "bytes"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "intro": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "hash": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              },
+                              "bytes": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]*)$"
+                              }
+                            },
+                            "required": [
+                              "hash",
+                              "bytes"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "loop": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "hash": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              },
+                              "bytes": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]*)$"
+                              }
+                            },
+                            "required": [
+                              "hash",
+                              "bytes"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "transportKey",
+                      "format",
+                      "bakedGain",
+                      "once",
+                      "intro",
+                      "loop"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "entityId",
+              "componentId",
+              "bufferKey",
+              "busId",
+              "volume",
+              "loop",
+              "playOnStart",
+              "spatial",
+              "nativeTransport"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 4096
+        },
+        "buses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "parentId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "gain": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "voiceLimit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              },
+              "stealPolicy": {
+                "enum": [
+                  "oldest",
+                  "quietest",
+                  "reject"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "parentId",
+              "gain",
+              "mute",
+              "voiceLimit",
+              "stealPolicy"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 128
+        },
+        "masterBusId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "listenerEntityId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "profileId",
+        "buffers",
+        "sources",
+        "buses",
+        "masterBusId",
+        "listenerEntityId"
+      ],
+      "additionalProperties": false
+    },
+    "physics": {
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "const": "gg-box2d-3.1.1-scalar-1"
+        },
+        "gravityAuthorUnitsPerSecondSquared": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "additionalProperties": false
+        },
+        "substeps": {
+          "const": 4
+        },
+        "maxLinearSpeedMetersPerSecond": {
+          "const": 200
+        },
+        "heightPolicy": {
+          "const": "interval_intersection_closed"
+        },
+        "categoryPairs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(0|[1-9]|[12][0-9]|3[01]):(0|[1-9]|[12][0-9]|3[01])$"
+          },
+          "maxItems": 528
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "density": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "friction": {
+                "type": "number",
+                "minimum": 0
+              },
+              "restitution": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [
+              "id",
+              "density",
+              "friction",
+              "restitution"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 256
+        },
+        "contactEnterDistanceMeters": {
+          "const": 0.005
+        },
+        "contactExitDistanceMeters": {
+          "const": 0.01
+        },
+        "maxBodies": {
+          "const": 10000
+        },
+        "maxShapes": {
+          "const": 40000
+        },
+        "maxPairs": {
+          "const": 8192
+        }
+      },
+      "required": [
+        "profileId",
+        "gravityAuthorUnitsPerSecondSquared",
+        "substeps",
+        "maxLinearSpeedMetersPerSecond",
+        "heightPolicy",
+        "categoryPairs",
+        "materials",
+        "contactEnterDistanceMeters",
+        "contactExitDistanceMeters",
+        "maxBodies",
+        "maxShapes",
+        "maxPairs"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "bundleFormat",
+    "capabilitySet",
+    "unitsVersion",
+    "compilerBuild",
+    "catalogHash",
+    "schemaCatalogHash",
+    "runtimeProfileId",
+    "runtimeProfileHash",
+    "fixedStepHz",
+    "entrySceneId",
+    "scene",
+    "inputMaps",
+    "graphs",
+    "assets",
+    "blocks",
+    "requiredCapabilities",
+    "inputPolicy",
+    "unitsPerMeter",
+    "render",
+    "audio",
+    "physics"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "document",
+            "entity",
+            "asset",
+            "subobject"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "type": {
+          "type": "string"
+        },
+        "scopeDocumentId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "type",
+        "scopeDocumentId"
+      ],
+      "additionalProperties": false
+    },
+    "value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "i32"
+            },
+            "value": {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "f64"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "string"
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "vec2"
+            },
+            "value": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "entity",
+                "asset",
+                "document",
+                "subobject"
+              ]
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "document",
+                        "entity",
+                        "asset",
+                        "subobject"
+                      ]
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "scopeDocumentId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "type",
+                    "scopeDocumentId"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

@@ -87,6 +87,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/ir1_2.schema.json" GG_IR_SCHEMA
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/node-runtime-projection.json" GG_GRAPH2_NODES)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/ir1.3.schema.json" GG_IR_13)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime-bundle-1.1.schema.json" GG_BUNDLE_11)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime-bundle-1.2.schema.json" GG_BUNDLE_12)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_bundle.schema.json" GG_BUNDLE_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_resources.schema.json" GG_RUNTIME_RESOURCES_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_port_1_0.schema.json" GG_RUNTIME_PORT_1_0)
