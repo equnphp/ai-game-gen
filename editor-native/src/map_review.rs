@@ -1003,6 +1003,11 @@ impl Workspace {
         if focus.is_some() {
             ui.scroll_to_rect(text_rect, None);
         }
+        #[cfg(target_os = "android")]
+        if response.has_focus() && (response.gained_focus() || !ui.clip_rect().contains_rect(text_rect)) {
+            // 文本区域内部的滚动只能移动文字，键盘避让需要移动外层地图页面。
+            ui.scroll_to_rect_animation(text_rect, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+        }
         if response.changed() {
             // 重新分析时按当前草稿恢复已选出口，或重新评定最严重的目标。
             self.parsed = Preview::read(&self.form);

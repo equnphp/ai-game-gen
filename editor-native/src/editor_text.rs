@@ -37,6 +37,8 @@ pub(crate) mod android {
         text: String,
         selection: (usize, usize),
         multiline: bool,
+        viewport_height: f32,
+        ime: Option<egui::output::IMEOutput>,
     }
     thread_local! { static FOCUS: RefCell<Option<Focus>> = const { RefCell::new(None) }; }
 
@@ -125,6 +127,8 @@ pub(crate) mod android {
                         text: buffer.as_str().into(),
                         selection,
                         multiline,
+                        viewport_height: ui.ctx().viewport_rect().height(),
+                        ime: ui.output(|o| o.ime),
                     };
                     bind(&next);
                     *slot = Some(next);
@@ -132,6 +136,24 @@ pub(crate) mod android {
                 return;
             }
             let focus = slot.as_mut().unwrap();
+            if response.has_focus() && ui.memory(|mem| mem.owns_ime_events(id)) {
+                ui.output_mut(|o| {
+                    if let Some(current) = o.ime {
+                        focus.ime = Some(current);
+                    } else if let Some(mut previous) = focus.ime {
+                        // 键盘改变视口时编辑框可能暂时被裁切。保留同一输入连接，
+                        // 直到外层滚动完成，否则 winit 会反复关闭和重新打开键盘。
+                        previous.should_interrupt_composition = false;
+                        o.ime = Some(previous);
+                    }
+                });
+            }
+            let height = ui.ctx().viewport_rect().height();
+            if response.has_focus() && height < focus.viewport_height {
+                // 输入法展开使可见区域变矮，只在收缩时把当前输入带入父级滚动区。
+                response.scroll_to_me(None);
+            }
+            focus.viewport_height = height;
             // 只把当前焦点归属的输入写给原字段。按键盘真实范围接受删除、粘贴和组合替换。
             let reply = edit_text(&json!({"op":"read","id":focus.token}).to_string())
                 .ok()

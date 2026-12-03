@@ -1,8 +1,15 @@
 package com.aimeta.gamegen;
 
 import android.content.Intent;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.view.View;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.androidgamesdk.GameActivity;
 import com.google.androidgamesdk.EditorInputActions;
@@ -39,6 +46,26 @@ public final class GameGenActivity extends GameActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // API 35 强制边到边。让原生绘图表面只占系统栏、刘海和输入法之外的区域，
+        // 这样触摸、键盘输入和 egui 的滚动视口都使用同一组实际尺寸。
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        View content = findViewById(android.R.id.content);
+        content.setBackgroundColor(Color.WHITE);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        WindowInsetsControllerCompat systemBars = WindowCompat.getInsetsController(getWindow(), content);
+        systemBars.setAppearanceLightStatusBars(true);
+        systemBars.setAppearanceLightNavigationBars(true);
+        ViewCompat.setOnApplyWindowInsetsListener(content, (view, windowInsets) -> {
+            Insets safe = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            if (view.getPaddingLeft() != safe.left || view.getPaddingTop() != safe.top
+                    || view.getPaddingRight() != safe.right || view.getPaddingBottom() != safe.bottom) {
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            }
+            return windowInsets;
+        });
+        ViewCompat.requestApplyInsets(content);
         // 系统返回沿当前编辑页退出，未保存内容与正在提交的请求由 Rust 统一判定。
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { editorBack(); }

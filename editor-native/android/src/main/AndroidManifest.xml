@@ -8,6 +8,7 @@
         <!-- GameActivity 根据此字段加载 Rust 共享库，并在专用线程启动 android_main。 -->
         <activity
             android:name=".GameGenActivity"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode"
             android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="gamegen_editor_native" />

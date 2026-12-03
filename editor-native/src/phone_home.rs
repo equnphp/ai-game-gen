@@ -66,7 +66,7 @@ impl Editor {
         let mut route = None;
         let mut more_projects = false;
         egui::Panel::top("phone-header")
-            .exact_size(62.)
+            .exact_size(70.)
             .frame(egui::Frame::NONE.fill(Color32::WHITE).inner_margin(6))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -85,7 +85,7 @@ impl Editor {
                 });
             });
         egui::Panel::bottom("phone-destinations")
-            .exact_size(58.)
+            .exact_size(48.)
             .frame(egui::Frame::NONE.fill(Color32::WHITE))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -98,7 +98,7 @@ impl Editor {
                         let enabled = index == 4 || ((1..=3).contains(&index) && can_open);
                         let tint = if index == 4 { BLUE } else { MUTED };
                         let (rect, response) =
-                            ui.allocate_exact_size(vec2(width, 56.), egui::Sense::click());
+                            ui.allocate_exact_size(vec2(width, 48.), egui::Sense::click());
                         glyph(
                             ui,
                             glyphs,
@@ -107,7 +107,7 @@ impl Editor {
                             tint,
                         );
                         ui.painter().text(
-                            pos2(rect.center().x, rect.top() + 44.),
+                            pos2(rect.center().x, rect.top() + 39.),
                             Align2::CENTER_CENTER,
                             c.t(label),
                             FontId::proportional(11.),
@@ -135,15 +135,19 @@ impl Editor {
             });
         if !self.home_details {
             egui::Panel::bottom("phone-open")
-                .frame(egui::Frame::NONE.fill(CANVAS).inner_margin(16))
+                .frame(egui::Frame::NONE.fill(CANVAS).inner_margin(egui::Margin {
+                    left: 16, right: 16, top: 16, bottom: 24,
+                }))
                 .show(ui, |ui| {
                     let create = self.view.projects.is_empty();
                     let response = ui.add_enabled(
                         (create && self.available && !self.busy) || can_open,
-                        egui::Button::new(
+                        egui::Button::new((
+                            egui::Atom::grow(),
                             RichText::new(c.t(if create { "pCreate" } else { "pOpen" }))
                                 .color(Color32::WHITE),
-                        )
+                            egui::Atom::grow(),
+                        ))
                         .fill(BLUE)
                         .corner_radius(9)
                         .min_size(vec2(ui.available_width(), 44.)),
@@ -158,7 +162,7 @@ impl Editor {
                 });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(CANVAS).inner_margin(16))
+            .frame(egui::Frame::NONE.fill(CANVAS).inner_margin(egui::Margin::symmetric(16, 10)))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("phone-project-body")
