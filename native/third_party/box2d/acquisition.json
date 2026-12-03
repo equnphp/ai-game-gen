@@ -1,0 +1,13 @@
+{
+  "name": "Box2D",
+  "version": "3.1.1",
+  "tag": "v3.1.1",
+  "commit": "8c661469c9507d3ad6fbd2fea3f1aa71669c2fe3",
+  "license": "MIT",
+  "archive": {
+    "url": "https://codeload.github.com/erincatto/box2d/tar.gz/8c661469c9507d3ad6fbd2fea3f1aa71669c2fe3",
+    "bytes": 781443,
+    "sha256": "dee7bcf0f50b3dcccf67678ce14ffe3ce02583b51b8b03e447ab30a84c3436ef"
+  },
+  "upstreamSubset": ["LICENSE", "include/box2d/*.h", "src/*.c", "src/*.h"]
+}
