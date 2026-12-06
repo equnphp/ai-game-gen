@@ -6,6 +6,17 @@
     {
       "type": "object",
       "properties": {
+        "protocolVersion": {"const": "1.1"},
+        "requestId": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+        "op": {"const": "project.create.capabilities"},
+        "params": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}
+      },
+      "required": ["protocolVersion", "requestId", "op", "params"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
         "protocolVersion": {
           "const": "1.1"
         },
@@ -83,7 +94,8 @@
             "settingsId": {
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-            }
+            },
+            "authoringMode": {"enum": ["2d", "2.5d", "3d"]}
           },
           "required": [
             "directory",

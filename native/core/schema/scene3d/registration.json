@@ -1,0 +1,32 @@
+{
+  "version": "scene3d-core-registry.1",
+  "base": "public-offline",
+  "coreJson": "1.1",
+  "projectFormat": 2,
+  "documentKinds": [
+    {
+      "kind": "scene3d",
+      "schemaVersion": 1,
+      "schemaPointer": "/oneOf/0",
+      "identityDefinitions": [
+        {"path": "/objects/{i}", "type": "scene3d.object", "kind": "subobject", "scope": "self.id"}
+      ],
+      "logicalReferences": [
+        {"sourcePath": "/objects/{i}/parent", "encoding": "uuid", "targetKind": "subobject", "targetType": "scene3d.object", "scope": "self.id", "ifPresent": true}
+      ],
+      "fixedVersionReferences": [],
+      "mutationPaths": {
+        "set_field": [
+          "/name", "/gravity", "/moveSpeed", "/resources", "/objects",
+          "/objects/{i}/name", "/objects/{i}/parent",
+          "/objects/{i}/transform", "/objects/{i}/transform/translation",
+          "/objects/{i}/transform/rotation", "/objects/{i}/transform/scale",
+          "/objects/{i}/collider", "/objects/{i}/character", "/objects/{i}/model",
+          "/objects/{i}/key", "/objects/{i}/door", "/objects/{i}/checkpoint", "/objects/{i}/trigger"
+        ],
+        "remove_field": ["/objects/{i}/parent"]
+      }
+    }
+  ]
+}
+

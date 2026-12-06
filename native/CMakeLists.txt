@@ -109,6 +109,13 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/st01-registry.preimage.json" 
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/map-registry.preimage.json" GG_MAP_REGISTRY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/documents.schema.json" GG_MAP_DOCUMENTS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/text-map/registration.json" GG_MAP_REGISTRATION)
+# scene3d@1 使用独立父注册与预像；这里只绑定原字节，不并入任何旧注册哈希。
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/scene3d/scene3d-registry.preimage.json" GG_SCENE3D_REGISTRY_PREIMAGE)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/scene3d/documents.schema.json" GG_SCENE3D_SCHEMA)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/scene3d/registration.json" GG_SCENE3D_REGISTRATION)
+foreach(scene3d_input core/schema/scene3d/scene3d-registry.preimage.json core/schema/scene3d/documents.schema.json core/schema/scene3d/registration.json)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${scene3d_input}")
+endforeach()
 # 公开作者注册表只依赖本仓库的模型代码。C/D 旧读者仅由受控历史输入启用。
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 set(GG_PUBLIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/public-model")
@@ -215,6 +222,7 @@ option(GG_ENABLE_PHYSICS_DEV "Build the Windows x64 Box2D development runtime" O
 if(GG_ENABLE_PHYSICS_DEV)
   include(cmake/PhysicsRuntime.cmake)
 endif()
+option(GG_BUILD_ENGINE3D "Build the pinned Jolt development runtime and engine3d tests" OFF)
 option(GG_HOST_TOOLS_ONLY "Build only the catalog generator for the build host" OFF)
 if(GG_HOST_TOOLS_ONLY)
   # 给交叉构建提供真正可在当前宿主运行的目录工具，独立于编辑器和编译器打包流程。
@@ -228,10 +236,16 @@ if(GG_HOST_TOOLS_ONLY)
 endif()
 # 两个native入口复用同一作者模型/仓储，不复制迁移或快照读取逻辑。
 add_library(gg_repository STATIC
-  core/document/document.cpp core/document/model_v2.cpp core/document/map_model.cpp core/document/map_state.cpp core/storage/sqlite/store.cpp core/storage/sqlite/repository.cpp
+  core/document/document.cpp core/document/model_v2.cpp core/document/map_model.cpp core/document/map_state.cpp core/document/scene3d_model.cpp
+  core/storage/sqlite/store.cpp core/storage/sqlite/repository.cpp
   core/assets/logical_path.cpp core/assets/metadata.cpp)
 target_include_directories(gg_repository PUBLIC . PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(gg_repository PUBLIC gg_sqlite gg_values gg_compiler gg_unicode)
+# scene3d@1 作者文档模型不含物理，随 Core 注册在全部平台编入；Jolt 仅由 engine3d 目录按开关构建。
+# 在顶层 include 而非 add_subdirectory：编译身份工具只接受构建根目录下的 lib*.a 归档动作。
+set(GG_ENGINE3D_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/engine3d")
+include(engine3d/targets.cmake)
+target_link_libraries(gg_repository PUBLIC gg_scene3d)
 if(GG_ENABLE_PHYSICS_DEV)
   add_subdirectory(tools/physics-dev)
 endif()

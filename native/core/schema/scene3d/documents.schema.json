@@ -1,0 +1,509 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:core:scene3d-authoring:1",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/author"
+        },
+        "kind": {
+          "const": "scene3d"
+        },
+        "schemaVersion": {
+          "const": 1
+        }
+      },
+      "type": "object",
+      "required": [
+        "kind",
+        "schemaVersion",
+        "body"
+      ]
+    }
+  ],
+  "$defs": {
+    "author": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "name",
+        "tickRate",
+        "gravity",
+        "moveSpeed",
+        "resources",
+        "objects"
+      ],
+      "properties": {
+        "format": {
+          "const": "gg-scene3d/1"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "tickRate": {
+          "const": 60
+        },
+        "gravity": {
+          "$ref": "#/$defs/vector3"
+        },
+        "moveSpeed": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10
+        },
+        "resources": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "version",
+              "mediaType",
+              "sha256",
+              "bytes",
+              "license"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/uuid"
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "mediaType": {
+                "const": "model/gltf-binary"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 67108864
+              },
+              "license": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source",
+                  "rights"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "rights": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  }
+                }
+              }
+            }
+          }
+        },
+        "objects": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "kind",
+              "transform"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/uuid"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "kind": {
+                "enum": [
+                  "static",
+                  "character",
+                  "key",
+                  "door",
+                  "checkpoint",
+                  "model"
+                ]
+              },
+              "parent": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/uuid"
+                  }
+                ]
+              },
+              "transform": {
+                "$ref": "#/$defs/transform"
+              },
+              "collider": {
+                "$ref": "#/$defs/collider"
+              },
+              "character": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "height",
+                  "radius"
+                ],
+                "properties": {
+                  "height": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 3
+                  },
+                  "radius": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1
+                  }
+                }
+              },
+              "model": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "resourceId"
+                ],
+                "properties": {
+                  "resourceId": {
+                    "$ref": "#/$defs/uuid"
+                  }
+                }
+              },
+              "key": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "keyId"
+                ],
+                "properties": {
+                  "keyId": {
+                    "$ref": "#/$defs/uuid"
+                  }
+                }
+              },
+              "door": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "keyId"
+                ],
+                "properties": {
+                  "keyId": {
+                    "$ref": "#/$defs/uuid"
+                  }
+                }
+              },
+              "checkpoint": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "order"
+                ],
+                "properties": {
+                  "order": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4096
+                  }
+                }
+              },
+              "trigger": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "size"
+                ],
+                "properties": {
+                  "size": {
+                    "$ref": "#/$defs/positiveVector3"
+                  }
+                }
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "static"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "collider"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "character"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "character"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "model"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "model"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "key"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "key",
+                    "trigger"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "door"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "door",
+                    "collider"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "checkpoint"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "checkpoint",
+                    "trigger"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "$defs": {
+        "uuid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "vector3": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": -1000000,
+            "maximum": 1000000
+          }
+        },
+        "positiveVector3": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1000
+          }
+        },
+        "transform": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "translation",
+            "rotation",
+            "scale"
+          ],
+          "properties": {
+            "translation": {
+              "$ref": "#/$defs/vector3"
+            },
+            "rotation": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "number",
+                "minimum": -1,
+                "maximum": 1
+              }
+            },
+            "scale": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 100
+              }
+            }
+          }
+        },
+        "collider": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "shape",
+            "size"
+          ],
+          "properties": {
+            "shape": {
+              "enum": [
+                "box",
+                "ramp"
+              ]
+            },
+            "size": {
+              "$ref": "#/$defs/positiveVector3"
+            },
+            "rise": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100
+            }
+          }
+        }
+      }
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "vector3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "minimum": -1000000,
+        "maximum": 1000000
+      }
+    },
+    "positiveVector3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "maximum": 1000
+      }
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "translation",
+        "rotation",
+        "scale"
+      ],
+      "properties": {
+        "translation": {
+          "$ref": "#/$defs/vector3"
+        },
+        "rotation": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          }
+        },
+        "scale": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100
+          }
+        }
+      }
+    },
+    "collider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shape",
+        "size"
+      ],
+      "properties": {
+        "shape": {
+          "enum": [
+            "box",
+            "ramp"
+          ]
+        },
+        "size": {
+          "$ref": "#/$defs/positiveVector3"
+        },
+        "rise": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        }
+      }
+    }
+  }
+}

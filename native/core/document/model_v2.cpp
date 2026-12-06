@@ -1,6 +1,7 @@
 // Schema决定结构，领域规则另外校验；extensions不参与引用扫描或可执行语义。
 #include "core/document/model_v2.hpp"
 #include "core/document/map_model.hpp"
+#include "core/document/scene3d_model.hpp"
 #include "engine/math2d.hpp"
 #include "engine/input.hpp"
 #include "engine/graph.hpp"
@@ -113,6 +114,11 @@ const std::string& registry_hash(ModelRegistry registry) {
         }();
         return identity;
     }
+    if(registry==ModelRegistry::scene3d) {
+        const auto& scene3d=scene3d_model::bound_registry_hash();
+        require(scene3d.has_value(),"UNSUPPORTED_SCHEMA");
+        return *scene3d;
+    }
     if(registry==ModelRegistry::project_export) {
         const auto& config=bound_export_registry();require(config.has_value(),"UNSUPPORTED_SCHEMA");return *config;
     }
@@ -125,6 +131,8 @@ ModelRegistry active_author_registry() {
 }
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(digest==registry_hash(ModelRegistry::public_offline))return ModelRegistry::public_offline;
+    const auto& scene3d=scene3d_model::bound_registry_hash();
+    if(scene3d && digest==*scene3d)return ModelRegistry::scene3d;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
     if(digest==registry_hash(ModelRegistry::graph2))return ModelRegistry::graph2;
     const auto& map=bound_map_registry();
@@ -148,7 +156,10 @@ bool component_container(const Document& doc) {
 }
 ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
     // 历史 delta 以保存时的代次判定；当下的新修订由公开写策略选 E。
-    const bool publish=generation==ModelRegistry::public_offline;
+    const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d;
+    // 3D使用独立注册；其优先级不能改变只有旧文档的工程结果。
+    for(const auto& [id,doc]:state.documents)
+        if(scene3d_model::supports(doc))return ModelRegistry::scene3d;
     // 先判定 D 的存在，顺序不受工程里地图或行为图 UUID 排序影响。
     for(const auto& entry:state.documents)if(export_config(entry.second))return publish?ModelRegistry::public_offline:ModelRegistry::project_export;
     // 独立地图文档也要求 C；其优先级不能被更早遇到的 Graph2 遮盖。
@@ -342,9 +353,14 @@ void scene_rules(const Document& doc) {
     }
 }
 }
-bool registered_model(const Document& doc) { return descriptor(doc) != nullptr; }
+bool registered_model(const Document& doc) { return scene3d_model::supports(doc) || descriptor(doc) != nullptr; }
 void validate_model(const Document& doc,ModelRegistry registry) {
     require(uuid(doc.id) && registered_model(doc), "UNSUPPORTED_SCHEMA");
+    if(scene3d_model::supports(doc)) {
+        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        scene3d_model::validate(doc);
+        return;
+    }
     require(doc.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
     if(export_config(doc)) {
         require(registry==ModelRegistry::project_export || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
@@ -389,6 +405,7 @@ void validate_model(const Document& doc,ModelRegistry registry) {
     (void)model_references(doc);
 }
 std::vector<ObjectIdentity> model_identities(const Document& doc) {
+    if(scene3d_model::supports(doc))return scene3d_model::identities(doc);
     if(map_model::supports(doc))return map_model::identities(doc);
     std::vector<ObjectIdentity> output;
     auto collect = [&](const Json& map, const std::string& kind, const std::string& type) {
@@ -410,6 +427,7 @@ std::vector<ObjectIdentity> model_identities(const Document& doc) {
     return output;
 }
 std::vector<Reference> model_references(const Document& doc) {
+    if(scene3d_model::supports(doc))return scene3d_model::references(doc);
     if(export_config(doc))return {{"/entryScene","document",text(doc.body.at("entryScene").at("id")),"scene",""}};
     if(map_model::supports(doc))return map_model::references(doc);
     std::vector<Reference> output;
@@ -421,7 +439,7 @@ std::vector<Reference> model_references(const Document& doc) {
             for(const auto& [key,value]:node.at("parameters").items())
                 author_value_references(value,"/nodes/"+id+"/parameters/"+pointer_token(key),output,0);
     } else typed_references(doc.body,"",output,component_container(doc));
-    if (doc.kind == "project.settings") output.push_back({"/defaultSceneId","document",text(doc.body.at("defaultSceneId")),"scene",""});
+    if (doc.kind == "project.settings") output.push_back({"/defaultSceneId","document",text(doc.body.at("defaultSceneId")),"",""});
     if (doc.kind == "scene" || doc.kind == "prefab") {
         for (auto entity = doc.body.at("entities").begin(); entity != doc.body.at("entities").end(); ++entity) {
             const auto path = "/entities/" + entity.key();
@@ -492,6 +510,7 @@ void mutable_paths(const Json& input,const Json& root,const std::string& prefix,
 }
 }
 Json describe_model(const std::string& kind,int version) {
+    if(kind=="scene3d" && version==1)return scene3d_model::describe();
     if(kind=="asset.metadata" && version==1)return {{"kind",kind},{"schemaVersion",1},{"namespace","asset_metadata"},
         {"schemaJson",asset_metadata_schema()},{"schemaHash",hash(asset_metadata_schema().dump())},
         {"registeredImportProfiles",import_profiles().at("profiles")},{"processorAvailable",false},
@@ -556,6 +575,10 @@ Json list_models(const Json& params) {
     }
     std::map<std::string,Json> entries;
     auto graph2=describe_model("graph",2);graph2.erase("schemaJson");entries.emplace("graph@2",std::move(graph2));
+    if(scene3d_model::available()) {
+        auto scene3d=describe_model("scene3d",1);scene3d.erase("schemaJson");
+        entries.emplace("scene3d@1",std::move(scene3d));
+    }
     for(const auto& schema:model_schema().at("oneOf")) {
         const auto kind=text(schema.at("properties").at("kind").at("const"));
         const auto version=schema.at("properties").at("schemaVersion").at("const").get<int>();

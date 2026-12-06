@@ -1,0 +1,6 @@
+// 由 CMake 从同目录冻结 Schema 生成，避免运行时按机器路径读取合同。
+#pragma once
+#include <string_view>
+namespace gg::engine3d {
+inline constexpr std::string_view scene3d_schema_json = R"GG3D(@GG_SCENE3D_SCHEMA@)GG3D";
+}

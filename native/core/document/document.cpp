@@ -2,6 +2,7 @@
 #include "core/document/document.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/model_v2.hpp"
+#include "core/document/scene3d_model.hpp"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -26,6 +27,10 @@ bool known_entity(const Json& e) {
         (e.at("sprite").is_null() || keys(e.at("sprite"), {"assetId"}));
 }
 void validate_document_impl(const Document& d,ModelRegistry registry) {
+    if (scene3d_model::supports(d)) {
+        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        scene3d_model::validate(d); return;
+    }
     if (registered_model(d)) { validate_model(d,registry); return; }
     require(uuid(d.id) && d.schema == 1 && known_document(d), "UNSUPPORTED_SCHEMA");
     require(d.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
@@ -56,6 +61,7 @@ void validate_document_impl(const Document& d,ModelRegistry registry) {
     }
 }
 std::vector<std::string> field_path(const Document& d, const std::string& p, bool remove) {
+    if (scene3d_model::supports(d)) return scene3d_model::field_path(d,p,remove);
     if (registered_model(d)) return model_field_path(d, p, remove);
     require(!p.empty() && p[0] == '/' && p.find('~') == std::string::npos, "INVALID_PATH");
     std::vector<std::string> parts;
@@ -80,6 +86,7 @@ std::vector<std::string> field_path(const Document& d, const std::string& p, boo
 }
 void validate_document(const Document& d,ModelRegistry registry) { validate_document_impl(d,registry); }
 bool known_document(const Document& d) {
+    if (scene3d_model::supports(d)) return scene3d_model::available();
     if (registered_model(d)) return true;
     if (d.schema != 1 || !d.body.is_object()) return false;
     if (d.kind == "project.settings") return keys(d.body, {"name","defaultSceneId","extensions"});
@@ -88,6 +95,7 @@ bool known_document(const Document& d) {
     return true;
 }
 std::vector<Reference> references(const Document& d) {
+    if (scene3d_model::supports(d)) return scene3d_model::references(d);
     if (registered_model(d)) return model_references(d);
     std::vector<Reference> refs;
     if (d.kind == "project.settings") refs.push_back({"/defaultSceneId", "document", text(d.body.at("defaultSceneId"))});
@@ -125,7 +133,7 @@ void validate_state(const State& s, const std::string& settings_id,ModelRegistry
         const auto& target = targets.at(ref.target);
         require(target.kind == ref.kind, "INVALID_REFERENCE");
         if (!ref.expected_type.empty()) require(target.type == ref.expected_type, "INVALID_REFERENCE");
-        else if (ref.kind == "document") require(target.type == "scene", "INVALID_REFERENCE");
+        else if (ref.kind == "document") require(target.type == "scene" || target.type == "scene3d", "INVALID_REFERENCE");
         const auto scope = ref.scope_document.empty() && ref.kind == "entity" ? id : ref.scope_document;
         if (ref.kind == "entity" || ref.kind == "subobject") require(target.scope == scope, "INVALID_REFERENCE");
         // A 的冻结规则还约束组件内的变量引用，写回旧摘要时必须保留这条规则。
@@ -164,6 +172,10 @@ void apply_operations(State& s, const Json& operations) {
         if (kind == "create_document") {
             require(!s.documents.contains(id), "INVALID_REFERENCE");
             Document document{id,"",text(op.at("documentKind")),"",op.at("schemaVersion").get<int>(),op.at("body")};
+            if(scene3d_model::supports(document)) {
+                require(scene3d_model::available() && s.format==2,"UNSUPPORTED_SCHEMA");
+                scene3d_model::canonicalize(document);
+            }
             if(export_config(document)) {
                 // 离线导出文档只有注册表 D 可写，不能落入旧格式的通用创建分支。
                 require(active_author_registry()==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
@@ -181,11 +193,16 @@ void apply_operations(State& s, const Json& operations) {
             const auto parts = field_path(d, text(op.at("path")),kind=="remove_field");
             Json* parent = &d.body;
             for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
-                require(parent->is_object() && parent->contains(parts[i]), "INVALID_PATH"); parent = &parent->at(parts[i]);
+                if(parent->is_array()) {
+                    const auto index=std::stoull(parts[i]);
+                    require(std::to_string(index)==parts[i] && index<parent->size(),"INVALID_PATH");
+                } else require(parent->is_object() && parent->contains(parts[i]), "INVALID_PATH");
+                parent = &parent->at(parts[i]);
             }
             require(parent->is_object(), "INVALID_PATH");
             if (kind == "set_field") (*parent)[parts.back()] = op.at("value");
             else { require(parent->erase(parts.back()) == 1, "INVALID_PATH"); }
+            if(scene3d_model::supports(d))scene3d_model::canonicalize(d);
         }
     }
 }

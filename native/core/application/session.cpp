@@ -3,12 +3,56 @@
 #include "core/application/session.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/model_v2.hpp"
+#include "core/document/scene3d_model.hpp"
 #include "core/storage/sqlite/repository.hpp"
 #include "core/assets/logical_path.hpp"
 #include "contracts.hpp"
 #include <algorithm>
 #include <limits>
 namespace gg {
+namespace {
+std::string host_platform() {
+#if defined(_WIN32) && defined(__aarch64__)
+    return "windows-arm64";
+#elif defined(_WIN32) && defined(__x86_64__)
+    return "windows-x64";
+#elif defined(__ANDROID__) && defined(__aarch64__)
+    return "android-arm64-v8a";
+#elif defined(__APPLE__) && defined(__aarch64__)
+    return "macos-arm64";
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return "macos-x86_64";
+#elif defined(__linux__) && defined(__aarch64__)
+    return "linux-arm64";
+#elif defined(__linux__) && defined(__x86_64__)
+    return "linux-x64";
+#else
+    return "unknown";
+#endif
+}
+bool scene3d_creation_host() {
+#if defined(_WIN64) && !defined(_M_ARM64EC) && !defined(__arm64ec__)
+    return host_platform() == "windows-x64";
+#else
+    return false;
+#endif
+}
+Json creation_capabilities(const std::string& schema_hash) {
+    const bool available = scene3d_creation_host() && scene3d_model::available();
+    Json reasons = Json::array();
+    if (!scene3d_creation_host()) reasons.push_back("SCENE3D_PLATFORM_UNSUPPORTED");
+    if (!scene3d_model::available()) reasons.push_back("UNSUPPORTED_SCHEMA");
+    const auto& registry = scene3d_model::bound_registry_hash();
+    return {{"hostPlatform", host_platform()},
+            {"schemaCatalogHash", schema_hash},
+            {"modes", {
+                {"2d", {{"available", true}, {"reasonCodes", Json::array()}}},
+                {"2.5d", {{"available", true}, {"reasonCodes", Json::array()}}},
+                {"3d", {{"available", available}, {"reasonCodes", reasons},
+                        {"registryHash", registry ? Json(*registry) : Json(nullptr)},
+                        {"schemaVersion", available ? Json(1) : Json(nullptr)}}}}}};
+}
+}
 const std::string& Session::author_registry_hash() const {
     // 活动发现和提案共用本机构建身份；持久快照另按完整候选选最小登记。
     return registry_hash(format_==2?active_author_registry():ModelRegistry::legacy);
@@ -232,6 +276,14 @@ std::string Session::commit(const Json& r, const std::string& digest, State next
 }
 std::string Session::create(const Json& r, const std::string& digest, const Control& control) {
     require(!is_open(), "PROJECT_BUSY"); const auto& p = r.at("params");
+    const auto mode = p.value("authoringMode", "2d");
+    require(mode == "2d" || mode == "2.5d" || mode == "3d", "TYPE_MISMATCH");
+    const bool is3d = mode == "3d";
+    if (is3d) {
+        require(scene3d_model::available(), "UNSUPPORTED_SCHEMA");
+        require(scene3d_creation_host(), "SCENE3D_PLATFORM_UNSUPPORTED");
+        require(r.at("protocolVersion") == "1.1", "FORMAT_UPGRADE_REQUIRED");
+    }
     bool fresh = true;
     try { location_ = root_.project(text(p.at("directory")),true,true); }
     catch (const Error& e) {
@@ -252,7 +304,9 @@ std::string Session::create(const Json& r, const std::string& digest, const Cont
         State state;
         state.documents.emplace(settings_,Document{settings_,random_uuid(),"project.settings","",1,
             {{"name",p.at("name")},{"defaultSceneId",scene},{"extensions",Json::object()}}});
-        state.documents.emplace(scene,Document{scene,random_uuid(),"scene","",1,
+        if (is3d) state.documents.emplace(scene,Document{scene,random_uuid(),"scene3d","",1,
+            scene3d_model::empty_scene(p.at("name").get<std::string>())});
+        else state.documents.emplace(scene,Document{scene,random_uuid(),"scene","",1,
             {{"name","Scene"},{"entities",Json::object()},{"extensions",Json::object()}}});
         if (format_ == 2) {
             state.format = 2;
@@ -260,9 +314,12 @@ std::string Session::create(const Json& r, const std::string& digest, const Cont
             settings.schema = 2;
             settings.body.update(Json{{"unitsPerMeter",100},{"fixedStepHz",60},{"enabledModules",{"scene","render","input"}},
                 {"entryGraphs",Json::array()}});
+            if (is3d) settings.body["enabledModules"] = {"scene3d","render","input"};
             auto& initial_scene = state.documents.at(scene);
-            initial_scene.schema = 2;
-            initial_scene.body["planes"] = {{random_uuid(),{{"name","Default"},{"baseHeight",0}}}};
+            if (!is3d) {
+                initial_scene.schema = 2;
+                initial_scene.body["planes"] = {{random_uuid(),{{"name","Default"},{"baseHeight",0}}}};
+            }
         }
         validate_state(state,settings_); control.checkpoint(); control.commit_gate();
         Transaction tx(store_); store_.exec(format_ == 2 ? ddl_v2 : ddl);
@@ -277,13 +334,21 @@ std::string Session::create(const Json& r, const std::string& digest, const Cont
             store_.run("INSERT INTO document_heads VALUES(?,?)", {id,d.version});
         }
         snapshot(state,0,"init");
-        auto result=envelope(r,{{"projectId",project_},{"branchId",branch_},{"headRevision","0"},
-                                      {"settingsId",settings_},{"defaultSceneId",scene},{"formatVersion",format_}});
+        Json data={{"projectId",project_},{"branchId",branch_},{"headRevision","0"},
+                   {"settingsId",settings_},{"defaultSceneId",scene},{"formatVersion",format_},
+                   {"authoringMode",mode},{"entrySceneId",scene}};
+        if (is3d) {
+            data["scene3dSchemaHash"] = scene3d_model::schema_hash();
+            data["creationReceiptVersion"] = "scene3d-create/1";
+            data["schemaCatalogHash"] = scene3d_model::bound_registry_hash().value();
+        }
+        auto result=envelope(r,data);
         save_request(r,digest,result,0); tx.commit(); return result;
     } catch (...) { store_.close(); location_.reset(); project_.clear(); format_=1; throw; }
 }
 Json Session::query(const Json& r, const Control&) {
     const auto op=text(r.at("op")); const auto& p=r.at("params");
+    if (op=="project.create.capabilities") return creation_capabilities(registry_hash(ModelRegistry::public_offline));
     if (op=="project.read")
         return {{"id",project_},{"name",store_.scalar("SELECT name FROM project")},{"formatVersion",format_},
                 {"headRevision",std::to_string(head())},{"rootDocuments",{{"settingsId",settings_},
@@ -314,6 +379,7 @@ Json Session::query(const Json& r, const Control&) {
         }
         // 未绑定 C 的构建可枚举只读工程中的文档，但不能把 C 正文作为已支持模型返回。
         if(map_model::supports(d))require(includes_maps(active_author_registry()),"UNSUPPORTED_SCHEMA");
+        if(scene3d_model::supports(d))require(scene3d_model::available(),"UNSUPPORTED_SCHEMA");
         if(export_config(d))require(active_author_registry()==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
         return {{"documentId",id},{"body",d.body},{"kind",d.kind},{"schemaVersion",d.schema},
                 {"versionId",d.version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
@@ -545,6 +611,7 @@ std::string Session::execute(const std::string& raw, const Control& control) {
                     {"recoverySummary",{{"strategy","sqlite_wal"},{"status","opened"}}},{"readOnlyReasons",read_only_}});
             } catch (...) {store_.close();project_read_fence_.reset();location_.reset();read_only_=Json::array();throw;}
         }
+        if (op=="project.create.capabilities") return envelope(r,creation_capabilities(registry_hash(ModelRegistry::public_offline)));
         require(is_open(),"NOT_FOUND"); require(r.at("projectId")==project_,"PERMISSION_DENIED");
         require(format_ == 1 || r.at("protocolVersion") == "1.1", "FORMAT_UPGRADE_REQUIRED");
         const auto prior=store_.query("SELECT request_hash,result_json FROM requests WHERE request_id=?", {r.at("requestId")});
