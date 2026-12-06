@@ -46,7 +46,10 @@ pub(crate) fn open(
                 busy: false,
                 map_inspecting: false,
                 map_adopting: false,
-                new_name: String::new(),
+                project_create: Default::default(),
+                illustrations: Default::default(),
+                show_project_create: false,
+                pending_open: None,
                 read_only: false,
                 draft: String::new(),
                 notice: String::new(),
@@ -78,6 +81,8 @@ pub(crate) fn open(
 
 #[path = "project_home.rs"]
 mod project_home;
+#[path = "project_create.rs"]
+mod project_create;
 #[path = "window_chrome.rs"]
 mod window_chrome;
 struct Editor {
@@ -106,7 +111,11 @@ struct Editor {
     busy: bool,
     map_inspecting: bool,
     map_adopting: bool,
-    new_name: String,
+    project_create: project_create::Form,
+    illustrations: project_create::Illustrations,
+    show_project_create: bool,
+    /// 已发出打开请求、尚未收到回执的工程目录，用来把 Core 的只读拒绝落到对应提示。
+    pending_open: Option<String>,
     read_only: bool,
     draft: String,
     notice: String,
@@ -172,8 +181,29 @@ impl Editor {
             if update.result.is_err() {
                 self.home_target = None;
             }
+            // 读写打开被格式原因拒绝时，保留原工程并进入新建页的「此工程只能读取」状态。
+            if let (Some(directory), Err(error)) = (self.pending_open.take(), &update.result) {
+                let (read_only, unsupported) = (
+                    error.contains("FORMAT_UPGRADE_REQUIRED"),
+                    error.contains("UNSUPPORTED_FORMAT") || error.contains("SNAPSHOT_FORMAT_UNSUPPORTED"),
+                );
+                if read_only || unsupported {
+                    self.project_create = Default::default();
+                    self.project_create.legacy = Some(project_create::LegacyProject {
+                        directory,
+                        can_read: read_only,
+                    });
+                    self.show_project_create = true;
+                    self.home_details = false;
+                }
+            }
             self.available = update.available;
             self.view = update.view;
+            if self.show_project_create && update.result.is_ok() && self.view.project_id.is_some() {
+                self.show_project_create = false;
+                self.home_details = false;
+                self.project_create = Default::default();
+            }
             // 只读查询保留编辑内容和最近的写入回执；其结果只更新采用状态。
             if std::mem::take(&mut self.map_inspecting) {
                 if let (Some(map), Some(observation)) = (&mut self.map, &self.view.map_observation)
@@ -211,10 +241,17 @@ impl Editor {
         }
     }
     fn projects(&mut self, ui: &mut egui::Ui) {
+        if self.show_project_create {
+            self.project_creation(ui);
+            return;
+        }
         let c = self.map_copy;
         ui.horizontal(|ui| {
             ui.heading(c.t("pDesk"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(c.t("pCreate")).clicked() {
+                    self.show_project_create = true;
+                }
                 if ui
                     .add_sized([128., 34.], egui::Button::new(c.t("pAllProperties")))
                     .clicked()
@@ -264,7 +301,7 @@ impl Editor {
                     "pNoMatches"
                 }));
                 if search.is_empty() && ui.button(c.t("pCreate")).clicked() {
-                    this.home_details = true;
+                    this.show_project_create = true;
                 }
             }
             egui::ScrollArea::vertical()
@@ -475,21 +512,9 @@ impl Editor {
                         if ui.button(c.t("aReload")).clicked() {
                             this.send(Action::Refresh);
                         }
-                        ui.label(c.t("pNewName"));
-                        ui.add(crate::editor_text::field(
-                            egui::TextEdit::singleline(&mut this.new_name)
-                                .desired_width(ui.available_width()),
-                            false,
-                        ));
-                        let name = this.new_name.trim();
-                        if ui
-                            .add_enabled(
-                                !name.is_empty() && name.chars().count() <= 80,
-                                egui::Button::new(c.t("pCreate")),
-                            )
-                            .clicked()
-                        {
-                            this.send(Action::Create(name.to_owned()));
+                        if ui.button(c.t("pCreate")).clicked() {
+                            this.show_project_create = true;
+                            this.home_details = false;
                         }
                         if ui.button(c.t("aBack")).clicked() {
                             this.home_details = false;
@@ -551,8 +576,15 @@ impl Editor {
             details(self, ui, &mut open);
         }
         if let Some(directory) = open {
-            self.send(Action::Open(directory, self.read_only));
+            self.open_project(directory, self.read_only);
         }
+    }
+    /// 打开请求记下目录；Core 以格式原因拒绝时新建页才能指出是哪个工程只能读取。
+    fn open_project(&mut self, directory: String, read_only: bool) {
+        if !self.busy {
+            self.pending_open = Some(directory.clone());
+        }
+        self.send(Action::Open(directory, read_only));
     }
     fn documents(&mut self, ui: &mut egui::Ui) {
         ui.heading(&self.view.name);
@@ -746,6 +778,9 @@ impl eframe::App for Editor {
                 ui.ctx().request_repaint();
             } else if self.view.project_id.is_some() {
                 self.send(Action::Close);
+            } else if self.show_project_create {
+                self.show_project_create = false;
+                ui.ctx().request_repaint();
             } else if self.home_details {
                 self.home_details = false;
             } else {

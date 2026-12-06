@@ -7,7 +7,9 @@ mod android_entry;
 mod android_fonts;
 #[cfg(target_os = "android")]
 mod android_signing_panel;
+mod design;
 mod editor_text;
+mod icons;
 mod asset_catalog;
 mod asset_library;
 mod asset_panel;
@@ -21,6 +23,7 @@ mod map_copy;
 mod map_draft_store;
 mod map_preview;
 mod map_workspace;
+mod png;
 mod project;
 mod text_map;
 mod versions;

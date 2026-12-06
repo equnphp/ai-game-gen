@@ -49,7 +49,7 @@ pub enum Action {
         request_id: Uuid,
     },
     Refresh,
-    Create(String),
+    Create(String, AuthoringMode),
     Open(String, bool),
     Close,
     Select(String),
@@ -64,6 +64,43 @@ pub enum Action {
         scope: crate::map_draft_store::Scope,
         draft: crate::text_map::Draft,
     },
+}
+
+/// 新建工程时由用户确认的游戏空间；对话给出的建议只用于预选。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AuthoringMode {
+    #[default]
+    Flat,
+    Isometric,
+    ThreeDimensional,
+}
+
+impl AuthoringMode {
+    pub const ALL: [Self; 3] = [Self::Flat, Self::Isometric, Self::ThreeDimensional];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Flat => 0,
+            Self::Isometric => 1,
+            Self::ThreeDimensional => 2,
+        }
+    }
+
+    /// 与 Core 的 authoringMode 取值一致。
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Flat => "2d",
+            Self::Isometric => "2.5d",
+            Self::ThreeDimensional => "3d",
+        }
+    }
+}
+
+/// Core 对某种游戏空间能否新建的如实回答。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModeCapability {
+    pub available: bool,
+    pub reason_codes: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -102,6 +139,29 @@ pub struct Snapshot {
     pub redo: bool,
     pub map_registry: bool,
     pub map_observation: Option<crate::map_adoption::Observation>,
+    /// None 表示当前 Core 没有回答新建能力查询；此时只允许沿旧入口新建 2D 工程。
+    pub create_modes: Option<[ModeCapability; 3]>,
+}
+
+fn create_capabilities(reply: &Value) -> [ModeCapability; 3] {
+    let mut modes = std::array::from_fn(|_| ModeCapability::default());
+    for (index, mode) in AuthoringMode::ALL.into_iter().enumerate() {
+        if let Some(entry) = reply["modes"].get(mode.key()) {
+            modes[index] = ModeCapability {
+                available: entry["available"] == true,
+                reason_codes: entry["reasonCodes"]
+                    .as_array()
+                    .map(|codes| {
+                        codes
+                            .iter()
+                            .filter_map(|code| code.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+        }
+    }
+    modes
 }
 
 impl Snapshot {
@@ -124,6 +184,12 @@ impl Snapshot {
             }
             if self.projects.is_empty() {
                 self.more(host, root);
+            }
+            if self.create_modes.is_none() {
+                // 只读查询。旧版 Core 不认识该操作时保持未知，新建页据此只开放旧的 2D 入口。
+                if let Ok(reply) = request(host, "project.create.capabilities", None, None, json!({})) {
+                    self.create_modes = Some(create_capabilities(&reply));
+                }
             }
             return Ok(());
         };
@@ -455,17 +521,26 @@ impl Snapshot {
                 let revision = crate::map_adoption::adopt(host, &scope, &draft)?;
                 return Ok(format!("独立逻辑地图已采用到修订 {revision}"));
             }
-            Action::Create(name) => {
+            Action::Create(name, mode) => {
+                // 用户确认空白场景后才建档；能力未确认的空间不提交创建请求。
+                match &self.create_modes {
+                    Some(modes) if !modes[mode.index()].available => {
+                        return Err("当前版本无法新建此类型的工程".into());
+                    }
+                    None if mode != AuthoringMode::Flat => {
+                        return Err("当前版本无法新建此类型的工程".into());
+                    }
+                    _ => {}
+                }
                 let project = Uuid::new_v4().to_string();
                 let directory = format!("{project}.ggproject");
-                let reply = request(
-                    host,
-                    "project.create",
-                    None,
-                    None,
-                    json!({"projectId":project,"name":name,
-                    "directory":directory,"settingsId":Uuid::new_v4().to_string(),"defaultSceneId":Uuid::new_v4().to_string()}),
-                )?;
+                let mut params = json!({"projectId":project,"name":name,
+                    "directory":directory,"settingsId":Uuid::new_v4().to_string(),"defaultSceneId":Uuid::new_v4().to_string()});
+                // 2D 沿用旧请求字节；其他空间才带 authoringMode，交给支持该字段的 Core 处理。
+                if mode != AuthoringMode::Flat {
+                    params["authoringMode"] = json!(mode.key());
+                }
+                let reply = request(host, "project.create", None, None, params)?;
                 self.directory = directory;
                 self.project_id = Some(string(&reply, "projectId")?);
                 self.branch_id = Some(string(&reply, "branchId")?);

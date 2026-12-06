@@ -20,12 +20,12 @@ serde_json = "=1.0.145"
 sha2 = "=0.10.9"
 uuid = { version = "=1.18.1", features = ["v4"] }
 unicode-width = "=0.2.3"
+# 随包插图的 PNG 解压；各平台共用同一实现。
+flate2 = "=1.1.11"
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=30.0.0", default-features = false, features = ["dx12", "wgsl"] }
 
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-flate2 = "=1.1.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "=0.2.191"

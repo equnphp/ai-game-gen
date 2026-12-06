@@ -70,8 +70,9 @@ impl Editor {
             .frame(egui::Frame::NONE.fill(Color32::WHITE).inner_margin(6))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if icon_button(ui, glyphs, 0, c.t("aBack"), self.home_details) {
+                    if icon_button(ui, glyphs, 0, c.t("aBack"), self.home_details || self.show_project_create) {
                         self.home_details = false;
+                        self.show_project_create = false;
                     }
                     ui.label(RichText::new(title).size(17.).strong().color(INK));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -133,7 +134,7 @@ impl Editor {
                     }
                 });
             });
-        if !self.home_details {
+        if !self.home_details && !self.show_project_create {
             egui::Panel::bottom("phone-open")
                 .frame(egui::Frame::NONE.fill(CANVAS).inner_margin(egui::Margin {
                     left: 16, right: 16, top: 16, bottom: 24,
@@ -154,7 +155,7 @@ impl Editor {
                     );
                     if response.clicked() {
                         if create {
-                            self.home_details = true;
+                            self.show_project_create = true;
                         } else {
                             route = Some(Target::Project);
                         }
@@ -167,7 +168,7 @@ impl Editor {
                 egui::ScrollArea::vertical()
                     .id_salt("phone-project-body")
                     .show(ui, |ui| {
-                        if self.home_details {
+                        if self.home_details || self.show_project_create {
                             self.projects(ui);
                             return;
                         }
@@ -308,6 +309,9 @@ impl Editor {
                                             if ui.link(c.t("pAllProperties")).clicked() {
                                                 self.home_details = true;
                                             }
+                                            if ui.link(c.t("pCreate")).clicked() {
+                                                self.show_project_create = true;
+                                            }
                                         },
                                     );
                                 });
@@ -328,7 +332,7 @@ impl Editor {
             });
         if let Some(target) = route {
             self.home_target = Some(target);
-            self.send(Action::Open(self.project_choice.clone(), self.read_only));
+            self.open_project(self.project_choice.clone(), self.read_only);
         } else if more_projects {
             self.send(Action::MoreProjects);
         }

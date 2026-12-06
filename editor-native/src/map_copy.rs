@@ -18,6 +18,7 @@ static ASSETS: OnceLock<Strings> = OnceLock::new();
 static SHELL: OnceLock<Strings> = OnceLock::new();
 static EXPORTS: OnceLock<Strings> = OnceLock::new();
 static GRAPHS: OnceLock<Strings> = OnceLock::new();
+static PROJECT_MODES: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
     "简体中文",
@@ -42,7 +43,8 @@ impl Copy {
         Self { locale }
     }
 
-    pub fn t(&self, key: &str) -> &str {
+    // 文案表是编译期嵌入的静态数据，返回值的生命周期不依赖调用方持有的副本。
+    pub fn t(&self, key: &str) -> &'static str {
         let strings = STRINGS.get_or_init(|| {
             serde_json::from_str(include_str!("map_locales/copy.json"))
                 .expect("embedded map copy must be valid JSON")
@@ -54,6 +56,14 @@ impl Copy {
         review
             .get(key)
             .or_else(|| strings.get(key))
+            .or_else(|| {
+                PROJECT_MODES
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/project_modes.json"))
+                            .expect("embedded project mode copy")
+                    })
+                    .get(key)
+            })
             .or_else(|| {
                 ASSETS
                     .get_or_init(|| {
@@ -91,6 +101,12 @@ impl Copy {
 
     pub fn locale(&self) -> usize {
         self.locale
+    }
+
+    // 基础自测直接指定语言，不读取用户本机的语言配置。
+    #[cfg(test)]
+    pub(crate) fn for_test(locale: usize) -> Self {
+        Self { locale }
     }
 
     pub fn select(&mut self, locale: usize, projects: &Path) -> Result<(), String> {

@@ -240,7 +240,7 @@ impl Editor {
             });
         if let Some(target) = next {
             self.home_target = Some(target);
-            self.send(Action::Open(self.project_choice.clone(), self.read_only));
+            self.open_project(self.project_choice.clone(), self.read_only);
         }
     }
 }
