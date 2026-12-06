@@ -1,0 +1,14 @@
+// 私有候选路由；调用方提供同代受信运行时及 cooker，旧 H5 路线不受影响。
+#pragma once
+#include "artifact/build.hpp"
+
+namespace gg::artifact::sprite_png {
+inline constexpr auto profile = "gg-wasm32-graph1-sprite-png-dev-1";
+struct Binding { std::string profile_hash, cooker_build; };
+struct Cooked { std::string descriptor, rgba, preimage; };
+using Cook = std::function<Cooked(const Json& request, std::string_view png,
+                                  std::string_view metadata, std::string_view settings)>;
+struct Output { BundleOutput bundle; Json source_closure; };
+Output compile_snapshot(SnapshotReadPort& source, const std::string& settings, const std::string& config,
+                        const Binding& binding, const Cook& cook, const std::function<void()>& checkpoint);
+}

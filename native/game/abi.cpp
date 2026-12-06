@@ -3,6 +3,7 @@
 #include "game/identity.hpp"
 #include "engine/port.hpp"
 #include "engine/catalog.hpp"
+#include "engine/sprite_host.hpp"
 #include "game-build.hpp"
 #include <cstdlib>
 #include <cstring>
@@ -80,9 +81,14 @@ int32_t gg_game_complete(const void* utf8,uint32_t size) {
     if(value.completed.size()>=256 || size>8388608-value.queued_bytes)return -5;Guard guard(value);
     try {
         const std::string bytes(static_cast<const char*>(utf8),size);const auto packet=gg::parse(bytes);
-        gg::schema_check_definition(packet,gg::contracts::runtime_resources(),"/$defs/result");
+        if(packet.value("protocolVersion","")=="1.1"){
+            gg::require(gg::game::profile_id==std::string_view("gg-wasm32-graph1-sprite-png-dev-1"),"HOST_METHOD_UNSUPPORTED");
+            gg::runtime::SpriteHost::validate_packet(packet);
+        }else gg::schema_check_definition(packet,gg::contracts::runtime_resources(),"/$defs/result");
         if(!value.runtime || !value.runtime->accepts_completion(packet))return -1;
-        const auto id=gg::text(packet.at("requestId"));if(value.queued.contains(id))return -1;
+        // 事件序号属于单个 runtime，独立于请求 UUID；两者都只允许一次在途。
+        const auto id=packet.contains("eventSeq")?gg::text(packet.at("runtimeId"))+"/"+gg::text(packet.at("eventSeq")):
+            gg::text(packet.at("requestId"));if(value.queued.contains(id))return -1;
         value.queued.insert(id);try{value.completed.push_back({id,bytes});}catch(...){value.queued.erase(id);throw;}
         value.queued_bytes+=size;return 0;
     }catch(const std::bad_alloc&){fail(value);return -4;}

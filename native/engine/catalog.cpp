@@ -8,6 +8,7 @@ const Json& graph_ir_1_3() {static const auto value=parse(graph_ir_13_json,10485
 const Json& graph2_nodes() {static const auto value=parse(graph2_catalog_json,1048576);return value;}
 std::string graph2_nodes_hash() {static const auto value=hash(graph2_nodes().dump());return value;}
 const Json& runtime_bundle_1_1() {static const auto value=parse(bundle_11_json,1048576);return value;}
+const Json& sprite_host_schema() {static const auto value=parse(sprite_host_json,1048576);return value;}
 #ifdef GG_HAS_GRAPH2_AUTHOR_SCHEMA
 const Json& graph2_compile_schema() {static const auto value=parse(graph2_compile_json,1048576);return value;}
 #endif
@@ -36,23 +37,40 @@ bool native_st01_profile(const std::string& profile) {
 #endif
     require(profile==expected,"BUNDLE_PROFILE_MISMATCH");return true;
 }
+std::string physics_profile_hash() {
+#ifdef GG_PHYSICS_DEV_HASH
+    return GG_PHYSICS_DEV_HASH;
+#else
+    return {};
+#endif
+}
 BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
     const bool mixed=native_st01_profile(profile);
     const bool sprites=profile=="gg-wasm32-graph1-sprite-png-dev-1";
-    if(sprites) {
+    const bool physics=profile=="gg-native-physics-box2d-dev-1";
+    if(physics || sprites) {
         require(bundle.at("bundleFormat")=="gg-runtime-bundle-1.2","BUNDLE_PROFILE_MISMATCH");
         static const auto schema=parse(bundle_12_json,1048576);
         schema_check(bundle,schema);
-        require(bundle.at("schemaCatalogHash")=="sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec",
+        const auto& registry=bundle.at("schemaCatalogHash");
+        require(registry=="sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec" ||
+            (physics && registry=="sha256:4f092310d60ece922e68d4d52c62160d74088fa0dbd9e78803bbfc921f386e79"),
             "BUNDLE_PROFILE_MISMATCH");
-        // 只有此开发配置处理 Graph1 整图精灵；不允许通过包中的能力字段启用其他服务。
-        const std::set<std::string> supported{"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"};
+        std::set<std::string> supported;
+        if(physics){
+            require(!physics_profile_hash().empty() && profile_hash==physics_profile_hash(),"BUNDLE_PROFILE_MISMATCH");
+            supported={"physics.box2d.core.v1"};
+            if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
+            require(bundle.at("audio").at("buses").empty() && bundle.at("render").at("textures").empty() &&
+                bundle.at("render").at("bindings").empty() && bundle.at("assets").empty(),"BUNDLE_CAPABILITY_MISMATCH");
+        }else supported={"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"};
         require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==supported &&
             bundle.at("audio").at("buffers").empty() && bundle.at("audio").at("sources").empty() &&
             bundle.at("audio").at("listenerEntityId").is_null(),"BUNDLE_CAPABILITY_MISMATCH");
         for(const auto& block:bundle.at("blocks")) {
             const auto& purpose=block.at("purpose");
+            if(physics)require(purpose=="graph_ir","BUNDLE_CAPABILITY_MISMATCH");
             require(purpose=="asset" || purpose=="texture_pixels" || purpose=="graph_ir","BUNDLE_CAPABILITY_MISMATCH");
         }
     } else {
@@ -62,6 +80,7 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
     require(content_hash(profile_hash) && bundle.at("runtimeProfileId")==profile &&
         bundle.at("runtimeProfileHash")==profile_hash && bundle.at("catalogHash")==
         (mixed?graph2_nodes_hash():graph_nodes_hash()),"BUNDLE_PROFILE_MISMATCH");
+    if(physics)return BundleProfile::physics_dev;
     if(sprites)return BundleProfile::sprite_png;
     return mixed?BundleProfile::mixed_st01:BundleProfile::graph1;
 }

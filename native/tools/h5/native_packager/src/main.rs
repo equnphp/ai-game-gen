@@ -3,6 +3,7 @@
 mod artifact;
 mod installation;
 mod io;
+mod png_candidate;
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -191,7 +192,15 @@ fn pack(paths: &Paths) -> Result<Value> {
 }
 
 fn main() {
-    match arguments().and_then(|paths| pack(&paths)) {
+    let result = if std::env::args_os()
+        .nth(1)
+        .is_some_and(|value| value == "--pack-h5-png-dev")
+    {
+        png_candidate::run()
+    } else {
+        arguments().and_then(|paths| pack(&paths))
+    };
+    match result {
         Ok(result) => println!("{result}"),
         Err(code) => {
             eprintln!("H5_NATIVE_PACKAGER: {code}");

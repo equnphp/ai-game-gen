@@ -1,5 +1,6 @@
 // 回执、只读帧和事件分别保留；读取不会推进模拟，所有修改只在actor调用栈发生。
 #include "engine/port.hpp"
+#include "engine/sprite_host.hpp"
 #include "engine/catalog.hpp"
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,7 @@ public:
         Json artifact,diagnostics=Json::array();
         std::unique_ptr<BundleLoader> loader;
         std::unique_ptr<WorldRunner> world;
+        std::unique_ptr<SpriteHost> graphics;
         std::deque<Json> events;
         std::optional<Operation> operation;
         std::optional<Frame> frame;
@@ -47,7 +49,12 @@ public:
         // ST01 是原生开发版的显式路由，WASM 实例不能沿用同一配置名发布能力。
         if(contracts::native_st01_profile(config.profile_id))
             require(config.adapter=="native" && config.development,"INVALID_PORT_CONFIG");
+        if(sprite_profile())require(config.adapter=="wasm" && config.development,"INVALID_PORT_CONFIG");
+        if(physics_profile())require(config.adapter=="native" && config.development &&
+            config.profile_hash==contracts::physics_profile_hash(),"INVALID_PORT_CONFIG");
     }
+    bool sprite_profile()const{return config.profile_id=="gg-wasm32-graph1-sprite-png-dev-1";}
+    bool physics_profile()const{return config.profile_id=="gg-native-physics-box2d-dev-1";}
     WorldRunner& touch_world(const std::string& runtime,const std::string& world) {
         auto it=instances.find(runtime);
         require(it!=instances.end() && it->second.world &&
@@ -67,6 +74,7 @@ public:
         if(instance.state==target)return;event(instance,"state_changed",{{"from",instance.state},{"to",target},{"reasonCode",reason}});instance.state=target;
     }
     void fail(Instance& instance,const std::string& code) {
+        if(instance.graphics)instance.graphics->release();
         if(instance.loader)instance.loader->cancel();
         if(instance.diagnostics.size()==256)instance.diagnostics.erase(instance.diagnostics.begin());
         auto value=diagnostic(code);instance.diagnostics.push_back(value);event(instance,"diagnostic",value);finish_operation(instance,"failed");state(instance,"FAILED",code);
@@ -81,6 +89,7 @@ public:
     }
     void stop(Instance& instance) {
         if(instance.state=="STOPPED")return;finish_operation(instance,"stopped");
+        if(instance.graphics)instance.graphics->release();
         if(instance.loader){instance.loader->cancel();instance.loader.reset();}
         InputResetReceipt reset;
         if(instance.world){instance.world->discard_candidate_tick();reset=instance.world->reset_input();instance.world->stop();instance.world.reset();}
@@ -133,7 +142,8 @@ public:
             const Json profile={{"id",config.profile_id},{"hash",config.profile_hash},
                 {"irRevisions",st01?Json{"1.2","1.3"}:Json{"1.2"}},
                 {"capabilities",st01?Json{"graph1.base.v1","graph2.events.v1","scene.transform.v1"}:
-                    Json{"scene2-graph1-first-path-1"}}};
+                    sprite_profile()?Json{"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"}:
+                    physics_profile()?Json{"graph1.base.v1","physics.box2d.core.v1"}:Json{"scene2-graph1-first-path-1"}}};
             Json methods={"runtime.describe","runtime.create","runtime.start","runtime.pause","runtime.resume","runtime.stop","runtime.dispose",
                 "runtime.input","runtime.read","runtime.events.read","runtime.request.lookup"};if(config.development)methods.push_back("runtime.step");
             return {{"apiVersion",version},{"epoch",config.epoch},{"adapterKind",config.adapter},{"runtimeBuild",config.build},
@@ -178,6 +188,7 @@ public:
         if(method=="runtime.start" || method=="runtime.pause" || method=="runtime.resume") {
             const auto expected=method=="runtime.start"?"READY":method=="runtime.pause"?"RUNNING":"PAUSED";
             require(instance.state==expected && !instance.operation,"RUNTIME_STATE_INVALID");
+            if(method!="runtime.pause" && instance.graphics)require(instance.graphics->ready(),"RENDER_TARGET_NOT_READY");
             if(method=="runtime.start")instance.world->start();else if(method=="runtime.pause")instance.world->pause();else instance.world->resume();
             const auto target=method=="runtime.pause"?"PAUSED":"RUNNING";instance.pause_reason=method=="runtime.pause"?"user":"none";
             instance.reset_clock=true;instance.debt=0;
@@ -191,6 +202,7 @@ public:
         }
         if(method=="runtime.step") {
             require(config.development,"DEV_ONLY");require(instance.state=="PAUSED" && !instance.operation,"RUNTIME_STATE_INVALID");
+            if(instance.graphics)require(instance.graphics->ready(),"RENDER_TARGET_NOT_READY");
             Operation operation{config.new_id(),text(request.at("requestId")),params.at("ticks").get<unsigned>(),0};
             auto data=Json{{"runtimeId",id},{"operationId",operation.id},{"requestedTicks",operation.requested},{"acceptedAtTick",std::to_string(instance.tick)}};
             instance.operation=std::move(operation);return data;
@@ -207,6 +219,11 @@ public:
 };
 RuntimePort::RuntimePort(PortConfig config):impl_(std::make_unique<Impl>(std::move(config))){}
 RuntimePort::~RuntimePort()=default;
+const WorldRunner& RuntimePort::published_world(const std::string& runtime)const{
+    const auto it=impl_->instances.find(runtime);
+    require(impl_->physics_profile() && it!=impl_->instances.end() && it->second.world,"RUNTIME_STATE_INVALID");
+    return *it->second.world;
+}
 std::string RuntimePort::submit(std::string_view raw) {
     auto request=parse(raw);require(request.is_object() && request.contains("requestId") && uuid(text(request.at("requestId"))),"INVALID_MESSAGE");
     const auto id=text(request.at("requestId")),version=text(request.at("protocolVersion")),method=text(request.at("method"));
@@ -239,12 +256,29 @@ std::string RuntimePort::submit(std::string_view raw) {
 }
 void RuntimePort::resource_complete(const Json& result) {
     const auto id=text(result.at("runtimeId"));require(impl_->instances.contains(id),"RESOURCE_EPOCH_MISMATCH");auto& instance=impl_->instances.at(id);
+    if(result.value("protocolVersion","")=="1.1" && instance.graphics) {
+        if(!instance.graphics->accepts(result))throw Error("HOST_REPLY_STALE");
+        try {
+            instance.graphics->complete(result);
+            if(result.value("event","")=="render.context_lost" && instance.world) {
+                auto& world=*instance.world;
+                world.discard_candidate_tick();world.reset_input();instance.reset_clock=true;instance.debt=0;
+                impl_->finish_operation(instance,"cancelled");
+                if(instance.state=="RUNNING"){world.pause();instance.pause_reason="host_background";
+                    impl_->state(instance,"PAUSED","RENDER_CONTEXT_LOST");}
+                impl_->event(instance,"diagnostic",diagnostic("RENDER_CONTEXT_LOST"));
+            }
+        } catch(const Error& error){impl_->fail(instance,error.code);}
+        return;
+    }
     require(instance.state=="LOADING" && instance.loader,"RESOURCE_LOADER_INACTIVE");
     try{instance.loader->complete(result);}catch(const Error& error){if(instance.loader->failed())impl_->fail(instance,error.code);else throw;}
 }
 bool RuntimePort::accepts_completion(const Json& result)const {
     if(!result.is_object() || !result.contains("runtimeId") || !result.at("runtimeId").is_string())return false;
     const auto id=text(result.at("runtimeId"));const auto found=impl_->instances.find(id);
+    if(found!=impl_->instances.end() && result.value("protocolVersion","")=="1.1")
+        return found->second.graphics && found->second.graphics->accepts(result);
     return found!=impl_->instances.end() && found->second.state=="LOADING" && found->second.loader && found->second.loader->accepts(result);
 }
 void RuntimePort::present_touch_frame(const std::string& runtime,TouchFrame frame) {
@@ -262,14 +296,22 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
     for(auto& [id,instance]:impl_->instances) {
         try {
             if(instance.state=="CREATED")impl_->state(instance,"LOADING","RESOURCE_LOADING");
-            if(instance.state=="LOADING") {
+            if(instance.state=="LOADING" && instance.loader) {
                 instance.loader->pump();if(instance.loader->ready()) {
                     instance.hz=instance.loader->bundle().at("fixedStepHz");
                     instance.world=std::make_unique<WorldRunner>(impl_->config.new_id(),instance.loader->bundle(),instance.loader->ir_blocks(),impl_->config.profile_id,impl_->config.profile_hash);
-                    instance.loader.reset();impl_->state(instance,"READY","RESOURCE_READY");
+                    if(impl_->sprite_profile())instance.graphics=std::make_unique<SpriteHost>(impl_->config.epoch,id,
+                        text(instance.artifact.at("artifactId")),instance.loader->bundle(),impl_->config.new_id,impl_->config.host_request);
+                    instance.loader.reset();if(!instance.graphics)impl_->state(instance,"READY","RESOURCE_READY");
                 }
             }
-            if(instance.state!="RUNNING" && !instance.operation)continue;
+            if(instance.state!="RUNNING" && !instance.operation) {
+                if(instance.graphics && instance.world && instance.state!="FAILED") {
+                    instance.graphics->pump(*instance.world,1);
+                    if(instance.state=="LOADING" && instance.graphics->ready())impl_->state(instance,"READY","RESOURCE_READY");
+                }
+                continue;
+            }
             if(instance.state=="RUNNING") {
                 if(instance.reset_clock){instance.reset_clock=false;instance.debt=0;}
                 else instance.debt+=elapsed;
@@ -294,6 +336,8 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
                 else instance.debt-=step;
             }
             total+=completed;if(completed)impl_->event(instance,"tick_completed",{{"completedTicks",std::to_string(completed)},{"nextTick",std::to_string(instance.tick)}});
+            if(instance.graphics && instance.state!="FAILED")instance.graphics->pump(*instance.world,
+                instance.state=="RUNNING"?std::clamp(instance.debt/step,0.0,1.0):1.0);
             if(instance.state=="RUNNING" && instance.debt>=step)impl_->event(instance,"slow_frame",{{"debtMs",instance.debt},{"catchupTicks",completed}});
         }catch(const Error& error){impl_->fail(instance,error.code);}
     }
@@ -302,6 +346,7 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
 unsigned RuntimePort::pending_flags()const {
     unsigned result=0;for(const auto& [id,instance]:impl_->instances) {
         if(instance.state=="CREATED" || instance.state=="LOADING")result|=1;
+        if(instance.graphics && instance.graphics->pending())result|=1;
         if(instance.state=="RUNNING" || instance.operation)result|=2;
     }
     return result;

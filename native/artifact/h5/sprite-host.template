@@ -1,0 +1,398 @@
+// 仅用于受管整图 PNG 路线的浏览器宿主。旧 headless 包继续使用原入口。
+import {createSpritePresenter} from './quad80-png.js';
+(() => {
+  'use strict';
+  const canvas = document.querySelector('#game-canvas');
+  const status = document.querySelector('#game-status');
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8', {fatal: true});
+  const base = new URL('.', location.href);
+  const ensure = (test, code) => { if (!test) throw new Error(code); };
+  const hashPattern = /^sha256:[0-9a-f]{64}$/;
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const pixelBudget = 4194304;
+
+  // 静态站点可挂载在子目录；资源永不接受外站、重定向或向上越出包目录。
+  async function readFile(path, limit, digest) {
+    ensure(/^[a-zA-Z0-9_./-]+$/.test(path) && !path.split('/').some(s => !s || s === '.' || s === '..'), 'RESOURCE_PATH');
+    const response = await fetch(new URL(path, base), {mode:'same-origin', credentials:'omit', redirect:'error'});
+    ensure(response.ok && response.body, 'RESOURCE_FETCH');
+    const reader = response.body.getReader(), chunks = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) { await reader.cancel(); throw new Error('RESOURCE_SIZE'); }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    const data = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
+    if (digest) {
+      ensure(size === limit, 'RESOURCE_SIZE');
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+      const hex = Array.from(hash, n => n.toString(16).padStart(2,'0')).join('');
+      ensure('sha256:' + hex === digest, 'RESOURCE_HASH');
+    }
+    return data;
+  }
+
+  function transport(module) {
+    function bytes(data, operation) {
+      const ptr = module._gg_game_alloc(data.length);
+      ensure(ptr !== 0, 'GAME_ALLOC');
+      try { module.HEAPU8.set(data, ptr); return operation(ptr, data.length); }
+      finally { module._gg_game_free(ptr); }
+    }
+    function rpc(method, params) {
+      const requestId = crypto.randomUUID();
+      const wire = encoder.encode(JSON.stringify({protocolVersion:'1.1',requestId,method,params}));
+      ensure(bytes(wire,(p,n) => module._gg_game_submit(p,n)) === 0, 'GAME_SUBMIT');
+      try {
+        const n = module._gg_game_result_size();
+        ensure(n > 0 && n <= 8388608, 'GAME_RESULT_SIZE');
+        const ptr = module._gg_game_alloc(n);
+        ensure(ptr !== 0, 'GAME_ALLOC');
+        try {
+          ensure(module._gg_game_result_copy(ptr,n) === n, 'GAME_RESULT_COPY');
+          const reply = JSON.parse(decoder.decode(module.HEAPU8.slice(ptr,ptr+n)));
+          ensure(reply.requestId === requestId && reply.protocolVersion === '1.1', 'GAME_REPLY');
+          ensure(reply.ok === true, reply.error?.code || 'GAME_REPLY');
+          return reply.data;
+        } finally { module._gg_game_free(ptr); }
+      } finally { module._gg_game_result_release(); }
+    }
+    return {rpc, complete(reply) {
+      ensure(bytes(encoder.encode(JSON.stringify(reply)),(p,n) => module._gg_game_complete(p,n)) === 0, 'RESOURCE_COMPLETION');
+    }};
+  }
+
+  function serve(packet, id, resources, complete) {
+    const req = JSON.parse(decoder.decode(packet)), p = req.params;
+    const identity = {protocolVersion:'1.0',epoch:req.epoch,runtimeId:req.runtimeId,requestId:req.requestId};
+    ensure(req.method === 'resource.read' && p.artifactId === id && req.protocolVersion === '1.0', 'RESOURCE_REQUEST');
+    const resource = resources.get(p.hash);
+    if (!resource || resource.kind !== p.resourceKind) {
+      complete({...identity,ok:false,error:{code:'NOT_FOUND',messageKey:'resource.NOT_FOUND',retryable:false}});
+      return;
+    }
+    const off = Number(p.offset);
+    ensure(Number.isSafeInteger(off) && off >= 0 && off <= resource.bytes.length &&
+      Number.isInteger(p.maxBytes) && p.maxBytes > 0 && p.maxBytes <= 1048576, 'RESOURCE_RANGE');
+    const view = resource.bytes.subarray(off,off+p.maxBytes), parts = [];
+    for(let i=0; i<view.length; i+=16384) parts.push(String.fromCharCode(...view.subarray(i,i+16384)));
+    complete({...identity,ok:true,data:{offset:p.offset,decodedBytes:view.length,base64:btoa(parts.join('')),eof:off+view.length===resource.bytes.length}});
+  }
+
+  function keyboardInput(bundle) {
+    const active = new Set(), watched = new Set(), byPlayer = new Map(), previous = new Map();
+    for (const entity of Object.values(bundle.scene.entities)) for (const component of Object.values(entity.components)) {
+      if (component.type !== 'input.controller' || !component.enabled) continue;
+      const player = component.data.player, actions = byPlayer.get(player) || new Map();
+      for (const [id,action] of Object.entries(bundle.inputMaps[component.data.map.id].actions)) {
+        // 当前 Host 只接收已实现的物理键盘绑定，其他来源必须在准备阶段报告缺口。
+        for (const {device,control} of action.bindings) {
+          ensure(device === 'keyboard' && /^key\/[A-Za-z0-9]+(?:\/[xy])?$/.test(control), 'H5_INPUT_DEVICE_UNSUPPORTED');
+          watched.add(control.split('/')[1]);
+        }
+        actions.set(id,action);
+      }
+      byPlayer.set(player,actions);
+    }
+    function key(event, pressed) {
+      if (!watched.has(event.code) || event.isComposing) return;
+      event.preventDefault();
+      if (pressed) active.add(event.code); else active.delete(event.code);
+    }
+    const down = event => key(event,true), up = event => key(event,false);
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return {
+      close() {window.removeEventListener('keydown',down);window.removeEventListener('keyup',up);},
+      reset() {active.clear();previous.clear();},
+      send(rpc,runtimeId,atTick) {
+        for (const [player,actions] of byPlayer) {
+          const values = {};
+          for (const [id,action] of actions) {
+            let x=0, y=0, scalar=0, pressed=false;
+            for(const binding of action.bindings) {
+              const [,code,axis] = binding.control.split('/');
+              if(!active.has(code)) continue;
+              if(axis==='x') x+=binding.scale;
+              else if(axis==='y') y+=binding.scale;
+              else {scalar=Math.max(scalar,binding.scale);pressed ||= binding.scale>0;}
+            }
+            const length=Math.max(1,Math.hypot(x,y));
+            values[id]=action.valueType==='vec2'?{x:x/length,y:y/length}:action.valueType==='bool'?pressed:Math.min(1,scalar);
+          }
+          const encoded=JSON.stringify(values);
+          if(actions.size && previous.get(player)!==encoded) {
+            rpc('runtime.input',{runtimeId,atTick,player,actions:values});previous.set(player,encoded);
+          }
+        }
+      }
+    };
+  }
+
+  function renderHost(artifactId, textures, resources, camera) {
+    let generation = 1n, presenter, released = false, lost = false;
+    const gl = canvas.getContext('webgl',{alpha:true,premultipliedAlpha:true,antialias:false,
+      depth:false,stencil:false,preserveDrawingBuffer:false});
+    function release() {
+      presenter?.release();
+      presenter = undefined;
+      released = true;
+    }
+    function contextLost() {
+      presenter?.release();
+      presenter=undefined;
+      lost=true;
+      return generation.toString();
+    }
+    function contextRestored() {
+      ensure(lost && !released && gl && !gl.isContextLost(),'RENDER_CONTEXT_STALE');
+      lost=false;
+      return (++generation).toString();
+    }
+    async function dispatch(method, p) {
+      ensure(!released || method === 'host.runtime.release','RENDER_CONTEXT_STALE');
+      if (method === 'host.describe') {
+        const highp = Boolean(gl && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER,gl.HIGH_FLOAT)?.precision > 0);
+        return {hostIoVersion:'1.1',hostBuild:'gg-h5-sprite-host-1',
+          renderer:{backend:highp?'webgl1':'unavailable', maxTextureSize:highp?gl.getParameter(gl.MAX_TEXTURE_SIZE):0,
+            fragmentHighp:highp,maxBackbufferPixels:highp?pixelBudget:0,
+            textureBudgetBytes:highp?'134217728':'0',contextGeneration:generation.toString()},
+          audio:{backends:[],timingClass:'unavailable',unlocked:false,supportsPan:false,supportsStream:false},
+          limits:{maxPacketBytes:2097152,maxQuads:8192,maxVoices:64}};
+      }
+      if (method === 'host.runtime.release') {release();return {released:true};}
+      ensure(!lost,'RENDER_CONTEXT_LOST');
+      if (method === 'render.target.configure') {
+        const {width,height} = p.logicalSize;
+        // 首支 backing store 固定为逻辑视口，缩放只影响 DOM 显示。
+        ensure(p.targetId==='main' && width===camera.viewport.width && height===camera.viewport.height &&
+          p.resolutionScale===1 && /^#[0-9a-f]{8}$/.test(p.letterboxColor) &&
+          width*height<=pixelBudget && gl, 'RENDER_TARGET_UNSUPPORTED');
+        if (!presenter) {
+          canvas.width=width;canvas.height=height;
+          presenter=createSpritePresenter(canvas,generation.toString(),width,height);
+        }
+        const {width:cssWidth,height:cssHeight}=canvas.getBoundingClientRect();
+        const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight;
+        ensure(w===width && h===height && cssWidth>0 && cssHeight>0,'RENDER_TARGET_UNSUPPORTED');
+        return {backbufferSize:{width:w,height:h},viewportPixels:{x:0,y:0,width:w,height:h},
+          cssSize:{x:cssWidth,y:cssHeight},effectiveDpr:Math.min(w/cssWidth,h/cssHeight),contextGeneration:generation.toString()};
+      }
+      ensure(presenter,'RENDER_TARGET_UNCONFIGURED');
+      if (method === 'render.texture.load') {
+        ensure(p.artifactId===artifactId,'RENDER_ARTIFACT_MISMATCH');
+        const descriptor=textures.get(p.textureKey);
+        ensure(descriptor,'RENDER_TEXTURE_MISSING');
+        const block=descriptor.levels[0].block, resource=resources.get(block.hash);
+        ensure(resource?.purpose==='texture_pixels' && String(resource.bytes.length)===block.bytes,'RENDER_TEXTURE_BLOCK_MISMATCH');
+        return presenter.loadTexture(p.textureKey,descriptor,resource.bytes);
+      }
+      if (method === 'render.texture.release') {
+        ensure(hashPattern.test(p.textureKey),'RENDER_TEXTURE_INVALID');
+        const result=presenter.releaseTexture(p.textureKey);
+        // 合同的成功回执仅允许 released:true。
+        ensure(result.released,'RENDER_TEXTURE_MISSING');
+        return result;
+      }
+      if (method === 'render.frame.submit') return presenter.submit(p);
+      throw new Error('HOST_METHOD_UNSUPPORTED');
+    }
+    return {dispatch,release,contextLost,contextRestored};
+  }
+
+  async function start() {
+    ensure(location.protocol==='https:' || (location.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(location.hostname)), 'ORIGIN_UNSUPPORTED');
+    ensure(canvas && status && crypto.subtle && typeof crypto.randomUUID==='function','GAME_HOST_CAPABILITY_MISSING');
+    const config=JSON.parse(decoder.decode(await readFile('game-config.json',8388608)));
+    ensure(config.schema==='gg-h5-development-config/1' && config.targetProfileId==='h5-v1' &&
+      config.runtime.profileId==='gg-wasm32-graph1-sprite-png-dev-1','TARGET_PROFILE');
+    const entries=[config.wasm,config.manifest,...config.blocks];
+    ensure(entries.every(e=>Number.isSafeInteger(e.bytes) && e.bytes>0 && hashPattern.test(e.sha256)) &&
+      entries.reduce((n,e)=>n+e.bytes,0)<=268435456,'PACKAGE_BUDGET');
+    const wasm=await WebAssembly.compile(await readFile(config.wasm.path,config.wasm.bytes,config.wasm.sha256));
+    ensure(config.artifact.manifestHash===config.manifest.sha256,'MANIFEST_MISMATCH');
+    const manifest=await readFile(config.manifest.path,config.manifest.bytes,config.manifest.sha256);
+    const bundle=JSON.parse(decoder.decode(manifest));
+    ensure(bundle.bundleFormat==='gg-runtime-bundle-1.2' && bundle.runtimeProfileId===config.runtime.profileId &&
+      bundle.runtimeProfileHash===config.runtime.profileHash && bundle.render.profileId==='gg-webgl1-quad80-1','TARGET_PROFILE');
+    const blockIndex=new Map();
+    for (const block of bundle.blocks) {
+      ensure(!blockIndex.has(block.hash) && ['graph_ir','asset','texture_pixels'].includes(block.purpose),'BUNDLE_BLOCK_INVALID');
+      blockIndex.set(block.hash,block);
+    }
+    ensure(blockIndex.size===config.blocks.length,'BUNDLE_BLOCK_MISMATCH');
+    const resources=new Map([[config.manifest.sha256,{kind:'manifest',bytes:manifest}]]);
+    for(const item of config.blocks) {
+      const block=blockIndex.get(item.sha256);
+      ensure(block?.bytes===String(item.bytes) && !resources.has(item.sha256),'BUNDLE_BLOCK_MISMATCH');
+      resources.set(item.sha256,{kind:'block',purpose:block.purpose,bytes:await readFile(item.path,item.bytes,item.sha256)});
+    }
+    const textures=new Map();
+    for(const {textureKey,descriptor} of bundle.render.textures) {
+      ensure(!textures.has(textureKey),'RENDER_TEXTURE_SOURCE_CONFLICT');
+      textures.set(textureKey,descriptor);
+    }
+    const camera=bundle.scene.activeCamera;
+    const cameraData=bundle.scene.entities[camera.entityId].components[camera.componentId].data;
+    const queue=[];
+    let queuedBytes=0;
+    // 只在同步邻界复制数据；完成包在下一次 pump 之前排队，不重入 WASM。
+    let rejectInstance;
+    const failed=new Promise((_,reject)=>{rejectInstance=reject;});
+    const factory=window.GameGenCreateRuntime(window,{
+      instantiateWasm(imports,receive){WebAssembly.instantiate(wasm,imports).then(receive).catch(rejectInstance);return {};},
+      ggHostBridge(packet){
+        ensure(queue.length<256 && queuedBytes+packet.byteLength<=8388608,'HOST_QUEUE_FULL');
+        queue.push(packet);queuedBytes+=packet.byteLength;
+      }
+    });
+    const module=await Promise.race([factory,failed]);
+    ensure(module._gg_game_abi_version()===0x10001,'GAME_ABI');
+    const {rpc,complete}=transport(module);
+    const desc=rpc('runtime.describe',{});
+    ensure(desc.runtimeBuild===config.runtime.runtimeBuild &&
+      desc.profiles.some(p=>p.id===config.runtime.profileId && p.hash===config.runtime.profileHash),'RUNTIME_IDENTITY');
+    const input=keyboardInput(bundle);
+    const renderer=renderHost(config.artifact.artifactId,textures,resources,cameraData);
+    let runtimeId,epoch,frame=0,running=false,ended=false,tick='0',raf=0,busy=false,revision=0,eventSeq=0n;
+    let graphicsResumeNeeded=false,resumeButton,graphicsRevision=0;
+    const graphicsEvents=[];
+    const subscriptions=new AbortController();
+    const listen={signal:subscriptions.signal};
+
+    async function consume(packet) {
+      const {protocolVersion,epoch:observed,runtimeId:owner,requestId,method,params}=JSON.parse(decoder.decode(packet));
+      ensure(uuidPattern.test(observed) && uuidPattern.test(requestId) && owner===runtimeId &&
+        (!epoch || epoch===observed),'HOST_REQUEST_IDENTITY');
+      epoch=observed;
+      if(protocolVersion==='1.0'){
+        serve(packet,config.artifact.artifactId,resources,complete);
+        return;
+      }
+      ensure(protocolVersion==='1.1','HOST_PROTOCOL_UNSUPPORTED');
+      const expectedGraphics=graphicsRevision;
+      const header={protocolVersion,epoch,runtimeId,requestId,method};
+      let data;
+      try {
+        data=await renderer.dispatch(method,params);
+      } catch(error) {
+        if(ended || expectedGraphics!==graphicsRevision)return;
+        const code=/^[A-Z_][A-Z_0-9]*$/.test(error.message)?error.message:'HOST_OPERATION_FAILED';
+        complete({...header,ok:false,error:{code,messageKey:'host.'+code,retryable:false}});
+        return;
+      }
+      if(ended || expectedGraphics!==graphicsRevision)return;
+      complete({...header,ok:true,data});
+      if(method==='render.frame.submit')canvas.dataset.frameId=data.frameId;
+    }
+
+    function stop(error) {
+      if(ended)return;
+      ended=true;cancelAnimationFrame(raf);subscriptions.abort();input.close();
+      renderer.release();queue.length=0;queuedBytes=0;
+      if(runtimeId)try{rpc('runtime.dispose',{runtimeId});}catch{}
+      queue.length=0;queuedBytes=0;
+      canvas.dataset.state=error?'FAILED':'STOPPED';
+      if(error){status.hidden=false;status.textContent=String(error.message || error);}
+    }
+    const read=()=>rpc('runtime.read',{runtimeId,readSnapshotTick:null,afterEntityId:null,readFrameId:null,limit:1});
+    function graphicsEvent(event, data) {
+      if(!epoch || !runtimeId || ended)return;
+      ensure(graphicsEvents.length<16,'RENDER_CONTEXT_EVENT_LIMIT');
+      graphicsRevision++;
+      // Runtime 会在收到事件时取消原图形请求。新代不能发送旧代异步回执。
+      for(let i=queue.length-1;i>=0;--i) {
+        const request=JSON.parse(decoder.decode(queue[i]));
+        if(request.protocolVersion==='1.1' && request.method!=='host.runtime.release') {
+          queuedBytes-=queue[i].byteLength;queue.splice(i,1);
+        }
+      }
+      graphicsEvents.push({protocolVersion:'1.1',epoch,runtimeId,eventSeq:(++eventSeq).toString(),event,
+        data:{targetId:'main',...data},observedAtMonotonicMs:performance.now()});
+    }
+    function schedule() {
+      if(!ended && !document.hidden && !busy && !raf)raf=requestAnimationFrame(draw);
+    }
+    async function draw() {
+      raf=0;
+      if(ended || document.hidden)return;
+      busy=true;
+      const expectedRevision=revision;
+      try {
+        // 等待 WebCrypto/纹理上传完成才泵下一帧，避免多次并行 submit。
+        while(queue.length && !graphicsEvents.length && !ended && !document.hidden && revision===expectedRevision) {
+          const packet=queue.shift();queuedBytes-=packet.byteLength;
+          await consume(packet);
+        }
+        if(ended || document.hidden || revision!==expectedRevision)return;
+        // 每次 pump 只提交一个上下文事件，让 Runtime 先接受 lost 再验证 restored。
+        if(graphicsEvents.length)complete(graphicsEvents.shift());
+        else if(running && !graphicsResumeNeeded)input.send(rpc,runtimeId,tick);
+        frame++;
+        const pumped=module._gg_game_pump(frame>>>0,Math.floor(frame/4294967296),performance.now(),5);
+        ensure(pumped>=0 && !(module._gg_game_pump_flags()&4),'GAME_PUMP');
+        const page=read();
+        ensure(!['FAILED','STOPPED'].includes(page.state),'WORLD_'+page.state);
+        if(page.state==='READY'){rpc('runtime.start',{runtimeId});running=true;}
+        else running=page.state==='RUNNING';
+        tick=page.nextTick;canvas.dataset.tick=tick;canvas.dataset.state=running?'RUNNING':page.state;
+        if(graphicsResumeNeeded && canvas.dataset.frameId && page.state==='PAUSED' && !resumeButton) {
+          resumeButton=document.createElement('button');
+          resumeButton.type='button';resumeButton.textContent='Resume game';
+          resumeButton.addEventListener('click',()=>{
+            try {
+              input.reset();rpc('runtime.resume',{runtimeId});
+              graphicsResumeNeeded=false;resumeButton=undefined;status.hidden=true;
+            }catch(error){stop(error);}
+          },{once:true,signal:subscriptions.signal});
+          status.replaceChildren(resumeButton);status.hidden=false;
+        }
+        if(running && canvas.dataset.frameId && !graphicsResumeNeeded)status.hidden=true;
+      } catch(error) {stop(error);}
+      finally {busy=false;schedule();}
+    }
+    try {
+      ({runtimeId}=rpc('runtime.create',{bundle:config.artifact,seed:'1',profileId:config.runtime.profileId}));
+      document.addEventListener('visibilitychange',()=>{
+        try {
+          revision++;cancelAnimationFrame(raf);raf=0;input.reset();
+          ensure(module._gg_game_lifecycle(document.hidden?1:2,performance.now())===0,'GAME_LIFECYCLE');
+          if(!document.hidden){
+            const page=read();
+            if(!graphicsResumeNeeded && page.state==='PAUSED' && page.pauseReason==='host_background')rpc('runtime.resume',{runtimeId});
+            schedule();
+          }
+        }catch(error){stop(error);}
+      },listen);
+      window.addEventListener('blur',()=>{input.reset();if(module._gg_game_lifecycle(3,performance.now())!==0)stop(new Error('GAME_LIFECYCLE'));},listen);
+      window.addEventListener('pagehide',()=>stop(),listen);
+      canvas.addEventListener('webglcontextlost',event=>{
+        event.preventDefault();
+        try{
+          input.reset();
+          graphicsResumeNeeded=true;resumeButton=undefined;
+          delete canvas.dataset.frameId;
+          status.hidden=false;status.textContent='RENDER_CONTEXT_LOST';
+          graphicsEvent('render.context_lost',{contextGeneration:renderer.contextLost(),reasonCode:'RENDER_CONTEXT_LOST'});
+        }catch(error){stop(error);}
+      },listen);
+      canvas.addEventListener('webglcontextrestored',()=>{
+        try{
+          graphicsEvent('render.context_restored',{contextGeneration:renderer.contextRestored()});
+          // 仅通知 Runtime 重建目标及纹理，不在浏览器侧自动恢复模拟。
+        }catch(error){stop(error);}
+      },listen);
+      schedule();
+    }catch(error){stop(error);}
+  }
+  start().catch(error=>{status.hidden=false;status.textContent=String(error.message || error);canvas.dataset.state='FAILED';});
+})();
+

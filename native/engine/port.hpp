@@ -15,6 +15,8 @@ class RuntimePort {
 public:
     explicit RuntimePort(PortConfig);
     ~RuntimePort();
+    // 原生开发驱动在 actor 调度片之间读取上一完整物理快照。
+    const WorldRunner& published_world(const std::string& runtime)const;
     std::string submit(std::string_view request);
     void resource_complete(const Json& result);
     bool accepts_completion(const Json& result)const;

@@ -8,6 +8,7 @@
 
 namespace gg::runtime {
 struct RuntimeTransform {engine::Vec2 position{};double rotation_radians=0;engine::Vec2 scale{1,1};};
+struct SolverPose {engine::Vec2 position;double rotation_radians;};
 enum class BodyMode {none,static_body,kinematic,dynamic};
 struct EntityDefinition {
     std::string id,author_id,author_document,parent_id;
@@ -38,6 +39,7 @@ class SceneWorld {
     // 已发布快照与候选态共享只读层级；每个固定步只复制需要隔离的实体状态。
     std::shared_ptr<const Topology> topology_;
     std::string world_id_;
+    std::uint64_t mutation_=0;
     std::map<std::string,EntityState> entities_;
     EntityState& resolve(const Json& runtime_reference);
 public:
@@ -47,6 +49,10 @@ public:
     const EntityState& entity(const std::string& id)const;
     // 插值矩阵按父子拓扑输出，实体的字典顺序不等于绘制时的矩阵索引。
     std::size_t matrix_index(const std::string& id)const;
+    const std::vector<std::string>& hierarchy_order()const{return topology_->order;}
+    std::uint64_t mutation()const{return mutation_;}
+    // 只允许固定步候选接受求解结果，上一提交帧的插值端点保持到发布。
+    void apply_solver_poses(const std::map<std::string,SolverPose>& poses);
     Json entity_reference(const std::string& id) const;
     Json bind_entity(const Json& author_reference,const std::map<std::pair<std::string,std::string>,std::string>& overrides={}) const;
     void begin_fixed_step();

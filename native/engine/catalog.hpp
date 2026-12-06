@@ -9,10 +9,12 @@ const Json& graph2_nodes();
 const Json& graph2_compile_schema();
 std::string graph2_nodes_hash();
 const Json& runtime_bundle_1_1();
+const Json& sprite_host_schema();
 // ST01 的保留配置由当前编译目标决定，不能借用另一台宿主的预览身份。
 bool native_st01_profile(const std::string& profile);
 // 两种装载入口都先按已选运行配置限定包格式，再核该格式的图目录。
-enum class BundleProfile { graph1, mixed_st01, sprite_png };
+enum class BundleProfile { graph1, mixed_st01, sprite_png, physics_dev };
+std::string physics_profile_hash();
 BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
 const Json& runtime_bundle();
 const Json& runtime_resources();

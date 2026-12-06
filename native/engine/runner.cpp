@@ -2,6 +2,9 @@
 #include "engine/runner.hpp"
 #include "engine/sprite_binding.hpp"
 #include "engine/catalog.hpp"
+#ifdef GG_PHYSICS_DEV
+#include "engine/physics_world.hpp"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -98,6 +101,9 @@ public:
     Json bundle;
     std::shared_ptr<SceneWorld> scene;
     std::optional<SpriteScene> sprite_layout;
+#ifdef GG_PHYSICS_DEV
+    std::unique_ptr<physics::PhysicsWorld> solver;
+#endif
     std::map<std::string,Json> components;
     std::map<std::string,std::string> assets,documents;
     std::vector<Behavior> behaviors;
@@ -118,6 +124,7 @@ public:
         const auto selected=contracts::check_bundle_profile(bundle,profile,profile_hash);
         const bool mixed=selected==contracts::BundleProfile::mixed_st01;
         const bool sprites=selected==contracts::BundleProfile::sprite_png;
+        const bool physical=selected==contracts::BundleProfile::physics_dev;
         if(sprites)sprite_layout=bind_sprite_scene(bundle);
         const auto scene_id=text(bundle.at("scene").at("documentId"));require(bundle.at("entrySceneId")==scene_id,"BUNDLE_SCENE_MISMATCH");
         std::set<std::string> identities{scene_id};
@@ -144,7 +151,7 @@ public:
             if(!mixed)require(ir.contains("irRevision") && ir.at("irRevision")==2,"IR_REVISION_UNSUPPORTED");
             auto verified=std::make_shared<const VerifiedProgram>(verify_ir(ir,profile));
             const bool graph2=ir.at("irRevision")==3;
-            if(mixed || sprites) {
+            if(mixed || sprites || physical) {
                 require(graph.at("irRevision")==ir.at("irRevision") && graph.at("sourceSchemaVersion")==
                     (graph2?2:1),"BUNDLE_IR_MISMATCH");
                 // 旧 IR 没有能力字段，统一使用逐块校验时从实际指令推导的集合。
@@ -191,7 +198,7 @@ public:
                         value.at("data").at("map").at("scopeDocumentId").is_null(),"INPUT_CONTEXT_MISSING");
                     controller=component.key();require(bundle.at("inputMaps").contains(text(value.at("data").at("map").at("id"))),"INPUT_CONTEXT_MISSING");
                 }
-                if((mixed || sprites) && type=="graph.behavior") {
+                if((mixed || sprites || physical) && type=="graph.behavior") {
                     const auto& data=value.at("data");
                     const auto graph=programs.find(text(data.at("graphIRHash")));
                     require(graph!=programs.end() && graph->second->ir().at("documentId")==data.at("graphId"),"BUNDLE_IR_MISMATCH");
@@ -206,6 +213,8 @@ public:
                     }
                 }
                 if(!value.at("enabled").get<bool>())continue;
+                if(physical)require(type=="camera2d" || type=="input.controller" || type=="graph.behavior" ||
+                    type=="physics.collider2d" || type=="physics.body2d","CAPABILITY_NOT_IMPLEMENTED");
                 if(sprites)require(type=="camera2d" || type=="input.controller" || type=="graph.behavior" ||
                     type=="sprite2d","CAPABILITY_NOT_IMPLEMENTED");
                 if(type=="camera2d" && !value.at("data").at("followEntity").is_null()) {
@@ -219,10 +228,12 @@ public:
                         assets.contains(text(asset.at("id"))) && assets.at(text(asset.at("id")))=="image","BUNDLE_ASSET_MISSING");
                     require(value.at("data").at("frame").is_null(),"CAPABILITY_NOT_IMPLEMENTED");
                 }
-                if(type=="audio.source" || type=="physics.collider2d")throw Error("CAPABILITY_NOT_IMPLEMENTED");
+                if(type=="audio.source" || (type=="physics.collider2d" && !physical))throw Error("CAPABILITY_NOT_IMPLEMENTED");
+                // 没有显式 body 的碰撞体也是静态刚体，登记到同一套场景子树写守卫。
+                if(type=="physics.collider2d" && entity.body==BodyMode::none)entity.body=BodyMode::static_body;
                 if(type=="physics.body2d") {
-                    const auto mode=text(value.at("data").at("mode"));require(mode!="dynamic","CAPABILITY_NOT_IMPLEMENTED");
-                    entity.body=mode=="static"?BodyMode::static_body:BodyMode::kinematic;
+                    const auto mode=text(value.at("data").at("mode"));require(physical || mode!="dynamic","CAPABILITY_NOT_IMPLEMENTED");
+                    entity.body=mode=="static"?BodyMode::static_body:mode=="dynamic"?BodyMode::dynamic:BodyMode::kinematic;
                 }
                 if(type=="camera2d" && value.at("data").at("main").get<bool>()) {
                     ++main_cameras;require(active_camera.at("entityId")==entry.key() && active_camera.at("componentId")==component.key(),"CAMERA_MAIN_AMBIGUOUS");
@@ -245,6 +256,9 @@ public:
             entities.push_back(std::move(entity));
         }
         require(main_cameras==1,"CAMERA_MAIN_MISSING");scene=std::make_shared<SceneWorld>(std::move(world),std::move(entities));
+#ifdef GG_PHYSICS_DEV
+        if(physical)solver=std::make_unique<physics::PhysicsWorld>(*scene,bundle);
+#endif
         std::sort(behaviors.begin(),behaviors.end(),[](const auto& a,const auto& b){return std::tie(a.ordinal,a.component)<std::tie(b.ordinal,b.component);});
         for(std::size_t i=0;i<behaviors.size();++i) {
             auto& behavior=behaviors[i];behavior.binding=std::make_shared<Binding>(*this,i);
@@ -399,6 +413,9 @@ InputResetReceipt WorldRunner::reset_input(){
 void WorldRunner::discard_candidate_tick(){impl_->rollback();}
 void WorldRunner::stop(){
     impl_->rollback();impl_->state=RunState::stopped;reset_input();
+#ifdef GG_PHYSICS_DEV
+    impl_->solver.reset();
+#endif
     impl_->behaviors.clear();impl_->lifecycle.clear();impl_->signals.clear();impl_->components.clear();impl_->pending.clear();impl_->scene.reset();impl_->bundle=nullptr;
 }
 void WorldRunner::physical_input(const InputSource& source){
@@ -492,6 +509,12 @@ TickReceipt WorldRunner::fixed_step(const DebugControl& debug) {
             }
             work.active.reset();
         }
+#ifdef GG_PHYSICS_DEV
+        if(impl_->solver){
+            impl_->solver->prepare(*impl_->scene,impl_->tick);
+            impl_->solver->commit_step(*impl_->scene,impl_->tick);
+        }
+#endif
         for(std::size_t i=0;i<impl_->behaviors.size();++i){impl_->behaviors[i].started=true;impl_->behaviors[i].previous_actions=std::move(work.contexts[i].actions);}
         impl_->pending=std::move(work.emitted);impl_->signal_sequence=work.signal_sequence;
         impl_->rpc_actions=std::move(work.rpc_actions);
@@ -501,6 +524,22 @@ TickReceipt WorldRunner::fixed_step(const DebugControl& debug) {
     catch(...){impl_->rollback();impl_->state=RunState::failed;throw;}
 }
 const SceneWorld& WorldRunner::published_scene()const {require(impl_->scene!=nullptr,"RUNTIME_STOPPED");return impl_->work?*impl_->work->previous:*impl_->scene;}
+Json WorldRunner::physics_body(const std::string& entity)const{
+#ifdef GG_PHYSICS_DEV
+    if(impl_->solver)return impl_->solver->read_body(entity);
+#endif
+    throw Error("PHYSICS_PROFILE_UNSUPPORTED");
+}
+Json WorldRunner::physics_events(std::uint64_t deliver_at_tick)const{
+#ifdef GG_PHYSICS_DEV
+    if(impl_->solver){
+        Json events=Json::array();
+        for(const auto& e:impl_->solver->contacts().events_for_tick(deliver_at_tick))events.push_back(physics::contact_event_json(e));
+        return events;
+    }
+#endif
+    throw Error("PHYSICS_PROFILE_UNSUPPORTED");
+}
 SpriteFrame WorldRunner::sprite_frame(double alpha,std::uint64_t frame_id,std::uint64_t generation)const {
     require(impl_->sprite_layout.has_value(),"RENDER_PROFILE_UNSUPPORTED");
     return render_sprite_frame(*impl_->sprite_layout,published_scene(),alpha,impl_->tick,frame_id,generation);

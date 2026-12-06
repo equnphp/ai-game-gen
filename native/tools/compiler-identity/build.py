@@ -34,6 +34,9 @@ DRIVER_OPTION = re.compile(
     r"|-std=(?:gnu\+\+20|c\+\+20)|-fPIC|-fpic|-fvisibility=(?:hidden|default)|-fvisibility-inlines-hidden"
     r"|-fno-limit-debug-info|-ffunction-sections|-fdata-sections|-funwind-tables|-fstack-protector-strong"
     r"|-no-canonical-prefixes|-static|-static-libstdc\+\+|-shared|-MD|-MT|-MF|-o|-c|-Qunused-arguments"
+    # 标量 Box2D 以 C17 编译，并显式关闭快速浮点、乘加融合与自动向量化以保证确定性。
+    r"|-std=gnu17|-fno-fast-math|-ffp-contract=off|-fno-vectorize|-fno-slp-vectorize"
+    r"|-fno-tree-loop-vectorize|-fno-tree-slp-vectorize"
     r"|-Xlinker|-W[A-Za-z0-9_=-]+|-l[A-Za-z0-9_+-]+|-m(?!llvm$)[A-Za-z0-9_.=+-]+"
 )
 INDIRECT_DRIVER = re.compile(

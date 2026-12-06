@@ -250,6 +250,16 @@ fn mime(name: &str) -> Result<&'static str> {
 }
 
 pub(crate) fn write_site(slot: &Path, output: &Path, files: &Files) -> Result<Value> {
+    write_site_bound(slot, output, files, RULESET, "gg-h5-static-graph1-dev/1")
+}
+
+pub(crate) fn write_site_bound(
+    slot: &Path,
+    output: &Path,
+    files: &Files,
+    ruleset: &str,
+    layout: &str,
+) -> Result<Value> {
     let parent = output.parent().ok_or("OUTPUT_PARENT_MISSING")?;
     folder(slot, parent)?;
     require(
@@ -267,7 +277,7 @@ pub(crate) fn write_site(slot: &Path, output: &Path, files: &Files) -> Result<Va
     }
     let manifest = canonical(
         &json!({"format":"gg-h5-file-manifest/1", "targetProfileId":"h5-v1",
-        "targetLayout":"gg-h5-static-graph1-dev/1", "targetRulesetHash":RULESET, "files":rows}),
+        "targetLayout":layout, "targetRulesetHash":ruleset, "files":rows}),
     )?;
     total = total.checked_add(manifest.len()).ok_or("PACKAGE_BUDGET")?;
     require(total <= 268_435_456, "PACKAGE_BUDGET")?;

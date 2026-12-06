@@ -97,6 +97,8 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/node-runtime-projection.json" GG_G
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/ir1.3.schema.json" GG_IR_13)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime-bundle-1.1.schema.json" GG_BUNDLE_11)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime-bundle-1.2.schema.json" GG_BUNDLE_12)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/sprite-host.schema.json" GG_SPRITE_HOST)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/sprite-host.schema.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime-bundle-1.2.schema.json")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/graph2-transform.compile.schema.json" GG_GRAPH2_COMPILE)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/graph2-author.schema.json" GG_GRAPH2_AUTHOR)
@@ -209,6 +211,10 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime_port_1_1.schema.json" GG_R
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/artifact/messages.schema.json" GG_ARTIFACT_SCHEMA)
 configure_file(cmake/contracts.hpp.in generated/contracts.hpp @ONLY)
 include(cmake/RuntimeLibraries.cmake)
+option(GG_ENABLE_PHYSICS_DEV "Build the Windows x64 Box2D development runtime" OFF)
+if(GG_ENABLE_PHYSICS_DEV)
+  include(cmake/PhysicsRuntime.cmake)
+endif()
 option(GG_HOST_TOOLS_ONLY "Build only the catalog generator for the build host" OFF)
 if(GG_HOST_TOOLS_ONLY)
   # 给交叉构建提供真正可在当前宿主运行的目录工具，独立于编辑器和编译器打包流程。
@@ -226,6 +232,9 @@ add_library(gg_repository STATIC
   core/assets/logical_path.cpp core/assets/metadata.cpp)
 target_include_directories(gg_repository PUBLIC . PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(gg_repository PUBLIC gg_sqlite gg_values gg_compiler gg_unicode)
+if(GG_ENABLE_PHYSICS_DEV)
+  add_subdirectory(tools/physics-dev)
+endif()
 add_library(ggcore SHARED
   core/schema/request.cpp
   core/application/session.cpp core/application/migration.cpp core/application/references.cpp core/assets/assets.cpp core/assets/proposal.cpp core/assets/catalog.cpp core/tasks/core.cpp

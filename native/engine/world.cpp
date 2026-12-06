@@ -134,6 +134,7 @@ Json SceneWorld::author_projection(const std::string& id)const {
             {"scaleX",value.scale.x},{"scaleY",value.scale.y}}}};
 }
 void SceneWorld::swap(SceneWorld& other)noexcept {
+    std::swap(mutation_,other.mutation_);
     world_id_.swap(other.world_id_);
     entities_.swap(other.entities_);
     topology_.swap(other.topology_);
@@ -145,7 +146,42 @@ void SceneTransformEntry::charge_matrix() const {
 }
 
 void SceneTransformEntry::remember(EntityState& state) {
+    require(scene_.mutation_<UINT64_MAX,"RUNTIME_SEQUENCE_EXHAUSTED");
     undo_.try_emplace(&state,Saved{state.transform,state.world,state.height_offset});
+    ++scene_.mutation_;
+}
+
+void SceneWorld::apply_solver_poses(const std::map<std::string,SolverPose>& poses) {
+    if(poses.empty())return;
+    require(mutation_<UINT64_MAX,"RUNTIME_SEQUENCE_EXHAUSTED");
+    // 父刚体也可能在本步内运动，按拓扑从新的父姿态换回局部位置和逻辑多圈角。
+    std::vector<double> angles(topology_->order.size());
+    std::size_t accepted=0;
+    for(const auto& id:topology_->order) {
+        auto& state=entities_.at(id);
+        const auto& parent=state.definition.parent_id;
+        const auto parent_angle=parent.empty()?0.0:angles[matrix_index(parent)];
+        auto found=poses.find(id);
+        if(found!=poses.end()) {
+            require(state.definition.body!=BodyMode::none,"PHYSICS_BODY_MISSING");
+            auto local=found->second.position;
+            if(!parent.empty()){
+                auto inverse=entity(parent).world.inverse(engine::geometry_epsilon);
+                require(inverse.has_value(),"TRANSFORM_SINGULAR");
+                local=inverse->point(local);
+            }
+            state.transform.position=local;
+            state.transform.rotation_radians=found->second.rotation_radians-parent_angle;
+            finite_transform(state.transform);
+            ++accepted;
+        }
+        angles[matrix_index(id)]=parent_angle+state.transform.rotation_radians;
+        state.world=affine(state.transform);
+        if(!parent.empty())state.world=entity(parent).world*state.world;
+        finite_matrix(state.world);
+    }
+    require(accepted==poses.size(),"PHYSICS_BODY_MISSING");
+    ++mutation_;
 }
 
 SceneTransformEntry::~SceneTransformEntry() {

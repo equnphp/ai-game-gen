@@ -9,6 +9,7 @@ add_library(gg_runtime STATIC "${GG_SOURCE_ROOT}/engine/input.cpp" "${GG_SOURCE_
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/runner.cpp" "${GG_SOURCE_ROOT}/engine/touch.cpp")
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/resource.cpp")
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/sprite_frame.cpp" "${GG_SOURCE_ROOT}/engine/sprite_binding.cpp")
+target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/sprite_host.cpp")
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/port.cpp")
 target_include_directories(gg_runtime PUBLIC "${GG_SOURCE_ROOT}")
 target_link_libraries(gg_runtime PUBLIC gg_values gg_engine)
