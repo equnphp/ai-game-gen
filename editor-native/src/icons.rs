@@ -17,12 +17,24 @@ pub(crate) const ICONS: &[Icon] = &[
     Icon { name: "文件夹", body: r#"<path d="M3 19V5h7l2 2h9v12z"/>"# },
     Icon { name: "叠层", body: r#"<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>"# },
     Icon { name: "地图", body: r#"<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15"/>"# },
-    Icon { name: "节点", body: r#"<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M6 9v9h9m0-15h6v6h-6zM9 6h6"/>"# },
+    Icon {
+        name: "节点",
+        body: concat!(
+            r#"<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/>"#,
+            r#"<path d="M6 9v9h9m0-15h6v6h-6zM9 6h6"/>"#,
+        ),
+    },
     Icon { name: "对话", body: r#"<path d="M20 4H4v13h4v4l5-4h7zM8 9h8m-8 4h5"/>"# },
     Icon { name: "播放", body: r#"<path d="m8 4 13 8-13 8V4z"/>"# },
     Icon { name: "历史", body: r#"<path d="M3 12a9 9 0 1 0 2-5m-2-3v5h5m4-2v5l3 2"/>"# },
-    Icon { name: "图像", body: r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 5-4 3 2 4-5 4 4"/>"# },
-    Icon { name: "影片", body: r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14m10-14v14m-14-9h4m-4 4h4m10-4h4m-4 4h4"/>"# },
+    Icon {
+        name: "图像",
+        body: r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 5-4 3 2 4-5 4 4"/>"#,
+    },
+    Icon {
+        name: "影片",
+        body: r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14m10-14v14m-14-9h4m-4 4h4m10-4h4m-4 4h4"/>"#,
+    },
     Icon { name: "组件包", body: r#"<path d="M3 7h18v14H3zm0 0 3-4h12l3 4M9 12h6"/>"# },
     Icon { name: "警告", body: r#"<path d="M12 3 2.5 20h19L12 3zm0 6v5m0 3v.25"/>"# },
     Icon { name: "对勾", body: r#"<path d="m4 12 5 5L20 6"/>"# },

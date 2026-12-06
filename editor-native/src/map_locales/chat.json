@@ -1,0 +1,525 @@
+{
+  "chat.title": [
+    "Chat authoring",
+    "对话创作",
+    "對話創作",
+    "対話制作",
+    "대화 제작",
+    "Creación por chat",
+    "Création par chat"
+  ],
+  "chat.state.consult": [
+    "Read-only advice",
+    "只读咨询",
+    "唯讀諮詢",
+    "読み取り専用アドバイス",
+    "읽기 전용 조언",
+    "Asesoría de solo lectura",
+    "Conseil en lecture seule"
+  ],
+  "chat.state.scope": [
+    "Review a local change",
+    "审阅局部修改",
+    "審閱局部修改",
+    "一部変更を確認",
+    "일부 변경 검토",
+    "Revisar un cambio local",
+    "Examiner une modification locale"
+  ],
+  "chat.state.plan": [
+    "Staged game creation",
+    "分阶段制作",
+    "分階段製作",
+    "制作ステップ",
+    "제작 단계",
+    "Etapas de producción",
+    "Étapes de production"
+  ],
+  "chat.state.clarify": [
+    "Clarify the intended mechanics",
+    "需要确认玩法",
+    "需要確認玩法",
+    "想定した遊び方の確認が必要です",
+    "의도된 게임 방식 확인 필요",
+    "Se requiere aclarar la mecánica del juego",
+    "Clarification du gameplay requise"
+  ],
+  "chat.state.quote": [
+    "Permission and quote required",
+    "需授权与确认费用",
+    "等待授權與報價",
+    "許可と料金の確認が必要です",
+    "권한과 견적 확인 필요",
+    "Se necesitan permiso y presupuesto",
+    "Autorisation et devis requis"
+  ],
+  "chat.state.unknown": [
+    "Check the original asset task",
+    "原素材任务待核实",
+    "原素材工作待核實",
+    "元アセットタスクの確認が必要",
+    "원본 에셋 작업 확인 필요",
+    "Verificar la tarea original del recurso",
+    "Vérifier la tâche d’origine de la ressource"
+  ],
+  "chat.state.offline": [
+    "Model unavailable",
+    "当前模型不可用",
+    "目前模型無法使用",
+    "モデルを利用できません",
+    "현재 모델을 사용할 수 없습니다",
+    "El modelo no está disponible",
+    "Le modèle est indisponible"
+  ],
+  "chat.continue.title": [
+    "Continue the conversation",
+    "继续对话",
+    "繼續對話",
+    "会話を続ける",
+    "대화 계속하기",
+    "Continuar la conversación",
+    "Continuer la conversation"
+  ],
+  "chat.input.label": [
+    "Describe what you want to make",
+    "输入创作需求",
+    "輸入創作需求",
+    "作りたいものを入力",
+    "만들고 싶은 내용 입력",
+    "Describe lo que quieres crear",
+    "Décrivez ce que vous voulez créer"
+  ],
+  "chat.input.placeholder": [
+    "For example: slow down the guard a little",
+    "例如：把守卫移动速度降低一点",
+    "例如：把守衛移動速度降低一點",
+    "例：警備員の移動速度を少し下げる",
+    "예: 경비원 이동 속도를 조금 낮추기",
+    "Por ejemplo: reducir un poco la velocidad del guardia",
+    "Par exemple : ralentir un peu la vitesse du garde"
+  ],
+  "chat.send": [
+    "Send",
+    "发送",
+    "發送",
+    "送信",
+    "보내기",
+    "Enviar",
+    "Envoyer"
+  ],
+  "chat.scope.title": [
+    "Scope of this request",
+    "作用范围",
+    "作用範圍",
+    "このリクエストの適用範囲",
+    "이 요청의 적용 범위",
+    "Alcance de esta solicitud",
+    "Portée de cette demande"
+  ],
+  "chat.scope.read": [
+    "Read/write scope",
+    "读写范围",
+    "讀寫範圍",
+    "読み書き範囲",
+    "읽기/쓰기 범위",
+    "Alcance de lectura y escritura",
+    "Portée en lecture et écriture"
+  ],
+  "chat.scope.read.consult": [
+    "Read template only",
+    "仅查看模板",
+    "僅查看範本",
+    "テンプレートの閲覧のみ",
+    "템플릿 보기 전용",
+    "Solo lectura de la plantilla",
+    "Lecture seule du modèle"
+  ],
+  "chat.scope.read.project": [
+    "Current project and named objects",
+    "当前工程和明确的对象",
+    "目前專案和明確的物件",
+    "現在のプロジェクトと指定されたオブジェクト",
+    "현재 프로젝트 및 지정된 오브젝트",
+    "Proyecto actual y objetos designados",
+    "Projet actuel et objets désignés"
+  ],
+  "chat.scope.status": [
+    "Project status",
+    "工程状态",
+    "專案狀態",
+    "プロジェクトの状態",
+    "프로젝트 상태",
+    "Estado del proyecto",
+    "État du projet"
+  ],
+  "chat.scope.status.saved": [
+    "Saved revision remains {0}",
+    "已保存版本仍为 {0}",
+    "已儲存版本仍為 {0}",
+    "保存済みリビジョンは {0} のままです",
+    "저장된 리비전은 {0}로 유지됩니다",
+    "La revisión guardada sigue siendo {0}",
+    "La révision enregistrée reste {0}"
+  ],
+  "chat.scope.external": [
+    "External actions",
+    "外部操作",
+    "外部操作",
+    "外部操作",
+    "외부 작업",
+    "Acciones externas",
+    "Actions externes"
+  ],
+  "chat.scope.external.note": [
+    "Confirm file access, cost and publishing separately",
+    "按文件、费用与发布动作分别确认",
+    "按檔案、費用與發布動作分別確認",
+    "ファイルアクセス、料金、公開を個別に確認する",
+    "파일 접근, 비용, 게시를 각각 확인",
+    "Confirmar el acceso a archivos, el coste y la publicación por separado",
+    "Confirmer séparément l’accès aux fichiers, les coûts et la publication"
+  ],
+  "chat.plan.title": [
+    "Production stages",
+    "分阶段制作",
+    "分階段製作",
+    "制作ステップ",
+    "제작 단계",
+    "Etapas de producción",
+    "Étapes de production"
+  ],
+  "chat.plan.full": [
+    "See full-game production",
+    "查看整款制作流程",
+    "查看整款製作流程",
+    "ゲーム全体の制作流程を見る",
+    "게임 전체 제작 과정 보기",
+    "Ver la producción del juego completo",
+    "Voir la production du jeu complet"
+  ],
+  "chat.plan.candidates": [
+    "See asset candidates",
+    "查看批次候选",
+    "查看批次候選",
+    "アセット候補のバッチを表示",
+    "에셋 후보 일괄 보기",
+    "Ver candidatos de recursos por lote",
+    "Voir les candidats de ressources par lot"
+  ],
+  "chat.consult.open": [
+    "Open template",
+    "打开模板",
+    "開啟範本",
+    "テンプレートを開く",
+    "템플릿 열기",
+    "Abrir plantilla",
+    "Ouvrir le modèle"
+  ],
+  "chat.scope.pending": [
+    "Change proposal · not adopted",
+    "变更提案 · 未采用",
+    "變更提案 · 未採用",
+    "変更案 · 未適用",
+    "변경 제안 · 미적용",
+    "Propuesta de cambio · no aplicada",
+    "Proposition de modification · non appliquée"
+  ],
+  "chat.scope.playtest": [
+    "Try in playtest",
+    "仅在试玩试改",
+    "僅在試玩試改",
+    "試遊でのみ変更を試す",
+    "플레이테스트에서만 시험 변경",
+    "Probar el cambio solo en la prueba de juego",
+    "Essayer la modification uniquement en test de jeu"
+  ],
+  "chat.scope.locate": [
+    "Inspect related node",
+    "定位相关节点",
+    "定位相關節點",
+    "関連ノードを確認",
+    "관련 노드 검사",
+    "Inspeccionar el nodo relacionado",
+    "Inspecter le nœud associé"
+  ],
+  "chat.plan.pending": [
+    "Production plan · example",
+    "制作计划 · 示例",
+    "製作計畫 · 範例",
+    "制作プラン · 例",
+    "제작 계획 · 예시",
+    "Plan de producción · ejemplo",
+    "Plan de production · exemple"
+  ],
+  "chat.plan.review": [
+    "Review scene layout",
+    "审阅场景布局",
+    "審閱場景布局",
+    "シーン配置を確認",
+    "장면 배치 검토",
+    "Revisar la disposición de la escena",
+    "Examiner la disposition de la scène"
+  ],
+  "chat.clarify.pending": [
+    "Awaiting a choice",
+    "等待选择",
+    "等待選擇",
+    "選択待ち",
+    "선택 대기 중",
+    "En espera de una selección",
+    "En attente d’un choix"
+  ],
+  "chat.clarify.require": [
+    "Require the key",
+    "必须使用钥匙",
+    "必須使用鑰匙",
+    "鍵を必須にする",
+    "열쇠 필수",
+    "Exigir la llave",
+    "Exiger la clé"
+  ],
+  "chat.clarify.allow": [
+    "Allow the detour",
+    "允许绕路",
+    "允許繞路",
+    "回り道を許可",
+    "우회 허용",
+    "Permitir el rodeo",
+    "Autoriser le détour"
+  ],
+  "chat.quote.review": [
+    "Review what would be sent",
+    "查看发送范围",
+    "查看發送範圍",
+    "送信内容を確認",
+    "전송 범위 확인",
+    "Revisar lo que se enviaría",
+    "Examiner ce qui serait envoyé"
+  ],
+  "chat.quote.confirm": [
+    "Confirm paid generation",
+    "确认并开始付费生成",
+    "確認並開始付費生成",
+    "有料生成を確認して開始",
+    "유료 생성 확인 후 시작",
+    "Confirmar e iniciar la generación de pago",
+    "Confirmer et lancer la génération payante"
+  ],
+  "chat.unknown.pending": [
+    "Outcome not confirmed",
+    "结果待核实",
+    "結果待核實",
+    "結果は未確認",
+    "結果 미확인",
+    "Resultado sin confirmar",
+    "Résultat non confirmé"
+  ],
+  "chat.unknown.check": [
+    "Check original task",
+    "查询原任务",
+    "查詢原始工作",
+    "元のタスクを確認",
+    "원래 작업 확인",
+    "Consultar la tarea original",
+    "Consulter la tâche initiale"
+  ],
+  "chat.unknown.restart": [
+    "Start a new request",
+    "重新发起",
+    "重新發起",
+    "新しいリクエストを開始",
+    "새 요청 시작",
+    "Iniciar une nueva solicitud",
+    "Lancer une nouvelle demande"
+  ],
+  "chat.offline.pending": [
+    "Local work is available",
+    "保留本机路径",
+    "保留本機路徑",
+    "ローカル作業は利用可能",
+    "로컬 작업 이용 가능",
+    "El trabajo local sigue disponible",
+    "Le travail local reste disponible"
+  ],
+  "chat.offline.manual": [
+    "Continue editing manually",
+    "继续手工编辑",
+    "繼續手動編輯",
+    "手動編集を続ける",
+    "수동 편집 계속",
+    "Continuar la edición manual",
+    "Continuer la modification manuelle"
+  ]
+,
+  "chat.clarify.user.1": [
+    "Make a key-gate level I can run through.",
+    "做一个可以直接跑过去的钥匙门关卡。",
+    "做一個可以直接跑過去的鑰匙門關卡。",
+    "鍵で扉を開けて通過できるレベルを作って。",
+    "열쇠로 문을 열고 통과할 수 있는 레벨을 만들어 줘.",
+    "Crea un nivel con puerta de llave que pueda cruzar.",
+    "Crée un niveau avec porte à clé que je peux traverser."
+  ],
+  "chat.clarify.assistant.1": [
+    "Should the key be mandatory, or can players take a detour to the exit? This changes the win condition.",
+    "你希望门必须用钥匙开启，还是允许玩家绕路进入出口？这会改变胜利条件。",
+    "你希望門必須用鑰匙開啟，還是允許玩家繞路進入出口？這會改變勝利條件。",
+    "鍵の使用を必須にしますか？出口への回り道を許可しますか？勝利条件が変わります。",
+    "열쇠 사용을 필수로 할까요? 출구로 우회하는 것을 허용할까요? 승리 조건이 달라집니다.",
+    "¿La llave debe ser obligatoria o se permite rodear hasta la salida? Esto cambia la condición de victoria.",
+    "La clé doit-elle être obligatoire, ou un détour vers la sortie est-il permis ? Cela change la condition de victoire."
+  ],
+  "chat.quote.pill.1": [
+    "Permission and quote required",
+    "等待授权和报价",
+    "等待授權與報價",
+    "許可と料金の確認が必要です",
+    "권한과 견적 확인 필요",
+    "Se necesitan permiso y presupuesto",
+    "Autorisation et devis requis"
+  ],
+  "chat.unknown.user.1": [
+    "The asset request did not return. Can we try again?",
+    "素材生成没有返回结果，能再试一次吗？",
+    "素材生成沒有返回結果，能再試一次嗎？",
+    "アセット生成が結果を返しませんでした。もう一度試せますか？",
+    "에셋 생성이 결과를 반환하지 않았어요. 다시 시도할 수 있을까요?",
+    "La generación del recurso no devolvió resultado. ¿Puedes intentarlo de nuevo?",
+    "La génération de la ressource n’a rien renvoyé. Peut-on réessayer ?"
+  ],
+  "chat.unknown.assistant.1": [
+    "Check the original request and charge receipt first. This avoids duplicate generation or charges. Completed assets are unaffected.",
+    "先回查原任务和费用回执，避免重复生成或付费。已经完成的素材不受影响。",
+    "先回查原工作和費用回執，避免重複生成或付費。已經完成的素材不受影響。",
+    "まず元のリクエストと課金の受領記録を確認してください。重複生成や重複課金を避けられます。完成済みアセットは影響を受けません。",
+    "먼저 원래 요청과 결제 영수증을 확인하세요. 중복 생성이나 중복 결제를 막을 수 있습니다. 완료된 에셋은 영향을 받지 않습니다.",
+    "Consulta primero la solicitud original y el recibo del cargo. Así se evita generar o cobrar dos veces. Los recursos completados no se afectan.",
+    "Consultez d’abord la demande initiale et le reçu du paiement. Cela évite une génération ou un paiement en double. Les ressources terminées ne sont pas affectées."
+  ],
+  "chat.offline.user.1": [
+    "What can I keep editing?",
+    "当前能继续编辑什么？",
+    "目前能繼續編輯什麼？",
+    "今は何を編集し続けられますか？",
+    "지금 무엇을 계속 편집할 수 있나요?",
+    "¿Qué puedo seguir editando ahora?",
+    "Que puis-je continuer à modifier maintenant ?"
+  ],
+  "chat.offline.assistant.1": [
+    "The model is unavailable. Open your project, edit workflows and assets manually, or use installed local playtest features.",
+    "模型暂不可用。你仍可以打开已有工程、手工编辑工作流和已有资源，或继续已具备本机依赖的试玩。",
+    "模型暫不可用。你仍可以開啟已有專案、手動編輯工作流程和已有資源，或繼續已具備本機依賴的試玩。",
+    "モデルは一時的に利用できません。既存のプロジェクトを開き、ワークフローやアセットを手動で編集するか、必要なローカル依存が揃った試遊を続けられます。",
+    "모델을 일시적으로 사용할 수 없습니다. 기존 프로젝트를 열고 워크플로와 에셋을 수동으로 편집하거나, 로컬 의존성이 있는 플레이테스트를 계속할 수 있습니다.",
+    "El modelo no está disponible. Puedes abrir el proyecto, editar flujos de trabajo y recursos manualmente, o continuar con pruebas de juego que ya tengan dependencias locales.",
+    "Le modèle est momentanément indisponible. Tu peux ouvrir le projet, modifier les workflows et les ressources manuellement, ou continuer les essais qui ont déjà leurs dépendances locales."
+  ],
+  "chat.plan.list.1": [
+    "Design and capabilities",
+    "策划和能力",
+    "策劃和能力",
+    "企画と能力",
+    "기획과 능력",
+    "Diseño y capacidades",
+    "Conception et capacités"
+  ],
+  "chat.plan.listsub.1": [
+    "3D space, key and gate, checkpoint",
+    "三轴空间、钥匙与门、检查点",
+    "三軸空間、鑰匙與門、檢查點",
+    "3D 空間、鍵と扉、チェックポイント",
+    "3D 공간, 열쇠와 문, 체크포인트",
+    "Espacio 3D, llave y puerta, punto de control",
+    "Espace 3D, clé et porte, point de contrôle"
+  ],
+  "chat.plan.pill.1": [
+    "To review",
+    "待审阅",
+    "待審閱",
+    "要確認",
+    "검토 대기",
+    "Por revisar",
+    "À examiner"
+  ],
+  "chat.plan.list.2": [
+    "Asset checklist",
+    "资源清单",
+    "資源清單",
+    "アセットチェックリスト",
+    "에셋 체크리스트",
+    "Lista de recursos",
+    "Liste des ressources"
+  ],
+  "chat.plan.listsub.2": [
+    "Keep existing models; retry only failed items",
+    "已有模型保留；失败项独立重试",
+    "已有模型保留；失敗項獨立重試",
+    "既存モデルは保持し、失敗した項目だけ再試行する",
+    "기존 모델은 유지하고, 실패한 항목만 다시 시도합니다",
+    "Conservar los modelos existentes; reintentar solo los elementos fallidos",
+    "Conserver les modèles existants ; réessayer uniquement les éléments échoués"
+  ],
+  "chat.plan.pill.2": [
+    "Waiting",
+    "等待前置",
+    "等待前置",
+    "前置待ち",
+    "선행 작업 대기",
+    "En espera",
+    "En attente"
+  ],
+  "chat.plan.list.3": [
+    "Level and workflow",
+    "关卡与工作流",
+    "關卡與工作流程",
+    "レベルとワークフロー",
+    "레벨과 워크플로",
+    "Nivel y flujo de trabajo",
+    "Niveau et workflow"
+  ],
+  "chat.plan.listsub.3": [
+    "Objects, scenes and rules in the same project",
+    "同一工程中的对象、场景及规则",
+    "同一專案中的物件、場景及規則",
+    "同じプロジェクト内のオブジェクト、シーン、ルール",
+    "같은 프로젝트의 오브젝트, 장면, 규칙",
+    "Objetos, escenas y reglas en el mismo proyecto",
+    "Objets, scènes et règles dans le même projet"
+  ],
+  "chat.plan.pill.3": [
+    "Not committed",
+    "未提交",
+    "未提交",
+    "未コミット",
+    "커밋되지 않음",
+    "Sin confirmar",
+    "Non validé"
+  ],
+  "chat.plan.list.4": [
+    "Playtest evidence",
+    "试玩验证",
+    "試玩驗證",
+    "試遊エビデンス",
+    "플레이테스트 증거",
+    "Evidencia de prueba de juego",
+    "Preuve d’essai de jeu"
+  ],
+  "chat.plan.listsub.4": [
+    "Observe pickup → unlock → exit",
+    "实际取钥匙 → 开门 → 到达出口",
+    "實際取鑰匙 → 開門 → 到達出口",
+    "取得 → 解錠 → 到達を実際に確認する",
+    "획득 → 잠금 해제 → 도착을 실제로 확인",
+    "Observar recogida → apertura → llegada",
+    "Observer ramassage → déverrouillage → arrivée"
+  ],
+  "chat.plan.pill.4": [
+    "Not run",
+    "未运行",
+    "未執行",
+    "未実行",
+    "미실행",
+    "Sin ejecutar",
+    "Non exécuté"
+  ]
+}

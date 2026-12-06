@@ -354,7 +354,11 @@ impl egui::Widget for Button<'_> {
                 if hovered { BUTTON_PRIMARY_HOVER } else { BUTTON_PRIMARY },
             ),
             ButtonKind::Text => (BUTTON_TEXT, Color32::TRANSPARENT, Color32::TRANSPARENT),
-            ButtonKind::Danger => (BUTTON_DANGER, if hovered { BUTTON_HOVER_FILL } else { PAPER }, if hovered { BUTTON_HOVER_BORDER } else { INPUT_BORDER }),
+            ButtonKind::Danger => (
+                BUTTON_DANGER,
+                if hovered { BUTTON_HOVER_FILL } else { PAPER },
+                if hovered { BUTTON_HOVER_BORDER } else { INPUT_BORDER },
+            ),
         };
         if !enabled {
             // 禁用态 0.58 不透明度：各颜色向所在背景过渡。
