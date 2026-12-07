@@ -587,3 +587,33 @@ fn card() -> egui::Frame {
 pub fn background() -> egui::Frame {
     egui::Frame::new().fill(CANVAS).inner_margin(20)
 }
+
+/// 新画板复用的移动端文件选择：开始一次系统选择并逐帧轮询结果。
+#[cfg(target_os = "android")]
+pub(crate) enum PickStatus {
+    Pending,
+    Cancelled,
+    Ready,
+}
+
+#[cfg(target_os = "android")]
+pub(crate) struct MobilePick(mobile::Selection);
+
+#[cfg(target_os = "android")]
+impl MobilePick {
+    pub(crate) fn begin() -> Result<Self, String> {
+        Ok(Self(mobile::Selection::new()?))
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<PickStatus, String> {
+        Ok(match self.0.poll()? {
+            mobile::Status::Pending => PickStatus::Pending,
+            mobile::Status::Cancelled => PickStatus::Cancelled,
+            mobile::Status::Ready => PickStatus::Ready,
+        })
+    }
+
+    pub(crate) fn take_files(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.0.files)
+    }
+}

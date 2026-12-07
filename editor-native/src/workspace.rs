@@ -9,6 +9,7 @@ use crate::{
     scene_panel::{self, SceneFacts, SceneIntent},
     capture_panel::{CaptureFacts, CaptureIntent},
     clip_panel::{ClipFacts, ClipIntent, Encode},
+    imports_panel::ImportFacts,
     tuning_panel::{TuningFacts, TuningIntent},
     publish_panel::{Build, PublishFacts, PublishIntent},
     workflow_panel::{WorkflowFacts, WorkflowIntent},
@@ -160,7 +161,10 @@ impl Editor {
                 }
             }
             Place::Imports => {
-                if let Some(panel) = self.assets.as_mut() {
+                // 3D 工程用新模型与资源画板；2D 工程继续用既有资源面板。
+                if self.project_dimension() == "3D" {
+                    self.imports_page(ui);
+                } else if let Some(panel) = self.assets.as_mut() {
                     let intent = panel.show(ui, self.map_copy, &self.view, self.busy);
                     if let crate::asset_panel::Intent::Run(action) = intent {
                         self.send(action);
@@ -333,6 +337,45 @@ impl Editor {
             // 3D 目标检查、出包与平台上传的回执接入前按钮保持禁用，不会走到这里。
             Some(PublishIntent::Check | PublishIntent::Build | PublishIntent::CheckUpload | PublishIntent::UploadAgain) => {}
             Some(PublishIntent::PreviewQuality) | None => {}
+        }
+    }
+
+    /// 模型与资源页：导入沿既有 ImportAssets 动作，回执到达后清掉请求并刷新资产列表。
+    fn imports_page(&mut self, ui: &mut egui::Ui) {
+        self.load_scene_document();
+        let selected = self.view.selected.clone();
+        let scene = selected.as_ref().filter(|document| document["kind"] == "scene3d")
+            .map(|document| document as &serde_json::Value);
+        self.scene.ensure_selection(scene_panel::objects(scene));
+        if self.view.assets.is_some() {
+            self.assets_requested = false;
+        } else if !self.busy && !self.assets_requested {
+            self.assets_requested = true;
+            self.send(Action::Assets);
+        }
+        let receipt = self.view.asset_receipt.clone();
+        if let Some((id, _)) = &receipt {
+            if self.imports.request() == Some(*id) {
+                self.imports.done();
+                self.assets_requested = true;
+                self.send(Action::Assets);
+            }
+        }
+        let assets = self.view.assets.clone();
+        let assets = assets.as_deref().map(Vec::as_slice);
+        let facts = ImportFacts {
+            assets,
+            scene,
+            object: self.scene.selected_object(),
+            project: self.view.project_id.as_deref().unwrap_or(""),
+            head: &self.view.head,
+            notice: self.scene_notice.as_deref(),
+            writable: self.available && !self.busy && !self.view.read_only,
+            busy: self.busy,
+        };
+        if let Some(action) = self.imports.show(ui, self.map_copy, facts) {
+            self.scene_notice = None;
+            self.send(action);
         }
     }
 

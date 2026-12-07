@@ -2,7 +2,7 @@ use crate::project::{self, Action, Snapshot, Update};
 use crate::{
     chat_panel, map_copy,
     map_workspace::{self, MapContext, ReviewIntent, Workspace},
-    capture_panel, clip_panel, publish_panel, scene_panel, shell, tuning_panel, workflow_panel,
+    capture_panel, clip_panel, imports_panel, publish_panel, scene_panel, shell, tuning_panel, workflow_panel,
 };
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
@@ -59,6 +59,8 @@ pub(crate) fn open(
                 publish: Default::default(),
                 clip: Default::default(),
                 tuning: Default::default(),
+                imports: Default::default(),
+                assets_requested: false,
                 scene_requested: None,
                 scene_notice: None,
                 queued_create: None,
@@ -150,6 +152,10 @@ struct Editor {
     clip: clip_panel::ClipPanel,
     /// 试玩调参页的草稿、基准与审阅阶段。
     tuning: tuning_panel::TuningPanel,
+    /// 模型与资源页的路径输入与导入请求。
+    imports: imports_panel::ImportsPanel,
+    /// 已发起资产列表读取，回执到达前不重复发起。
+    assets_requested: bool,
     /// 已有工程打开时排队的新建意图，等关闭回执到达后再创建。
     queued_create: Option<(String, project::AuthoringMode)>,
     created_pending: bool,
@@ -221,7 +227,7 @@ impl Editor {
                 self.home_target = None;
             }
             // 场景页按 Core 的原始错误码判断冲突与过期；成功回执清除上一次的错误。
-            if self.place == shell::Place::Scene || self.place == shell::Place::Tuning {
+            if self.place == shell::Place::Scene || self.place == shell::Place::Tuning || self.place == shell::Place::Imports {
                 match &update.result {
                     Err(error) => self.scene_notice = Some(error.clone()),
                     Ok(_) => self.scene_notice = None,

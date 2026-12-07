@@ -1,1 +1,515 @@
-//! 占位：imports_panel 由画板任务实现。
+//! 模型与资源画板：本地模型导入、预检状态、对象绑定影响与已导入资源。
+//! 导入沿既有的 ImportAssets 动作与回执；预检由 Core 在导入时执行，未导入前如实显示待预检。
+use crate::{
+    clip_panel::preview,
+    design::{self, ButtonKind, Tone},
+    map_copy, project::Action,
+    workflow_panel::{access, entries},
+};
+use eframe::egui::{self, RichText};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ImportFacts<'a> {
+    /// Core 返回的已导入资产列表；尚未读取时为 None。
+    pub assets: Option<&'a [serde_json::Value]>,
+    /// kind 为 scene3d 的文档；尚未加载时为 None。
+    pub scene: Option<&'a serde_json::Value>,
+    /// 场景页选中的对象 id。
+    pub object: Option<&'a str>,
+    pub project: &'a str,
+    pub head: &'a str,
+    /// 最近一次导入的错误码文本。
+    pub notice: Option<&'a str>,
+    pub writable: bool,
+    pub busy: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ImportsPanel {
+    /// 正在选择的文件路径文本（每行一个）；没有进行中的选择时为 None。
+    paths: Option<String>,
+    request: Option<Uuid>,
+    report_open: bool,
+    #[cfg(target_os = "android")]
+    notice: Option<String>,
+    #[cfg(target_os = "android")]
+    pick: Option<crate::asset_panel::MobilePick>,
+}
+
+/// 从路径文本里取出非空行。
+fn files(paths: &str) -> Vec<PathBuf> {
+    paths.lines().filter(|line| !line.trim().is_empty()).map(PathBuf::from).collect()
+}
+
+fn file_name(path: &PathBuf) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// 所选模型对象的当前绑定：对象名、资源 id 与资源版本。
+fn binding<'a>(scene: Option<&'a serde_json::Value>, object: Option<&'a str>) -> Option<(&'a str, &'a str, &'a str)> {
+    let scene = scene?;
+    let id = object?;
+    let objects = scene.pointer("/body/objects")?.as_array()?;
+    let target = objects.iter().find(|item| item["id"] == id)?;
+    let resource = target["model"]["resourceId"].as_str()?;
+    let version = scene.pointer("/body/resources")?.as_array()?
+        .iter().find(|item| item["id"] == resource)?["version"].as_str()?;
+    Some((target["name"].as_str()?, resource, version))
+}
+
+impl ImportsPanel {
+    /// 当前导入请求的 id，工作区用它核对回执。
+    pub(crate) fn request(&self) -> Option<Uuid> {
+        self.request
+    }
+
+    /// 导入回执已到：清掉路径输入，等待资产列表刷新。
+    pub(crate) fn done(&mut self) {
+        self.paths = None;
+        self.request = None;
+    }
+
+    /// 绘制整页并返回需要执行的导入动作。
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: ImportFacts<'_>) -> Option<Action> {
+        // 移动端的系统选择是异步的：每一帧轮询，结果就绪后转成路径文本。
+        #[cfg(target_os = "android")]
+        if let Some(pick) = self.pick.as_mut() {
+            match pick.poll() {
+                Ok(crate::asset_panel::PickStatus::Pending) => {
+                    ui.ctx().request_repaint();
+                }
+                Ok(crate::asset_panel::PickStatus::Cancelled) => self.pick = None,
+                Ok(crate::asset_panel::PickStatus::Ready) => {
+                    let names = pick.take_files().iter().map(|path| path.to_string_lossy().to_owned()).collect::<Vec<_>>().join("\n");
+                    self.paths = Some(names);
+                    self.pick = None;
+                }
+                Err(code) => {
+                    self.paths = Some(String::new());
+                    self.pick = None;
+                    self.notice = Some(code);
+                }
+            }
+        }
+        let selected = self.paths.as_deref().map(files).unwrap_or_default();
+        let candidate = selected.first().cloned();
+        let name = candidate.as_ref().map(file_name);
+        // 同名来源再次导入属于重导入：按设计稿提示不会覆盖既有引用。
+        let assets = facts.assets.unwrap_or(&[]);
+        let diff = name.as_ref().is_some_and(|name| {
+            assets.iter().any(|asset| {
+                let metadata = &asset["metadata"];
+                if metadata["name"].as_str() == Some(name.as_str()) {
+                    return true;
+                }
+                metadata["logicalPath"].as_str()
+                    .and_then(|path| PathBuf::from(path).file_name().map(|part| part.to_string_lossy().into_owned()))
+                    .is_some_and(|base| base == *name)
+            })
+        });
+        #[cfg(target_os = "android")]
+        let local = self.notice.clone();
+        #[cfg(not(target_os = "android"))]
+        let local: Option<String> = None;
+        let notice = local.as_deref().or(facts.notice);
+        let state = match (notice, name.is_some(), diff) {
+            (Some(_), _, _) => "failed",
+            (_, true, true) => "diff",
+            (_, true, false) => "inspect",
+            _ => "empty",
+        };
+        let subject = binding(facts.scene, facts.object).map(|(name, _, _)| name.to_owned())
+            .or_else(|| facts.scene.and_then(|scene| scene.pointer("/body/name")).and_then(|value| value.as_str()).map(str::to_owned));
+        let (tone, title, note) = match state {
+            "failed" => (Tone::Error, copy.t("imports.ui.failed.banner.1").to_owned(), notice.unwrap_or("").to_owned()),
+            "diff" => (Tone::Info, copy.t("imports.diff.banner.1").to_owned(), copy.t("imports.diff.note.1").to_owned()),
+            "inspect" => (Tone::Ok, copy.t("imports.inspect.banner.1").to_owned(), copy.t("imports.inspect.note.1").to_owned()),
+            _ => (Tone::Info, copy.t("imports.state.inspect.title").to_owned(), copy.t("imports.ui.choose").to_owned()),
+        };
+        record_text("imports.state", state);
+        design::banner(ui, tone, &title, &note, |_ui| {});
+        ui.add_space(6.);
+        let mut action = None;
+        let width = ui.available_width();
+        if width >= 525. {
+            let right = ((width - 14.) * 0.9 / 2.25).max(240.).min(width * 0.45);
+            let left = width - 14. - right;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.;
+                let left_area = ui.allocate_ui_with_layout(egui::vec2(left, ui.available_height()), egui::Layout::top_down(egui::Align::Min),
+                    |ui| action = self.import(ui, copy, &facts, name.as_deref(), &subject, state)).response.rect;
+                let right_area = ui.allocate_ui_with_layout(egui::vec2(right, ui.available_height()), egui::Layout::top_down(egui::Align::Min),
+                    |ui| self.impact(ui, copy, &facts, name.as_deref(), &subject)).response.rect;
+                (left_area, right_area)
+            }).inner;
+        } else {
+            action = self.import(ui, copy, &facts, name.as_deref(), &subject, state);
+            ui.add_space(12.);
+            self.impact(ui, copy, &facts, name.as_deref(), &subject);
+        }
+        action
+    }
+
+    /// 左栏本地模型导入：来源与约定、预检行、路径输入与导入操作。
+    fn import(
+        &mut self,
+        ui: &mut egui::Ui,
+        copy: map_copy::Copy,
+        facts: &ImportFacts<'_>,
+        name: Option<&str>,
+        subject: &Option<String>,
+        state: &str,
+    ) -> Option<Action> {
+        const INPUT_BORDER: egui::Color32 = egui::Color32::from_rgb(212, 224, 238);
+        let mut action = None;
+        let top = ui.cursor().min;
+        design::panel(ui, |ui| {
+            design::panel_heading(ui, copy.t("imports.shared.heading.1"));
+            ui.spacing_mut().item_spacing.y = 12.;
+            // 范围：有所选对象时只绑定该对象，否则落到整个场景。
+            let scope = subject.as_deref()
+                .map(|subject| copy.t("imports.shared.value.3").replace("{0}", subject))
+                .unwrap_or_else(|| copy.t("imports.ui.scene").to_owned());
+            entries(ui, &[
+                (copy.t("imports.shared.label.1"), name.unwrap_or("\u{2014}")),
+                (copy.t("imports.shared.label.2"), copy.t("imports.shared.value.2")),
+                (copy.t("imports.shared.label.3"), scope.as_str()),
+                (copy.t("imports.shared.label.4"), copy.t("imports.shared.value.4")),
+            ]);
+            // 预检由 Core 在导入时执行：选了文件但还没导入时，三项如实显示待预检。
+            if name.is_some() {
+                for (index, label) in ["imports.shared.label.5", "imports.shared.label.6", "imports.shared.label.7"].into_iter().enumerate() {
+                    let before = ui.cursor().min;
+                    design::list_row(ui, copy.t(label), None, |ui| {
+                        design::pill(ui, copy.t("imports.ui.pending"), Tone::Neutral);
+                    });
+                    let after = ui.cursor().min.y - ui.spacing().item_spacing.y;
+                    record_index("imports.row", index, egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), before.y), egui::pos2(ui.max_rect().right(), after)));
+                }
+            } else {
+                let note = ui.label(RichText::new(copy.t("imports.ui.choose")).size(13.).color(design::MUTED));
+                record("imports.choose", note.rect);
+            }
+            if let Some(paths) = self.paths.as_mut() {
+                // 路径输入：桌面端粘贴或拖入绝对路径，每行一个；移动端由系统选择器填入授权槽路径。
+                let response = egui::Frame::new()
+                    .fill(design::PAPER)
+                    .stroke(egui::Stroke::new(1., INPUT_BORDER))
+                    .corner_radius(7)
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let edit = egui::TextEdit::multiline(paths)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(copy.t("imports.ui.paths"));
+                        ui.add(crate::editor_text::field(edit, true))
+                    })
+                    .response;
+                record("imports.paths", response.rect);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.;
+                let response = ui.add_enabled(!facts.busy, design::button(copy.t("imports.shared.button.1"), Some("上传"), ButtonKind::Default));
+                record("imports.choose_button", response.rect);
+                if response.clicked() {
+                    // 桌面端显示路径输入；移动端打开系统文件选择。
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        self.paths = Some(self.paths.clone().unwrap_or_default());
+                    }
+                    #[cfg(target_os = "android")]
+                    match crate::asset_panel::MobilePick::begin() {
+                        Ok(pick) => {
+                            self.pick = Some(pick);
+                            ui.ctx().request_repaint();
+                        }
+                        Err(code) => {
+                            self.notice = Some(code);
+                            self.paths = Some(String::new());
+                        }
+                    }
+                }
+                let selected = self.paths.as_deref().map(files).unwrap_or_default();
+                let ready = facts.writable && !facts.busy && !selected.is_empty()
+                    && selected.len() <= 64 && selected.iter().all(|path| path.is_absolute());
+                let label = if state == "diff" { "imports.diff.button.1" } else { "imports.shared.button.2" };
+                let response = ui.add_enabled(ready, design::button(copy.t(label), Some("对勾"), ButtonKind::Primary));
+                record("imports.import_button", response.rect);
+                record_text("imports.import.label", label);
+                record_text("imports.import.enabled", if ready { "true" } else { "false" });
+                if response.clicked() {
+                    let request_id = *self.request.get_or_insert_with(Uuid::new_v4);
+                    record_text("imports.import.sent", &selected.iter().map(|path| path.to_string_lossy().to_owned()).collect::<Vec<_>>().join("|"));
+                    action = Some(Action::ImportAssets {
+                        project: facts.project.to_owned(),
+                        head: facts.head.to_owned(),
+                        files: selected,
+                        request_id,
+                    });
+                }
+            });
+        });
+        record_panel(ui, top, "imports.import");
+        action
+    }
+
+    /// 右栏对象与影响：对象所在场景、当前绑定与候选版本、导入报告和已导入资源。
+    fn impact(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: &ImportFacts<'_>, name: Option<&str>, subject: &Option<String>) {
+        let top = ui.cursor().min;
+        design::panel(ui, |ui| {
+            design::panel_heading(ui, copy.t("imports.shared.heading.2"));
+            ui.spacing_mut().item_spacing.y = 12.;
+            let context = subject.as_deref()
+                .map(|subject| copy.t("imports.ui.context").replace("{0}", subject))
+                .unwrap_or_else(|| copy.t("imports.ui.scene").to_owned());
+            preview(ui, &context, None);
+            let bound = binding(facts.scene, facts.object)
+                .map(|(_, id, version)| copy.t("imports.ui.binding").replace("{0}", id).replace("{1}", version));
+            record_text("imports.bound", bound.as_deref().unwrap_or(""));
+            entries(ui, &[
+                (copy.t("imports.shared.label.8"), bound.as_deref().unwrap_or("\u{2014}")),
+                (copy.t("imports.shared.label.9"), name.unwrap_or("\u{2014}")),
+                (copy.t("imports.shared.label.10"), copy.t("imports.shared.value.5")),
+            ]);
+            ui.add_space(4.);
+            access(ui, copy.t("imports.shared.access.1"), copy.t("imports.shared.access.2"), &mut self.report_open);
+            // 已导入资源来自 Core 的资产列表，保留既有资源面板的可见性。
+            ui.add_space(4.);
+            ui.label(RichText::new(copy.t("imports.ui.imported")).size(13.).strong().color(design::INK));
+            let assets = facts.assets.unwrap_or(&[]);
+            if assets.is_empty() {
+                let note = ui.label(RichText::new(copy.t("imports.ui.empty")).size(13.).color(design::MUTED));
+                record("imports.assets_empty", note.rect);
+            }
+            for (index, asset) in assets.iter().take(50).enumerate() {
+                let metadata = &asset["metadata"];
+                let title = metadata["name"].as_str().unwrap_or("");
+                let detail = metadata["logicalPath"].as_str().unwrap_or("");
+                let before = ui.cursor().min;
+                design::list_row(ui, title, (!detail.is_empty()).then_some(detail), |ui| {
+                    design::pill(ui, metadata["assetType"].as_str().unwrap_or(""), Tone::Neutral);
+                });
+                let after = ui.cursor().min.y - ui.spacing().item_spacing.y;
+                record_index("imports.asset", index, egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), before.y), egui::pos2(ui.max_rect().right(), after)));
+            }
+        });
+        record_panel(ui, top, "imports.impact");
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROBES: std::cell::RefCell<Vec<(String, egui::Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEXTS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record(name: &str, rect: egui::Rect) {
+    PROBES.with_borrow_mut(|probes| probes.push((name.to_owned(), rect)));
+}
+
+#[cfg(test)]
+fn record_index(name: &str, index: usize, rect: egui::Rect) {
+    record(&format!("{name}.{index}"), rect);
+}
+
+#[cfg(test)]
+fn record_text(name: &str, value: &str) {
+    TEXTS.with_borrow_mut(|texts| texts.push((name.to_owned(), value.to_owned())));
+}
+
+#[cfg(test)]
+fn record_panel(ui: &egui::Ui, top: egui::Pos2, name: &str) {
+    let bottom = ui.cursor().min.y - ui.spacing().item_spacing.y;
+    record(name, egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), top.y), egui::pos2(ui.max_rect().right(), bottom)));
+}
+
+#[cfg(not(test))]
+fn record(_name: &str, _rect: egui::Rect) {}
+
+#[cfg(not(test))]
+fn record_index(_name: &str, _index: usize, _rect: egui::Rect) {}
+
+#[cfg(not(test))]
+fn record_text(_name: &str, _value: &str) {}
+
+#[cfg(not(test))]
+fn record_panel(_ui: &egui::Ui, _top: egui::Pos2, _name: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: egui::Vec2 = egui::vec2(1440., 960.);
+    const GATE: &str = "81100000-0000-4000-8000-0000000000f2";
+
+    fn scene() -> serde_json::Value {
+        serde_json::json!({"documentId":"81100000-0000-4000-8000-0000000000f1","versionId":"v3","body":{"name":"Beacon Dock",
+            "resources":[{"id":"81100000-0000-4000-8000-0000000000f3","version":"v3","mediaType":"model/gltf-binary",
+                          "sha256":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bytes":12,
+                          "license":{"source":"local","rights":"local"}}],
+            "objects":[{"id":GATE,"name":"Signal Gate","kind":"model","parent":null,
+                        "transform":{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+                        "model":{"resourceId":"81100000-0000-4000-8000-0000000000f3"}}]}})
+    }
+
+    fn assets() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({"assetId":"a1","metadata":{"name":"dock_gate.glb","assetType":"model","logicalPath":"models/dock_gate.glb"}}),
+            serde_json::json!({"assetId":"a2","metadata":{"name":"paint_base.png","assetType":"image","logicalPath":"textures/paint_base.png"}}),
+        ]
+    }
+
+    fn facts<'a>(assets: Option<&'a [serde_json::Value]>, scene: Option<&'a serde_json::Value>, notice: Option<&'a str>) -> ImportFacts<'a> {
+        ImportFacts { assets, scene, object: Some(GATE), project: "p1", head: "17", notice, writable: true, busy: false }
+    }
+
+    fn rect<'a>(probes: &'a [(String, egui::Rect)], name: &str) -> egui::Rect {
+        probes.iter().rev().find(|(key, _)| key == name)
+            .unwrap_or_else(|| panic!("缺少布局探针 {name}；已有 {:?}", probes.iter().map(|(key, _)| key).collect::<Vec<_>>())).1
+    }
+
+    fn text<'a>(texts: &'a [(String, String)], name: &str) -> &'a str {
+        texts.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+            .unwrap_or_else(|| panic!("缺少文本探针 {name}"))
+    }
+
+    fn near(actual: f32, expected: f32, what: &str) {
+        assert!((actual - expected).abs() < 0.6, "{what}: {actual} ≠ {expected}");
+    }
+
+    fn style(ctx: &egui::Context) {
+        ctx.global_style_mut(|style| {
+            for kind in [egui::TextStyle::Heading, egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Small] {
+                style.text_styles.insert(kind, egui::FontId::new(13., egui::FontFamily::Proportional));
+            }
+            style.spacing.item_spacing = egui::vec2(8., 8.);
+        });
+    }
+
+    fn draw(ctx: &egui::Context, size: egui::Vec2, panel: &mut ImportsPanel, facts: ImportFacts<'_>, events: Vec<egui::Event>) {
+        ctx.run_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        }, |ctx| ctx.root_ui(|ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(design::CANVAS))
+                .show(ui, |ui| {
+                    if let Some(Action::ImportAssets { files, .. }) = panel.show(ui, map_copy::Copy::for_test(0), facts) {
+                        SENT.with_borrow_mut(|sent| sent.push(files.iter().map(|path| path.to_string_lossy().to_owned()).collect::<Vec<_>>().join("|")));
+                    }
+                });
+        })).drop_without_applying_deltas();
+    }
+
+    fn take() -> (Vec<(String, egui::Rect)>, Vec<(String, String)>) {
+        (PROBES.with_borrow_mut(std::mem::take), TEXTS.with_borrow_mut(std::mem::take))
+    }
+
+    fn settle(ctx: &egui::Context, size: egui::Vec2, panel: &mut ImportsPanel, facts: ImportFacts<'_>) -> (Vec<(String, egui::Rect)>, Vec<(String, String)>) {
+        draw(ctx, size, panel, facts, Vec::new());
+        take()
+    }
+
+    /// 命中测试按上一帧的指针位置计算：悬停、按下、松开各一帧。
+    fn click(ctx: &egui::Context, size: egui::Vec2, panel: &mut ImportsPanel, facts: ImportFacts<'_>, target: egui::Pos2) {
+        draw(ctx, size, panel, facts, vec![egui::Event::PointerMoved(target)]);
+        take();
+        draw(ctx, size, panel, facts, vec![
+            egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ]);
+        take();
+        draw(ctx, size, panel, facts, vec![
+            egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        take();
+    }
+
+    #[test]
+    fn empty_state_waits_for_a_file() {
+        // 没有候选文件：提示选择本地 GLB，不画预检行，导入不可用；选择按钮打开路径输入。
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut panel = ImportsPanel::default();
+        let scene = scene();
+        let assets = assets();
+        let (probes, texts) = settle(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None));
+        assert_eq!(text(&texts, "imports.state"), "empty");
+        assert!(probes.iter().any(|(key, _)| key == "imports.choose"), "显示选择文件说明");
+        assert!(probes.iter().all(|(key, _)| !key.starts_with("imports.row.") && key != "imports.paths"), "没有候选时不画预检行和路径输入");
+        assert_eq!(text(&texts, "imports.import.enabled"), "false");
+        assert_eq!(text(&texts, "imports.bound"), "81100000-0000-4000-8000-0000000000f3 @ v3", "当前绑定取场景文档里的资源与版本");
+        assert!(probes.iter().any(|(key, _)| key == "imports.asset.1"), "已导入资源按真实列表显示");
+        near(rect(&probes, "imports.impact").left() - rect(&probes, "imports.import").right(), 14., "栏间");
+        click(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None), rect(&probes, "imports.choose_button").center());
+        let (probes, _) = settle(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None));
+        assert!(probes.iter().any(|(key, _)| key == "imports.paths"), "选择文件后出现路径输入");
+    }
+
+    #[test]
+    fn candidate_is_pending_until_core_preflights() {
+        // 选了文件但未导入：三项如实显示待预检；导入按钮可用并发起 ImportAssets。
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut panel = ImportsPanel::default();
+        panel.paths = Some("C:\\models\\dock_gate.glb\n".to_owned());
+        let scene = scene();
+        let (probes, texts) = settle(&ctx, SIZE, &mut panel, facts(None, Some(&scene), None));
+        assert_eq!(text(&texts, "imports.state"), "inspect");
+        assert_eq!(text(&texts, "imports.import.label"), "imports.shared.button.2");
+        assert_eq!(text(&texts, "imports.import.enabled"), "true");
+        for index in 0..3 {
+            near(rect(&probes, &format!("imports.row.{index}")).height(), 37.5, "预检行高");
+        }
+        assert!(!probes.iter().any(|(key, _)| key == "imports.row.3"));
+        click(&ctx, SIZE, &mut panel, facts(None, Some(&scene), None), rect(&probes, "imports.import_button").center());
+        assert_eq!(SENT.with_borrow(|sent| sent.last().cloned()).as_deref(), Some("C:\\models\\dock_gate.glb"), "导入动作带上所选文件");
+        assert!(panel.request().is_some(), "导入请求有可核对回执的 id");
+        panel.done();
+        assert!(panel.request().is_none() && panel.paths.is_none(), "回执到达后清掉请求与路径");
+    }
+
+    #[test]
+    fn same_name_is_a_reimport() {
+        // 已导入同名资源：进入重导入差异，按钮换成确认已匹配替换。
+        let ctx = egui::Context::default();
+        let mut panel = ImportsPanel::default();
+        panel.paths = Some("C:\\models\\dock_gate.glb".to_owned());
+        let assets = assets();
+        let (_, texts) = settle(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene()), None));
+        assert_eq!(text(&texts, "imports.state"), "diff");
+        assert_eq!(text(&texts, "imports.import.label"), "imports.diff.button.1");
+    }
+
+    #[test]
+    fn relative_paths_and_errors_block_import() {
+        let ctx = egui::Context::default();
+        let mut panel = ImportsPanel::default();
+        panel.paths = Some("relative.glb".to_owned());
+        let (_, texts) = settle(&ctx, SIZE, &mut panel, facts(None, Some(&scene()), None));
+        assert_eq!(text(&texts, "imports.import.enabled"), "false", "相对路径不能导入");
+        SENT.with_borrow_mut(std::mem::take);
+        let (probes, _) = settle(&ctx, SIZE, &mut panel, facts(None, Some(&scene()), None));
+        click(&ctx, SIZE, &mut panel, facts(None, Some(&scene()), None), rect(&probes, "imports.import_button").center());
+        assert!(SENT.with_borrow(|sent| sent.is_empty()));
+        let mut panel = ImportsPanel::default();
+        panel.paths = Some("C:\\models\\dock_gate.glb".to_owned());
+        let (_, texts) = settle(&ctx, SIZE, &mut panel, facts(None, Some(&scene()), Some("HASH_MISMATCH")));
+        assert_eq!(text(&texts, "imports.state"), "failed", "导入出错时保留原始错误码");
+    }
+
+    #[test]
+    fn phone_stacks_impact_below_import() {
+        let scene = scene();
+        let mut panel = ImportsPanel::default();
+        let (probes, _) = settle(&egui::Context::default(), egui::vec2(390., 844.), &mut panel, facts(None, Some(&scene), None));
+        let left = rect(&probes, "imports.import");
+        let right = rect(&probes, "imports.impact");
+        near(left.width(), 390., "导入面板整行宽");
+        assert!(right.top() >= left.bottom() + 11., "影响面板排在导入之后");
+    }
+}
