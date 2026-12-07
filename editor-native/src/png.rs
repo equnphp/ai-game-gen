@@ -101,3 +101,39 @@ pub(crate) fn cover_uv(size: [usize; 2], rect: egui::Rect) -> egui::Rect {
     let offset = egui::vec2((1. - visible.x) / 2., (1. - visible.y) / 2.);
     egui::Rect::from_min_max(offset.to_pos2(), (offset + visible).to_pos2())
 }
+#[cfg(test)]
+mod tests {
+    use super::decode;
+
+    #[test]
+    fn decodes_rgb_rgba_and_row_filters() {
+        let cases = [
+            (include_bytes!("png_fixtures/rgb.png").as_slice(), 3, 2),
+            (include_bytes!("png_fixtures/rgba.png").as_slice(), 2, 2),
+            (include_bytes!("png_fixtures/filter-none.png").as_slice(), 3, 2),
+            (include_bytes!("png_fixtures/filter-sub.png").as_slice(), 3, 2),
+            (include_bytes!("png_fixtures/filter-up.png").as_slice(), 3, 2),
+            (include_bytes!("png_fixtures/filter-average.png").as_slice(), 3, 2),
+            (include_bytes!("png_fixtures/filter-paeth.png").as_slice(), 3, 2),
+        ];
+        for (bytes, width, height) in cases {
+            let image = decode(bytes).expect("valid PNG");
+            assert_eq!(image.size, [width, height]);
+        }
+
+        let rgb = decode(include_bytes!("png_fixtures/rgb.png")).unwrap();
+        assert_eq!(rgb.pixels[0].to_array(), [2, 4, 8, 255]);
+        // 夹具的源像素是 (13, 14, 15, 16)；egui 按预乘透明度保存颜色。
+        let rgba = decode(include_bytes!("png_fixtures/rgba.png")).unwrap();
+        assert_eq!(rgba.pixels[3].to_array(), [1, 1, 1, 16]);
+    }
+
+    #[test]
+    fn rejects_unsupported_png_inputs() {
+        // 第 28 字节是这个最小夹具里 IHDR 的最后一个字段（隔行方法）。
+        assert_eq!(include_bytes!("png_fixtures/bad-interlace.png")[28], 1);
+        assert!(decode(include_bytes!("png_fixtures/bad-signature.png")).is_err());
+        assert!(decode(include_bytes!("png_fixtures/bad-palette.png")).is_err());
+        assert!(decode(include_bytes!("png_fixtures/bad-interlace.png")).is_err());
+    }
+}
