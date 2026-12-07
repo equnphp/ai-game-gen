@@ -21,7 +21,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/audio-dev-inventory.txt" "${au
 string(SHA256 audio_digest "${audio_receipt}")
 target_compile_definitions(gg_values PRIVATE GG_AUDIO_DEV_HASH="sha256:${audio_digest}")
 target_compile_definitions(gg_runtime PRIVATE GG_AUDIO_DEV=1)
-foreach(source IN ITEMS audio_pcm audio_voices audio_wav)
+foreach(source IN ITEMS audio_wav)
   target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/${source}.cpp")
 endforeach()
 add_library(gg_audio_runtime INTERFACE)
