@@ -1,0 +1,4 @@
+{
+  "clip.ui.empty": ["No clips yet. Choose a recorded playtest in Covers & screenshots.", "尚无片段。先到封面与截图选择真实试玩。", "尚無片段。先到封面與截圖選擇真實試玩。", "まだクリップがありません。表紙とスクリーンショットで実際の試遊を選んでください。", "아직 클립이 없습니다. 표지와 스크린샷에서 실제 플레이테스트를 선택하세요.", "Aún no hay clips. Elige una prueba grabada en Portadas y capturas.", "Aucun clip pour l’instant. Choisissez un essai enregistré dans Couvertures et captures."],
+  "clip.ui.encoder": ["Verified local encoder is unavailable on this device.", "本机没有已核验的编码组件。", "本機沒有已核驗的編碼元件。", "この端末には確認済みのローカルエンコーダーがありません。", "이 기기에는 확인된 로컬 인코더가 없습니다.", "Este dispositivo no tiene un codificador local verificado.", "Cet appareil n’a pas d’encodeur local vérifié."]
+}

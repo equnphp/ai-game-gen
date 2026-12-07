@@ -1,0 +1,353 @@
+{
+  "clip.state.edit.title": [
+    "Arrange clips",
+    "编排片段",
+    "編排片段",
+    "クリップを整理",
+    "클립 정리",
+    "Organizar clips",
+    "Organiser les clips"
+  ],
+  "clip.state.encoding.title": [
+    "Encoding",
+    "正在编码",
+    "正在編碼",
+    "エンコード中",
+    "인코딩 중",
+    "Codificando",
+    "Encodage"
+  ],
+  "clip.state.missing.title": [
+    "Missing encoder",
+    "缺编码组件",
+    "缺編碼元件",
+    "エンコーダーがありません",
+    "코덱 구성 요소 없음",
+    "Falta el codificador",
+    "Encodeur manquant"
+  ],
+  "clip.state.failed.title": [
+    "Encoding interrupted",
+    "编码中断",
+    "編碼中斷",
+    "エンコードが中断されました",
+    "인코딩이 중단되었습니다",
+    "Codificación interrumpida",
+    "Encodage interrompu"
+  ],
+  "clip.state.done.title": [
+    "Ready to adopt after readback",
+    "读回后可采用",
+    "讀回後可採用",
+    "読み戻し後に採用可能",
+    "읽기 후 채택 가능",
+    "Listo para adoptar tras la lectura",
+    "Prêt à adopter après relecture"
+  ],
+  "clip.title": [
+    "Trailer editor",
+    "预告剪辑",
+    "預告剪輯",
+    "予告編エディター",
+    "예고편 편집기",
+    "Editor de tráiler",
+    "Éditeur de bande-annonce"
+  ],
+  "clip.edit.banner.1": [
+    "Editing does not change the source run",
+    "剪辑不会修改来源运行",
+    "剪輯不會修改來源執行",
+    "編集はソース実行を変更しません",
+    "편집은 원본 실행을 변경하지 않습니다",
+    "Editar no cambia la ejecución fuente",
+    "Le montage ne change pas l’exécution source"
+  ],
+  "clip.edit.note.1": [
+    "Use recorded play or replay, select and reorder clips, add titles or captions, and check audio.",
+    "以已保存的试玩或回放为源，选片段、排序、加标题／字幕并检查音轨。",
+    "以已儲存的試玩或回放為源，選片段、排序、加標題／字幕並檢查音軌。",
+    "保存された試遊またはリプレイをソースにし、クリップを選択して並べ替え、タイトル／字幕を追加し、音声を確認します。",
+    "저장된 플레이테스트나 리플레이를 소스로 사용하고, 클립을 선택·정렬하고, 제목/자막을 추가하고, 오디오를 확인합니다.",
+    "Usa una partida o repetición grabada como fuente, selecciona y reordena clips, añade títulos o subtítulos y revisa el audio.",
+    "Utilise une partie ou relecture enregistrée comme source, sélectionne et réordonne les clips, ajoute titres ou sous-titres et vérifie l’audio."
+  ],
+  "clip.encoding.banner.1": [
+    "Encoding MP4 (example state)",
+    "正在编码 MP4（示例状态）",
+    "正在編碼 MP4（示例狀態）",
+    "MP4 をエンコード中（例示状態）",
+    "MP4 인코딩 중(예시 상태)",
+    "Codificando MP4 (estado de ejemplo)",
+    "Encodage MP4 (état d’exemple)"
+  ],
+  "clip.encoding.note.1": [
+    "Duration, dimensions and audio are read back before the video can be used.",
+    "完成后先读回时长、画幅和音轨，之后才可入库使用。",
+    "完成後先讀回時長、畫幅和音軌，之後才可入庫使用。",
+    "完了後、使用する前に長さ、寸法、音声を読み戻します。",
+    "완료 후 사용하기 전에 길이, 해상도, 오디오를 다시 읽습니다.",
+    "Antes de usarse, se leen la duración, dimensiones y audio.",
+    "Avant utilisation, la durée, les dimensions et l’audio sont relus."
+  ],
+  "clip.missing.banner.1": [
+    "Verified local encoder is missing",
+    "缺少已核验的本机编码组件",
+    "缺少已核驗的本機編碼元件",
+    "検証済みローカルエンコーダーがありません",
+    "검증된 로컬 코덱이 없습니다",
+    "Falta el codificador local verificado",
+    "L’encodeur local validé est manquant"
+  ],
+  "clip.missing.note.1": [
+    "Original footage and adopted covers are still available. Install the component, then retry only the video.",
+    "原片段和已采用封面仍然可用。安装所需组件后，只重试视频。",
+    "原片段和已採用封面仍然可用。安裝所需元件後，只重試影片。",
+    "元の映像と採用済みカバーは引き続き利用できます。必要なコンポーネントをインストールし、動画だけを再試行してください。",
+    "원본 영상과 채택된 표지는 계속 사용할 수 있습니다. 구성 요소를 설치한 후 영상만 다시 시도하세요.",
+    "El material original y las portadas adoptadas siguen disponibles. Instala el componente y reintenta solo el video.",
+    "Les rushes d’origine et les couvertures adoptées restent disponibles. Installe le composant, puis réessaie uniquement la vidéo."
+  ],
+  "clip.failed.banner.1": [
+    "Video encoding interrupted",
+    "视频编码已中断",
+    "影片編碼已中斷",
+    "動画エンコードが中断されました",
+    "영상 인코딩이 중단되었습니다",
+    "La codificación de video se interrumpió",
+    "L’encodage vidéo a été interrompu"
+  ],
+  "clip.failed.note.1": [
+    "Completed covers are untouched. Inspect the task and retry only this video.",
+    "已完成的封面不受影响。查看任务，再重试这个视频。",
+    "已完成的封面不受影響。查看工作，再重試這個影片。",
+    "完成したカバーは影響を受けません。タスクを確認し、この動画だけを再試行してください。",
+    "완료된 표지는 영향을 받지 않습니다. 작업을 확인하고 이 영상만 다시 시도하세요.",
+    "Las portadas completadas no se afectan. Revisa la tarea y reintenta solo este video.",
+    "Les couvertures terminées ne sont pas touchées. Inspecte la tâche et réessaie uniquement cette vidéo."
+  ],
+  "clip.done.banner.1": [
+    "Ready after readback (example state)",
+    "读回通过后可采用（示例状态）",
+    "讀回通過後可採用（示例狀態）",
+    "読み戻し成功後に採用可能（例示状態）",
+    "읽기 통과 후 채택 가능(예시 상태)",
+    "Listo para adoptar tras la lectura (estado de ejemplo)",
+    "Prêt à adopter après relecture (état d’exemple)"
+  ],
+  "clip.done.note.1": [
+    "Example readback: 1080p, 24 seconds, stereo audio. No real media was generated.",
+    "示例读回：1080p、24 秒、有立体声音轨。不代表真实媒体已生成。",
+    "示例讀回：1080p、24 秒、有立體聲音軌。不代表真實媒體已產生。",
+    "読み戻し例：1080p、24 秒、ステレオ音声。実際のメディアは生成されていません。",
+    "읽기 예시: 1080p, 24초, 스테레오 오디오. 실제 미디어는 생성되지 않았습니다.",
+    "Lectura de ejemplo: 1080p, 24 segundos, audio estéreo. No se generó ningún medio real.",
+    "Relecture d’exemple : 1080p, 24 secondes, audio stéréo. Aucun média réel n’a été généré."
+  ],
+  "clip.shared.heading.1": [
+    "Trailer timeline",
+    "预告时间轴",
+    "預告時間軸",
+    "予告タイムライン",
+    "예고편 타임라인",
+    "Cronología del tráiler",
+    "Chronologie de la bande-annonce"
+  ],
+  "clip.shared.caption.1": [
+    "Illustrative game image · editor and debugging overlays excluded",
+    "游戏画布示意 · 编辑器与调试层不进入成片",
+    "遊戲畫布示意 · 編輯器與偵錯層不進入成片",
+    "ゲーム画面のイラスト · エディターとデバッグ表示は成果物に入りません",
+    "게임 화면 예시 · 편집기와 디버그 오버레이는 최종 영상에 제외",
+    "Imagen ilustrativa del juego · el editor y las superposiciones de depuración se excluyen",
+    "Image de jeu illustrative · l’éditeur et les superpositions de débogage sont exclues"
+  ],
+  "clip.shared.list.1": [
+    "01 · Lighthouse exterior",
+    "01 · 灯塔外景",
+    "01 · 燈塔外景",
+    "01 · 灯台の外観",
+    "01 · 등대 외관",
+    "01 · Exterior del faro",
+    "01 · Extérieur du phare"
+  ],
+  "clip.shared.listsub.1": [
+    "00:02–00:11",
+    "00:02–00:11",
+    "00:02–00:11",
+    "00:02–00:11",
+    "00:02–00:11",
+    "00:02–00:11",
+    "00:02–00:11"
+  ],
+  "clip.shared.button.1": [
+    "Move down",
+    "下移",
+    "下移",
+    "下へ移動",
+    "아래로 이동",
+    "Mover abajo",
+    "Descplacer"
+  ],
+  "clip.shared.list.2": [
+    "02 · Gate unlock",
+    "02 · 信号门解锁",
+    "02 · 訊號門解鎖",
+    "02 · 門の解錠",
+    "02 · 문 잠금 해제",
+    "02 · Apertura de la puerta",
+    "02 · Déverrouillage de la porte"
+  ],
+  "clip.shared.listsub.2": [
+    "00:11–00:26",
+    "00:11–00:26",
+    "00:11–00:26",
+    "00:11–00:26",
+    "00:11–00:26",
+    "00:11–00:26",
+    "00:11–00:26"
+  ],
+  "clip.shared.button.2": [
+    "Move up",
+    "上移",
+    "上移",
+    "上へ移動",
+    "위로 이동",
+    "Mover arriba",
+    "Monter"
+  ],
+  "clip.shared.heading.2": [
+    "Video settings",
+    "视频设置",
+    "影片設定",
+    "動画設定",
+    "영상 설정",
+    "Ajustes de video",
+    "Réglages vidéo"
+  ],
+  "clip.shared.label.1": [
+    "Title",
+    "标题",
+    "標題",
+    "タイトル",
+    "제목",
+    "Título",
+    "Titre"
+  ],
+  "clip.shared.label.2": [
+    "Captions",
+    "字幕",
+    "字幕",
+    "字幕",
+    "자막",
+    "Subtítulos",
+    "Sous-titres"
+  ],
+  "clip.shared.label.3": [
+    "Audio",
+    "音频",
+    "音訊",
+    "オーディオ",
+    "오디오",
+    "Audio",
+    "Audio"
+  ],
+  "clip.shared.value.3": [
+    "Source gameplay audio · optional",
+    "来源游戏声音 · 可关闭",
+    "來源遊戲聲音 · 可關閉",
+    "ゲーム元音声 · 任意",
+    "원본 게임 오디오 · 선택 가능",
+    "Audio del juego fuente · opcional",
+    "Audio du jeu source · optionnel"
+  ],
+  "clip.shared.label.4": [
+    "Container",
+    "容器",
+    "容器",
+    "コンテナ",
+    "컨테이너",
+    "Contenedor",
+    "Conteneur"
+  ],
+  "clip.shared.label.5": [
+    "Permission",
+    "权限",
+    "權限",
+    "権限",
+    "권한",
+    "Permiso",
+    "Autorisation"
+  ],
+  "clip.shared.note.1": [
+    "Local export; sharing requires separate approval",
+    "本机导出；外发需单独确认",
+    "本機匯出；外發需單獨確認",
+    "ローカル書き出し。共有には別の承認が必要です",
+    "로컬 내보내기. 공유에는 별도 승인 필요",
+    "Exportación local; compartir requiere aprobación aparte",
+    "Export locale ; le partage exige une approbation distincte"
+  ],
+  "clip.shared.button.3": [
+    "Cancel encoding",
+    "取消编码",
+    "取消編碼",
+    "エンコードを取消",
+    "인코딩 취소",
+    "Cancelar codificación",
+    "Annuler l’encodage"
+  ],
+  "clip.shared.button.4": [
+    "View readback example",
+    "查看读回示例",
+    "查看讀回示例",
+    "読み戻し例を表示",
+    "읽기 예시 보기",
+    "Ver ejemplo de lectura",
+    "Voir un exemple de relecture"
+  ],
+  "clip.done.button.1": [
+    "Add to asset library",
+    "加入素材库",
+    "加入素材庫",
+    "アセットライブラリに追加",
+    "에셋 라이브러리에 추가",
+    "Añadir a la biblioteca de recursos",
+    "Ajouter à la bibliothèque de ressources"
+  ],
+  "clip.missing.button.1": [
+    "Retry this video only",
+    "只重试这个视频",
+    "只重試這個影片",
+    "この動画だけ再試行",
+    "이 영상만 다시 시도",
+    "Reintentar solo este video",
+    "Réessayer uniquement cette vidéo"
+  ],
+  "clip.shared.button.5": [
+    "Export MP4 locally",
+    "导出本机 MP4",
+    "匯出本機 MP4",
+    "MP4 をローカルに書き出す",
+    "MP4 로컬 내보내기",
+    "Exportar MP4 localmente",
+    "Exporter le MP4 localement"
+  ],
+  "clip.shared.button.6": [
+    "See missing encoder",
+    "查看缺编码组件",
+    "查看缺編碼元件",
+    "エンコーダー不足を表示",
+    "코덱 구성 요소 부족 보기",
+    "Ver falta de codificador",
+    "Voir l’encodeur manquant"
+  ],
+  "clip.shared.button.7": [
+    "Back to covers and screenshots",
+    "返回封面和截图",
+    "返回封面和截圖",
+    "カバーとスクリーンショットへ戻る",
+    "표지와 스크린샷으로 돌아가기",
+    "Volver a portadas y capturas",
+    "Retour aux couvertures et captures"
+  ]
+}

@@ -2,7 +2,7 @@ use crate::project::{self, Action, Snapshot, Update};
 use crate::{
     chat_panel, map_copy,
     map_workspace::{self, MapContext, ReviewIntent, Workspace},
-    capture_panel, publish_panel, scene_panel, shell, workflow_panel,
+    capture_panel, clip_panel, publish_panel, scene_panel, shell, workflow_panel,
 };
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
@@ -57,6 +57,7 @@ pub(crate) fn open(
                 workflow: Default::default(),
                 capture: Default::default(),
                 publish: Default::default(),
+                clip: Default::default(),
                 scene_requested: None,
                 scene_notice: None,
                 queued_create: None,
@@ -144,6 +145,8 @@ struct Editor {
     capture: capture_panel::CapturePanel,
     /// 发布与导出页的目标选择、画质预览与 Mac 架构选项。
     publish: publish_panel::PublishPanel,
+    /// 预告剪辑页的片段顺序、播放头与标题字幕。
+    clip: clip_panel::ClipPanel,
     /// 已有工程打开时排队的新建意图，等关闭回执到达后再创建。
     queued_create: Option<(String, project::AuthoringMode)>,
     created_pending: bool,

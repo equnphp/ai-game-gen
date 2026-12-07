@@ -28,6 +28,8 @@ static WORKFLOW_UI: OnceLock<Strings> = OnceLock::new();
 static CAPTURE: OnceLock<Strings> = OnceLock::new();
 static PUBLISH: OnceLock<Strings> = OnceLock::new();
 static PUBLISH_UI: OnceLock<Strings> = OnceLock::new();
+static CLIP: OnceLock<Strings> = OnceLock::new();
+static CLIP_UI: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
     "简体中文",
@@ -126,6 +128,22 @@ impl Copy {
                     .get_or_init(|| {
                         serde_json::from_str(include_str!("map_locales/publish_ui.json"))
                             .expect("embedded publish ui copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                CLIP
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/clip.json"))
+                            .expect("embedded clip copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                CLIP_UI
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/clip_ui.json"))
+                            .expect("embedded clip ui copy")
                     })
                     .get(key)
             })

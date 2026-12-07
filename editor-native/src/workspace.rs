@@ -8,6 +8,7 @@ use crate::{
     map_copy,
     scene_panel::{self, SceneFacts, SceneIntent},
     capture_panel::{CaptureFacts, CaptureIntent},
+    clip_panel::{ClipFacts, ClipIntent, Encode},
     publish_panel::{Build, PublishFacts, PublishIntent},
     workflow_panel::{WorkflowFacts, WorkflowIntent},
     shell::{self, Place, ShellState},
@@ -221,7 +222,18 @@ impl Editor {
                     None => {}
                 }
             }
-            Place::Templates | Place::Tuning | Place::Evidence | Place::Clip => self.pending(ui),
+            // 预告剪辑：片段取自已保存的试玩；本机没有已核验的编码组件时按缺组件状态显示。
+            Place::Clip => {
+                let facts = ClipFacts { clips: &[], seconds: 0, encoder_available: false, encode: Encode::Idle, frame: None, busy: self.busy };
+                match self.clip.show(ui, self.map_copy, facts) {
+                    Some(ClipIntent::SeeEncoder) => self.components = Some(Default::default()),
+                    Some(ClipIntent::BackToCapture) => self.go(Place::Capture, ui.ctx()),
+                    // 导出、取消与采用要等编码任务回执接入；缺组件时按钮不可用，不会走到这里。
+                    Some(ClipIntent::Export | ClipIntent::CancelEncode | ClipIntent::Adopt) => {}
+                    None => {}
+                }
+            }
+            Place::Templates | Place::Tuning | Place::Evidence => self.pending(ui),
         }
     }
 
