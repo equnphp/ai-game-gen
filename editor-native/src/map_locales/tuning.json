@@ -1,0 +1,506 @@
+{
+  "tuning.title": [
+    "Playtest tuning",
+    "试玩调参",
+    "試玩調參",
+    "試遊パラメータ調整",
+    "플레이테스트 조정",
+    "Ajuste de la prueba",
+    "Réglage de l’essai"
+  ],
+  "tuning.state.draft.title": [
+    "Playtest-only draft",
+    "仅试玩草稿",
+    "僅試玩草稿",
+    "試遊のみの下書き",
+    "플레이테스트 전용 초안",
+    "Borrador solo de prueba",
+    "Brouillon d’essai uniquement"
+  ],
+  "tuning.state.restart.title": [
+    "Restart from the checkpoint",
+    "需要从检查点重开",
+    "需要從檢查點重開",
+    "チェックポイントから再開が必要",
+    "체크포인트에서 다시 시작 필요",
+    "Reiniciar desde el punto de control",
+    "Reprendre depuis le point de contrôle"
+  ],
+  "tuning.state.compare.title": [
+    "Compare the saved and draft settings",
+    "对比原版和草稿",
+    "對比原版和草稿",
+    "保存版と下書きの比較",
+    "저장본과 초안 비교",
+    "Comparar los ajustes guardados y el borrador",
+    "Comparer les réglages enregistrés et le brouillon"
+  ],
+  "tuning.state.apply.title": [
+    "Review changes before adopting",
+    "核对差异并采用",
+    "核對差異並採用",
+    "採用前に変更を確認",
+    "채택 전 변경 확인",
+    "Revisar cambios antes de adoptar",
+    "Vérifier les changements avant d’adopter"
+  ],
+  "tuning.state.conflict.title": [
+    "Revision changed before adoption",
+    "采用时有版本冲突",
+    "採用時有版本衝突",
+    "採用前に版が変更された",
+    "채택 전 리비전 변경",
+    "La revisión cambió antes de adoptar",
+    "La révision a changé avant l’adoption"
+  ],
+  "tuning.state.leave.title": [
+    "Leave with a draft",
+    "离开前处理草稿",
+    "離開前處理草稿",
+    "下書きを持ったまま離れる",
+    "초안을 둔 채 떠나기",
+    "Salir con un borrador",
+    "Quitter avec un brouillon"
+  ],
+  "tuning.draft.banner.1": [
+    "Trial values do not change the project",
+    "试改值不会写入项目",
+    "試改值不會寫入專案",
+    "試行値はプロジェクトに書き込まれません",
+    "시험 값은 프로젝트에 기록되지 않음",
+    "Los valores de prueba no cambian el proyecto",
+    "Les valeurs d’essai ne modifient pas le projet"
+  ],
+  "tuning.draft.note.1": [
+    "Review and adopt to save a change. Exports never include the playtest draft.",
+    "需要保存到工程时，再审阅差异并采用。正式导出不包含试玩草稿。",
+    "需要儲存到專案時，再審閱差異並採用。正式匯出不包含試玩草稿。",
+    "変更を保存するには確認して採用してください。書き出しに試遊の下書きは含まれません。",
+    "변경을 저장하려면 검토 후 채택하세요. 내보내기에는 플레이테스트 초안이 포함되지 않습니다.",
+    "Revisa y adopta para guardar un cambio. Las exportaciones nunca incluyen el borrador de prueba.",
+    "Vérifiez puis adoptez pour enregistrer une modification. Les exports n’incluent jamais le brouillon d’essai."
+  ],
+  "tuning.restart.banner.1": [
+    "This change needs a restart",
+    "这项修改需重新开始",
+    "這項修改需重新開始",
+    "この変更には再開が必要です",
+    "이 변경에는 다시 시작이 필요함",
+    "Este cambio necesita reiniciar",
+    "Cette modification nécessite un redémarrage"
+  ],
+  "tuning.restart.note.1": [
+    "Keep this run and start the draft again at the {0} checkpoint.",
+    "保留当前记录，并从「{0}」检查点用当前草稿重新开始。",
+    "保留目前記錄，並從「{0}」檢查點用目前草稿重新開始。",
+    "この記録を保ち、「{0}」チェックポイントから下書きでやり直します。",
+    "이 기록을 유지하고 「{0}」 체크포인트에서 초안으로 다시 시작합니다.",
+    "Conserva esta ejecución y reinicia el borrador en el punto de control «{0}».",
+    "Conservez cette exécution et relancez le brouillon au point de contrôle « {0} »."
+  ],
+  "tuning.restart.action.1": [
+    "Restart at the same checkpoint",
+    "从同一检查点重开",
+    "從同一檢查點重開",
+    "同じチェックポイントから再開",
+    "같은 체크포인트에서 다시 시작",
+    "Reiniciar en el mismo punto de control",
+    "Reprendre au même point de contrôle"
+  ],
+  "tuning.compare.banner.1": [
+    "Check that runs are comparable",
+    "先核对对比条件",
+    "先核對對比條件",
+    "実行条件が同じか確認する",
+    "실행 조건이 같은지 확인",
+    "Comprueba que las ejecuciones sean comparables",
+    "Vérifiez que les exécutions sont comparables"
+  ],
+  "tuning.compare.note.1": [
+    "Both runs fix the checkpoint, inputs and seed. One run is not player statistics.",
+    "两项均固定检查点、输入与种子；单次结果不代表真实玩家统计。",
+    "兩項均固定檢查點、輸入與種子；單次結果不代表真實玩家統計。",
+    "両方の実行はチェックポイント・入力・シードを固定します。1 回の結果はプレイヤー統計ではありません。",
+    "두 실행은 체크포인트, 입력, 시드를 고정합니다. 한 번의 결과는 플레이어 통계가 아닙니다.",
+    "Ambas ejecuciones fijan el punto de control, las entradas y la semilla. Una ejecución no son estadísticas de jugadores.",
+    "Les deux exécutions fixent le point de contrôle, les entrées et la graine. Une exécution n’est pas une statistique de joueurs."
+  ],
+  "tuning.apply.banner.1": [
+    "Review changes before saving to the project",
+    "确认写入工程前先看差异",
+    "確認寫入專案前先看差異",
+    "プロジェクトに保存する前に変更を確認",
+    "프로젝트에 저장하기 전에 변경 확인",
+    "Revisa los cambios antes de guardar en el proyecto",
+    "Vérifiez les changements avant d’enregistrer dans le projet"
+  ],
+  "tuning.apply.note.1": [
+    "Only checked parameters are written to the project. A committed change can be undone.",
+    "只将已勾选的参数写回当前工程。保存成功后可撤销。",
+    "只將已勾選的參數寫回目前專案。儲存成功後可復原。",
+    "チェックしたパラメータだけをプロジェクトに書き戻します。確定した変更は元に戻せます。",
+    "선택한 매개변수만 프로젝트에 기록합니다. 커밋된 변경은 되돌릴 수 있습니다.",
+    "Solo los parámetros marcados se escriben en el proyecto. Un cambio confirmado se puede deshacer.",
+    "Seuls les paramètres cochés sont écrits dans le projet. Une modification validée peut être annulée."
+  ],
+  "tuning.conflict.banner.1": [
+    "{0} changed in the project",
+    "{0}已在原工程中修改",
+    "{0}已在原專案中修改",
+    "{0}がプロジェクトで変更されました",
+    "{0}이(가) 프로젝트에서 변경됨",
+    "{0} cambió en el proyecto",
+    "{0} a changé dans le projet"
+  ],
+  "tuning.conflict.note.1": [
+    "Keep the draft. Initial value: {0} m/s; current project: {1} m/s; draft: {2} m/s. Review again before replacing it.",
+    "保留试玩草稿。原值 {0} m/s，当前已保存 {1} m/s，试改 {2} m/s。先重新审阅，不能直接覆盖。",
+    "保留試玩草稿。原值 {0} m/s，目前已儲存 {1} m/s，試改 {2} m/s。先重新審閱，不能直接覆蓋。",
+    "下書きを保持します。初期値 {0} m/s、現在のプロジェクト {1} m/s、下書き {2} m/s。上書き前に再確認してください。",
+    "초안을 유지합니다. 초기값 {0} m/s, 현재 프로젝트 {1} m/s, 초안 {2} m/s. 덮어쓰기 전에 다시 검토하세요.",
+    "Conserva el borrador. Valor inicial: {0} m/s; proyecto actual: {1} m/s; borrador: {2} m/s. Revisa antes de sustituirlo.",
+    "Conservez le brouillon. Valeur initiale : {0} m/s ; projet actuel : {1} m/s ; brouillon : {2} m/s. Vérifiez avant de remplacer."
+  ],
+  "tuning.conflict.action.1": [
+    "Refresh the change review",
+    "刷新差异",
+    "重新整理差異",
+    "変更確認を更新",
+    "변경 검토 새로 고침",
+    "Actualizar la revisión de cambios",
+    "Actualiser la vérification des changements"
+  ],
+  "tuning.leave.banner.1": [
+    "Decide what to do with this draft",
+    "离开试玩前处理草稿",
+    "離開試玩前處理草稿",
+    "下書きをどうするか決めてください",
+    "초안을 어떻게 할지 결정",
+    "Decide qué hacer con este borrador",
+    "Décidez du sort de ce brouillon"
+  ],
+  "tuning.leave.note.1": [
+    "Keep a local playtest draft or discard it. Neither option changes the project.",
+    "可保留为本机试玩草稿或放弃。都不会写入正式项目。",
+    "可保留為本機試玩草稿或放棄。都不會寫入正式專案。",
+    "本機の試遊下書きとして保持するか破棄できます。どちらもプロジェクトは変更しません。",
+    "로컬 플레이테스트 초안으로 유지하거나 버립니다. 둘 다 프로젝트를 변경하지 않습니다.",
+    "Conserva un borrador local de prueba o descártalo. Ninguna opción cambia el proyecto.",
+    "Gardez un brouillon d’essai local ou abandonnez-le. Aucune option ne modifie le projet."
+  ],
+  "tuning.leave.action.1": [
+    "Keep the draft and leave",
+    "保留草稿并离开",
+    "保留草稿並離開",
+    "下書きを保持して離れる",
+    "초안을 유지하고 떠나기",
+    "Conservar el borrador y salir",
+    "Garder le brouillon et quitter"
+  ],
+  "tuning.leave.action.2": [
+    "Discard the draft",
+    "放弃草稿",
+    "放棄草稿",
+    "下書きを破棄",
+    "초안 버리기",
+    "Descartar el borrador",
+    "Abandonner le brouillon"
+  ],
+  "tuning.shared.heading.1": [
+    "Isolated playtest",
+    "隔离试玩",
+    "隔離試玩",
+    "隔離試遊",
+    "격리 플레이테스트",
+    "Prueba aislada",
+    "Essai isolé"
+  ],
+  "tuning.ui.checkpoint": [
+    "Checkpoint: {0} · draft excluded from exports",
+    "检查点：{0} · 试玩草稿不会打包",
+    "檢查點：{0} · 試玩草稿不會打包",
+    "チェックポイント：{0} · 下書きは書き出しに含まれません",
+    "체크포인트: {0} · 초안은 내보내기에 포함되지 않음",
+    "Punto de control: {0} · el borrador no se exporta",
+    "Point de contrôle : {0} · le brouillon n’est pas exporté"
+  ],
+  "tuning.shared.button.1": [
+    "Play with these values",
+    "按当前值试玩",
+    "按目前值試玩",
+    "この値で試遊",
+    "이 값으로 플레이테스트",
+    "Jugar con estos valores",
+    "Jouer avec ces valeurs"
+  ],
+  "tuning.shared.button.2": [
+    "Reset to saved values",
+    "回到原值",
+    "回到原值",
+    "保存値に戻す",
+    "저장값으로 되돌리기",
+    "Volver a los valores guardados",
+    "Revenir aux valeurs enregistrées"
+  ],
+  "tuning.shared.button.3": [
+    "Leave playtest",
+    "离开试玩",
+    "離開試玩",
+    "試遊を離れる",
+    "플레이테스트 나가기",
+    "Salir de la prueba",
+    "Quitter l’essai"
+  ],
+  "tuning.shared.pill.1": [
+    "Playtest only",
+    "仅试玩",
+    "僅試玩",
+    "試遊のみ",
+    "플레이테스트 전용",
+    "Solo prueba",
+    "Essai uniquement"
+  ],
+  "tuning.compare.heading.1": [
+    "Matched-condition comparison",
+    "同条件对比",
+    "同條件對比",
+    "同条件での比較",
+    "동일 조건 비교",
+    "Comparación en condiciones iguales",
+    "Comparaison à conditions égales"
+  ],
+  "tuning.compare.label.1": [
+    "Variant",
+    "方案",
+    "方案",
+    "案",
+    "변형",
+    "Variante",
+    "Variante"
+  ],
+  "tuning.compare.label.2": [
+    "Move speed",
+    "移动速度",
+    "移動速度",
+    "移動速度",
+    "이동 속도",
+    "Velocidad de movimiento",
+    "Vitesse de déplacement"
+  ],
+  "tuning.compare.label.3": [
+    "Run result",
+    "运行结果",
+    "執行結果",
+    "実行結果",
+    "실행 결과",
+    "Resultado de la ejecución",
+    "Résultat de l’exécution"
+  ],
+  "tuning.compare.label.4": [
+    "Saved revision",
+    "保存版本",
+    "儲存版本",
+    "保存版",
+    "저장 리비전",
+    "Revisión guardada",
+    "Révision enregistrée"
+  ],
+  "tuning.compare.label.5": [
+    "Playtest draft",
+    "试玩草稿",
+    "試玩草稿",
+    "試遊の下書き",
+    "플레이테스트 초안",
+    "Borrador de prueba",
+    "Brouillon d’essai"
+  ],
+  "tuning.compare.value.1": [
+    "Not run",
+    "未运行",
+    "未執行",
+    "未実行",
+    "실행 안 함",
+    "No ejecutado",
+    "Non exécuté"
+  ],
+  "tuning.ui.parameters": [
+    "{0} / Parameters",
+    "{0} / 参数",
+    "{0} / 參數",
+    "{0} / パラメータ",
+    "{0} / 매개변수",
+    "{0} / Parámetros",
+    "{0} / Paramètres"
+  ],
+  "tuning.shared.option.1": [
+    "Saved",
+    "原版",
+    "原版",
+    "保存版",
+    "저장본",
+    "Guardado",
+    "Enregistré"
+  ],
+  "tuning.shared.option.2": [
+    "Playtest draft",
+    "试玩草稿",
+    "試玩草稿",
+    "試遊の下書き",
+    "플레이테스트 초안",
+    "Borrador de prueba",
+    "Brouillon d’essai"
+  ],
+  "tuning.shared.label.1": [
+    "Move speed",
+    "移动速度",
+    "移動速度",
+    "移動速度",
+    "이동 속도",
+    "Velocidad de movimiento",
+    "Vitesse de déplacement"
+  ],
+  "tuning.shared.label.2": [
+    "Saved / range",
+    "原值／范围",
+    "原值／範圍",
+    "保存値／範囲",
+    "저장값 / 범위",
+    "Guardado / rango",
+    "Enregistré / plage"
+  ],
+  "tuning.shared.label.3": [
+    "Move speed in meters per second",
+    "移动速度，米每秒",
+    "移動速度，公尺每秒",
+    "移動速度（メートル毎秒）",
+    "이동 속도 (미터매초)",
+    "Velocidad de movimiento en metros por segundo",
+    "Vitesse de déplacement en mètres par seconde"
+  ],
+  "tuning.shared.error.1": [
+    "Enter a value from {0} to {1} m/s.",
+    "请输入 {0}–{1} m/s 范围内的值。",
+    "請輸入 {0}–{1} m/s 範圍內的值。",
+    "{0}～{1} m/s の範囲で入力してください。",
+    "{0}~{1} m/s 범위의 값을 입력하세요.",
+    "Introduce un valor entre {0} y {1} m/s.",
+    "Saisissez une valeur entre {0} et {1} m/s."
+  ],
+  "tuning.shared.note.1": [
+    "Only affects {0}. Speed can update during a run when supported; a changed spawn point needs a restart.",
+    "只影响{0}。试改速度可按运行能力热更新；改变出生位置需要重开。",
+    "只影響{0}。試改速度可按執行能力熱更新；改變出生位置需要重開。",
+    "{0}にのみ影響します。速度は対応していれば実行中に更新できます。出現位置の変更には再開が必要です。",
+    "{0}에만 영향을 줍니다. 속도는 지원되면 실행 중 갱신할 수 있고, 출생 위치 변경에는 다시 시작이 필요합니다.",
+    "Solo afecta a {0}. La velocidad puede actualizarse durante una ejecución si se admite; cambiar el punto de aparición necesita reiniciar.",
+    "N’affecte que {0}. La vitesse peut être mise à jour pendant une exécution si c’est pris en charge ; un point d’apparition modifié nécessite un redémarrage."
+  ],
+  "tuning.shared.label.4": [
+    "Object",
+    "对象",
+    "物件",
+    "オブジェクト",
+    "객체",
+    "Objeto",
+    "Objet"
+  ],
+  "tuning.shared.label.5": [
+    "Base revision",
+    "基准",
+    "基準",
+    "基準リビジョン",
+    "기준 리비전",
+    "Revisión base",
+    "Révision de base"
+  ],
+  "tuning.shared.label.6": [
+    "Proposed change",
+    "变更",
+    "變更",
+    "提案する変更",
+    "제안 변경",
+    "Cambio propuesto",
+    "Modification proposée"
+  ],
+  "tuning.apply.check.1": [
+    "Adopt {0} move speed",
+    "采用{0}移动速度",
+    "採用{0}移動速度",
+    "{0}の移動速度を採用",
+    "{0} 이동 속도 채택",
+    "Adoptar la velocidad de movimiento de {0}",
+    "Adopter la vitesse de déplacement de {0}"
+  ],
+  "tuning.apply.action.1": [
+    "Adopt selected settings",
+    "确认采用已选参数",
+    "確認採用已選參數",
+    "選択した設定を採用",
+    "선택한 설정 채택",
+    "Adoptar los ajustes seleccionados",
+    "Adopter les réglages sélectionnés"
+  ],
+  "tuning.draft.action.1": [
+    "Review adoption",
+    "审阅采用",
+    "審閱採用",
+    "採用を確認",
+    "채택 검토",
+    "Revisar la adopción",
+    "Vérifier l’adoption"
+  ],
+  "tuning.draft.action.2": [
+    "Compare variants",
+    "比较方案",
+    "比較方案",
+    "案を比較",
+    "변형 비교",
+    "Comparar variantes",
+    "Comparer les variantes"
+  ],
+  "tuning.shared.button.4": [
+    "Inspect workflow",
+    "在工作流查看",
+    "在工作流查看",
+    "ワークフローで確認",
+    "워크플로에서 보기",
+    "Inspeccionar el flujo de trabajo",
+    "Examiner le flux de travail"
+  ],
+  "tuning.ui.unit": [
+    "m/s",
+    "m/s",
+    "m/s",
+    "m/s",
+    "m/s",
+    "m/s",
+    "m/s"
+  ],
+  "tuning.ui.play.unavailable": [
+    "This version does not run 3D playtests inside the editor yet.",
+    "当前版本尚未在编辑器内提供 3D 试玩。",
+    "目前版本尚未在編輯器內提供 3D 試玩。",
+    "このバージョンはまだエディター内で 3D 試遊を実行できません。",
+    "이 버전은 아직 편집기에서 3D 플레이테스트를 실행하지 않습니다.",
+    "Esta versión aún no ejecuta pruebas 3D dentro del editor.",
+    "Cette version ne lance pas encore d’essais 3D dans l’éditeur."
+  ],
+  "tuning.ui.no_parameter": [
+    "This scene has no tunable parameter.",
+    "这个场景没有可调参数。",
+    "這個場景沒有可調參數。",
+    "このシーンには調整可能なパラメータがありません。",
+    "이 장면에는 조정 가능한 매개변수가 없습니다.",
+    "Esta escena no tiene parámetros ajustables.",
+    "Cette scène n’a pas de paramètre réglable."
+  ],
+  "tuning.ui.scene": [
+    "Scene",
+    "场景",
+    "場景",
+    "シーン",
+    "장면",
+    "Escena",
+    "Scène"
+  ]
+}

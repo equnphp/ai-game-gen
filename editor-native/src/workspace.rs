@@ -9,6 +9,7 @@ use crate::{
     scene_panel::{self, SceneFacts, SceneIntent},
     capture_panel::{CaptureFacts, CaptureIntent},
     clip_panel::{ClipFacts, ClipIntent, Encode},
+    tuning_panel::{TuningFacts, TuningIntent},
     publish_panel::{Build, PublishFacts, PublishIntent},
     workflow_panel::{WorkflowFacts, WorkflowIntent},
     shell::{self, Place, ShellState},
@@ -233,7 +234,9 @@ impl Editor {
                     None => {}
                 }
             }
-            Place::Templates | Place::Tuning | Place::Evidence => self.pending(ui),
+            // 试玩调参：参数取自场景文档，采用经文档事务写回。
+            Place::Tuning => self.tuning_page(ui),
+            Place::Templates | Place::Evidence => self.pending(ui),
         }
     }
 
@@ -330,6 +333,36 @@ impl Editor {
             // 3D 目标检查、出包与平台上传的回执接入前按钮保持禁用，不会走到这里。
             Some(PublishIntent::Check | PublishIntent::Build | PublishIntent::CheckUpload | PublishIntent::UploadAgain) => {}
             Some(PublishIntent::PreviewQuality) | None => {}
+        }
+    }
+
+    /// 试玩调参页：移动速度来自 scene3d 文档；编辑器内试玩接入前试玩按钮禁用。
+    fn tuning_page(&mut self, ui: &mut egui::Ui) {
+        self.load_scene_document();
+        let selected = self.view.selected.clone();
+        let document = selected.as_ref().filter(|document| document["kind"] == "scene3d")
+            .map(|document| document as &serde_json::Value);
+        let revision = format!("r{}", self.view.head);
+        let facts = TuningFacts {
+            document,
+            revision: &revision,
+            notice: self.scene_notice.as_deref(),
+            playtest_available: false,
+            writable: self.available && !self.busy && !self.view.read_only,
+            busy: self.busy,
+        };
+        match self.tuning.show(ui, self.map_copy, facts) {
+            Some(TuningIntent::Adopt { document, value }) => {
+                let project = self.view.project_id.clone().unwrap_or_default();
+                let revision = self.view.head.clone();
+                let target = document.clone();
+                let operation = serde_json::json!({"kind":"set_field","documentId":document,"path":"/moveSpeed","value":value});
+                self.tuning.adopted();
+                self.send(Action::WriteDocument { project, revision, target, operations: vec![operation], request_id: Uuid::new_v4() });
+            }
+            Some(TuningIntent::Leave) => self.go(Place::Scene, ui.ctx()),
+            Some(TuningIntent::InspectWorkflow) => self.go(Place::Workflow, ui.ctx()),
+            None => {}
         }
     }
 

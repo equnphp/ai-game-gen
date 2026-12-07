@@ -237,7 +237,7 @@ impl ClipPanel {
 }
 
 /// 播放头画面（figure.media）：比例 1.9，下方 10px 说明条；没有解码画面时填深色底。
-fn preview(ui: &mut egui::Ui, caption: &str, frame: Option<&egui::TextureHandle>) {
+pub(crate) fn preview(ui: &mut egui::Ui, caption: &str, frame: Option<&egui::TextureHandle>) {
     const VIEW: egui::Color32 = egui::Color32::from_rgb(26, 48, 70);
     const CAPTION_LINE: egui::Color32 = egui::Color32::from_rgb(213, 226, 241);
     let width = ui.available_width();

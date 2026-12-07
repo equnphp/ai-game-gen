@@ -274,7 +274,7 @@ fn media(ui: &mut egui::Ui, copy: map_copy::Copy, footage: &Footage, selected: u
 }
 
 /// 分段切换（.seg）：内边距 3、选项间距 3、圆角 8；选项最小高 27、内边距 4 8、圆角 5，选中项白底带阴影。
-fn segmented(ui: &mut egui::Ui, options: &[&str], chosen: &mut usize) {
+pub(crate) fn segmented(ui: &mut egui::Ui, options: &[&str], chosen: &mut usize) {
     let cell_height = if cfg!(target_os = "android") { 44. } else { 27. };
     let galleys: Vec<_> = options.iter().map(|text| line(ui, text, |value| RichText::new(value).size(13.).color(SEG_INK), 160.)).collect();
     let widths: Vec<f32> = galleys.iter().map(|galley| galley.size().x + 16.).collect();
@@ -312,7 +312,7 @@ fn segmented(ui: &mut egui::Ui, options: &[&str], chosen: &mut usize) {
 }
 
 /// 复选框（.checks label）：12px 文字，左侧 13px 方框，勾选时用主色填充并画白色对勾。
-pub(crate) fn check(ui: &mut egui::Ui, label: &str, value: &mut bool, probe: &str) {
+pub(crate) fn check(ui: &mut egui::Ui, label: &str, value: &mut bool, probe: &str) -> egui::Response {
     const CHECK_BORDER: egui::Color32 = egui::Color32::from_rgb(118, 118, 118);
     let width = ui.available_width();
     let height = if cfg!(target_os = "android") { 44. } else { 18. };
@@ -338,6 +338,7 @@ pub(crate) fn check(ui: &mut egui::Ui, label: &str, value: &mut bool, probe: &st
     if response.clicked() {
         *value = !*value;
     }
+    response
 }
 
 #[cfg(test)]
