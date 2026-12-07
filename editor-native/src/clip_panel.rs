@@ -12,6 +12,8 @@ const MEDIA_BORDER: egui::Color32 = egui::Color32::from_rgb(220, 230, 243);
 const FOOT_FILL: egui::Color32 = egui::Color32::from_rgb(249, 251, 255);
 const FOOT_INK: egui::Color32 = egui::Color32::from_rgb(66, 90, 119);
 const TRACK: egui::Color32 = egui::Color32::from_rgb(213, 217, 223);
+/// 禁用原因的文字颜色：与状态画板原因行同一灰蓝，规则要求原因直接可见。
+const REASON_INK: egui::Color32 = egui::Color32::from_rgb(106, 123, 147);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Encode {
@@ -64,6 +66,25 @@ fn clock(seconds: u32) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// 规则「禁用原因要在画面可见，不只在悬停提示里」：把悬停提示里的同一条原因画在禁用按钮正下方，
+/// 字号 12、与按钮间距 6 逻辑像素、颜色 REASON_INK，宽度不够时折行；原有悬停提示保留。
+/// 返回原因文字的矩形；布局测试用探针断言位置、字号与文本。
+fn disabled_reason(ui: &mut egui::Ui, below: egui::Rect, width: f32, text: &str, probe: &str) -> egui::Rect {
+    const FONT: f32 = 12.;
+    let widget: egui::WidgetText = RichText::new(text).size(FONT).color(REASON_INK).into();
+    let galley = widget.into_galley(ui, Some(egui::TextWrapMode::Wrap), width.max(1.), egui::TextStyle::Body);
+    let rect = egui::Rect::from_min_size(egui::pos2(below.left(), below.bottom() + 6.), galley.size());
+    // 在流式布局里占住从当前游标到原因底部的高度（不足按 0 处理），后续内容排在原因之后，不与文字重叠。
+    let reserved = (rect.bottom() - ui.cursor().min.y).max(0.);
+    ui.allocate_exact_size(egui::vec2(width.max(1.), reserved), egui::Sense::hover());
+    ui.painter().galley(rect.min, galley, egui::Color32::PLACEHOLDER);
+    record(probe, rect);
+    record_text(probe, text);
+    // 字号按规则固定 12，记录实际值供布局测试断言。
+    record_text(&format!("{probe}.font"), &FONT.to_string());
+    rect
+}
+
 impl ClipPanel {
     /// 绘制整页并返回用户这次的决定。
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: ClipFacts<'_>) -> Option<ClipIntent> {
@@ -100,6 +121,8 @@ impl ClipPanel {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
                 button: (copy.t("clip.shared.button.5"), false), notes: Vec::new(),
             };
+            // 状态画板登记标题键，工作区栏下一帧换成画板抬头。
+            crate::shell::set_board_page("states.clip-empty.page");
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(ClipIntent::BackToCapture),
                 _ => None,
@@ -197,6 +220,9 @@ impl ClipPanel {
                 (copy.t("clip.shared.label.4"), "MP4"),
                 (copy.t("clip.shared.label.5"), copy.t("clip.shared.note.1")),
             ]);
+            // 禁用的主操作与缺组件工具会带出按钮行，原因画在按钮正下方。
+            let mut export = None;
+            let mut encoder_tool = None;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 match state {
@@ -230,6 +256,8 @@ impl ClipPanel {
                         if !enabled {
                             let reason = if facts.encoder_available { copy.t("clip.ui.empty") } else { copy.t("clip.ui.encoder") };
                             let _ = response.clone().on_disabled_hover_ui(|ui| { ui.label(RichText::new(reason).size(12.)); });
+                            // 原因带出按钮行：在按钮正下方直接画出，不只放在悬停提示里。
+                            export = Some((response.rect, reason, "clip.export.reason"));
                         }
                         if response.clicked() {
                             intent = Some(ClipIntent::Export);
@@ -240,11 +268,19 @@ impl ClipPanel {
                     // 原稿里这是切到缺组件状态的评审开关；真实应用里在缺组件状态下打开组件面板。
                     let response = ui.add(design::tool(copy.t("clip.shared.button.6"), Some("组件包"), false));
                     record("clip.encoder", response.rect);
+                    encoder_tool = Some(response.rect);
                     if response.clicked() {
                         intent = Some(ClipIntent::SeeEncoder);
                     }
                 }
             });
+            // 规则「禁用原因要在画面可见」：导出不可用的原因画在按钮正下方；缺组件状态里
+            // 按钮行右侧还有查看组件的工具，原因折行宽度限制到它左侧，互不重叠。
+            if let Some((rect, reason, probe)) = export {
+                let max_right = ui.max_rect().right();
+                let width = encoder_tool.map_or(max_right, |tool| (tool.left() - 8.).min(max_right)) - rect.left();
+                disabled_reason(ui, rect, width, reason, probe);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 let response = ui.add(design::tool(copy.t("clip.shared.button.7"), Some("相机"), false));
@@ -458,8 +494,31 @@ mod tests {
         let (state, state_texts) = state_panel::take_probes();
         assert_eq!(text(&state_texts, "state.button.enabled"), "false", "导出本机 MP4 不可用");
         assert!(state_texts.iter().any(|(key, value)| key == "state.row.1" && value.contains("encoder")), "原因行里写明编码组件不可用");
+        // 画出状态画板的分支登记画板标题键。
+        assert_eq!(crate::shell::take_board_page(), Some("states.clip-empty.page"));
         click(&ctx, size, &mut panel, facts, rect(&state, "state.action").center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(ClipIntent::BackToCapture));
+    }
+    #[test]
+    fn export_disabled_reason_is_visible_below_the_button() {
+        // 规则「禁用原因要在画面可见」：没有片段可导出时，同一条原因画在导出按钮正下方
+        // （间距 6、字号 12），不再只放在悬停提示里；此场景有编码组件、无片段，不走空态画板。
+        let clips: Vec<Clip> = Vec::new();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        let mut panel = ClipPanel::default();
+        let facts = facts(&clips, true, Encode::Idle);
+        let (probes, texts) = settle(&ctx, size, &mut panel, facts);
+        assert_eq!(text(&texts, "clip.state"), "edit");
+        assert_eq!(text(&texts, "clip.primary.enabled"), "false");
+        let button = rect(&probes, "clip.primary");
+        let reason = rect(&probes, "clip.export.reason");
+        near(reason.top() - button.bottom(), 6., "原因与按钮间距 6");
+        assert_eq!(reason.left(), button.left(), "原因与按钮左对齐");
+        assert_eq!(text(&texts, "clip.export.reason"), map_copy::Copy::for_test(0).t("clip.ui.empty"), "原因文本与悬停提示一致");
+        assert_eq!(text(&texts, "clip.export.reason.font"), "12", "禁用原因字号 12");
+        assert!(reason.bottom() > button.bottom(), "原因出现在按钮下方");
     }
     #[test]
     fn edit_state_lists_clips_and_reorders() {

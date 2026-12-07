@@ -8,6 +8,9 @@ use crate::{
 };
 use eframe::egui::{self, RichText};
 
+/// 禁用原因的文字颜色：与状态画板原因行同一灰蓝，规则要求原因直接可见。
+const REASON_INK: egui::Color32 = egui::Color32::from_rgb(106, 123, 147);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
     #[default]
@@ -49,6 +52,25 @@ pub(crate) enum TemplatesIntent {
 #[derive(Default)]
 pub(crate) struct TemplatesPanel {
     stage: Stage,
+}
+
+/// 规则「禁用原因要在画面可见，不只在悬停提示里」：把悬停提示里的同一条原因画在禁用按钮正下方，
+/// 字号 12、与按钮间距 6 逻辑像素、颜色 REASON_INK，宽度不够时折行；原有悬停提示保留。
+/// 返回原因文字的矩形；布局测试用探针断言位置、字号与文本。
+fn disabled_reason(ui: &mut egui::Ui, below: egui::Rect, width: f32, text: &str, probe: &str) -> egui::Rect {
+    const FONT: f32 = 12.;
+    let widget: egui::WidgetText = RichText::new(text).size(FONT).color(REASON_INK).into();
+    let galley = widget.into_galley(ui, Some(egui::TextWrapMode::Wrap), width.max(1.), egui::TextStyle::Body);
+    let rect = egui::Rect::from_min_size(egui::pos2(below.left(), below.bottom() + 6.), galley.size());
+    // 在流式布局里占住从当前游标到原因底部的高度（不足按 0 处理），后续内容排在原因之后，不与文字重叠。
+    let reserved = (rect.bottom() - ui.cursor().min.y).max(0.);
+    ui.allocate_exact_size(egui::vec2(width.max(1.), reserved), egui::Sense::hover());
+    ui.painter().galley(rect.min, galley, egui::Color32::PLACEHOLDER);
+    record(probe, rect);
+    record_text(probe, text);
+    // 字号按规则固定 12，记录实际值供布局测试断言。
+    record_text(&format!("{probe}.font"), &FONT.to_string());
+    rect
 }
 
 impl TemplatesPanel {
@@ -93,6 +115,8 @@ impl TemplatesPanel {
                 // 底部两行是评审规范，生产页面按实际状态显示原因行即可。
                 notes: Vec::new(),
             };
+            // 状态画板登记标题键，工作区栏下一帧换成画板抬头。
+            crate::shell::set_board_page("states.templates-empty.page");
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(TemplatesIntent::StartBlank),
                 _ => None,
@@ -150,6 +174,8 @@ impl TemplatesPanel {
                     }
                 });
             }
+            // 禁用的试玩与创建按钮会带出按钮行，原因各自画在按钮正下方。
+            let mut reasons: Vec<(egui::Rect, &'static str, &'static str)> = Vec::new();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 let playing = state == "playing";
@@ -160,6 +186,8 @@ impl TemplatesPanel {
                 record_text("templates.play.enabled", if playable { "true" } else { "false" });
                 if !playable {
                     let _ = response.clone().on_disabled_hover_ui(|ui| { ui.label(RichText::new(copy.t("templates.ui.play.unavailable")).size(12.)); });
+                    // 原因带出按钮行：在按钮正下方直接画出，不只放在悬停提示里。
+                    reasons.push((response.rect, copy.t("templates.ui.play.unavailable"), "templates.play.reason"));
                 }
                 if response.clicked() {
                     self.stage = if playing { Stage::Detail } else { Stage::Playing };
@@ -169,11 +197,24 @@ impl TemplatesPanel {
                 record_text("templates.create.enabled", if facts.create_available { "true" } else { "false" });
                 if !facts.create_available {
                     let _ = response.clone().on_disabled_hover_ui(|ui| { ui.label(RichText::new(copy.t("templates.ui.create.unavailable")).size(12.)); });
+                    reasons.push((response.rect, copy.t("templates.ui.create.unavailable"), "templates.create.reason"));
                 }
                 if response.clicked() {
                     self.stage = Stage::Swapping;
                 }
             });
+            // 规则「禁用原因要在画面可见」：两条原因并排画在各自按钮正下方；试玩原因的
+            // 折行宽度限制到创建按钮左侧，互不重叠。
+            let max_right = ui.max_rect().right();
+            let create_left = reasons.get(1).map(|(rect, _, _)| rect.left());
+            for (index, (rect, reason, probe)) in reasons.iter().enumerate() {
+                let width = if index == 0 {
+                    create_left.map_or(max_right, |left| (left - 8.).min(max_right)) - rect.left()
+                } else {
+                    max_right - rect.left()
+                };
+                disabled_reason(ui, *rect, width, reason, probe);
+            }
         });
         record_panel(ui, top, "templates.card");
         let pill = if state == "playing" {
@@ -213,12 +254,19 @@ impl TemplatesPanel {
                     (copy.t("templates.state.swap.label.2"), "\u{2014}"),
                     (copy.t("templates.state.swap.label.3"), copy.t("templates.state.swap.value.3")),
                 ]);
+                // 换皮提案接入前不能采用：按钮行里只有这一个按钮，原因画在它正下方。
+                let mut adopt = None;
                 ui.horizontal_wrapped(|ui| {
                     let response = ui.add_enabled(false, design::button(copy.t("templates.state.swap.button.1"), Some("对勾"), ButtonKind::Primary));
                     record("templates.adopt", response.rect);
                     record_text("templates.adopt.enabled", "false");
                     let _ = response.clone().on_disabled_hover_ui(|ui| { ui.label(RichText::new(copy.t("templates.ui.adopt.unavailable")).size(12.)); });
+                    adopt = Some(response.rect);
                 });
+                // 规则「禁用原因要在画面可见」：同一条原因画在禁用按钮正下方（字号 12、间距 6），悬停提示保留。
+                if let Some(rect) = adopt {
+                    disabled_reason(ui, rect, ui.max_rect().right() - rect.left(), copy.t("templates.ui.adopt.unavailable"), "templates.adopt.reason");
+                }
             });
             record_panel(ui, top, "templates.reskin");
         }
@@ -354,6 +402,8 @@ mod tests {
         let (state, state_texts) = state_panel::take_probes();
         assert!(state_texts.iter().any(|(key, value)| key == "state.row.1" && value.contains("template")), "原因行写明从模板创建尚未提供");
         assert_eq!(text(&state_texts, "state.button.enabled"), "false", "试玩组件接入前「先试玩」不可用");
+        // 画出状态画板的分支登记画板标题键。
+        assert_eq!(crate::shell::take_board_page(), Some("states.templates-empty.page"));
         let action = rect(&state, "state.action");
         click(&ctx, SIZE, &mut panel, facts, action.center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(TemplatesIntent::StartBlank));
@@ -378,6 +428,51 @@ mod tests {
         near(rect(&probes, "templates.mechanics").left() - rect(&probes, "templates.card").right(), 14., "栏间");
         click(&ctx, SIZE, &mut panel, facts, rect(&probes, "templates.components").center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(TemplatesIntent::ViewComponents));
+    }
+
+    #[test]
+    fn disabled_actions_show_reasons_below_the_buttons() {
+        // 规则「禁用原因要在画面可见」：缺组件时试玩与创建副本都不可用，
+        // 同一条原因各自画在按钮正下方（间距 6、字号 12），不只放在悬停提示里。
+        let template = template();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut panel = TemplatesPanel::default();
+        let facts = facts(Some(&template), false, false);
+        let (probes, texts) = settle(&ctx, SIZE, &mut panel, facts);
+        let play = rect(&probes, "templates.play");
+        let create = rect(&probes, "templates.create");
+        let play_reason = rect(&probes, "templates.play.reason");
+        let create_reason = rect(&probes, "templates.create.reason");
+        near(play_reason.top() - play.bottom(), 6., "试玩原因与按钮间距 6");
+        near(create_reason.top() - create.bottom(), 6., "创建原因与按钮间距 6");
+        assert_eq!(text(&texts, "templates.play.reason"), map_copy::Copy::for_test(0).t("templates.ui.play.unavailable"));
+        assert_eq!(text(&texts, "templates.create.reason"), map_copy::Copy::for_test(0).t("templates.ui.create.unavailable"));
+        assert_eq!(text(&texts, "templates.play.reason.font"), "12", "禁用原因字号 12");
+        assert_eq!(text(&texts, "templates.create.reason.font"), "12", "禁用原因字号 12");
+        // 两条原因并排不重叠：试玩原因的宽度限制在创建按钮左侧。
+        assert!(play_reason.right() <= create.left() + 0.6, "试玩原因不越过创建按钮左缘");
+        assert!(create_reason.left() >= create.left(), "创建原因与创建按钮左对齐");
+    }
+
+    #[test]
+    fn reskin_adopt_reason_is_visible_below_the_button() {
+        // 换皮提案接入前不能采用：原因画在采用按钮正下方（间距 6、字号 12），悬停提示保留。
+        let template = template();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut panel = TemplatesPanel::default();
+        let facts = facts(Some(&template), true, true);
+        let (probes, _) = settle(&ctx, SIZE, &mut panel, facts);
+        click(&ctx, SIZE, &mut panel, facts, rect(&probes, "templates.create").center());
+        let (probes, texts) = settle(&ctx, SIZE, &mut panel, facts);
+        assert_eq!(text(&texts, "templates.state"), "swap");
+        let button = rect(&probes, "templates.adopt");
+        let reason = rect(&probes, "templates.adopt.reason");
+        near(reason.top() - button.bottom(), 6., "原因与按钮间距 6");
+        assert_eq!(reason.left(), button.left(), "原因与按钮左对齐");
+        assert_eq!(text(&texts, "templates.adopt.reason"), map_copy::Copy::for_test(0).t("templates.ui.adopt.unavailable"));
+        assert_eq!(text(&texts, "templates.adopt.reason.font"), "12", "禁用原因字号 12");
     }
 
     #[test]

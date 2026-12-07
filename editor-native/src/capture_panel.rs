@@ -123,6 +123,8 @@ impl CapturePanel {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
                 button: (copy.t("capture.shared.button.1"), false), notes: Vec::new(),
             };
+            // 状态画板登记标题键，工作区栏下一帧换成画板抬头。
+            crate::shell::set_board_page("states.capture-empty.page");
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(CaptureIntent::GoToRuns),
                 _ => None,
@@ -497,6 +499,8 @@ mod tests {
         let (state, state_texts) = state_panel::take_probes();
         assert_eq!(text(&state_texts, "state.button.enabled"), "false", "没有录像时审阅按钮不可用");
         assert!(state_texts.iter().any(|(key, _)| key == "state.row.1"), "时间点一行显示为空");
+        // 画出状态画板的分支登记画板标题键。
+        assert_eq!(crate::shell::take_board_page(), Some("states.capture-empty.page"));
         click(&ctx, size, &mut panel, None, rect(&state, "state.action").center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(CaptureIntent::GoToRuns));
     }

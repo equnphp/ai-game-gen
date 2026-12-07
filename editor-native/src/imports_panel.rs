@@ -187,6 +187,8 @@ impl ImportsPanel {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
                 button: (copy.t("imports.shared.button.2"), false), notes: Vec::new(),
             };
+            // 状态画板登记标题键，工作区栏下一帧换成画板抬头。
+            crate::shell::set_board_page("states.imports-ready.page");
             if state_panel::show(ui, content, status) == Some(Picked::Action) {
                 self.choose(ui);
             }
@@ -494,6 +496,8 @@ mod tests {
         let (state, state_texts) = state_panel::take_probes();
         assert_eq!(text(&state_texts, "state.button.enabled"), "false", "没有来源时导入不可用");
         assert!(state_texts.iter().any(|(key, value)| key == "state.row.2" && value.contains("Not checked yet")), "预检行如实显示待预检");
+        // 画出状态画板的分支登记画板标题键。
+        assert_eq!(crate::shell::take_board_page(), Some("states.imports-ready.page"));
         let action = rect(&state, "state.action");
         click(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None), action.center());
         let (probes, _) = settle(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None));

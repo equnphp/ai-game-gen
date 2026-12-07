@@ -13,6 +13,8 @@ use eframe::egui::{self, RichText, Stroke};
 const MIN: f64 = 0.1;
 const MAX: f64 = 10.;
 const STEP: f64 = 0.1;
+/// 禁用原因的文字颜色：与状态画板原因行同一灰蓝，规则要求原因直接可见。
+const REASON_INK: egui::Color32 = egui::Color32::from_rgb(106, 123, 147);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
@@ -75,6 +77,25 @@ fn conflict_code(notice: Option<&str>) -> bool {
     notice.is_some_and(|notice| {
         notice.contains("VERSION_MISMATCH") || notice.contains("REVISION_CONFLICT") || notice.contains("PROPOSAL_EXPIRED")
     })
+}
+
+/// 规则「禁用原因要在画面可见，不只在悬停提示里」：把悬停提示里的同一条原因画在禁用按钮正下方，
+/// 字号 12、与按钮间距 6 逻辑像素、颜色 REASON_INK，宽度不够时折行；原有悬停提示保留。
+/// 返回原因文字的矩形；布局测试用探针断言位置、字号与文本。
+fn disabled_reason(ui: &mut egui::Ui, below: egui::Rect, width: f32, text: &str, probe: &str) -> egui::Rect {
+    const FONT: f32 = 12.;
+    let widget: egui::WidgetText = RichText::new(text).size(FONT).color(REASON_INK).into();
+    let galley = widget.into_galley(ui, Some(egui::TextWrapMode::Wrap), width.max(1.), egui::TextStyle::Body);
+    let rect = egui::Rect::from_min_size(egui::pos2(below.left(), below.bottom() + 6.), galley.size());
+    // 在流式布局里占住从当前游标到原因底部的高度（不足按 0 处理），后续内容排在原因之后，不与文字重叠。
+    let reserved = (rect.bottom() - ui.cursor().min.y).max(0.);
+    ui.allocate_exact_size(egui::vec2(width.max(1.), reserved), egui::Sense::hover());
+    ui.painter().galley(rect.min, galley, egui::Color32::PLACEHOLDER);
+    record(probe, rect);
+    record_text(probe, text);
+    // 字号按规则固定 12，记录实际值供布局测试断言。
+    record_text(&format!("{probe}.font"), &FONT.to_string());
+    rect
 }
 
 /// 一帧内各栏共用的只读数据。
@@ -147,6 +168,8 @@ impl TuningPanel {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
                 button: (copy.t("tuning.shared.button.1"), false), notes: Vec::new(),
             };
+            // 状态画板登记标题键，工作区栏下一帧换成画板抬头。
+            crate::shell::set_board_page("states.tuning-empty.page");
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(TuningIntent::Leave),
                 _ => None,
@@ -259,6 +282,7 @@ impl TuningPanel {
             } else {
                 copy.t("tuning.shared.error.1").replace("{0}", &number(MIN)).replace("{1}", &number(MAX))
             };
+            let mut play_rect = None;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 let response = ui.add_enabled(playable, design::button(copy.t("tuning.shared.button.1"), Some("播放"), ButtonKind::Primary));
@@ -267,6 +291,8 @@ impl TuningPanel {
                 if !playable {
                     let hover = reason_text.clone();
                     let _ = response.clone().on_disabled_hover_ui(move |ui| { ui.label(RichText::new(hover).size(12.)); });
+                    // 原因带出按钮行：在按钮正下方直接画出，不只放在悬停提示里。
+                    play_rect = Some(response.rect);
                 }
                 let response = ui.add(design::button(copy.t("tuning.shared.button.2"), Some("旋转"), ButtonKind::Default));
                 record("tuning.reset", response.rect);
@@ -282,12 +308,9 @@ impl TuningPanel {
                     self.stage = Stage::Leave;
                 }
             });
-            // 禁用原因直接显示在按钮行下方（12px、间距 6），不只放在悬停提示里。
-            if !playable {
-                ui.add_space(6.);
-                let reason = ui.label(RichText::new(reason_text.as_str()).size(12.).color(design::MUTED));
-                record("tuning.play.reason", reason.rect);
-                record_text("tuning.play.reason", &reason_text);
+            // 规则「禁用原因要在画面可见」：同一条原因画在禁用按钮正下方（字号 12、间距 6），悬停提示保留。
+            if let Some(rect) = play_rect {
+                disabled_reason(ui, rect, ui.max_rect().right() - rect.left(), &reason_text, "tuning.play.reason");
             }
         });
         record_panel(ui, top, "tuning.playtest");
@@ -625,10 +648,11 @@ mod tests {
         assert_eq!(text(&texts, "tuning.parameters.title"), "Gate Guard / Parameters");
         assert_eq!(text(&texts, "tuning.change"), "3.2 → 3.2 m/s");
         assert_eq!(text(&texts, "tuning.play.enabled"), "false");
-        // 禁用原因直接画在按钮行下方，文字与悬停提示一致。
+        // 禁用原因直接画在按钮正下方：文本与悬停提示一致，间距 6、字号 12。
         let reason = rect(&probes, "tuning.play.reason");
-        assert!(reason.top() >= rect(&probes, "tuning.play").bottom() + 5., "原因紧贴在按钮行下方");
+        near(reason.top() - rect(&probes, "tuning.play").bottom(), 6., "原因与按钮间距 6");
         assert_eq!(text(&texts, "tuning.play.reason"), map_copy::Copy::for_test(0).t("tuning.ui.play.unavailable"));
+        assert_eq!(text(&texts, "tuning.play.reason.font"), "12", "禁用原因字号 12");
         assert_eq!(text(&texts, "tuning.error.shown"), "false");
         assert!(probes.iter().any(|(key, _)| key == "tuning.slider"), "有移动速度滑杆");
         assert!(probes.iter().any(|(key, _)| key == "tuning.number"), "有数字输入");
@@ -741,6 +765,8 @@ mod tests {
         let (probes, texts) = settle(&egui::Context::default(), SIZE, &mut panel, facts(&empty, None));
         assert_eq!(text(&texts, "tuning.state"), "none");
         assert!(probes.iter().all(|(key, _)| key != "tuning.slider" && key != "tuning.play"), "没有可调参数时不画控件");
+        // 画出状态画板的分支登记画板标题键。
+        assert_eq!(crate::shell::take_board_page(), Some("states.tuning-empty.page"));
     }
 }
     #[test]
