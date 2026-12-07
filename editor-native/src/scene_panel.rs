@@ -112,12 +112,23 @@ pub(crate) struct SceneFacts<'a> {
     pub device_reason: Option<&'a str>,
 }
 
-/// 场景页在一帧里交给原生视口的输入：点击拾取、拖动旋转、平移和缩放。
+/// 场景页在一帧里交给原生视口的输入：点击拾取、按下与拖动、旋转、平移和缩放。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ViewportInput {
-    /// 视口内完成的点击（屏幕坐标）。
+    /// 视口内完成的点击（没有拖动）。
     pub click: Option<egui::Pos2>,
+    /// 主键按下的位置：先试命中平移手柄，未命中则这次拖动用于旋转。
+    pub press: Option<egui::Pos2>,
+    /// 当前指针位置（按下、拖动或悬停时）。
+    pub pointer: Option<egui::Pos2>,
+    /// 主键拖动结束。
+    pub released: bool,
+    /// 取消（Esc）。
+    pub cancel: bool,
+    /// 右键拖动的增量，用于旋转。
     pub orbit: egui::Vec2,
+    /// 主键拖动的增量。
+    pub drag: egui::Vec2,
     pub pan: egui::Vec2,
     /// 滚轮或双指缩放量，正值拉近。
     pub zoom: f32,
@@ -335,6 +346,13 @@ fn stage_tool(ui: &mut egui::Ui, label: &str, icon: Option<&str>, pressed: bool,
     record("scene.tool", rect);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, pressed, label));
     response.clicked()
+}
+
+/// 视口拖动平移抬手后的一次写入：把局部平移写成与属性面板同一路径的 set_field 操作。
+/// 数值四舍五入到 0.001 米，避免浮点尾数进入文档。
+pub(crate) fn translation_operation(document: &str, index: usize, local: [f32; 3]) -> serde_json::Value {
+    let value: Vec<f64> = local.iter().map(|value| ((*value * 1000.).round() / 1000.) as f64).collect();
+    operation(document, index, "/transform/translation", serde_json::json!(value))
 }
 
 fn operation(document: &str, index: usize, path: &str, value: serde_json::Value) -> serde_json::Value {
@@ -767,6 +785,16 @@ impl ScenePanel {
         self.perspective
     }
 
+    /// 手柄与属性字段使用世界轴（true）还是对象自身的局部轴。
+    pub(crate) fn world_axes(&self) -> bool {
+        self.world_axis
+    }
+
+    /// 当前工具是否为「移动」：只有这时视口才提供平移手柄。
+    pub(crate) fn moving(&self) -> bool {
+        self.tool == Tool::Move
+    }
+
     /// 视口拾取后按对象 id 选中；选择变化时丢弃属性草稿，和场景树点击一致。
     pub(crate) fn select(&mut self, id: &str) {
         if self.selected.as_deref() != Some(id) {
@@ -1033,16 +1061,27 @@ impl ScenePanel {
                     image.rendered[1] as f32 / image.budget[1] as f32));
                 painter.image(image.id, viewport, uv, Color32::WHITE);
                 let mut input = ViewportInput::default();
+                input.pointer = response.interact_pointer_pos().or(response.hover_pos());
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    input.press = response.interact_pointer_pos();
+                }
+                if response.dragged_by(egui::PointerButton::Primary) {
+                    input.drag = response.drag_delta();
+                }
+                if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    input.released = true;
+                }
                 if response.clicked_by(egui::PointerButton::Primary) {
                     input.click = response.interact_pointer_pos();
                 }
-                // 左键拖动在拖拽编辑手势接入前先用于旋转；右键拖动同样旋转。
-                if response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary) {
+                // 右键拖动旋转；主键拖动落在平移手柄上时是拖动编辑，否则也用于旋转（由视口模块判定）。
+                if response.dragged_by(egui::PointerButton::Secondary) {
                     input.orbit = response.drag_delta();
                 }
                 if response.dragged_by(egui::PointerButton::Middle) {
                     input.pan = response.drag_delta();
                 }
+                input.cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if response.hovered() {
                     input.zoom = ui.input(|i| i.smooth_scroll_delta.y);
                     if input.zoom != 0. {

@@ -81,6 +81,7 @@ impl WorkflowPanel {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn),
                 rows: Vec::new(), button: (copy.t("states.workflow-empty.button"), false), notes: Vec::new(),
             };
+            crate::shell::set_board_page("states.workflow-empty.page");
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(WorkflowIntent::BackToScene),
                 _ => None,

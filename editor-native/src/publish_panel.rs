@@ -172,6 +172,7 @@ impl PublishPanel {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
                 button: (copy.t("publish.writer.action.2"), false), notes: Vec::new(),
             };
+            crate::shell::set_board_page("states.publish-unavailable.page");
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(PublishIntent::ViewComponents),
                 _ => None,

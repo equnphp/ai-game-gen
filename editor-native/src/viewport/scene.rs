@@ -26,6 +26,7 @@ pub(crate) struct DrawObject {
     /// 对象 kind；提示与诊断按类型显示。
     #[allow(dead_code)]
     pub kind: String,
+    /// 不含缩放的世界矩阵（平移 × 旋转）；缩放按引擎口径交给形状。
     pub world: Mat4,
     pub shape: Shape,
     /// sRGB 显示色，分量 0..1；着色器先转线性再做光照。
@@ -52,12 +53,79 @@ pub(crate) struct PickHit {
     pub world_hit: [f32; 3],
 }
 
+/// 对象的坐标系：与 engine3d 的 world_transforms 同一合成规则。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Frame {
+    pub translation: [f32; 3],
+    pub rotation: Quat,
+    pub scale: [f32; 3],
+}
+
+impl Frame {
+    /// 父子合成：父缩放按轴作用于子平移，再经父旋转；旋转相乘，缩放相乘。
+    pub fn compose(parent: Option<Frame>, local: Frame) -> Frame {
+        let Some(parent) = parent else { return local };
+        let scaled = [parent.scale[0] * local.translation[0], parent.scale[1] * local.translation[1], parent.scale[2] * local.translation[2]];
+        let moved = add(parent.translation, parent.rotation.rotate(scaled));
+        // 旋转相乘：先子旋转、后父旋转。
+        let child = local.rotation;
+        let father = parent.rotation;
+        let rotation = Quat {
+            x: father.w * child.x + father.x * child.w + father.y * child.z - father.z * child.y,
+            y: father.w * child.y - father.x * child.z + father.y * child.w + father.z * child.x,
+            z: father.w * child.z + father.x * child.y - father.y * child.x + father.z * child.w,
+            w: father.w * child.w - father.x * child.x - father.y * child.y - father.z * child.z,
+        };
+        Frame {
+            translation: moved,
+            rotation: rotation.normalized().unwrap_or(child),
+            scale: [parent.scale[0] * local.scale[0], parent.scale[1] * local.scale[1], parent.scale[2] * local.scale[2]],
+        }
+    }
+
+    /// 几何用的世界矩阵：平移 × 旋转。
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::translation(self.translation) * self.rotation.to_mat4()
+    }
+
+    /// 碰撞体与模型占位使用的统一缩放，与引擎只取 scale[0] 的口径一致。
+    pub fn uniform(&self) -> f32 {
+        self.scale[0]
+    }
+}
+
+/// 所选对象在文档中的落位：数组下标、世界平移、世界朝向与父坐标系。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    /// 文档 body.objects 里的数组下标，供 set_field 路径使用。
+    pub index: usize,
+    pub world_translation: [f32; 3],
+    pub world_rotation: Quat,
+    pub parent: Option<Frame>,
+}
+
+/// 把世界平移换回文档里的局部平移；父缩放退化时返回 None。
+pub(crate) fn world_to_local_translation(parent: Option<Frame>, world: [f32; 3]) -> Option<[f32; 3]> {
+    let Some(parent) = parent else { return Some(world) };
+    if parent.scale.iter().any(|value| value.abs() <= 1e-6) {
+        return None;
+    }
+    let delta = [world[0] - parent.translation[0], world[1] - parent.translation[1], world[2] - parent.translation[2]];
+    let inverse = Quat { x: -parent.rotation.x, y: -parent.rotation.y, z: -parent.rotation.z, w: parent.rotation.w };
+    let unscaled = inverse.rotate(delta);
+    let local = [unscaled[0] / parent.scale[0], unscaled[1] / parent.scale[1], unscaled[2] / parent.scale[2]];
+    local.iter().all(|value| value.is_finite()).then_some(local)
+}
+
 /// 选区轮廓、网格与坐标轴的 sRGB 显示色，以及视口清屏色。
 pub(crate) const SELECTION_COLOR: [f32; 3] = [0.55, 0.88, 1.0];
 pub(crate) const GRID_COLOR: [f32; 3] = [0.17, 0.30, 0.42];
 pub(crate) const AXIS_X_COLOR: [f32; 3] = [0.80, 0.36, 0.42];
 pub(crate) const AXIS_Z_COLOR: [f32; 3] = [0.34, 0.50, 0.86];
 pub(crate) const CLEAR_COLOR: [f32; 3] = [26. / 255., 48. / 255., 70. / 255.];
+
+/// 平移手柄三个轴的颜色，沿用属性面板的轴色。
+pub(crate) const HANDLE_COLORS: [[f32; 3]; 3] = [[0.68, 0.21, 0.29], [0.09, 0.43, 0.31], [0.15, 0.35, 0.71]];
 
 fn vec3(value: &Value) -> Option<[f32; 3]> {
     let items = value.as_array()?;
@@ -82,21 +150,14 @@ fn positive_vec3(value: &Value) -> Option<[f32; 3]> {
     v.iter().all(|x| *x > 0.).then_some(v)
 }
 
-/// 对象的无缩放坐标系：父坐标系 × 平移 × 旋转。缩放单独交给形状，
-/// 与引擎碰撞体只取 scale[0] 作为统一缩放的口径一致。
-#[derive(Clone, Copy)]
-struct Frame {
-    world: Mat4,
-    uniform_scale: f32,
-}
-
-fn local_frame(object: &Value) -> Option<(Mat4, f32)> {
+fn local_frame(object: &Value) -> Option<Frame> {
     let transform = object.get("transform")?;
-    let translation = vec3(&transform["translation"])?;
     let rotation = vec4(&transform["rotation"])?;
-    let scale = positive_vec3(&transform["scale"])?;
-    let quaternion = Quat { x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] }.normalized()?;
-    Some((Mat4::translation(translation) * quaternion.to_mat4(), scale[0]))
+    Some(Frame {
+        translation: vec3(&transform["translation"])?,
+        rotation: Quat { x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] }.normalized()?,
+        scale: positive_vec3(&transform["scale"])?,
+    })
 }
 
 fn mesh_bounds(mesh: &Mesh) -> [[f32; 3]; 2] {
@@ -191,56 +252,66 @@ fn selected_color(color: [f32; 3]) -> [f32; 3] {
     [color[0] + (1. - color[0]) * 0.45, color[1] + (1. - color[1]) * 0.45, color[2] + (1. - color[2]) * 0.45]
 }
 
-/// 递归求对象坐标系并写入 frames。父引用缺失的对象按根对象绘制并记原因；
+/// 求出每个对象的坐标系。父引用缺失的对象按根对象绘制并记原因；
 /// 父链成环或自身变换非法的对象不求坐标系（调用方跳过绘制）。
-fn resolve(
-    index: usize,
-    objects: &[Value],
-    frames: &mut [Option<Frame>],
-    path: &mut Vec<usize>,
-    diagnostics: &mut Vec<(String, String)>,
-) {
-    if frames[index].is_some() || path.contains(&index) {
-        return;
-    }
-    let object = &objects[index];
-    let id = object["id"].as_str().unwrap_or("").to_owned();
-    let Some((local, uniform)) = local_frame(object) else {
-        diagnostics.push((id, "VIEWPORT_INVALID_TRANSFORM".to_owned()));
-        return;
-    };
-    path.push(index);
-    let mut world = Mat4::IDENTITY;
-    let mut uniform_scale = 1.;
-    if let Some(parent_id) = object.get("parent").and_then(|value| value.as_str()).filter(|id| !id.is_empty()) {
-        let parent = objects.iter().position(|item| item["id"].as_str() == Some(parent_id));
-        match parent {
-            Some(parent) if parent != index && !path.contains(&parent) => {
-                resolve(parent, objects, frames, path, diagnostics);
-                match frames[parent] {
-                    Some(frame) => {
-                        world = frame.world;
-                        uniform_scale = frame.uniform_scale;
-                    }
-                    // 父对象自身无法确定坐标系时，子对象也无法落位，一并跳过。
-                    None => {
-                        diagnostics.push((id, "VIEWPORT_PARENT_INVALID".to_owned()));
-                        path.pop();
-                        return;
-                    }
-                }
-            }
-            // 父链成环时无法确定坐标系，子对象一并跳过。
-            Some(_) => {
-                diagnostics.push((id, "VIEWPORT_PARENT_CYCLE".to_owned()));
-                path.pop();
-                return;
-            }
-            None => diagnostics.push((id, "VIEWPORT_PARENT_MISSING".to_owned())),
+fn frames(objects: &[Value], preview: Option<(&str, [f32; 3])>, diagnostics: &mut Vec<(String, String)>) -> Vec<Option<Frame>> {
+    fn resolve(
+        index: usize,
+        objects: &[Value],
+        preview: Option<(&str, [f32; 3])>,
+        frames: &mut [Option<Frame>],
+        path: &mut Vec<usize>,
+        diagnostics: &mut Vec<(String, String)>,
+    ) {
+        if frames[index].is_some() || path.contains(&index) {
+            return;
         }
+        let object = &objects[index];
+        let id = object["id"].as_str().unwrap_or("").to_owned();
+        let Some(mut local) = local_frame(object) else {
+            diagnostics.push((id, "VIEWPORT_INVALID_TRANSFORM".to_owned()));
+            return;
+        };
+        if let Some((target, translation)) = preview
+            && target == id
+        {
+            local.translation = translation;
+        }
+        path.push(index);
+        let mut parent = None;
+        if let Some(parent_id) = object.get("parent").and_then(|value| value.as_str()).filter(|id| !id.is_empty()) {
+            let found = objects.iter().position(|item| item["id"].as_str() == Some(parent_id));
+            match found {
+                Some(parent_index) if parent_index != index && !path.contains(&parent_index) => {
+                    resolve(parent_index, objects, preview, frames, path, diagnostics);
+                    // 父对象自身无法确定坐标系时，子对象也无法落位，一并跳过。
+                    parent = match frames[parent_index] {
+                        Some(frame) => Some(frame),
+                        None => {
+                            diagnostics.push((id, "VIEWPORT_PARENT_INVALID".to_owned()));
+                            path.pop();
+                            return;
+                        }
+                    };
+                }
+                // 父链成环时无法确定坐标系，子对象一并跳过。
+                Some(_) => {
+                    diagnostics.push((id, "VIEWPORT_PARENT_CYCLE".to_owned()));
+                    path.pop();
+                    return;
+                }
+                None => diagnostics.push((id, "VIEWPORT_PARENT_MISSING".to_owned())),
+            }
+        }
+        path.pop();
+        frames[index] = Some(Frame::compose(parent, local));
     }
-    path.pop();
-    frames[index] = Some(Frame { world: world * local, uniform_scale: uniform_scale * uniform });
+    let mut frames: Vec<Option<Frame>> = vec![None; objects.len()];
+    let mut path = Vec::new();
+    for index in 0..objects.len() {
+        resolve(index, objects, preview, &mut frames, &mut path, diagnostics);
+    }
+    frames
 }
 
 /// 追加一个绘制对象，同时把它的世界包围盒并入场景范围。
@@ -269,25 +340,27 @@ fn push(
 
 /// 把 scene3d 文档投影成绘制列表；selected 为场景树当前选中的对象 id。
 pub(crate) fn build(document: Option<&Value>, selected: Option<&str>) -> Scene {
+    build_with(document, selected, None)
+}
+
+/// 同 build，但可带一份手势预览：target 对象的局部平移临时换成 translation（子对象跟随）。
+pub(crate) fn build_with(document: Option<&Value>, selected: Option<&str>, preview: Option<(&str, [f32; 3])>) -> Scene {
     let mut scene = Scene::default();
     scene.selected = selected.map(str::to_owned);
     let Some(objects) = document.and_then(|document| document["body"]["objects"].as_array()) else {
         return scene;
     };
-    let mut frames: Vec<Option<Frame>> = vec![None; objects.len()];
-    let mut path = Vec::new();
-    for index in 0..objects.len() {
-        resolve(index, objects, &mut frames, &mut path, &mut scene.diagnostics);
-    }
+    let frames = frames(objects, preview, &mut scene.diagnostics);
 
     let mut bounds = None;
     for (position, object) in objects.iter().enumerate() {
-        let Some(frame) = frames[position].as_ref() else { continue };
+        let Some(frame) = frames[position] else { continue };
         let id = object["id"].as_str().unwrap_or("");
         let name = object["name"].as_str().unwrap_or("");
         let kind = object["kind"].as_str().unwrap_or("");
-        let uniform = frame.uniform_scale;
+        let uniform = frame.uniform();
         let color = kind_color(kind);
+        let world = frame.matrix();
         let invalid = |scene: &mut Scene| scene.diagnostics.push((id.to_owned(), "VIEWPORT_INVALID_TRANSFORM".to_owned()));
         match kind {
             "static" | "door" => {
@@ -296,11 +369,11 @@ pub(crate) fn build(document: Option<&Value>, selected: Option<&str>) -> Scene {
                     let size = positive_vec3(&collider["size"]);
                     let rise = collider["rise"].as_f64();
                     match size.zip(rise).and_then(|(size, rise)| ramp(size, rise as f32, uniform)) {
-                        Some((local, mesh)) => push(&mut scene, &mut bounds, id, name, kind, frame.world * local, Shape::Solid { mesh }, true, color),
+                        Some((local, mesh)) => push(&mut scene, &mut bounds, id, name, kind, world * local, Shape::Solid { mesh }, true, color),
                         None => invalid(&mut scene),
                     }
                 } else if let Some(size) = positive_vec3(&collider["size"]) {
-                    push(&mut scene, &mut bounds, id, name, kind, frame.world,
+                    push(&mut scene, &mut bounds, id, name, kind, world,
                         Shape::Solid { mesh: Mesh::box_mesh([size[0] * uniform, size[1] * uniform, size[2] * uniform]) }, true, color);
                 } else {
                     invalid(&mut scene);
@@ -310,28 +383,28 @@ pub(crate) fn build(document: Option<&Value>, selected: Option<&str>) -> Scene {
                 let (height, radius) = (object["character"]["height"].as_f64(), object["character"]["radius"].as_f64());
                 match (height, radius) {
                     (Some(height), Some(radius)) if height > radius * 2. && radius > 0. && height <= 3. && radius <= 1. => {
-                        push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Solid { mesh: Mesh::capsule(height as f32, radius as f32) }, true, color)
+                        push(&mut scene, &mut bounds, id, name, kind, world, Shape::Solid { mesh: Mesh::capsule(height as f32, radius as f32) }, true, color)
                     }
                     _ => invalid(&mut scene),
                 }
             }
             "key" => {
-                push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Solid { mesh: Mesh::key() }, true, color);
+                push(&mut scene, &mut bounds, id, name, kind, world, Shape::Solid { mesh: Mesh::key() }, true, color);
                 if let Some(size) = positive_vec3(&object["trigger"]["size"]) {
-                    push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Wire { lines: mesh::wire_box(size) }, false, color);
+                    push(&mut scene, &mut bounds, id, name, kind, world, Shape::Wire { lines: mesh::wire_box(size) }, false, color);
                 }
             }
             "checkpoint" => {
                 let size = positive_vec3(&object["trigger"]["size"]);
                 let outer = size.map_or(0.8, |size| size[0].min(size[2]).max(0.4) * 0.5);
-                push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Solid { mesh: Mesh::checkpoint(outer, (outer - 0.12).max(0.05)) }, true, color);
+                push(&mut scene, &mut bounds, id, name, kind, world, Shape::Solid { mesh: Mesh::checkpoint(outer, (outer - 0.12).max(0.05)) }, true, color);
                 if let Some(size) = size {
-                    push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Wire { lines: mesh::wire_box(size) }, false, color);
+                    push(&mut scene, &mut bounds, id, name, kind, world, Shape::Wire { lines: mesh::wire_box(size) }, false, color);
                 }
             }
             "model" => {
-                // GLB 的原生网格派生物尚未接入：只画 1 米占位线框，不能被拾取。
-                push(&mut scene, &mut bounds, id, name, kind, frame.world * Mat4::scaling([uniform; 3]), Shape::Wire { lines: mesh::wire_box([1., 1., 1.]) }, false, color);
+                // GLB 的原生网格派生物尚未接入：只画按统一缩放的 1 米占位线框，不能被拾取。
+                push(&mut scene, &mut bounds, id, name, kind, world * Mat4::scaling([uniform; 3]), Shape::Wire { lines: mesh::wire_box([1., 1., 1.]) }, false, color);
                 scene.diagnostics.push((id.to_owned(), "VIEWPORT_RESOURCE_MISSING".to_owned()));
             }
             other => scene.diagnostics.push((id.to_owned(), format!("VIEWPORT_KIND_UNSUPPORTED:{other}"))),
@@ -359,6 +432,19 @@ pub(crate) fn build(document: Option<&Value>, selected: Option<&str>) -> Scene {
     }
     scene.bounds = bounds;
     scene
+}
+
+/// 所选对象在文档中的落位：数组下标、世界平移与朝向、父坐标系。对象不存在或变换非法时返回 None。
+pub(crate) fn placement(document: Option<&Value>, id: &str) -> Option<Placement> {
+    let objects = document.and_then(|document| document["body"]["objects"].as_array())?;
+    let index = objects.iter().position(|object| object["id"].as_str() == Some(id))?;
+    let mut diagnostics = Vec::new();
+    let frames = frames(objects, None, &mut diagnostics);
+    let frame = frames.get(index).copied().flatten()?;
+    let parent = objects[index].get("parent").and_then(|value| value.as_str())
+        .and_then(|parent| objects.iter().position(|object| object["id"].as_str() == Some(parent)))
+        .and_then(|parent| frames.get(parent)).copied().flatten();
+    Some(Placement { index, world_translation: frame.translation, world_rotation: frame.rotation, parent })
 }
 
 #[cfg(test)]
@@ -484,6 +570,68 @@ mod tests {
         }])), None);
         assert!(self_parent.objects.is_empty());
         assert!(self_parent.diagnostics.iter().any(|(_, code)| code == "VIEWPORT_PARENT_CYCLE"));
+    }
+
+    #[test]
+    fn parent_scale_and_rotation_reach_children_like_the_engine() {
+        // 与 engine3d 的 world_transforms 一致：父缩放按轴作用于子平移，再经父旋转。
+        let mut parent = object("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "static", [1., 0., 0.]);
+        parent["collider"] = json!({"shape": "box", "size": [1, 1, 1]});
+        parent["transform"]["scale"] = json!([2, 1, 1]);
+        let mut child = object("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "character", [1., 0., 0.]);
+        child["character"] = json!({"height": 1.6, "radius": 0.3});
+        child["parent"] = json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        let scene = build(Some(&document(vec![parent, child.clone()])), None);
+        let character = scene.objects.iter().find(|object| object.kind == "character").unwrap();
+        assert_eq!(character.world.transform_point([0., 0., 0.]), [3., 0., 0.]);
+        // 父旋转绕 Y 轴 90°：子对象的 +X 局部平移落到世界的 -Z。
+        let rotated = build(Some(&document(vec![{
+            let mut value = object("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "static", [0., 0., 0.]);
+            value["collider"] = json!({"shape": "box", "size": [1, 1, 1]});
+            // 绕 Y 轴 90° 的四元数：(0, sin45°, 0, cos45°)
+            value["transform"]["rotation"] = json!([0, 0.7071067811865476, 0, 0.7071067811865476]);
+            value
+        }, child.clone()])), None);
+        let character = rotated.objects.iter().find(|object| object.kind == "character").unwrap();
+        assert!(close(character.world.transform_point([0., 0., 0.]), [0., 0., -1.]));
+        // 手势预览只改 target 对象的局部平移，子对象跟随。
+        let preview = build_with(Some(&document(vec![{
+            let mut value = object("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "static", [1., 0., 0.]);
+            value["collider"] = json!({"shape": "box", "size": [1, 1, 1]});
+            value["transform"]["scale"] = json!([2, 1, 1]);
+            value
+        }, child])), None, Some(("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", [0., 5., 0.])));
+        let moved = preview.objects.iter().find(|object| object.kind == "static").unwrap();
+        let follower = preview.objects.iter().find(|object| object.kind == "character").unwrap();
+        assert_eq!(moved.world.transform_point([0., 0., 0.]), [0., 5., 0.]);
+        assert_eq!(follower.world.transform_point([0., 0., 0.]), [2., 5., 0.]);
+    }
+
+    #[test]
+    fn placement_and_world_to_local_translation_round_trip() {
+        let mut parent = object("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "static", [1., 2., 3.]);
+        parent["collider"] = json!({"shape": "box", "size": [1, 1, 1]});
+        parent["transform"]["scale"] = json!([2, 1, 1]);
+        let mut child = object("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "key", [1., 0., 0.]);
+        child["key"] = json!({"keyId": "55555555-5555-4555-8555-555555555555"});
+        child["parent"] = json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        let doc = document(vec![parent, child]);
+        let placed = placement(Some(&doc), "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb").unwrap();
+        assert_eq!(placed.index, 1);
+        // 父缩放 2 作用于子的 X 平移：世界位置 (1 + 2×1, 2, 3)。
+        assert!(close(placed.world_translation, [3., 2., 3.]));
+        let local = world_to_local_translation(placed.parent, [4., 2., 3.]).unwrap();
+        assert!(close(local, [1.5, 0., 0.]), "{local:?}");
+        assert!(close(world_to_local_translation(placed.parent, placed.world_translation).unwrap(), [1., 0., 0.]));
+        assert_eq!(world_to_local_translation(None, [7., 8., 9.]), Some([7., 8., 9.]));
+        let flat = Frame { translation: [0.; 3], rotation: Quat { x: 0., y: 0., z: 0., w: 1. }, scale: [0., 1., 1.] };
+        assert_eq!(world_to_local_translation(Some(flat), [1., 1., 1.]), None);
+        assert_eq!(placement(Some(&doc), "00000000-0000-4000-8000-000000000000"), None);
+        assert_eq!(placement(None, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), None);
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
     }
 
     #[test]

@@ -150,6 +150,27 @@ impl Mesh {
         mesh
     }
 
+    /// 沿 +Y 的圆锥：底面在 y = 0、半径 1，顶点在 y = 1；平移手柄的箭头经矩阵缩放后使用。
+    pub fn cone(segments: usize) -> Mesh {
+        let sides = segments.max(3);
+        let mut mesh = Mesh::default();
+        let mut base = Vec::with_capacity(sides);
+        for side in 0..sides {
+            let angle = 2. * std::f32::consts::PI * side as f32 / sides as f32;
+            let radial = [angle.cos(), 0., angle.sin()];
+            base.push(mesh.vertex([radial[0], 0., radial[2]], radial));
+        }
+        let tip = mesh.vertex([0., 1., 0.], [0., 1., 0.]);
+        let bottom = mesh.vertex([0., 0., 0.], [0., -1., 0.]);
+        for side in 0..sides {
+            let a = base[side];
+            let b = base[(side + 1) % sides];
+            mesh.indices.extend_from_slice(&[a, b, tip]);
+            mesh.indices.extend_from_slice(&[b, a, bottom]);
+        }
+        mesh
+    }
+
     /// 检查点：地面上的环带、立杆和小旗，整体落在触发区底面。
     pub fn checkpoint(outer: f32, inner: f32) -> Mesh {
         const SEGMENTS: usize = 32;
@@ -245,6 +266,11 @@ mod tests {
     #[test]
     fn key_checkpoint_and_wire_helpers_are_finite() {
         assert!(Mesh::key().is_valid());
+        let cone = Mesh::cone(8);
+        assert!(cone.is_valid());
+        assert_eq!(cone.triangles().count(), 16);
+        let top = cone.positions.iter().find(|p| p[1] == 1.).unwrap();
+        assert_eq!(top, &[0., 1., 0.]);
         assert!(Mesh::checkpoint(1.2, 1.0).is_valid());
         assert_eq!(wire_box([1., 1., 1.]).len(), 24);
         assert_eq!(grid(2, 1.).len(), 16);

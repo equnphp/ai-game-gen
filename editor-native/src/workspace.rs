@@ -338,14 +338,38 @@ impl Editor {
             )
         });
         let geometry_key = format!("{geometry_key}:{}", selected.as_deref().unwrap_or(""));
-        let request = crate::viewport::ViewportRequest { rect, pixels_per_point, input, framing_key: &framing_key, geometry_key: &geometry_key };
+        let request = crate::viewport::ViewportRequest {
+            rect,
+            pixels_per_point,
+            input,
+            framing_key: &framing_key,
+            geometry_key: &geometry_key,
+            world_axes: self.scene.world_axes(),
+            editable: self.available && !self.busy && !self.view.read_only,
+            tool_move: self.scene.moving(),
+        };
         let mut outcome = self.viewport.present(self.render_state.as_ref(), &request, document, selected.as_deref(), self.scene.perspective());
         // 相机在动、选择变化或离屏目标尚未建立时继续重绘，让下一帧拿到稳定画面。
         let picked = outcome.picked.take();
         if let Some(hit) = &picked {
             self.scene.select(&hit.object_id);
         }
-        if outcome.repaint || picked.is_some() || self.viewport.image().is_none() {
+        // 拖动平移抬手：一次手势最多一笔普通属性写入，沿既有提案、校验、提交事务。
+        let write = outcome.write.take();
+        if let Some(write) = &write
+            && let Some(document) = document
+            && let Some(document_id) = document["documentId"].as_str()
+        {
+            self.send(Action::WriteDocument {
+                project: self.view.project_id.clone().unwrap_or_default(),
+                revision: self.view.head.clone(),
+                target: document_id.to_owned(),
+                operations: vec![scene_panel::translation_operation(document_id, write.index, write.local)],
+                request_id: Uuid::new_v4(),
+            });
+            self.scene_notice = None;
+        }
+        if outcome.repaint || picked.is_some() || write.is_some() || self.viewport.image().is_none() {
             ui.ctx().request_repaint();
         }
     }

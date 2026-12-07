@@ -65,6 +65,8 @@ pub(crate) fn scale(v: [f32; 3], factor: f32) -> [f32; 3] {
 }
 
 impl Quat {
+    pub const IDENTITY: Quat = Quat { x: 0., y: 0., z: 0., w: 1. };
+
     /// 归一化；长度不足或含非有限值时按单位旋转处理并返回 None。
     pub fn normalized(self) -> Option<Quat> {
         let len = (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt();
@@ -85,6 +87,17 @@ impl Quat {
         let q = [self.x, self.y, self.z];
         let t = scale(cross(q, v), 2.);
         add(add(v, scale(t, self.w)), cross(q, t))
+    }
+
+    /// 把 from 方向转到 to 方向的最短旋转；两个单位向量相反时绕 X 轴转 180°。
+    pub fn between(from: [f32; 3], to: [f32; 3]) -> Quat {
+        let (Some(from), Some(to)) = (normalize(from), normalize(to)) else { return Self::IDENTITY };
+        let cosine = dot(from, to);
+        if cosine < -1. + 1e-6 {
+            return Quat { x: 1., y: 0., z: 0., w: 0. };
+        }
+        let cross = cross(from, to);
+        Quat { x: cross[0], y: cross[1], z: cross[2], w: 1. + cosine }.normalized().unwrap_or(Self::IDENTITY)
     }
 
     /// 只含旋转的 4×4（列主序）。
@@ -315,6 +328,20 @@ impl Ray {
     }
 }
 
+/// 以 view-proj 把世界点投到归一化屏幕坐标（x、y ∈ [-1, 1]，y 向上）；点在相机后方时返回 None。
+pub(crate) fn project(matrix: &Mat4, point: [f32; 3]) -> Option<[f32; 2]> {
+    let m = &matrix.0;
+    let cx = m[0] * point[0] + m[4] * point[1] + m[8] * point[2] + m[12];
+    let cy = m[1] * point[0] + m[5] * point[1] + m[9] * point[2] + m[13];
+    let cw = m[3] * point[0] + m[7] * point[1] + m[11] * point[2] + m[15];
+    // w ≤ 0 表示点在相机后方或与相机共面，不产生可用的屏幕坐标。
+    if !cw.is_finite() || cw <= f32::EPSILON {
+        return None;
+    }
+    let out = [cx / cw, cy / cw];
+    out.iter().all(|value| value.is_finite()).then_some(out)
+}
+
 /// 以逆 view-proj 把屏幕归一化坐标（x、y ∈ [-1, 1]，y 向上）还原成世界射线。
 pub(crate) fn unproject(inverse_view_proj: &Mat4, ndc: [f32; 2]) -> Option<Ray> {
     let project = |z: f32| -> Option<[f32; 3]> {
@@ -350,6 +377,19 @@ mod tests {
         assert_eq!(Quat { x: 3., y: 0., z: 0., w: 4. }.normalized().map(|q| q.x), Some(0.6));
         assert_eq!(Quat { x: 0., y: 0., z: 0., w: 0. }.normalized(), None);
         assert_eq!(Quat { x: f32::NAN, y: 0., z: 0., w: 1. }.normalized(), None);
+    }
+
+    #[test]
+    fn between_rotates_one_axis_onto_another() {
+        let to_x = Quat::between([0., 1., 0.], [1., 0., 0.]);
+        assert!(close(to_x.rotate([0., 1., 0.]), [1., 0., 0.]));
+        let to_z = Quat::between([0., 1., 0.], [0., 0., 1.]);
+        assert!(close(to_z.rotate([0., 1., 0.]), [0., 0., 1.]));
+        let same = Quat::between([0., 1., 0.], [0., 2., 0.]);
+        assert!(close(same.rotate([1., 0., 0.]), [1., 0., 0.]));
+        let opposite = Quat::between([0., 1., 0.], [0., -1., 0.]);
+        assert!(close(opposite.rotate([0., 1., 0.]), [0., -1., 0.]));
+        assert_eq!(Quat::between([0.; 3], [1., 0., 0.]), Quat::IDENTITY);
     }
 
     #[test]
@@ -420,6 +460,20 @@ mod tests {
         assert!(dot(normalize(tangent).unwrap(), normalize(n).unwrap()).abs() < 1e-4);
         assert_eq!(normal.0[12], 0.);
         assert_eq!(Mat4::scaling([0., 1., 1.]).normal_matrix(), None);
+    }
+
+    #[test]
+    fn project_and_unproject_are_inverse_through_screen_center() {
+        let view = Mat4::look_at([0., 0., 5.], [0., 0., 0.], [0., 1., 0.]).unwrap();
+        let projection = Mat4::perspective(std::f32::consts::FRAC_PI_2, 1., 0.1, 100.).unwrap();
+        let view_projection = projection.mul(&view);
+        assert_eq!(project(&view_projection, [0., 0., 0.]), Some([0., 0.]));
+        let ndc = project(&view_projection, [2., 1., -2.]).unwrap();
+        let ray = unproject(&view_projection.inverse().unwrap(), ndc).unwrap();
+        // 反投影得到的射线经过原世界点。
+        let t = dot(sub([2., 1., -2.], ray.origin), ray.dir);
+        assert!(close(add(ray.origin, scale(ray.dir, t)), [2., 1., -2.]));
+        assert_eq!(project(&view_projection, [0., 0., 10.]), None, "相机后方的点不投影");
     }
 
     #[test]
