@@ -115,6 +115,21 @@ fn text(copy: map_copy::Copy, key: &str) -> &'static str {
         .map_or("", |row| row[copy.locale()].as_str())
 }
 
+thread_local! {
+    /// 当前帧页面画出的状态画板标题键（states.*.page）。
+    static BOARD_PAGE: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 页面在画出状态画板时登记画板标题键；工作区栏在下一帧换成「标题在上、说明在下」的抬头。
+pub(crate) fn set_board_page(key: &'static str) {
+    BOARD_PAGE.with_borrow_mut(|slot| *slot = Some(key));
+}
+
+/// 取走本帧登记的画板标题键。
+pub(crate) fn take_board_page() -> Option<&'static str> {
+    BOARD_PAGE.with_borrow_mut(|slot| *slot)
+}
+
 /// 单行文本；超出可用宽度时逐字符截断并补省略号。style 用同一样式重建文本。
 pub(crate) fn line(ui: &egui::Ui, text: &str, style: impl Fn(&str) -> RichText, max_width: f32) -> Arc<egui::Galley> {
     let build = |value: &str| -> Arc<egui::Galley> {

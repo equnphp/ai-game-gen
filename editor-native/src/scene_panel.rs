@@ -1229,6 +1229,7 @@ impl ScenePanel {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
                 button: (copy.t("states.scene-empty.button"), false), notes: Vec::new(),
             };
+            crate::shell::set_board_page("states.scene-empty.page");
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(SceneIntent::ViewResources),
                 _ => None,
@@ -1392,6 +1393,7 @@ fn board_button(ui: &mut egui::Ui, rect: egui::Rect, label: &str, kind: BoardBut
 /// 属性按已保存版本照常可编辑。宽屏为三张等高卡片（222 / 余量 / 292，间距 16），窄屏自上而下排列。
 impl ScenePanel {
     fn device_board(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: &SceneFacts<'_>, objects: &[serde_json::Value]) -> Option<SceneIntent> {
+        crate::shell::set_board_page("states.native-device.page");
         let width = ui.available_width();
         let stacked = width < DEVICE_TREE_WIDTH + DEVICE_INSPECTOR_WIDTH + DEVICE_GAP * 2. + 240.;
         let inspector_height = self.device_inspector_card_height();

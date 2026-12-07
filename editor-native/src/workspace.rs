@@ -108,7 +108,8 @@ impl Editor {
         let go = if narrow { shell::strip(ui, state) } else { shell::sidebar(ui, state) };
         let path = format!("{} / {}", self.view.name, self.state_title());
         let title = self.page_title();
-        // 页面在绘制状态画板时登记标题，下一帧工作区栏换成画板抬头。
+        // 页面在绘制状态画板时登记标题键，下一帧工作区栏换成画板抬头。
+        self.board_heading = shell::take_board_page().map(|key| self.map_copy.t(key).to_owned());
         let board = self.board_heading.take();
         let mut play = false;
         egui::CentralPanel::default()
@@ -280,17 +281,9 @@ impl Editor {
         let selected = self.view.selected.clone();
         let document = selected.as_ref().filter(|document| document["kind"] == "scene3d")
             .map(|document| document as &serde_json::Value);
-        let objects = scene_panel::objects(document);
         // 设备可用但首帧尚未渲染时也按可用处理，避免画板闪一帧；present 失败后原因有值才切到设备画板。
         let viewport_available = self.viewport.image().is_some()
             || (self.render_state.is_some() && self.viewport.reason().is_none());
-        self.board_heading = if document.is_some() && objects.is_empty() {
-            Some(self.map_copy.t("states.scene-empty.page").to_owned())
-        } else if document.is_some() && !viewport_available {
-            Some(self.map_copy.t("states.native-device.page").to_owned())
-        } else {
-            None
-        };
         let facts = SceneFacts {
             document,
             notice: self.scene_notice.as_deref(),
