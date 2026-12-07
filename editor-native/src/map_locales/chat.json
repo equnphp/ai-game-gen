@@ -310,7 +310,7 @@
     "结果待核实",
     "結果待核實",
     "結果は未確認",
-    "結果 미확인",
+    "결과 미확인",
     "Resultado sin confirmar",
     "Résultat non confirmé"
   ],
@@ -349,8 +349,7 @@
     "수동 편집 계속",
     "Continuar la edición manual",
     "Continuer la modification manuelle"
-  ]
-,
+  ],
   "chat.clarify.user.1": [
     "Make a key-gate level I can run through.",
     "做一个可以直接跑过去的钥匙门关卡。",

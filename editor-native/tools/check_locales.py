@@ -1,5 +1,6 @@
-import argparse,json,sys
+import argparse,json,sys,unicodedata
 from pathlib import Path
+LANGUAGE_WHITELIST={'Godot','LayaAir','WebGL','GLB'}
 BOARDS={'scene':'scene','chat':'chat','workspace':'workspace','workflow':'workflow','capture':'capture','clip':'clip','tuning':'tuning','evidence':'evidence','templates':'templates','imports':'imports','publish':'publish'}
 p=argparse.ArgumentParser();p.add_argument('directory');p.add_argument('--strict-keys',default='');a=p.parse_args();root=Path(a.directory)
 def fail(items):
@@ -22,6 +23,18 @@ for path in sorted(root.glob('*.json')):
  base=name.removesuffix('_ui.json');ui=name.endswith('_ui.json');prefix=base if (ui or base in BOARDS.values()) else None
  if name in strict:prefix=base
  for key,value in data.items():
+  if isinstance(value,list) and len(value)==7 and all(isinstance(v,str) for v in value):
+   for index,text in enumerate(value):
+    clean=text
+    for word in LANGUAGE_WHITELIST:clean=clean.replace(word,'')
+    allowed={0:{'latin'},1:{'han'},2:{'han'},3:{'han','hiragana','katakana'},4:{'hangul'},5:{'latin'},6:{'latin'}}[index]
+    for char in clean:
+     script=None;label=unicodedata.name(char,'UNKNOWN')
+     if label.startswith('CJK UNIFIED IDEOGRAPH-'):script='han'
+     elif label.startswith('HIRAGANA '):script='hiragana'
+     elif label.startswith('KATAKANA '):script='katakana'
+     elif label.startswith('HANGUL '):script='hangul'
+     if script and script not in allowed:problems.append((name,key,f'language {index} unexpected {script} character {char}'))
   if not isinstance(value,list) or len(value)!=7 or any(not isinstance(v,str) or not v.strip() for v in value):problems.append((name,key,'value must be 7 non-empty strings'))
   if prefix and not key.startswith(prefix+'.'):problems.append((name,key,f'key must start with {prefix}.'))
 if problems:
