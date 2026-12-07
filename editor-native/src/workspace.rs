@@ -7,6 +7,7 @@ use crate::{
     design::{self, ButtonKind, Tone},
     map_copy,
     scene_panel::{self, SceneFacts, SceneIntent},
+    capture_panel::{CaptureFacts, CaptureIntent},
     workflow_panel::{WorkflowFacts, WorkflowIntent},
     shell::{self, Place, ShellState},
 };
@@ -205,7 +206,18 @@ impl Editor {
                     self.pending(ui);
                 }
             }
-            Place::Templates | Place::Tuning | Place::Evidence | Place::Capture | Place::Clip => self.pending(ui),
+            // 封面与截图：试玩录像的读取方接入前没有可选画面，页面按设计稿显示空态。
+            Place::Capture => {
+                let facts = CaptureFacts { footage: None, cover_stale: false, busy: self.busy };
+                match self.capture.show(ui, self.map_copy, facts) {
+                    Some(CaptureIntent::GoToRuns) => self.go(Place::Evidence, ui.ctx()),
+                    Some(CaptureIntent::EditTrailer) => self.go(Place::Clip, ui.ctx()),
+                    // 采用封面要等真实录像与项目封面存储接入；没有录像时按钮不可用，不会走到这里。
+                    Some(CaptureIntent::Adopt) => {}
+                    None => {}
+                }
+            }
+            Place::Templates | Place::Tuning | Place::Evidence | Place::Clip => self.pending(ui),
         }
     }
 

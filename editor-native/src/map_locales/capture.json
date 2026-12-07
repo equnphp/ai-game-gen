@@ -1,0 +1,290 @@
+{
+  "capture.title": [
+    "Covers & screenshots",
+    "封面与截图",
+    "封面與截圖",
+    "カバードとスクリーンショット",
+    "표지와 스크린샷",
+    "Portadas y capturas",
+    "Couvertures et captures d’écran"
+  ],
+  "capture.state.crop.title": [
+    "Select a frame and crop",
+    "选帧和裁切",
+    "選幀和裁切",
+    "フレームを選んでトリミング",
+    "프레임 선택 및 자르기",
+    "Seleccionar fotograma y recorte",
+    "Sélectionner une image et rogner"
+  ],
+  "capture.state.empty.title": [
+    "No eligible footage",
+    "尚无合格画面",
+    "尚無合格畫面",
+    "利用可能な映像がありません",
+    "사용 가능한 영상이 없습니다",
+    "No hay material elegible",
+    "Aucun flux éligible"
+  ],
+  "capture.state.stale.title": [
+    "Keep the existing cover",
+    "旧封面仍在使用",
+    "舊封面仍在使用",
+    "既存カバーを使用中",
+    "기존 표지 사용 중",
+    "La portada anterior sigue en uso",
+    "La couverture précédente est utilisée"
+  ],
+  "capture.state.adopt.title": [
+    "Review and adopt the cover",
+    "预览并采用",
+    "預覽並採用",
+    "プレビューして採用",
+    "미리 보고 채택",
+    "Previsualizar y adoptar",
+    "Prévisualiser et adopter"
+  ],
+  "capture.crop.banner.1": [
+    "Capture the game image only",
+    "取景只包含游戏画面",
+    "取景只包含遊戲畫面",
+    "ゲーム映像だけを収録",
+    "게임 화면만 캡처",
+    "Captura solo la imagen del juego",
+    "Capture uniquement l’image du jeu"
+  ],
+  "capture.crop.note.1": [
+    "Hide editor chrome, debug overlays and private information by default. Check HUD and safe areas against the preset.",
+    "默认移除编辑器外壳、调试层及私有信息。按预设核对 HUD 与安全区。",
+    "預設移除編輯器外殼、偵錯層及私有資訊。按預設核對 HUD 與安全區。",
+    "既定でエディター枠、デバッグ表示、非公開情報を除外します。プリセットに対して HUD とセーフエリアを確認します。",
+    "기본으로 편집기 테두리, 디버그 오버레이, 비공개 정보를 제거합니다. 프리셋에 따라 HUD와 안전 영역을 확인합니다.",
+    "Oculta el marco del editor, superposiciones de depuración e información privada por defecto. Compara el HUD y las áreas seguras con el preajuste.",
+    "Masque par défaut le cadre de l’éditeur, les superpositions de débogage et les informations privées. Vérifie le HUD et les zones sûres avec le préréglage."
+  ],
+  "capture.empty.banner.1": [
+    "No eligible footage",
+    "没有可用于截取的画面",
+    "沒有可供擷取的畫面",
+    "利用できる映像がありません",
+    "사용할 수 있는 영상이 없습니다",
+    "No hay metraje apto",
+    "Aucune séquence admissible"
+  ],
+  "capture.empty.note.1": [
+    "Choose a recorded playtest or fixed replay. The design illustration is not game output.",
+    "选择已保存的真实试玩或固定回放；本稿中的画面不能作为游戏输出。",
+    "選擇已儲存的真實試玩或固定回放；本稿中的畫面不能作為遊戲輸出。",
+    "保存済みの実際の試遊または固定リプレイを選択してください。このデザインイラストはゲーム出力ではありません。",
+    "저장된 실제 플레이테스트나 고정 리플레이를 선택하세요. 이 디자인 일러스트는 게임 출력이 아닙니다.",
+    "Elige una prueba guardada real o repetición fija. La ilustración de diseño no es salida del juego.",
+    "Choisis un essai réel enregistré ou une relecture fixe. L’illustration de conception n’est pas une sortie du jeu."
+  ],
+  "capture.empty.button.1": [
+    "Go to run history",
+    "前往试玩记录",
+    "前往試玩記錄",
+    "試遊履歴へ移動",
+    "플레이테스트 기록으로 이동",
+    "Ir al historial de ejecuciones",
+    "Aller à l’historique des exécutions"
+  ],
+  "capture.stale.banner.1": [
+    "The previous cover is still in use",
+    "旧封面仍在使用",
+    "舊封面仍在使用",
+    "以前のカバーは使用中です",
+    "이전 표지가 아직 사용 중입니다",
+    "La portada anterior sigue en uso",
+    "L’ancienne couverture est toujours utilisée"
+  ],
+  "capture.stale.note.1": [
+    "The project has a new revision. Keep the old cover and its source; recapture and compare without automatic replacement.",
+    "项目已有新版本。原封面和来源保留；重新截取后可对照，不自动替换。",
+    "專案已有新版本。原封面和來源保留；重新擷取後可對照，不自動替換。",
+    "プロジェクトに新しいリビジョンがあります。以前のカバーとソースを保持し、再取得後に比較します。自動置換しません。",
+    "프로젝트에 새 리비전이 있습니다. 이전 표지와 소스를 유지하고, 다시 캡처해 비교하며 자동 교체하지 않습니다.",
+    "El proyecto tiene una nueva revisión. Conserva la portada anterior y su fuente; vuelve a capturar y compara sin reemplazo automático.",
+    "Le projet a une nouvelle révision. Conserve l’ancienne couverture et sa source ; recapture et compare sans remplacement automatique."
+  ],
+  "capture.adopt.banner.1": [
+    "Review the source and crop before adopting",
+    "采用前核对来源和裁切",
+    "採用前核對來源和裁切",
+    "採用前にソースとトリミングを確認",
+    "채택 전에 소스와 자르기 검토",
+    "Revisa la fuente y el recorte antes de adoptar",
+    "Vérifie la source et le rognage avant d’adopter"
+  ],
+  "capture.adopt.note.1": [
+    "Library import and adoption are separate. Neither uploads anything or changes an export.",
+    "入库与采用独立；不会上传或改变导出任务。",
+    "入庫與採用獨立；不會上傳或改變匯出工作。",
+    "ライブラリへの追加と採用は別です。どちらもアップロードや書き出し処理を変更しません。",
+    "라이브러리 추가와 채택은 별개입니다. 어느 쪽도 업로드하거나 내보내기 작업을 변경하지 않습니다.",
+    "La importación a la biblioteca y la adopción son independientes. Ninguna sube algo ni cambia una exportación.",
+    "L’import en bibliothèque et l’adoption sont séparés. Aucun des deux ne téléverse ni ne modifie une exportation."
+  ],
+  "capture.shared.heading.1": [
+    "Cover framing",
+    "封面取景",
+    "封面取景",
+    "カバーのフレーミング",
+    "표지 프레이밍",
+    "Encuadre de portada",
+    "Cadrage de couverture"
+  ],
+  "capture.shared.caption.1": [
+    "Illustration only; not recorded gameplay",
+    "画面为示意；不是实际录制",
+    "畫面為示意；不是實際錄製",
+    "画面はイラストです。実際の録画ではありません",
+    "화면은 예시이며 실제 녹화가 아닙니다",
+    "Solo ilustración; no es partida grabada",
+    "Illustration seulement ; pas un gameplay enregistré"
+  ],
+  "capture.hud.off.caption.1": [
+    "Game HUD excluded",
+    "不含游戏 HUD",
+    "不含遊戲 HUD",
+    "ゲーム HUD は含まれません",
+    "게임 HUD 제외",
+    "HUD del juego excluido",
+    "HUD du jeu exclu"
+  ],
+  "capture.hud.on.caption.1": [
+    "Keep game HUD selected",
+    "选定保留游戏 HUD",
+    "選定保留遊戲 HUD",
+    "ゲーム HUD の保持を選択",
+    "게임 HUD 유지 선택",
+    "Mantener seleccionado el HUD del juego",
+    "Conserver le HUD du jeu sélectionné"
+  ],
+  "capture.shared.pill.1": [
+    "Local media",
+    "本机素材",
+    "本機素材",
+    "ローカルメディア",
+    "로컬 미디어",
+    "Material local",
+    "Média local"
+  ],
+  "capture.shared.heading.2": [
+    "Framing and source",
+    "画幅与来源",
+    "畫幅與來源",
+    "フレーミングとソース",
+    "프레이밍과 소스",
+    "Encuadre y fuente",
+    "Cadrage et source"
+  ],
+  "capture.shared.option.1": [
+    "16:9",
+    "16:9",
+    "16:9",
+    "16:9",
+    "16:9",
+    "16:9",
+    "16:9"
+  ],
+  "capture.shared.option.2": [
+    "9:16",
+    "9:16",
+    "9:16",
+    "9:16",
+    "9:16",
+    "9:16",
+    "9:16"
+  ],
+  "capture.shared.label.1": [
+    "Source",
+    "来源",
+    "來源",
+    "ソース",
+    "소스",
+    "Fuente",
+    "Source"
+  ],
+  "capture.empty.value.1": [
+    "No real run chosen",
+    "未选择真实运行",
+    "未選擇真實執行",
+    "実際の実行が未選択",
+    "실제 실행이 선택되지 않음",
+    "Sin ejecución real elegida",
+    "Aucune exécution réelle choisie"
+  ],
+  "capture.shared.label.2": [
+    "Timecode",
+    "时间点",
+    "時間點",
+    "タイムコード",
+    "타임코드",
+    "Código de tiempo",
+    "Timecode"
+  ],
+  "capture.shared.label.3": [
+    "Preserved",
+    "会保留",
+    "會保留",
+    "保持されるもの",
+    "유지되는 항목",
+    "Se conserva",
+    "Éléments conservés"
+  ],
+  "capture.shared.value.3": [
+    "Original capture and crop settings",
+    "原图及裁切参数",
+    "原圖及裁切參數",
+    "元のキャプチャとトリミング設定",
+    "원본 캡처 및 자르기 설정",
+    "Captura original y ajustes de recorte",
+    "Capture d’origine et réglages de rognage"
+  ],
+  "capture.shared.label.4": [
+    "Show subject and HUD safe areas",
+    "显示主体与 HUD 安全区",
+    "顯示主體與 HUD 安全域",
+    "被写体と HUD セーフエリアを表示",
+    "피사체와 HUD 안전 영역 표시",
+    "Mostrar zonas seguras del sujeto y HUD",
+    "Afficher les zones sûres du sujet et du HUD"
+  ],
+  "capture.shared.label.5": [
+    "Keep in-game HUD",
+    "保留游戏内 HUD",
+    "保留遊戲內 HUD",
+    "ゲーム内 HUD を保持",
+    "게임 내 HUD 유지",
+    "Conservar el HUD del juego",
+    "Conserver le HUD en jeu"
+  ],
+  "capture.adopt.button.1": [
+    "Adopt into the project",
+    "确认采用到项目",
+    "確認採用到專案",
+    "プロジェクトに採用",
+    "프로젝트에 채택",
+    "Adoptar en el proyecto",
+    "Adopter dans le projet"
+  ],
+  "capture.shared.button.1": [
+    "Preview and review",
+    "预览并审阅",
+    "預覽並審閱",
+    "プレビューして確認",
+    "미리 보고 검토",
+    "Previsualizar y revisar",
+    "Prévisualiser et examiner"
+  ],
+  "capture.shared.button.2": [
+    "Edit a trailer",
+    "剪辑预告",
+    "剪輯預告",
+    "予告編を編集",
+    "예고편 편집",
+    "Editar tráiler",
+    "Monter la bande-annonce"
+  ]
+}

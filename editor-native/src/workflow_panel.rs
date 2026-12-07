@@ -297,7 +297,7 @@ fn flow(
 }
 
 /// 键值表（.kv）：标签列不窄于 80px，列间 12，行间 6；标签 11px 次要色，值 13px，两列底端对齐。
-fn entries(ui: &mut egui::Ui, rows: &[(&str, &str)]) {
+pub(crate) fn entries(ui: &mut egui::Ui, rows: &[(&str, &str)]) {
     let width = ui.available_width();
     let label_style = |value: &str| RichText::new(value).size(11.).color(design::MUTED);
     let value_style = |value: &str| RichText::new(value).size(13.).color(design::INK);

@@ -36,6 +36,7 @@ mod tuning_panel;
 mod versions;
 mod window;
 mod workflow_panel;
+mod capture_panel;
 #[cfg(not(target_os = "android"))]
 pub use window::run as run_window;
 pub mod core_host;

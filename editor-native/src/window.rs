@@ -2,7 +2,7 @@ use crate::project::{self, Action, Snapshot, Update};
 use crate::{
     chat_panel, map_copy,
     map_workspace::{self, MapContext, ReviewIntent, Workspace},
-    scene_panel, shell, workflow_panel,
+    capture_panel, scene_panel, shell, workflow_panel,
 };
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
@@ -55,6 +55,7 @@ pub(crate) fn open(
                 chat_messages: Vec::new(),
                 scene: Default::default(),
                 workflow: Default::default(),
+                capture: Default::default(),
                 scene_requested: None,
                 scene_notice: None,
                 queued_create: None,
@@ -138,6 +139,8 @@ struct Editor {
     scene_notice: Option<String>,
     /// 工作流页的节点选择与折叠状态。
     workflow: workflow_panel::WorkflowPanel,
+    /// 封面与截图页的画幅、复选与审阅状态。
+    capture: capture_panel::CapturePanel,
     /// 已有工程打开时排队的新建意图，等关闭回执到达后再创建。
     queued_create: Option<(String, project::AuthoringMode)>,
     created_pending: bool,
