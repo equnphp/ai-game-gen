@@ -450,6 +450,27 @@ pub(crate) fn workspace_bar<R>(
     title: &str,
     actions: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    bar(ui, path, title, false, actions)
+}
+
+/// 状态画板的抬头（修订稿状态画板）：24 px 画板标题在上，
+/// 12 px「原有工程与业务语义保留」在下，不显示路径行。
+pub(crate) fn workspace_bar_board<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    note: &str,
+    actions: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    bar(ui, note, title, true, actions)
+}
+
+fn bar<R>(
+    ui: &mut egui::Ui,
+    small: &str,
+    title: &str,
+    note_below: bool,
+    actions: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
     let phone = cfg!(target_os = "android");
     let (height, inset) = if phone { (60., 10.) } else { (74., 19.) };
     let (rect, response) = ui.allocate_exact_size(
@@ -472,13 +493,18 @@ pub(crate) fn workspace_bar<R>(
     bar.vertical(|ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 3.;
-        ui.label(RichText::new(path).size(11.).color(MUTED));
+        if !note_below {
+            ui.label(RichText::new(small).size(11.).color(MUTED));
+        }
         ui.label(
             RichText::new(title)
                 .size(if phone { 19. } else { 24. })
                 .strong()
                 .color(INK),
         );
+        if note_below {
+            ui.label(RichText::new(small).size(12.).color(Color32::from_rgb(106, 123, 147)));
+        }
     });
     let width = bar.available_width();
     let result = bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

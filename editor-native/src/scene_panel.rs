@@ -104,8 +104,23 @@ pub(crate) struct SceneFacts<'a> {
     pub notice: Option<&'a str>,
     pub busy: bool,
     pub writable: bool,
-    /// 原生 3D 视口组件是否已安装；当前为 false。
+    /// 原生 3D 视口是否可用；设备未能启用时为 false，场景树和属性编辑照常可用。
     pub viewport_available: bool,
+    /// 本帧可显示的离屏渲染纹理；设备可用但首帧尚未渲染时为 None。
+    pub viewport_image: Option<crate::viewport::ViewportImage>,
+    /// 设备未能启用原生视口的原因（「查看设备原因」显示）。
+    pub device_reason: Option<&'a str>,
+}
+
+/// 场景页在一帧里交给原生视口的输入：点击拾取、拖动旋转、平移和缩放。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ViewportInput {
+    /// 视口内完成的点击（屏幕坐标）。
+    pub click: Option<egui::Pos2>,
+    pub orbit: egui::Vec2,
+    pub pan: egui::Vec2,
+    /// 滚轮或双指缩放量，正值拉近。
+    pub zoom: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +149,12 @@ pub(crate) struct ScenePanel {
     search: String,
     selected: Option<String>,
     draft: Option<Draft>,
+    /// 本帧视口矩形、每点像素和收集到的输入，由视口模块取走。
+    viewport_input: Option<(egui::Rect, f32, ViewportInput)>,
+    /// 「查看设备原因」展开后的原因文本。
+    device_details: bool,
+    /// 设备不可用画板里，「查看对象属性」展开后的完整属性字段。
+    device_properties: bool,
 }
 
 // 画板补充文案（横幅标题、旋转与缩放标题、空态）已登记进 Copy 的查找链。
@@ -303,11 +324,11 @@ fn stage_tool(ui: &mut egui::Ui, label: &str, icon: Option<&str>, pressed: bool,
     let mut text_left = rect.left() + 8.;
     if let Some(icon) = icon {
         let glyph = egui::Rect::from_min_size(egui::pos2(text_left, rect.center().y - 7.), egui::vec2(14., 14.));
-        icons::paint(painter, glyph, icon, ink);
+        icons::paint(&painter, glyph, icon, ink);
         text_left += 14. + 7.;
     }
     let box_rect = egui::Rect::from_min_size(egui::pos2(text_left, rect.top()), egui::vec2(galley.size().x, 31.));
-    paint_line(painter, box_rect, &galley);
+    paint_line(&painter, box_rect, &galley);
     if response.has_focus() {
         painter.rect_stroke(rect.expand(2.), 10, Stroke::new(2., design::BLUE), egui::StrokeKind::Inside);
     }
@@ -381,6 +402,11 @@ mod tests {
     }
 
     fn render(size: egui::Vec2, panel: &mut ScenePanel, document: Option<&serde_json::Value>, notice: Option<&str>, viewport: bool) -> Vec<(String, egui::Rect)> {
+        let facts = SceneFacts { document, notice, busy: false, writable: true, viewport_available: viewport, viewport_image: None, device_reason: None };
+        render_facts(size, panel, facts)
+    }
+
+    fn render_facts(size: egui::Vec2, panel: &mut ScenePanel, facts: SceneFacts<'_>) -> Vec<(String, egui::Rect)> {
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| {
             for kind in [egui::TextStyle::Heading, egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Small] {
@@ -389,7 +415,6 @@ mod tests {
             style.spacing.item_spacing = egui::vec2(8., 8.);
         });
         let copy = map_copy::Copy::for_test(0);
-        let facts = SceneFacts { document, notice, busy: false, writable: true, viewport_available: viewport };
         ctx.run_pass(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() },
             |ctx| ctx.root_ui(|ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE.fill(design::CANVAS))
@@ -401,17 +426,17 @@ mod tests {
     }
 
     fn make_facts<'a>(document: Option<&'a serde_json::Value>, notice: Option<&'a str>) -> SceneFacts<'a> {
-        SceneFacts { document, notice, busy: false, writable: true, viewport_available: true }
+        SceneFacts { document, notice, busy: false, writable: true, viewport_available: true, viewport_image: None, device_reason: None }
     }
 
     #[test]
     fn three_columns_follow_the_stylesheet() {
-        // 1440×960、视口组件缺失：横幅在上；三列 166 / 余量 / 206，列间 10，等高。
+        // 1440×960、原生视口可用：无横幅；三列 166 / 余量 / 206，列间 10，等高，视口画标签与三轴示意。
         let document = make_document("v1", 1.);
         let mut panel = ScenePanel::default();
-        let probes = render(egui::vec2(1440., 960.), &mut panel, Some(&document), None, false);
-        assert_eq!(panel.state, SceneState::Component);
-        let banner = rect(&probes, "scene.banner");
+        let probes = render(egui::vec2(1440., 960.), &mut panel, Some(&document), None, true);
+        assert_eq!(panel.state, SceneState::Edit);
+        assert!(probes.iter().all(|(key, _)| key != "scene.banner" && !key.starts_with("scene.device.")), "可用时没有横幅和设备画板");
         let tree = rect(&probes, "scene.tree");
         let stage = rect(&probes, "scene.stage");
         let inspector = rect(&probes, "scene.inspector");
@@ -423,20 +448,85 @@ mod tests {
         near(stage.width(), 1440. - 166. - 206. - 20., "视口列宽");
         assert!((tree.height() - stage.height()).abs() < 0.6, "三列等高：{:?} {:?}", tree, stage);
         assert!((inspector.height() - stage.height()).abs() < 1.6, "三列等高：{} vs {}", inspector.height(), stage.height());
-        near(tree.top() - banner.bottom(), 14., "横幅与栅格间距");
         let viewport = rect(&probes, "scene.viewport");
         near(viewport.height(), (stage.width() / 1.46).max(220.), "视口高");
         near(viewport.width(), stage.width() - 2., "视口宽");
-        assert!(rect(&probes, "scene.placeholder").height() > 200., "组件缺失时显示占位");
-        assert!(probes.iter().all(|(key, _)| key != "scene.viewtag" && key != "scene.viewkey"), "组件缺失时不画视口标签");
-        assert!(probes.iter().all(|(key, _)| !key.starts_with("scene.axis.enabled")), "组件缺失时字段禁用");
+        assert!(rect(&probes, "scene.viewtag").width() > 10., "可用时画视口标签");
+        assert!(probes.iter().any(|(key, _)| key.starts_with("scene.axis.enabled")), "可用时字段可编辑");
+    }
+
+    #[test]
+    fn device_board_follows_the_clarification_board() {
+        // 1440×960、设备未能启用原生视口：三张等高卡片 222 / 余量 / 292，间距 16；
+        // 深色块、主按钮、禁用的拖动编辑与说明按修订稿的像素位置排布，属性字段照常可用。
+        let document = make_document("v1", 1.);
+        let mut panel = ScenePanel::default();
+        let probes = render(egui::vec2(1440., 960.), &mut panel, Some(&document), None, false);
+        assert_eq!(panel.state, SceneState::Component);
+        assert!(probes.iter().all(|(key, _)| key != "scene.banner" && key != "scene.stage"), "设备画板取代旧的横幅加占位");
+        let board = rect(&probes, "scene.device.board");
+        near(board.height(), 704., "画板高");
+        let tree = rect(&probes, "scene.device.tree");
+        let viewport = rect(&probes, "scene.device.viewport");
+        let inspector = rect(&probes, "scene.device.inspector");
+        near(tree.left(), 0., "场景树卡片左");
+        near(tree.width(), 222., "场景树卡片宽");
+        near(inspector.width(), 292., "属性卡片宽");
+        near(viewport.left() - tree.right(), 16., "卡片间距");
+        near(inspector.left() - viewport.right(), 16., "卡片间距");
+        near(viewport.width(), 1440. - 222. - 292. - 32., "视口卡片宽");
+        assert!((tree.height() - viewport.height()).abs() < 0.6 && (inspector.height() - viewport.height()).abs() < 0.6, "三张卡片等高");
+        let block = rect(&probes, "scene.device.block");
+        near(block.left() - viewport.left(), 20., "深色块左");
+        near(block.top() - viewport.top(), 62., "深色块顶");
+        near(block.width(), viewport.width() - 40., "深色块宽");
+        near(block.height(), 416., "深色块高");
+        let title = rect(&probes, "scene.device.title");
+        near(title.left() - block.left(), 28., "深色块标题左");
+        near(title.top() - block.top(), 159., "深色块标题顶");
+        let action = rect(&probes, "scene.device.action");
+        let drag = rect(&probes, "scene.device.drag");
+        near(action.top() - block.bottom(), 50., "主按钮与深色块间距");
+        near(action.height(), 44., "主按钮高");
+        near(action.width(), 200., "主按钮宽");
+        near(drag.left() - action.right(), 16., "按钮间距");
+        near(drag.width(), 160., "拖动编辑宽");
+        let footnote = rect(&probes, "scene.device.footnote");
+        near(footnote.top() - action.bottom(), 35., "说明与按钮间距");
+        near(rect(&probes, "scene.device.box").top() - inspector.top(), 146., "属性说明框顶");
+        near(rect(&probes, "scene.device.properties").top() - inspector.top(), 264., "查看对象属性按钮顶");
+        near(rect(&probes, "scene.device.notes").top() - inspector.top(), 349., "属性说明顶");
+        // 场景树四行间距 58，第一行距卡片顶 58；默认选中第一个对象。
+        near(rect(&probes, "scene.device.row.0").top() - tree.top(), 58., "首行顶");
+        near(rect(&probes, "scene.device.row.1").top() - rect(&probes, "scene.device.row.0").top(), 58., "行距");
+        assert_eq!(panel.selected_object(), Some(A));
+        assert_eq!(rect(&probes, "scene.device.picked").top() - inspector.top(), 69., "选中对象行顶");
+        // 「查看设备原因」展开后显示实际设备原因文本。
+        panel.device_details = true;
+        let facts = SceneFacts { device_reason: Some("设备未能启用原生 3D 视口：测试适配器"), viewport_available: false, ..make_facts(Some(&document), None) };
+        let probes = render_facts(egui::vec2(1440., 960.), &mut panel, facts);
+        assert!(rect(&probes, "scene.device.reason").height() >= 13., "展开后显示设备原因");
+        assert!(probes.iter().any(|(key, _)| key.starts_with("scene.axis.enabled")) == false, "收起属性时不画字段");
+        panel.device_properties = true;
+        let facts = SceneFacts { device_reason: None, viewport_available: false, ..make_facts(Some(&document), None) };
+        let probes = render_facts(egui::vec2(1440., 960.), &mut panel, facts);
+        assert!(probes.iter().any(|(key, _)| key.starts_with("scene.axis.enabled")), "设备不可用时属性照常可编辑");
+        assert!(probes.iter().all(|(key, _)| key != "scene.device.properties"), "展开后收起入口换成完整字段");
+        // 窄屏自上而下排列：树、视口、属性依次堆叠。
+        let probes = render(egui::vec2(390., 1400.), &mut panel, Some(&document), None, false);
+        let tree = rect(&probes, "scene.device.tree");
+        let viewport = rect(&probes, "scene.device.viewport");
+        let inspector = rect(&probes, "scene.device.inspector");
+        assert!(viewport.top() >= tree.bottom() && inspector.top() >= viewport.bottom(), "窄屏堆叠");
+        near(tree.width(), 390., "窄屏卡片占满");
+        assert!(rect(&probes, "scene.device.block").height() >= 220., "窄屏深色块不矮于 220");
     }
 
     #[test]
     fn tree_indent_follows_hierarchy() {
         let document = make_document("v1", 1.);
         let mut panel = ScenePanel::default();
-        let probes = render(egui::vec2(1440., 960.), &mut panel, Some(&document), None, false);
+        let probes = render(egui::vec2(1440., 960.), &mut panel, Some(&document), None, true);
         let tree = rect(&probes, "scene.tree");
         let first = rect(&probes, "scene.tree.item.0");
         let second = rect(&probes, "scene.tree.item.1");
@@ -549,7 +639,7 @@ mod tests {
     fn narrow_layouts_restack() {
         let document = make_document("v1", 1.);
         let mut panel = ScenePanel::default();
-        let probes = render(egui::vec2(700., 800.), &mut panel, Some(&document), None, false);
+        let probes = render(egui::vec2(700., 800.), &mut panel, Some(&document), None, true);
         let stage = rect(&probes, "scene.stage");
         let inspector = rect(&probes, "scene.inspector");
         let tree = rect(&probes, "scene.tree");
@@ -559,13 +649,13 @@ mod tests {
         assert!(tree.top() >= stage.bottom(), "场景树换到第二行");
         near(tree.width(), 700., "场景树整行");
         let mut panel = ScenePanel::default();
-        let probes = render(egui::vec2(390., 844.), &mut panel, Some(&document), None, false);
+        let probes = render(egui::vec2(390., 844.), &mut panel, Some(&document), None, true);
         let stage = rect(&probes, "scene.stage");
         let tree = rect(&probes, "scene.tree");
         let inspector = rect(&probes, "scene.inspector");
         near(stage.width(), 390., "单栏视口宽");
         assert!(tree.top() >= stage.bottom() && inspector.top() >= tree.bottom(), "视口、树、属性依次排列");
-        assert!(rect(&probes, "scene.banner").width() > 300., "窄屏仍有横幅");
+        assert!(rect(&probes, "scene.viewtag").width() > 10., "窄屏视口仍画标签");
     }
 }
 /// 每个状态在文案文件里的序号：添加对象、图层、首个工具、右手系说明、编辑说明、定位工作流。
@@ -666,6 +756,25 @@ impl ScenePanel {
     pub(crate) fn selected_object(&self) -> Option<&str> {
         self.selected.as_deref()
     }
+
+    /// 视口模块取走本帧的输入：视口矩形、每点像素和输入。
+    pub(crate) fn take_viewport_input(&mut self) -> Option<(egui::Rect, f32, ViewportInput)> {
+        self.viewport_input.take()
+    }
+
+    /// 透视（true）或正交投影。
+    pub(crate) fn perspective(&self) -> bool {
+        self.perspective
+    }
+
+    /// 视口拾取后按对象 id 选中；选择变化时丢弃属性草稿，和场景树点击一致。
+    pub(crate) fn select(&mut self, id: &str) {
+        if self.selected.as_deref() != Some(id) {
+            self.selected = Some(id.to_owned());
+            self.draft = None;
+        }
+    }
+
 
     /// 没有选中对象时默认选中第一个，与场景页首次进入的选择一致。
     pub(crate) fn ensure_selection(&mut self, objects: &[serde_json::Value]) {
@@ -910,10 +1019,42 @@ impl ScenePanel {
                 });
             }).response;
             record("scene.viewtop", top.rect);
-            let (viewport, _) = ui.allocate_exact_size(egui::vec2(width, viewport_height), egui::Sense::hover());
+            // 原生视口可用时接受点击与拖动：点选对象，拖动旋转，中键平移，滚轮或双指缩放。
+            let interactive = facts.viewport_image.is_some() && !unavailable;
+            let (viewport, response) = ui.allocate_exact_size(egui::vec2(width, viewport_height),
+                if interactive { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
             record("scene.viewport", viewport);
             let painter = ui.painter();
             painter.rect_filled(viewport, 0, VIEWPORT);
+            if interactive && let Some(image) = facts.viewport_image {
+                // 只显示本帧实际写入纹理的区域；渲染与采样在同一队列上先写后读。
+                let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(
+                    image.rendered[0] as f32 / image.budget[0] as f32,
+                    image.rendered[1] as f32 / image.budget[1] as f32));
+                painter.image(image.id, viewport, uv, Color32::WHITE);
+                let mut input = ViewportInput::default();
+                if response.clicked_by(egui::PointerButton::Primary) {
+                    input.click = response.interact_pointer_pos();
+                }
+                // 左键拖动在拖拽编辑手势接入前先用于旋转；右键拖动同样旋转。
+                if response.dragged_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Secondary) {
+                    input.orbit = response.drag_delta();
+                }
+                if response.dragged_by(egui::PointerButton::Middle) {
+                    input.pan = response.drag_delta();
+                }
+                if response.hovered() {
+                    input.zoom = ui.input(|i| i.smooth_scroll_delta.y);
+                    if input.zoom != 0. {
+                        // 视口内的滚轮用于缩放，不再传给外层页面。
+                        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+                    }
+                }
+                if response.hovered() && let Some(touch) = ui.input(|i| i.multi_touch()) {
+                    input.zoom += crate::viewport::touch_zoom(touch.zoom_delta);
+                }
+                self.viewport_input = Some((viewport, ui.ctx().pixels_per_point(), input));
+            }
             if unavailable {
                 let strong = match self.state {
                     SceneState::Loading => copy.t("scene.state.loading"),
@@ -974,7 +1115,7 @@ impl ScenePanel {
     }
 
     /// 对象属性：名称、随工具切换的变换字段、相关对象与工作流入口。
-    /// 视口不可用、冲突、只读或忙碌时字段禁用；编辑完成且能解析成有限数才算一次修改。
+    /// 打开中、冲突、只读或忙碌时字段禁用；设备不可用不禁用属性。编辑完成且能解析成有限数才算一次修改。
     fn inspector(
         &mut self,
         ui: &mut egui::Ui,
@@ -985,8 +1126,8 @@ impl ScenePanel {
         let index = indexes(self.state);
         let state = self.state.id();
         // 视口不可用不等同于工程不能编辑：原生视口启动失败时，场景树和已登记的可写属性照常可用。
-        let locked = matches!(self.state, SceneState::Loading | SceneState::Component | SceneState::Recover
-            | SceneState::Conflict) || !facts.writable || facts.busy;
+        let locked = matches!(self.state, SceneState::Loading | SceneState::Recover | SceneState::Conflict)
+            || !facts.writable || facts.busy;
         let field = match self.tool { Tool::Move => Field::Position, Tool::Rotate => Field::Rotation, Tool::Scale => Field::Scale };
         let mut finished = None;
         let mut found = None;
@@ -1093,6 +1234,10 @@ impl ScenePanel {
                 _ => None,
             };
         }
+        // 设备未能启用原生视口：按修订稿的状态画板显示，场景树仍可选，属性照常可编辑。
+        if !facts.viewport_available {
+            return self.device_board(ui, copy, &facts, objects);
+        }
         // 文档版本变化时按已保存值重建草稿；冲突期间保留用户手里的草稿。
         let identity = facts.document.map(identity).unwrap_or_default();
         let keep = self.state == SceneState::Conflict && self.draft.is_some();
@@ -1179,6 +1324,245 @@ impl ScenePanel {
             }
         });
         intent.or(import_model)
+    }
+}
+
+// 设备不可用画板的尺寸（相对卡片顶部的像素），取自修订稿 screens/原生 3D 视口不可用.svg。
+const DEVICE_TREE_WIDTH: f32 = 222.;
+const DEVICE_INSPECTOR_WIDTH: f32 = 292.;
+const DEVICE_GAP: f32 = 16.;
+const DEVICE_CARD_HEIGHT: f32 = 704.;
+const DEVICE_ROWS_TOP: f32 = 58.;
+const DEVICE_ROW_PITCH: f32 = 58.;
+const DEVICE_TREE_NOTE_TOP: f32 = 395.;
+const DEVICE_BLOCK_TOP: f32 = 62.;
+const DEVICE_BLOCK_HEIGHT: f32 = 416.;
+const DEVICE_BUTTON_TOP: f32 = 528.;
+const DEVICE_BUTTON_HEIGHT: f32 = 44.;
+const DEVICE_FOOTNOTE_TOP: f32 = 607.;
+const DEVICE_NOTE_INK: Color32 = Color32::from_rgb(106, 123, 147);
+const DEVICE_BLOCK: Color32 = Color32::from_rgb(20, 43, 62);
+const DEVICE_BLOCK_TITLE: Color32 = Color32::from_rgb(227, 237, 246);
+const DEVICE_BLOCK_NOTE: Color32 = Color32::from_rgb(174, 196, 214);
+const DEVICE_BLOCK_ICON: Color32 = Color32::from_rgb(167, 190, 210);
+const DEVICE_BOX_FILL: Color32 = Color32::from_rgb(247, 249, 253);
+const DEVICE_BUTTON_BORDER: Color32 = Color32::from_rgb(216, 226, 239);
+const DEVICE_DISABLED_FILL: Color32 = Color32::from_rgb(237, 240, 245);
+const DEVICE_DISABLED_INK: Color32 = Color32::from_rgb(140, 154, 172);
+
+/// 文本按宽度折行；返回的排版结果用 paint_line 放进指定行盒。
+fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: Color32, strong: bool, width: f32) -> std::sync::Arc<egui::Galley> {
+    let rich = RichText::new(text).size(size).color(color);
+    let widget: egui::WidgetText = if strong { rich.strong() } else { rich }.into();
+    widget.into_galley(ui, Some(egui::TextWrapMode::Wrap), width.max(1.), egui::TextStyle::Body)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoardButton {
+    Primary,
+    Secondary,
+    Disabled,
+}
+
+/// 画板里固定尺寸的按钮：圆角 8、高 44、文字 13px 加粗、左内边距 16。
+/// 主按钮蓝底白字，次级按钮白底描边，禁用按钮灰底灰字并保留点击区域。
+fn board_button(ui: &mut egui::Ui, rect: egui::Rect, label: &str, kind: BoardButton, probe: &str) -> bool {
+    let enabled = kind != BoardButton::Disabled;
+    let id = ui.scope_id().with(("device.button", probe));
+    let response = ui.interact(rect, id, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let painter = ui.painter();
+    let (fill, ink) = match kind {
+        BoardButton::Primary => (design::BLUE, design::PAPER),
+        BoardButton::Secondary => (design::PAPER, design::INK),
+        BoardButton::Disabled => (DEVICE_DISABLED_FILL, DEVICE_DISABLED_INK),
+    };
+    painter.rect_filled(rect, 8, fill);
+    if kind == BoardButton::Secondary {
+        painter.rect_stroke(rect, 8, Stroke::new(1., DEVICE_BUTTON_BORDER), egui::StrokeKind::Inside);
+    }
+    let galley = line(ui, label, |value| RichText::new(value).size(13.).strong().color(ink), rect.width() - 32.);
+    let text = egui::Rect::from_min_size(egui::pos2(rect.left() + 16., rect.center().y - galley.size().y / 2.), galley.size());
+    paint_line(&painter, text, &galley);
+    record(probe, rect);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, false, label));
+    response.clicked()
+}
+
+/// 设计修订稿「原生 3D 视口不可用」画板：场景树仍可选，视口说明设备原因，
+/// 属性按已保存版本照常可编辑。宽屏为三张等高卡片（222 / 余量 / 292，间距 16），窄屏自上而下排列。
+impl ScenePanel {
+    fn device_board(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: &SceneFacts<'_>, objects: &[serde_json::Value]) -> Option<SceneIntent> {
+        let width = ui.available_width();
+        let stacked = width < DEVICE_TREE_WIDTH + DEVICE_INSPECTOR_WIDTH + DEVICE_GAP * 2. + 240.;
+        let inspector_height = self.device_inspector_card_height();
+        if stacked {
+            let tree_height = Self::device_tree_card_height(objects.len());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, tree_height), egui::Sense::hover());
+            self.device_tree(ui, copy, objects, rect, None);
+            ui.add_space(DEVICE_GAP);
+            let block = ((width - 40.) / 1.46).max(220.);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, block + 251.), egui::Sense::hover());
+            self.device_viewport(ui, copy, facts, rect, block);
+            ui.add_space(DEVICE_GAP);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, inspector_height), egui::Sense::hover());
+            return self.device_inspector(ui, copy, facts, objects, rect);
+        }
+        let height = DEVICE_CARD_HEIGHT.max(inspector_height);
+        let tree_width = DEVICE_TREE_WIDTH;
+        let inspector_width = DEVICE_INSPECTOR_WIDTH;
+        let middle = width - tree_width - inspector_width - DEVICE_GAP * 2.;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        record("scene.device.board", rect);
+        let tree = egui::Rect::from_min_size(rect.min, egui::vec2(tree_width, height));
+        let middle_rect = egui::Rect::from_min_size(egui::pos2(tree.right() + DEVICE_GAP, rect.top()), egui::vec2(middle, height));
+        let inspector = egui::Rect::from_min_size(egui::pos2(middle_rect.right() + DEVICE_GAP, rect.top()), egui::vec2(inspector_width, height));
+        self.device_tree(ui, copy, objects, tree, Some(DEVICE_TREE_NOTE_TOP));
+        self.device_viewport(ui, copy, facts, middle_rect, DEVICE_BLOCK_HEIGHT);
+        self.device_inspector(ui, copy, facts, objects, inspector)
+    }
+
+    /// 窄屏时场景树卡片的高度：标题 58、每行 58、说明两行和底部内边距。
+    fn device_tree_card_height(count: usize) -> f32 {
+        (DEVICE_ROWS_TOP + DEVICE_ROW_PITCH * count.max(1) as f32 + 16. + 44. + 20.).max(200.)
+    }
+
+    /// 属性卡片的高度：收起时到三行说明结束，展开完整字段时按固定内容高度留足。
+    fn device_inspector_card_height(&self) -> f32 {
+        if self.device_properties {
+            140. + 470.
+        } else {
+            349. + 66. + 20.
+        }
+    }
+
+    /// 场景树卡片：图标 20 px、文字 13 px、行距 58，点击区域高 44；选中项用蓝色文字与图标。
+    /// note_top 为 None 时说明紧跟在对象行之后（窄屏），否则固定在画板位置（宽屏）。
+    fn device_tree(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, objects: &[serde_json::Value], rect: egui::Rect, note_top: Option<f32>) {
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 12, design::PAPER);
+        painter.rect_stroke(rect, 12, Stroke::new(1., design::LINE), egui::StrokeKind::Inside);
+        record("scene.device.tree", rect);
+        let inner = rect.shrink(20.);
+        let heading = line(ui, copy.t("scene.unsupported.heading.1"), |value| RichText::new(value).size(16.).strong().color(design::INK), inner.width());
+        paint_line(&painter, egui::Rect::from_min_size(inner.min, heading.size()), &heading);
+        let rows_top = rect.top() + DEVICE_ROWS_TOP;
+        let note_top = note_top.unwrap_or_else(|| rows_top + DEVICE_ROW_PITCH * objects.len().max(1) as f32 + 16.);
+        let note = wrapped(ui, copy.t("states.native-device.tree.note"), 13., DEVICE_NOTE_INK, false, inner.width());
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(inner.left(), note_top), note.size()), &note);
+        record("scene.device.tree.note", egui::Rect::from_min_size(egui::pos2(inner.left(), note_top), note.size()));
+        let mut area = ui.new_child(egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(egui::pos2(rect.left() + 8., rows_top - 12.), egui::pos2(rect.right() - 8., (note_top - 16.).max(rows_top + 32.))))
+            .layout(egui::Layout::top_down(egui::Align::Min)));
+        area.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let mut clicked = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut area, |ui| {
+            ui.set_width(ui.available_width());
+            for (row, object) in objects.iter().enumerate() {
+                let row_top = rows_top + DEVICE_ROW_PITCH * row as f32;
+                let id = object["id"].as_str().unwrap_or("");
+                let hit = egui::Rect::from_min_max(egui::pos2(rect.left() + 8., row_top - 12.), egui::pos2(rect.right() - 8., row_top + 32.));
+                let row_id = ui.scope_id().with(("device.tree", id));
+                let response = ui.interact(hit, row_id, egui::Sense::click());
+                let selected = self.selected.as_deref() == Some(id);
+                let ink = if selected { TREE_CURRENT } else { design::INK };
+                let icon = kind_icon(object["kind"].as_str().unwrap_or(""));
+                icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.left() + 20., row_top), egui::vec2(20., 20.)), icon, ink);
+                let galley = line(ui, object_name(object), |value| RichText::new(value).size(13.).color(ink), rect.width() - 72.);
+                paint_line(ui.painter(), egui::Rect::from_min_size(egui::pos2(rect.left() + 52., row_top), egui::vec2(galley.size().x, 20.)), &galley);
+                record_index("scene.device.row", row, egui::Rect::from_min_size(egui::pos2(rect.left() + 20., row_top), egui::vec2(rect.width() - 40., 20.)));
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, object_name(object)));
+                if response.clicked() {
+                    clicked = Some(id.to_owned());
+                }
+                ui.add_space(DEVICE_ROW_PITCH);
+            }
+        });
+        if let Some(id) = clicked {
+            self.selected = Some(id);
+            self.draft = None;
+        }
+    }
+
+    /// 视口卡片：深色块说明设备未能启用，主按钮展开设备原因，「拖动编辑」保持禁用且原因可见。
+    fn device_viewport(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: &SceneFacts<'_>, rect: egui::Rect, block_height: f32) {
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 12, design::PAPER);
+        painter.rect_stroke(rect, 12, Stroke::new(1., design::LINE), egui::StrokeKind::Inside);
+        record("scene.device.viewport", rect);
+        let inner = rect.shrink(20.);
+        let heading = line(ui, copy.t("states.native-device.content"), |value| RichText::new(value).size(16.).strong().color(design::INK), inner.width());
+        paint_line(&painter, egui::Rect::from_min_size(inner.min, heading.size()), &heading);
+        let block = egui::Rect::from_min_size(egui::pos2(inner.left(), rect.top() + DEVICE_BLOCK_TOP), egui::vec2(inner.width(), block_height));
+        painter.rect_filled(block, 10, DEVICE_BLOCK);
+        record("scene.device.block", block);
+        let unit = block_height / DEVICE_BLOCK_HEIGHT;
+        icons::paint(&painter, egui::Rect::from_min_size(egui::pos2(block.center().x - 24., block.top() + 66. * unit), egui::vec2(48., 48.)), "立方体", DEVICE_BLOCK_ICON);
+        let text_width = block.width() - 56.;
+        let mut y = block.top() + 159. * unit;
+        let title = line(ui, copy.t("scene.state.unsupported"), |value| RichText::new(value).size(22.).strong().color(DEVICE_BLOCK_TITLE), text_width);
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 28., y), title.size()), &title);
+        record("scene.device.title", egui::Rect::from_min_size(egui::pos2(block.left() + 28., y), title.size()));
+        y += title.size().y + 20.;
+        let note = wrapped(ui, copy.t("scene.ui.unsupported.note"), 14., DEVICE_BLOCK_NOTE, false, text_width);
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 28., y), note.size()), &note);
+        y += note.size().y + 16.;
+        if self.device_details {
+            let reason = facts.device_reason.unwrap_or("");
+            let reason = wrapped(ui, reason, 13., DEVICE_BLOCK_NOTE, false, text_width);
+            paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 28., y), reason.size()), &reason);
+            record("scene.device.reason", egui::Rect::from_min_size(egui::pos2(block.left() + 28., y), reason.size()));
+        }
+        let button_top = block.bottom() + (DEVICE_BUTTON_TOP - DEVICE_BLOCK_TOP - DEVICE_BLOCK_HEIGHT);
+        let action = egui::Rect::from_min_size(egui::pos2(block.left(), button_top), egui::vec2(200., DEVICE_BUTTON_HEIGHT));
+        if board_button(ui, action, copy.t("states.native-device.action"), BoardButton::Primary, "scene.device.action") {
+            self.device_details = !self.device_details;
+        }
+        let drag = egui::Rect::from_min_size(egui::pos2(action.right() + DEVICE_GAP, button_top), egui::vec2(160., DEVICE_BUTTON_HEIGHT));
+        board_button(ui, drag, copy.t("states.native-device.button"), BoardButton::Disabled, "scene.device.drag");
+        let footnote_top = button_top + DEVICE_BUTTON_HEIGHT + (DEVICE_FOOTNOTE_TOP - DEVICE_BUTTON_TOP - DEVICE_BUTTON_HEIGHT);
+        let footnote = wrapped(ui, copy.t("states.native-device.footnote"), 13., DEVICE_NOTE_INK, false, inner.width());
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(inner.left(), footnote_top), footnote.size()), &footnote);
+        record("scene.device.footnote", egui::Rect::from_min_size(egui::pos2(inner.left(), footnote_top), footnote.size()));
+    }
+
+    /// 属性卡片：所选对象与可编辑范围；「查看对象属性」展开完整的属性字段。
+    fn device_inspector(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: &SceneFacts<'_>, objects: &[serde_json::Value], rect: egui::Rect) -> Option<SceneIntent> {
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 12, design::PAPER);
+        painter.rect_stroke(rect, 12, Stroke::new(1., design::LINE), egui::StrokeKind::Inside);
+        record("scene.device.inspector", rect);
+        let inner = rect.shrink(20.);
+        let heading = line(ui, copy.t("states.native-device.status"), |value| RichText::new(value).size(16.).strong().color(design::INK), inner.width());
+        paint_line(&painter, egui::Rect::from_min_size(inner.min, heading.size()), &heading);
+        let name = self.object(objects).map(|(_, object)| object_name(object).to_owned()).unwrap_or_default();
+        let picked = line(ui, &copy.t("states.native-device.row.1").replace("{0}", &name), |value| RichText::new(value).size(14.).strong().color(design::INK), inner.width());
+        let picked_rect = egui::Rect::from_min_size(egui::pos2(inner.left(), rect.top() + 69.), picked.size());
+        paint_line(&painter, picked_rect, &picked);
+        record("scene.device.picked", picked_rect);
+        let caption = line(ui, copy.t("states.native-device.row.2"), |value| RichText::new(value).size(12.).color(DEVICE_NOTE_INK), inner.width());
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(inner.left(), rect.top() + 117.), caption.size()), &caption);
+        if self.device_properties {
+            // 设备故障不等于工程不能编辑：展开后字段沿用场景页的属性面板与写入事务。
+            let mut area = ui.new_child(egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_max(egui::pos2(inner.left(), rect.top() + 140.), inner.max))
+                .layout(egui::Layout::top_down(egui::Align::Min)));
+            area.spacing_mut().item_spacing.y = 8.;
+            return self.inspector(&mut area, copy, facts, objects);
+        }
+        let box_rect = egui::Rect::from_min_size(egui::pos2(inner.left(), rect.top() + 146.), egui::vec2(inner.width(), 82.));
+        painter.rect_filled(box_rect, 8, DEVICE_BOX_FILL);
+        record("scene.device.box", box_rect);
+        let rows = wrapped(ui, copy.t("states.native-device.row.3"), 12., DEVICE_NOTE_INK, false, inner.width() - 32.);
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(box_rect.left() + 16., box_rect.top() + 14.), egui::vec2(rows.size().x, rows.size().y)), &rows);
+        let button = egui::Rect::from_min_size(egui::pos2(inner.left(), rect.top() + 264.), egui::vec2(inner.width(), DEVICE_BUTTON_HEIGHT));
+        if board_button(ui, button, copy.t("states.native-device.inspector.action"), BoardButton::Secondary, "scene.device.properties") {
+            self.device_properties = !self.device_properties;
+        }
+        let notes = wrapped(ui, copy.t("states.native-device.row.4"), 13., DEVICE_NOTE_INK, false, inner.width());
+        let notes_rect = egui::Rect::from_min_size(egui::pos2(inner.left(), rect.top() + 349.), notes.size());
+        paint_line(&painter, notes_rect, &notes);
+        record("scene.device.notes", notes_rect);
+        None
     }
 }
 

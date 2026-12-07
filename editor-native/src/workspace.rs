@@ -108,20 +108,27 @@ impl Editor {
         let go = if narrow { shell::strip(ui, state) } else { shell::sidebar(ui, state) };
         let path = format!("{} / {}", self.view.name, self.state_title());
         let title = self.page_title();
+        // 页面在绘制状态画板时登记标题，下一帧工作区栏换成画板抬头。
+        let board = self.board_heading.take();
         let mut play = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(design::PAPER))
             .show(ui, |ui| {
                 let saved = copy.t("shell.saved").replace("{0}", &format!("r{}", self.view.head));
                 let scene = self.place == Place::Scene;
-                design::workspace_bar(ui, &path, &title, |ui| {
+                let actions = |ui: &mut egui::Ui| {
                     design::pill(ui, &saved, Tone::Ok);
                     if scene {
                         ui.add_space(8.);
                         let button = design::button(copy.t("workspace.playtest"), Some("播放"), ButtonKind::Primary);
                         play = ui.add(button).clicked();
                     }
-                });
+                };
+                if let Some(heading) = board {
+                    design::workspace_bar_board(ui, &heading, copy.t("states.shared.workspace_note"), actions);
+                } else {
+                    design::workspace_bar(ui, &path, &title, actions);
+                }
                 egui::Frame::new()
                     .fill(design::CANVAS)
                     .inner_margin(if narrow { 9 } else { 17 })
@@ -273,14 +280,28 @@ impl Editor {
         let selected = self.view.selected.clone();
         let document = selected.as_ref().filter(|document| document["kind"] == "scene3d")
             .map(|document| document as &serde_json::Value);
+        let objects = scene_panel::objects(document);
+        // 设备可用但首帧尚未渲染时也按可用处理，避免画板闪一帧；present 失败后原因有值才切到设备画板。
+        let viewport_available = self.viewport.image().is_some()
+            || (self.render_state.is_some() && self.viewport.reason().is_none());
+        self.board_heading = if document.is_some() && objects.is_empty() {
+            Some(self.map_copy.t("states.scene-empty.page").to_owned())
+        } else if document.is_some() && !viewport_available {
+            Some(self.map_copy.t("states.native-device.page").to_owned())
+        } else {
+            None
+        };
         let facts = SceneFacts {
             document,
             notice: self.scene_notice.as_deref(),
             busy: self.busy,
             writable: self.available && !self.busy && !self.view.read_only,
-            viewport_available: false,
+            viewport_available,
+            viewport_image: self.viewport.image(),
+            device_reason: self.viewport.reason(),
         };
         let intent = self.scene.show(ui, self.map_copy, facts);
+        self.present_viewport(ui, document, viewport_available);
         let project = self.view.project_id.clone().unwrap_or_default();
         match intent {
             Some(SceneIntent::Write { document, operations }) => self.send(Action::WriteDocument {
@@ -303,6 +324,36 @@ impl Editor {
             // 视口重建与布局提案要等原生视口组件和提案数据接通后才有实际动作。
             Some(SceneIntent::Reconnect | SceneIntent::AdoptLayout | SceneIntent::KeepDraft) => {}
             None => {}
+        }
+    }
+
+    /// 把本帧的视口输入交给原生视口：调整相机、渲染离屏帧，并用同一帧的投影处理拾取。
+    fn present_viewport(&mut self, ui: &mut egui::Ui, document: Option<&serde_json::Value>, available: bool) {
+        if !available {
+            return;
+        }
+        let Some((rect, pixels_per_point, input)) = self.scene.take_viewport_input() else {
+            return;
+        };
+        let selected = self.scene.selected_object().map(str::to_owned);
+        // 取景只随文档和对象数量变化；几何缓存随版本、内容摘要和选中对象变化。
+        let (framing_key, geometry_key) = document.map_or_else(|| (String::new(), String::new()), |document| {
+            let id = document["documentId"].as_str().unwrap_or("");
+            (
+                format!("{id}:{}", scene_panel::objects(Some(document)).len()),
+                format!("{id}:{}:{}", document["versionId"].as_str().unwrap_or(""), document["contentHash"].as_str().unwrap_or("")),
+            )
+        });
+        let geometry_key = format!("{geometry_key}:{}", selected.as_deref().unwrap_or(""));
+        let request = crate::viewport::ViewportRequest { rect, pixels_per_point, input, framing_key: &framing_key, geometry_key: &geometry_key };
+        let mut outcome = self.viewport.present(self.render_state.as_ref(), &request, document, selected.as_deref(), self.scene.perspective());
+        // 相机在动、选择变化或离屏目标尚未建立时继续重绘，让下一帧拿到稳定画面。
+        let picked = outcome.picked.take();
+        if let Some(hit) = &picked {
+            self.scene.select(&hit.object_id);
+        }
+        if outcome.repaint || picked.is_some() || self.viewport.image().is_none() {
+            ui.ctx().request_repaint();
         }
     }
 

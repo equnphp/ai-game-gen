@@ -1,0 +1,506 @@
+//! 场景文档（scene3d@1）到视口绘制列表的投影：父子变换、按 kind 选择的自有基本体、
+//! 选区高亮与世界包围盒。几何口径与 native/engine3d 的碰撞体和触发区一致；
+//! 模型资源在原生网格派生物接入前只画占位线框，并且不能成为拾取命中。
+
+use super::{
+    math::{Mat4, Quat, add, scale},
+    mesh::{self, Mesh},
+};
+use serde_json::Value;
+
+/// 对象的绘制形状。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Shape {
+    /// 不透明三角网格。
+    Solid { mesh: Mesh },
+    /// 线框：触发区、模型占位或选区轮廓。
+    Wire { lines: Vec<[f32; 3]> },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DrawObject {
+    pub id: String,
+    /// 对象名称；拾取命中后的提示与 V2 手势标题使用。
+    #[allow(dead_code)]
+    pub name: String,
+    /// 对象 kind；提示与诊断按类型显示。
+    #[allow(dead_code)]
+    pub kind: String,
+    pub world: Mat4,
+    pub shape: Shape,
+    /// sRGB 显示色，分量 0..1；着色器先转线性再做光照。
+    pub color: [f32; 3],
+    /// 未加载几何（模型占位）和纯辅助线框不参与拾取。
+    pub pickable: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Scene {
+    pub objects: Vec<DrawObject>,
+    /// 场景树当前选中的对象 id。
+    pub selected: Option<String>,
+    /// 全部对象的世界轴对齐包围盒（最小角、最大角）。
+    pub bounds: Option<[[f32; 3]; 2]>,
+    /// (对象 id, 原因码)。无法投影的对象不绘制，原因交给界面显示。
+    pub diagnostics: Vec<(String, String)>,
+}
+
+/// 拾取命中：对象 id 与射线上的世界交点。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PickHit {
+    pub object_id: String,
+    pub world_hit: [f32; 3],
+}
+
+/// 选区轮廓、网格与坐标轴的 sRGB 显示色，以及视口清屏色。
+pub(crate) const SELECTION_COLOR: [f32; 3] = [0.55, 0.88, 1.0];
+pub(crate) const GRID_COLOR: [f32; 3] = [0.17, 0.30, 0.42];
+pub(crate) const AXIS_X_COLOR: [f32; 3] = [0.80, 0.36, 0.42];
+pub(crate) const AXIS_Z_COLOR: [f32; 3] = [0.34, 0.50, 0.86];
+pub(crate) const CLEAR_COLOR: [f32; 3] = [26. / 255., 48. / 255., 70. / 255.];
+
+fn vec3(value: &Value) -> Option<[f32; 3]> {
+    let items = value.as_array()?;
+    if items.len() != 3 {
+        return None;
+    }
+    let out = [items[0].as_f64()? as f32, items[1].as_f64()? as f32, items[2].as_f64()? as f32];
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+fn vec4(value: &Value) -> Option<[f32; 4]> {
+    let items = value.as_array()?;
+    if items.len() != 4 {
+        return None;
+    }
+    let out = [items[0].as_f64()? as f32, items[1].as_f64()? as f32, items[2].as_f64()? as f32, items[3].as_f64()? as f32];
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+fn positive_vec3(value: &Value) -> Option<[f32; 3]> {
+    let v = vec3(value)?;
+    v.iter().all(|x| *x > 0.).then_some(v)
+}
+
+/// 对象的无缩放坐标系：父坐标系 × 平移 × 旋转。缩放单独交给形状，
+/// 与引擎碰撞体只取 scale[0] 作为统一缩放的口径一致。
+#[derive(Clone, Copy)]
+struct Frame {
+    world: Mat4,
+    uniform_scale: f32,
+}
+
+fn local_frame(object: &Value) -> Option<(Mat4, f32)> {
+    let transform = object.get("transform")?;
+    let translation = vec3(&transform["translation"])?;
+    let rotation = vec4(&transform["rotation"])?;
+    let scale = positive_vec3(&transform["scale"])?;
+    let quaternion = Quat { x: rotation[0], y: rotation[1], z: rotation[2], w: rotation[3] }.normalized()?;
+    Some((Mat4::translation(translation) * quaternion.to_mat4(), scale[0]))
+}
+
+fn mesh_bounds(mesh: &Mesh) -> [[f32; 3]; 2] {
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for position in &mesh.positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(position[axis]);
+            max[axis] = max[axis].max(position[axis]);
+        }
+    }
+    [min, max]
+}
+
+fn lines_bounds(lines: &[[f32; 3]]) -> [[f32; 3]; 2] {
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for position in lines {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(position[axis]);
+            max[axis] = max[axis].max(position[axis]);
+        }
+    }
+    [min, max]
+}
+
+fn local_bounds(shape: &Shape) -> [[f32; 3]; 2] {
+    match shape {
+        Shape::Solid { mesh } => mesh_bounds(mesh),
+        Shape::Wire { lines } => lines_bounds(lines),
+    }
+}
+
+/// 形状局部包围盒的八个角经 world 变换后的轴对齐包围盒。
+pub(crate) fn world_bounds(world: &Mat4, local: [[f32; 3]; 2]) -> [[f32; 3]; 2] {
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for x in [local[0][0], local[1][0]] {
+        for y in [local[0][1], local[1][1]] {
+            for z in [local[0][2], local[1][2]] {
+                let point = world.transform_point([x, y, z]);
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(point[axis]);
+                    max[axis] = max[axis].max(point[axis]);
+                }
+            }
+        }
+    }
+    [min, max]
+}
+
+fn union(current: &mut Option<[[f32; 3]; 2]>, next: [[f32; 3]; 2]) {
+    match current {
+        Some(current) => {
+            for axis in 0..3 {
+                current[0][axis] = current[0][axis].min(next[0][axis]);
+                current[1][axis] = current[1][axis].max(next[1][axis]);
+            }
+        }
+        None => *current = Some(next),
+    }
+}
+
+/// 坡道：作者位置是坡底中点，沿 +Z 方向在 size.z 的跨度内升高 rise，
+/// 厚度向下；与 jolt_world.cpp 的 create_static 一致。
+fn ramp(size: [f32; 3], rise: f32, uniform: f32) -> Option<(Mat4, Mesh)> {
+    let (run, rise, thickness) = (size[2] * uniform, rise * uniform, size[1] * uniform);
+    if !(run.is_finite() && rise.is_finite() && thickness.is_finite()) || run <= 0. || thickness <= 0. {
+        return None;
+    }
+    let angle = rise.atan2(run);
+    let slope = (run * run + rise * rise).sqrt();
+    let rotation = Quat { x: -(angle * 0.5).sin(), y: 0., z: 0., w: (angle * 0.5).cos() };
+    let normal = rotation.rotate([0., 1., 0.]);
+    let center = add([0., rise * 0.5, 0.], scale(normal, -thickness * 0.5));
+    Some((Mat4::translation(center) * rotation.to_mat4(), Mesh::box_mesh([size[0] * uniform, thickness, slope])))
+}
+
+/// 按 kind 取 sRGB 显示色。
+fn kind_color(kind: &str) -> [f32; 3] {
+    match kind {
+        "character" => [0.42, 0.66, 1.0],
+        "key" => [0.98, 0.76, 0.33],
+        "door" => [0.83, 0.50, 0.58],
+        "checkpoint" => [0.33, 0.78, 0.58],
+        "model" => [0.55, 0.64, 0.76],
+        _ => [0.49, 0.60, 0.72],
+    }
+}
+
+fn selected_color(color: [f32; 3]) -> [f32; 3] {
+    [color[0] + (1. - color[0]) * 0.45, color[1] + (1. - color[1]) * 0.45, color[2] + (1. - color[2]) * 0.45]
+}
+
+/// 递归求对象坐标系并写入 frames。父引用缺失的对象按根对象绘制并记原因；
+/// 父链成环或自身变换非法的对象不求坐标系（调用方跳过绘制）。
+fn resolve(
+    index: usize,
+    objects: &[Value],
+    frames: &mut [Option<Frame>],
+    path: &mut Vec<usize>,
+    diagnostics: &mut Vec<(String, String)>,
+) {
+    if frames[index].is_some() || path.contains(&index) {
+        return;
+    }
+    let object = &objects[index];
+    let id = object["id"].as_str().unwrap_or("").to_owned();
+    let Some((local, uniform)) = local_frame(object) else {
+        diagnostics.push((id, "VIEWPORT_INVALID_TRANSFORM".to_owned()));
+        return;
+    };
+    path.push(index);
+    let mut world = Mat4::IDENTITY;
+    let mut uniform_scale = 1.;
+    if let Some(parent_id) = object.get("parent").and_then(|value| value.as_str()).filter(|id| !id.is_empty()) {
+        let parent = objects.iter().position(|item| item["id"].as_str() == Some(parent_id));
+        match parent {
+            Some(parent) if parent != index && !path.contains(&parent) => {
+                resolve(parent, objects, frames, path, diagnostics);
+                match frames[parent] {
+                    Some(frame) => {
+                        world = frame.world;
+                        uniform_scale = frame.uniform_scale;
+                    }
+                    // 父对象自身无法确定坐标系时，子对象也无法落位，一并跳过。
+                    None => {
+                        diagnostics.push((id, "VIEWPORT_PARENT_INVALID".to_owned()));
+                        path.pop();
+                        return;
+                    }
+                }
+            }
+            // 父链成环时无法确定坐标系，子对象一并跳过。
+            Some(_) => {
+                diagnostics.push((id, "VIEWPORT_PARENT_CYCLE".to_owned()));
+                path.pop();
+                return;
+            }
+            None => diagnostics.push((id, "VIEWPORT_PARENT_MISSING".to_owned())),
+        }
+    }
+    path.pop();
+    frames[index] = Some(Frame { world: world * local, uniform_scale: uniform_scale * uniform });
+}
+
+/// 追加一个绘制对象，同时把它的世界包围盒并入场景范围。
+fn push(
+    scene: &mut Scene,
+    bounds: &mut Option<[[f32; 3]; 2]>,
+    id: &str,
+    name: &str,
+    kind: &str,
+    world: Mat4,
+    shape: Shape,
+    pickable: bool,
+    color: [f32; 3],
+) {
+    union(bounds, world_bounds(&world, local_bounds(&shape)));
+    scene.objects.push(DrawObject {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+        world,
+        shape,
+        color: if scene.selected.as_deref() == Some(id) { selected_color(color) } else { color },
+        pickable,
+    });
+}
+
+/// 把 scene3d 文档投影成绘制列表；selected 为场景树当前选中的对象 id。
+pub(crate) fn build(document: Option<&Value>, selected: Option<&str>) -> Scene {
+    let mut scene = Scene::default();
+    scene.selected = selected.map(str::to_owned);
+    let Some(objects) = document.and_then(|document| document["body"]["objects"].as_array()) else {
+        return scene;
+    };
+    let mut frames: Vec<Option<Frame>> = vec![None; objects.len()];
+    let mut path = Vec::new();
+    for index in 0..objects.len() {
+        resolve(index, objects, &mut frames, &mut path, &mut scene.diagnostics);
+    }
+
+    let mut bounds = None;
+    for (position, object) in objects.iter().enumerate() {
+        let Some(frame) = frames[position].as_ref() else { continue };
+        let id = object["id"].as_str().unwrap_or("");
+        let name = object["name"].as_str().unwrap_or("");
+        let kind = object["kind"].as_str().unwrap_or("");
+        let uniform = frame.uniform_scale;
+        let color = kind_color(kind);
+        let invalid = |scene: &mut Scene| scene.diagnostics.push((id.to_owned(), "VIEWPORT_INVALID_TRANSFORM".to_owned()));
+        match kind {
+            "static" | "door" => {
+                let collider = &object["collider"];
+                if collider.get("shape").and_then(|value| value.as_str()) == Some("ramp") {
+                    let size = positive_vec3(&collider["size"]);
+                    let rise = collider["rise"].as_f64();
+                    match size.zip(rise).and_then(|(size, rise)| ramp(size, rise as f32, uniform)) {
+                        Some((local, mesh)) => push(&mut scene, &mut bounds, id, name, kind, frame.world * local, Shape::Solid { mesh }, true, color),
+                        None => invalid(&mut scene),
+                    }
+                } else if let Some(size) = positive_vec3(&collider["size"]) {
+                    push(&mut scene, &mut bounds, id, name, kind, frame.world,
+                        Shape::Solid { mesh: Mesh::box_mesh([size[0] * uniform, size[1] * uniform, size[2] * uniform]) }, true, color);
+                } else {
+                    invalid(&mut scene);
+                }
+            }
+            "character" => {
+                let (height, radius) = (object["character"]["height"].as_f64(), object["character"]["radius"].as_f64());
+                match (height, radius) {
+                    (Some(height), Some(radius)) if height > radius * 2. && radius > 0. && height <= 3. && radius <= 1. => {
+                        push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Solid { mesh: Mesh::capsule(height as f32, radius as f32) }, true, color)
+                    }
+                    _ => invalid(&mut scene),
+                }
+            }
+            "key" => {
+                push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Solid { mesh: Mesh::key() }, true, color);
+                if let Some(size) = positive_vec3(&object["trigger"]["size"]) {
+                    push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Wire { lines: mesh::wire_box(size) }, false, color);
+                }
+            }
+            "checkpoint" => {
+                let size = positive_vec3(&object["trigger"]["size"]);
+                let outer = size.map_or(0.8, |size| size[0].min(size[2]).max(0.4) * 0.5);
+                push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Solid { mesh: Mesh::checkpoint(outer, (outer - 0.12).max(0.05)) }, true, color);
+                if let Some(size) = size {
+                    push(&mut scene, &mut bounds, id, name, kind, frame.world, Shape::Wire { lines: mesh::wire_box(size) }, false, color);
+                }
+            }
+            "model" => {
+                // GLB 的原生网格派生物尚未接入：只画 1 米占位线框，不能被拾取。
+                push(&mut scene, &mut bounds, id, name, kind, frame.world * Mat4::scaling([uniform; 3]), Shape::Wire { lines: mesh::wire_box([1., 1., 1.]) }, false, color);
+                scene.diagnostics.push((id.to_owned(), "VIEWPORT_RESOURCE_MISSING".to_owned()));
+            }
+            other => scene.diagnostics.push((id.to_owned(), format!("VIEWPORT_KIND_UNSUPPORTED:{other}"))),
+        }
+    }
+    // 选中对象再叠一圈世界包围盒轮廓，拖动和属性编辑时能直接看到选区。
+    let outlines: Vec<(String, Mat4, [[f32; 3]; 2])> = scene.objects.iter()
+        .filter(|object| object.pickable && scene.selected.as_deref() == Some(object.id.as_str()))
+        .map(|object| (object.id.clone(), object.world, local_bounds(&object.shape)))
+        .collect();
+    for (id, world, local) in outlines {
+        let [[min_x, min_y, min_z], [max_x, max_y, max_z]] = world_bounds(&world, local);
+        let center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5];
+        let lines: Vec<[f32; 3]> = mesh::wire_box([max_x - min_x, max_y - min_y, max_z - min_z]).iter()
+            .map(|point| [point[0] + center[0], point[1] + center[1], point[2] + center[2]]).collect();
+        scene.objects.push(DrawObject {
+            id,
+            name: String::new(),
+            kind: String::new(),
+            world: Mat4::IDENTITY,
+            shape: Shape::Wire { lines },
+            color: SELECTION_COLOR,
+            pickable: false,
+        });
+    }
+    scene.bounds = bounds;
+    scene
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const GROUND: &str = "11111111-1111-4111-8111-111111111111";
+    const HERO: &str = "22222222-2222-4222-8222-222222222222";
+    const MODEL: &str = "66666666-6666-4666-8666-666666666666";
+
+    fn object(id: &str, kind: &str, translation: [f64; 3]) -> Value {
+        json!({"id": id, "name": id, "kind": kind, "parent": null,
+            "transform": {"translation": translation, "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}})
+    }
+
+    fn document(objects: Vec<Value>) -> Value {
+        json!({"body": {"objects": objects}})
+    }
+
+    fn bounds_of(scene: &Scene) -> [[f32; 3]; 2] {
+        scene.bounds.expect("bounds")
+    }
+
+    #[test]
+    fn empty_or_missing_document_has_no_objects() {
+        assert!(build(None, None).objects.is_empty());
+        assert!(build(Some(&json!({})), None).objects.is_empty());
+        assert!(build(Some(&document(vec![])), None).bounds.is_none());
+    }
+
+    #[test]
+    fn kinds_map_to_engine_shapes_and_world_matrices() {
+        let mut door = object(GROUND, "static", [2., 0., 0.]);
+        door["collider"] = json!({"shape": "box", "size": [4, 1, 6]});
+        let mut hero = object(HERO, "character", [0., 0., 0.]);
+        hero["character"] = json!({"height": 1.8, "radius": 0.3});
+        hero["parent"] = json!(GROUND);
+        let scene = build(Some(&document(vec![door, hero])), Some(HERO));
+        assert_eq!(scene.objects.len(), 3);
+        let ground = scene.objects.iter().find(|object| object.kind == "static").unwrap();
+        assert!(matches!(ground.shape, Shape::Solid { .. }) && ground.pickable);
+        let character = scene.objects.iter().find(|object| object.kind == "character").unwrap();
+        // 子对象的世界坐标 = 父平移 × 自身平移。
+        assert_eq!(character.world.transform_point([0., 0., 0.]), [2., 0., 0.]);
+        assert_ne!(character.color, kind_color("character"), "选中对象提亮");
+        assert_eq!(character.color, selected_color(kind_color("character")));
+        assert_eq!(scene.objects.iter().filter(|object| object.color == SELECTION_COLOR).count(), 1);
+        let [[min_x, min_y, min_z], [max_x, max_y, max_z]] = bounds_of(&scene);
+        assert!((min_x - 0.).abs() < 1e-5 && (max_x - 4.).abs() < 1e-5);
+        assert!((min_y - (-0.5)).abs() < 1e-5 && (max_y - 1.8).abs() < 1e-5);
+        assert!((min_z - (-3.)).abs() < 1e-5 && (max_z - 3.).abs() < 1e-5);
+        assert!(scene.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn objects_can_precede_their_parents_in_the_document() {
+        let mut parent = object("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "static", [0., 0., 10.]);
+        parent["collider"] = json!({"shape": "box", "size": [1, 1, 1]});
+        let mut child = object("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "character", [1., 0., 0.]);
+        child["character"] = json!({"height": 1.6, "radius": 0.3});
+        child["parent"] = json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        let scene = build(Some(&document(vec![child, parent])), None);
+        let child = scene.objects.iter().find(|object| object.kind == "character").unwrap();
+        assert_eq!(child.world.transform_point([0., 0., 0.]), [1., 0., 10.]);
+    }
+
+    #[test]
+    fn ramp_rises_toward_plus_z_from_author_base_point() {
+        let mut ramp = object("33333333-3333-4333-8333-333333333333", "static", [1., 0., 0.]);
+        ramp["collider"] = json!({"shape": "ramp", "size": [2, 0.3, 4], "rise": 1.0});
+        let scene = build(Some(&document(vec![ramp])), None);
+        let Shape::Solid { mesh } = &scene.objects[0].shape else { panic!("ramp must be solid") };
+        let points: Vec<_> = mesh.triangles().flatten().map(|p| scene.objects[0].world.transform_point(p)).collect();
+        let max_z = points.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+        let min_z = points.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+        let max_y = points.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        // 坡面在 +Z 一端达到作者位置上方约 1 米；-Z 一端的坡面贴近作者位置（y ≈ 0）。
+        assert!((max_y - 1.).abs() < 0.02);
+        assert!(points.iter().filter(|p| (p[1] - max_y).abs() < 1e-4).all(|p| p[2] > 1.5));
+        // 坡面低端的角点落在 (y ≈ 0, z ≈ -2)；盒体整体在 z ≈ -2 到 2.07 之间。
+        let entry = points.iter().filter(|p| (p[2] + 2.).abs() < 0.02).map(|p| p[1]).fold(f32::MAX, f32::min);
+        assert!(entry.abs() < 0.02, "坡底入口的坡面高度 {entry}");
+        assert!((min_z + 2.).abs() < 0.02 && (max_z - 2.073).abs() < 0.02);
+        assert!(scene.objects[0].world.transform_point([0., 0., 0.])[0] == 1.);
+    }
+
+    #[test]
+    fn triggers_and_model_placeholders_are_wire_and_not_pickable() {
+        let mut key = object("44444444-4444-4444-8444-444444444444", "key", [0., 1., 0.]);
+        key["key"] = json!({"keyId": "55555555-5555-4555-8555-555555555555"});
+        key["trigger"] = json!({"size": [2, 2, 2]});
+        let mut model = object(MODEL, "model", [3., 0., 0.]);
+        model["model"] = json!({"resourceId": "77777777-7777-4777-8777-777777777777"});
+        let scene = build(Some(&document(vec![key, model])), None);
+        assert_eq!(scene.objects.len(), 3);
+        assert!(scene.objects.iter().find(|object| object.kind == "key" && matches!(object.shape, Shape::Solid { .. })).unwrap().pickable);
+        assert!(scene.objects.iter().filter(|object| matches!(object.shape, Shape::Wire { .. })).all(|object| !object.pickable));
+        assert!(scene.diagnostics.iter().any(|(id, code)| id == MODEL && code == "VIEWPORT_RESOURCE_MISSING"));
+    }
+
+    #[test]
+    fn broken_transforms_and_parent_cycles_are_reported_not_drawn() {
+        let mut a = object("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "key", [0., 0., 0.]);
+        let mut b = object("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "key", [1., 0., 0.]);
+        a["parent"] = json!("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        b["parent"] = json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        let mut bad = object("dddddddd-dddd-4ddd-8ddd-dddddddddddd", "character", [0., 0., 0.]);
+        bad["transform"]["scale"] = json!([0, 1, 1]);
+        let mut orphan = object("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", "key", [0., 5., 0.]);
+        orphan["parent"] = json!("00000000-0000-4000-8000-000000000000");
+        let mut unknown = object("ffffffff-ffff-4fff-8fff-ffffffffffff", "camera", [0., 0., 0.]);
+        unknown["transform"]["rotation"] = json!([0, 0, 0, 0]);
+        let scene = build(Some(&document(vec![a, b, bad, orphan, unknown])), None);
+        assert_eq!(scene.objects.len(), 1);
+        assert_eq!(scene.objects[0].world.transform_point([0., 0., 0.]), [0., 5., 0.]);
+        let codes: Vec<_> = scene.diagnostics.iter().map(|(_, code)| code.as_str()).collect();
+        assert!(codes.contains(&"VIEWPORT_PARENT_CYCLE") && codes.contains(&"VIEWPORT_INVALID_TRANSFORM") && codes.contains(&"VIEWPORT_PARENT_MISSING"));
+        let self_parent = build(Some(&document(vec![{
+            let mut value = object("abababab-abab-4aba-8aba-abababababab", "key", [0., 0., 0.]);
+            value["parent"] = json!("abababab-abab-4aba-8aba-abababababab");
+            value
+        }])), None);
+        assert!(self_parent.objects.is_empty());
+        assert!(self_parent.diagnostics.iter().any(|(_, code)| code == "VIEWPORT_PARENT_CYCLE"));
+    }
+
+    #[test]
+    fn selection_outline_wraps_the_selected_object_in_world_space() {
+        let mut door = object(GROUND, "door", [0., 1., 0.]);
+        door["collider"] = json!({"shape": "box", "size": [2, 2, 2]});
+        door["door"] = json!({"keyId": "55555555-5555-4555-8555-555555555555"});
+        let plain = build(Some(&document(vec![door.clone()])), None);
+        let picked = build(Some(&document(vec![door])), Some(GROUND));
+        assert_eq!(plain.objects.len(), 1);
+        assert_eq!(picked.objects.len(), 2);
+        let outline = picked.objects.iter().find(|object| object.color == SELECTION_COLOR).unwrap();
+        let Shape::Wire { lines } = &outline.shape else { panic!("outline is wire") };
+        assert_eq!(lines.len(), 24);
+        let min_y = lines.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        let max_y = lines.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        assert!((min_y - 0.).abs() < 1e-5 && (max_y - 2.).abs() < 1e-5);
+        assert!(world_bounds(&Mat4::translation([1., 1., 1.]), [[-1., -1., -1.], [1., 1., 1.]])[1].iter().all(|v| (*v - 2.).abs() < 1e-6));
+    }
+}

@@ -90,6 +90,9 @@ pub(crate) fn open(
                 sort_by_name: false,
                 home_details: false,
                 project_choice: String::new(),
+                render_state: cc.wgpu_render_state.clone(),
+                viewport: crate::viewport::Viewport::new(),
+                board_heading: None,
             };
             app.send(Action::Refresh);
             Ok(Box::new(app))
@@ -172,6 +175,12 @@ struct Editor {
     draft: String,
     notice: String,
     map_notice: Option<String>,
+    /// eframe 的 wgpu 渲染状态；原生 3D 视口复用它的设备、队列和 egui renderer。
+    render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// 3D 场景页的原生视口：离屏目标、相机与当前交互帧。
+    viewport: crate::viewport::Viewport,
+    /// 状态画板在上一帧登记的画板标题；工作区栏据此换成「标题在上、说明在下」的抬头。
+    board_heading: Option<String>,
 }
 
 impl Editor {

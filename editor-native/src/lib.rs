@@ -35,6 +35,8 @@ mod templates_panel;
 mod text_map;
 mod tuning_panel;
 mod versions;
+mod viewport;
+mod viewport_protocol;
 mod window;
 mod workflow_panel;
 mod capture_panel;
