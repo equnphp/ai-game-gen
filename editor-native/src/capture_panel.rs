@@ -312,7 +312,7 @@ fn segmented(ui: &mut egui::Ui, options: &[&str], chosen: &mut usize) {
 }
 
 /// 复选框（.checks label）：12px 文字，左侧 13px 方框，勾选时用主色填充并画白色对勾。
-fn check(ui: &mut egui::Ui, label: &str, value: &mut bool, probe: &str) {
+pub(crate) fn check(ui: &mut egui::Ui, label: &str, value: &mut bool, probe: &str) {
     const CHECK_BORDER: egui::Color32 = egui::Color32::from_rgb(118, 118, 118);
     let width = ui.available_width();
     let height = if cfg!(target_os = "android") { 44. } else { 18. };

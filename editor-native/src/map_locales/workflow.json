@@ -62,6 +62,42 @@
     "Volumen de activación 3D",
     "Volume de déclenchement 3D"
   ],
+  "workflow.shared.node.2": [
+    "Check brass key",
+    "检查铜钥匙",
+    "檢查銅鑰匙",
+    "銅の鍵を確認",
+    "놋쇠 열쇠 확인",
+    "Comprobar la llave de latón",
+    "Vérifier la clé en laiton"
+  ],
+  "workflow.shared.node.2.sub": [
+    "Inventory condition",
+    "持有指定道具",
+    "持有指定道具",
+    "指定アイテムの所持",
+    "지정 아이템 보유",
+    "Condición de inventario",
+    "Condition d’inventaire"
+  ],
+  "workflow.shared.node.3": [
+    "Unlock signal gate",
+    "解锁信号门",
+    "解鎖訊號門",
+    "信号門を解錠",
+    "신호문 잠금 해제",
+    "Desbloquear la puerta de señal",
+    "Déverrouiller la porte signal"
+  ],
+  "workflow.shared.node.3.sub": [
+    "Command · runtime",
+    "命令 · 主运行域",
+    "命令 · 主執行環境",
+    "コマンド · メインランタイム",
+    "명령 · 메인 런타임",
+    "Comando · runtime",
+    "Commande · runtime"
+  ],
   "workflow.node.button.2": [
     "Locate scene object",
     "定位场景对象",

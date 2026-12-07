@@ -1,0 +1,884 @@
+{
+  "publish.title": [
+    "Publish & export",
+    "发布与导出",
+    "發布與匯出",
+    "公開と書き出し",
+    "게시 및 내보내기",
+    "Publicar y exportar",
+    "Publier et exporter"
+  ],
+  "publish.state.check.title": [
+    "See the next step for a target",
+    "查看目标下一步",
+    "查看目標下一步",
+    "ターゲットの次のステップを表示",
+    "대상의 다음 단계 보기",
+    "Ver el siguiente paso del destino",
+    "Voir l’étape suivante de la cible"
+  ],
+  "publish.state.quality.title": [
+    "Preview a quality adjustment",
+    "预览画质建议",
+    "預覽畫質建議",
+    "画質調整をプレビュー",
+    "화질 조정 미리 보기",
+    "Previsualizar un ajuste de calidad",
+    "Prévisualiser un ajustement de qualité"
+  ],
+  "publish.state.block.title": [
+    "Required gameplay is unsupported",
+    "关键玩法不兼容",
+    "關鍵玩法不相容",
+    "必須のゲーム動作に未対応",
+    "필수 게임플레이 미지원",
+    "La mecánica necesaria no es compatible",
+    "Mécanique de jeu requise non prise en charge"
+  ],
+  "publish.state.cancel.title": [
+    "Local export interrupted",
+    "本地导出已中断",
+    "本機匯出已中斷",
+    "ローカル書き出しが中断されました",
+    "로컬 내보내기가 중단되었습니다",
+    "Exportación local interrumpida",
+    "Exportation locale interrompue"
+  ],
+  "publish.state.unknown.title": [
+    "Upload result pending confirmation",
+    "上传结果待核实",
+    "上傳結果待核實",
+    "アップロード結果は確認待ち",
+    "업로드 결과 확인 대기",
+    "Resultado de subida pendiente de confirmación",
+    "Résultat de téléversement à confirmer"
+  ],
+  "publish.state.mac.title": [
+    "macOS builds by architecture",
+    "Mac 双架构详情",
+    "Mac 雙架構詳情",
+    "Mac のアーキテクチャ別詳細",
+    "Mac 아키텍처별 상세",
+    "Compilaciones macOS por arquitectura",
+    "Compilations macOS par architecture"
+  ],
+  "publish.state.writer.title": [
+    "Editable project mapping",
+    "可编辑工程检查",
+    "可編輯專案檢查",
+    "編集可能プロジェクトのマッピング",
+    "편집 가능 프로젝트 매핑",
+    "Mapeo de proyecto editable",
+    "Mappage de projet modifiable"
+  ],
+  "publish.check.banner.1": [
+    "Build and target play are separate",
+    "本地出包和真实试玩分开",
+    "本機出包和真實試玩分開",
+    "ローカル出力と実際の試遊は別です",
+    "로컬 빌드와 실제 플레이테스트는 별개입니다",
+    "La compilación local y la prueba real son independientes",
+    "La compilation locale et l’essai réel sont séparés"
+  ],
+  "publish.check.note.1": [
+    "Select a target and check its components and gameplay. Another target’s success does not establish playability here.",
+    "选择目标，核对该目标所需组件及玩法；其他目标成功不代表这一项可玩。",
+    "選擇目標，核對該目標所需元件及玩法；其他目標成功不代表這一項可玩。",
+    "ターゲットを選び、必要なコンポーネントとゲームプレイを確認してください。他のターゲットの成功はここでの可玩性を示しません。",
+    "대상을 선택하고 필요한 구성 요소와 게임플레이를 확인하세요. 다른 대상의 성공은 여기서 플레이 가능성을 보장하지 않습니다.",
+    "Selecciona un destino y revisa sus componentes y juego. El éxito de otro destino no demuestra jugabilidad aquí.",
+    "Sélectionne une cible et vérifie ses composants et son gameplay. La réussite d’une autre cible ne prouve pas la jouabilité ici."
+  ],
+  "publish.quality.banner.1": [
+    "Lower quality changes visuals only",
+    "低画质方案只改变表现",
+    "低畫質方案只改變表現",
+    "低画質案は見た目だけを変えます",
+    "저화질안은 표시만 변경합니다",
+    "La calidad baja solo cambia lo visual",
+    "La qualité basse ne change que le visuel"
+  ],
+  "publish.quality.note.1": [
+    "Preview the shadow and texture adjustments. Keep source settings. Missing required collision or navigation still blocks a playable build.",
+    "预览阴影与纹理预算变化。保留原设置；若缺必要碰撞或导航，仍阻断可玩成品。",
+    "預覽陰影與紋理預算變化。保留原設定；若缺必要碰撞或導航，仍阻斷可玩成品。",
+    "影とテクスチャ予算の変更をプレビューします。元の設定を保持します。必要な衝突やナビゲーションが欠けると、遊べる成果物をまだブロックします。",
+    "그림자와 텍스처 예산 변경을 미리 봅니다. 원래 설정을 유지합니다. 필요한 충돌이나 내비게이션이 없으면 플레이 가능한 빌드를 여전히 차단합니다.",
+    "Previsualiza los ajustes de sombras y texturas. Conserva la configuración fuente. Si falta colisión o navegación requerida, sigue bloqueando una compilación jugable.",
+    "Prévisualise les ajustements d’ombres et de textures. Conserve les réglages source. S’il manque une collision ou navigation requise, la compilation jouable reste bloquée."
+  ],
+  "publish.quality.label.1": [
+    "Visual proposal",
+    "表现建议",
+    "表現建議",
+    "視覚提案",
+    "시각 제안",
+    "Propuesta visual",
+    "Proposition visuelle"
+  ],
+  "publish.quality.value.1": [
+    "Lower shadow resolution; preview derived textures",
+    "减少阴影分辨率，预览目标派生贴图",
+    "減少陰影解析度，預覽目標衍生貼圖",
+    "影の解像度を下げ、派生テクスチャをプレビュー",
+    "그림자 해상도를 낮추고 파생 텍스처를 미리 봄",
+    "Reduce la resolución de sombras; previsualiza texturas derivadas",
+    "Réduis la résolution des ombres ; prévisualise les textures dérivées"
+  ],
+  "publish.quality.label.2": [
+    "Gameplay contract",
+    "玩法契约",
+    "玩法契約",
+    "ゲームプレイ契約",
+    "게임플레이 계약",
+    "Contrato de juego",
+    "Contrat de gameplay"
+  ],
+  "publish.quality.value.2": [
+    "Collision and navigation cannot be replaced by a quality fallback",
+    "碰撞及导航不允许由画质降级替代",
+    "碰撞及導航不允許由畫質降級替代",
+    "衝突とナビゲーションは画質フォールバックで代替できません",
+    "충돌과 내비게이션은 화질 대체로 바꿀 수 없습니다",
+    "La colisión y navegación no pueden sustituirse por una alternativa de calidad",
+    "La collision et la navigation ne peuvent pas être remplacées par un repli qualité"
+  ],
+  "publish.block.banner.1": [
+    "This target lacks required navigation",
+    "缺少关键导航能力，当前目标被阻断",
+    "缺少關鍵導航能力，目前目標被阻斷",
+    "必須のナビゲーション能力がなく、このターゲットはブロックされています",
+    "필수 내비게이션 능력이 없어 현재 대상이 차단되었습니다",
+    "A este destino le falta la navegación requerida",
+    "Cette cible n’a pas la navigation requise"
+  ],
+  "publish.block.note.1": [
+    "The Exit Checkpoint needs cross-level navigation. Locate the node and scene, then recheck the target.",
+    "「出口检查点」依赖跨层导航。定位相应节点和场景，再检查目标能力。",
+    "「出口檢查點」依賴跨層導航。定位相應節點和場景，再檢查目標能力。",
+    "「出口チェックポイント」には階層をまたぐナビゲーションが必要です。該当ノードとシーンを特定し、ターゲット能力を再確認してください。",
+    "「출구 체크포인트」는 계층 간 내비게이션이 필요합니다. 해당 노드와 장면을 찾고 대상 능력을 다시 확인하세요.",
+    "El punto de control de salida necesita navegación entre niveles. Ubica el nodo y la escena, luego vuelve a comprobar el destino.",
+    "Le point de contrôle de sortie nécessite une navigation entre niveaux. Localise le nœud et la scène, puis revérifie la cible."
+  ],
+  "publish.block.action.1": [
+    "Locate the workflow",
+    "定位到相关工作流",
+    "定位到相關工作流程",
+    "該当ワークフローを特定",
+    "관련 워크플로 찾기",
+    "Ubicar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "publish.cancel.banner.1": [
+    "Local export interrupted",
+    "本地导出已中断",
+    "本機匯出已中斷",
+    "ローカル書き出しが中断されました",
+    "로컬 내보내기가 중단되었습니다",
+    "Exportación local interrumpida",
+    "Exportation locale interrompue"
+  ],
+  "publish.cancel.note.1": [
+    "Keep any prior successful output and the fixed snapshot. Check the original task; temporary output is not a completed build.",
+    "保留旧成功包与固定快照。查看原任务；不会把临时输出当成完成。",
+    "保留舊成功包與固定快照。查看原工作；不會把暫時輸出當成完成。",
+    "以前の成功出力と固定スナップショットを保持します。元のタスクを確認してください。一時出力は完成したビルドではありません。",
+    "이전 성공 출력과 고정 스냅샷을 유지합니다. 원래 작업을 확인하세요. 임시 출력은 완료된 빌드가 아닙니다.",
+    "Conserva cualquier salida correcta anterior y la instantánea fija. Revisa la tarea original; la salida temporal no es una compilación completa.",
+    "Conserve toute sortie réussie précédente et l’instantané fixe. Vérifie la tâche initiale ; une sortie temporaire n’est pas une compilation terminée."
+  ],
+  "publish.unknown.banner.1": [
+    "Upload outcome unknown",
+    "上传结果未知",
+    "上傳結果未知",
+    "アップロード結果は不明です",
+    "업로드 결과 미확인",
+    "Se desconoce el resultado de la subida",
+    "Résultat du téléversement inconnu"
+  ],
+  "publish.unknown.note.1": [
+    "Check the original request, platform, build and account. Do not resubmit while the outcome is unknown.",
+    "核对原任务、目标平台、产物版本及原账户。未核实前不开放重传。",
+    "核對原工作、目標平台、產物版本及原帳戶。未核實前不開放重傳。",
+    "元のリクエスト、プラットフォーム、成果物バージョン、元アカウントを確認してください。結果が不明な間は再送信しません。",
+    "원래 요청, 대상 플랫폼, 산출물 버전, 원래 계정을 확인하세요. 결과를 확인하기 전에는 재제출을 허용하지 않습니다.",
+    "Revisa la solicitud original, la plataforma, la compilación y la cuenta. No vuelvas a subir mientras el resultado sea desconocido.",
+    "Vérifie la demande initiale, la plateforme, la compilation et le compte. Ne retéléverse pas tant que le résultat est inconnu."
+  ],
+  "publish.unknown.action.1": [
+    "Check the original upload",
+    "查询原上传记录",
+    "查詢原始上傳紀錄",
+    "元のアップロードを確認",
+    "원래 업로드 확인",
+    "Consultar la subida original",
+    "Vérifier le téléversement initial"
+  ],
+  "publish.unknown.action.2": [
+    "Upload again",
+    "重新上传",
+    "重新上傳",
+    "再アップロード",
+    "다시 업로드",
+    "Subir de nuevo",
+    "Téléverser à nouveau"
+  ],
+  "publish.unknown.label.1": [
+    "Original platform request",
+    "原平台任务",
+    "原平台工作",
+    "元プラットフォームリクエスト",
+    "원래 플랫폼 요청",
+    "Solicitud original de plataforma",
+    "Demande initiale de plateforme"
+  ],
+  "publish.unknown.label.2": [
+    "Artifact revision",
+    "产物版本",
+    "產物版本",
+    "成果物バージョン",
+    "산출물 버전",
+    "Revisión del artefacto",
+    "Révision de l’artefact"
+  ],
+  "publish.unknown.label.3": [
+    "Submitting account",
+    "提交账号",
+    "提交帳號",
+    "送信アカウント",
+    "제출 계정",
+    "Cuenta de envío",
+    "Compte d’envoi"
+  ],
+  "publish.unknown.value.3": [
+    "Read from the original receipt",
+    "由原任务回执显示",
+    "由原工作回執顯示",
+    "元のタスク受領書から表示します",
+    "원래 작업 수신증에서 표시합니다",
+    "Se lee del recibo original",
+    "Se lit depuis le reçu initial"
+  ],
+  "publish.mac.banner.1": [
+    "Each macOS build is verified independently",
+    "两个 macOS 包各自接收",
+    "兩個 macOS 包各自驗收",
+    "macOS の各ビルドは独立して検証します",
+    "각 macOS 빌드는 독립적으로 검증합니다",
+    "Cada compilación macOS se verifica de forma independiente",
+    "Chaque compilation macOS est vérifiée indépendamment"
+  ],
+  "publish.mac.note.1": [
+    "Build independent arm64 and x86_64 .app bundles from the same snapshot. Device checks, signing and notarization are tracked separately.",
+    "同一项目和快照，分别生成 arm64 与 x86_64 的 .app。实际设备、签名与公证独立记录。",
+    "同一專案和快照，分別產生 arm64 與 x86_64 的 .app。實際設備、簽署與公證獨立記錄。",
+    "同じスナップショットから arm64 と x86_64 の .app を別々に作成します。実機確認、署名、公証は個別に記録します。",
+    "같은 스냅샷에서 arm64와 x86_64 .app을 각각 만듭니다. 실기 확인, 서명, 공증은 별도로 기록합니다.",
+    "Desde la misma instantánea, genera paquetes .app arm64 y x86_64 por separado. Las pruebas en dispositivo, firma y notarización se registran aparte.",
+    "Depuis le même instantané, crée séparément des paquets .app arm64 et x86_64. Les vérifications sur appareil, la signature et la notarisation sont suivies séparément."
+  ],
+  "publish.writer.banner.1": [
+    "Editable projects have separate compatibility checks",
+    "可编辑工程走独立兼容检查",
+    "可編輯專案走獨立相容檢查",
+    "編集可能プロジェクトは独立した互換チェックを行います",
+    "편집 가능 프로젝트는 별도 호환성 검사를 사용합니다",
+    "Los proyectos editables tienen comprobaciones de compatibilidad separadas",
+    "Les projets modifiables ont des vérifications de compatibilité séparées"
+  ],
+  "publish.writer.note.1": [
+    "Export is available only where the target can preserve required 3D rules and assets.",
+    "只有目标能等价表达必须的 3D 规则和资源，才开放相应写出。",
+    "只有目標能等價表達必須的 3D 規則和資源，才開放相應寫出。",
+    "ターゲットが必須の 3D ルールとアセットを同等に保持できる場合のみ、書き出しを許可します。",
+    "대상이 필수 3D 규칙과 에셋을 동등하게 유지할 수 있을 때만 내보내기를 허용합니다.",
+    "La exportación solo está disponible si el destino puede conservar las reglas y recursos 3D requeridos.",
+    "L’export n’est disponible que si la cible conserve les règles et ressources 3D requises."
+  ],
+  "publish.shared.heading.1": [
+    "Publishing targets",
+    "发布目标",
+    "發布目標",
+    "公開ターゲット",
+    "게시 대상",
+    "Destinos de publicación",
+    "Cibles de publication"
+  ],
+  "publish.shared.pill.1": [
+    "Not verified",
+    "待独立核对",
+    "待獨立核對",
+    "未検証",
+    "미검증",
+    "Sin verificar",
+    "Non vérifié"
+  ],
+  "publish.shared.heading.2": [
+    "Artifact and environment details",
+    "产物与环境详情",
+    "產物與環境詳情",
+    "成果物と環境の詳細",
+    "산출물과 환경 상세",
+    "Detalles del artefacto y entorno",
+    "Détails de l’artefact et de l’environnement"
+  ],
+  "publish.shared.note.1": [
+    "Record the fixed snapshot, tools and target rules. Update status only when the artifact, device and receipts are bound.",
+    "固定快照、工具和目标规则版本；真实产物、设备和回执绑定后才更新状态。",
+    "固定快照、工具和目標規則版本；真實產物、設備和回執綁定後才更新狀態。",
+    "固定スナップショット、ツール、ターゲットルールのバージョンを記録します。成果物、デバイス、受領書を束ねてから状態を更新します。",
+    "고정 스냅샷, 도구, 대상 규칙 버전을 기록합니다. 산출물, 기기, 수신증이 결합된 후에만 상태를 갱신합니다.",
+    "Registra la instantánea fija, las herramientas y las reglas del destino. Actualiza el estado solo cuando se vinculen artefacto, dispositivo y recibos.",
+    "Enregistre l’instantané fixe, les outils et les règles de cible. Mets à jour l’état seulement après avoir lié l’artefact, l’appareil et les reçus."
+  ],
+  "publish.shared.button.1": [
+    "Promotional media",
+    "宣传素材",
+    "宣傳素材",
+    "プロモーションメディア",
+    "홍보 미디어",
+    "Material promocional",
+    "Média promotionnel"
+  ],
+  "publish.shared.button.2": [
+    "Build interruption",
+    "出包中断情形",
+    "出包中斷情形",
+    "出力中断ケース",
+    "빌드 중단 사례",
+    "Interrupción de compilación",
+    "Interruption de compilation"
+  ],
+  "publish.shared.button.3": [
+    "Unconfirmed upload",
+    "上传待核实",
+    "上傳待核實",
+    "未確認アップロード",
+    "확인 대기 업로드",
+    "Subida sin confirmar",
+    "Téléversement non confirmé"
+  ],
+  "publish.target.h5.target.1": [
+    "H5 web game",
+    "H5 网页",
+    "H5 網頁",
+    "H5 ウェブゲーム",
+    "H5 웹 게임",
+    "Juego web H5",
+    "Jeu web H5"
+  ],
+  "publish.target.h5.pill.1": [
+    "Target play required",
+    "待目标试玩",
+    "待在目標環境試玩",
+    "対象環境での試遊が必要です",
+    "대상 환경에서 플레이테스트 필요",
+    "Pendiente de prueba en el entorno de destino",
+    "Essai requis sur la cible"
+  ],
+  "publish.target.apk.target.1": [
+    "Android game APK",
+    "Android 游戏 APK",
+    "Android 遊戲 APK",
+    "Androidゲーム APK",
+    "Android 게임 APK",
+    "Juego APK para Android",
+    "Jeu APK Android"
+  ],
+  "publish.target.apk.pill.1": [
+    "Device check required",
+    "待实机核对",
+    "待實機核對",
+    "実機確認が必要です",
+    "실기 확인 필요",
+    "Requiere verificación en dispositivo",
+    "Vérification sur appareil requise"
+  ],
+  "publish.target.mac.target.1": [
+    "macOS game",
+    "macOS 游戏",
+    "macOS 遊戲",
+    "macOS ゲーム",
+    "macOS 게임",
+    "Juego para macOS",
+    "Jeu pour macOS"
+  ],
+  "publish.target.mac.pill.1": [
+    "Two architectures",
+    "两个架构",
+    "兩個架構",
+    "2 アーキテクチャ",
+    "두 아키텍처",
+    "Dos arquitecturas",
+    "Deux architectures"
+  ],
+  "publish.target.wechat.target.1": [
+    "WeChat Mini Game",
+    "微信小游戏",
+    "微信小遊戲",
+    "WeChat ミニゲーム",
+    "위챗 미니게임",
+    "Mini juego de WeChat",
+    "Mini-jeu WeChat"
+  ],
+  "publish.target.wechat.pill.1": [
+    "Platform checks",
+    "按平台预检",
+    "按平台預檢",
+    "プラットフォーム別の事前チェック",
+    "플랫폼별 사전 검사",
+    "Comprobaciones por plataforma",
+    "Vérifications par plateforme"
+  ],
+  "publish.target.douyin.target.1": [
+    "Douyin Mini Game",
+    "抖音小游戏",
+    "抖音小遊戲",
+    "Douyin ミニゲーム",
+    "더우인 미니게임",
+    "Mini juego de Douyin",
+    "Mini-jeu Douyin"
+  ],
+  "publish.target.douyin.pill.1": [
+    "Platform checks",
+    "按平台预检",
+    "按平台預檢",
+    "プラットフォーム別の事前チェック",
+    "플랫폼별 사전 검사",
+    "Comprobaciones por plataforma",
+    "Vérifications par plateforme"
+  ],
+  "publish.target.writer.target.1": [
+    "Editable project",
+    "可编辑工程",
+    "可編輯專案",
+    "編集可能なプロジェクト",
+    "편집 가능한 프로젝트",
+    "Proyecto editable",
+    "Projet modifiable"
+  ],
+  "publish.target.writer.pill.1": [
+    "Separate mapping checks",
+    "独立语义检查",
+    "獨立語義檢查",
+    "独立マッピング検査",
+    "별도 매핑 검사",
+    "Comprobaciones de mapeo separadas",
+    "Vérifications de mappage séparées"
+  ],
+  "publish.target.h5.row.1.label": [
+    "Fixed project snapshot",
+    "固定工程快照",
+    "固定專案快照",
+    "固定プロジェクトスナップショット",
+    "고정 프로젝트 스냅샷",
+    "Instantánea fija del proyecto",
+    "Instantané fixe du projet"
+  ],
+  "publish.target.apk.row.1.label": [
+    "Fixed project snapshot",
+    "固定工程快照",
+    "固定專案快照",
+    "固定プロジェクトスナップショット",
+    "고정 프로젝트 스냅샷",
+    "Instantánea fija del proyecto",
+    "Instantané fixe du projet"
+  ],
+  "publish.target.mac.row.1.label": [
+    "Apple silicon · arm64",
+    "Apple 芯片 · arm64",
+    "Apple 晶片 · arm64",
+    "Apple シリコン · arm64",
+    "Apple 실리콘 · arm64",
+    "Apple silicon · arm64",
+    "Puce Apple · arm64"
+  ],
+  "publish.target.wechat.row.1.label": [
+    "Local build and checks",
+    "本地出包与规则检查",
+    "本機出包與規則檢查",
+    "ローカル出力とルールチェック",
+    "로컬 빌드와 규칙 검사",
+    "Compilación local y comprobaciones",
+    "Compilation locale et vérifications"
+  ],
+  "publish.target.douyin.row.1.label": [
+    "Local build and checks",
+    "本地出包与规则检查",
+    "本機出包與規則檢查",
+    "ローカル出力とルールチェック",
+    "로컬 빌드와 규칙 검사",
+    "Compilación local y comprobaciones",
+    "Compilation locale et vérifications"
+  ],
+  "publish.target.writer.row.1.label": [
+    "Cocos Creator",
+    "Cocos Creator",
+    "Cocos Creator",
+    "Cocos Creator",
+    "Cocos Creator",
+    "Cocos Creator",
+    "Cocos Creator"
+  ],
+  "publish.target.h5.row.2.label": [
+    "Local build and artifact readback",
+    "本地构建与产物读回",
+    "本機建置與產物讀回",
+    "ローカルビルドと成果物の読み戻し",
+    "로컬 빌드와 산출물 읽기",
+    "Compilación local y lectura del artefacto",
+    "Compilation locale et relecture de l’artefact"
+  ],
+  "publish.target.h5.row.2.note": [
+    "Not run in this mockup; no success receipt",
+    "示例未执行，不生成成功回执",
+    "示例未執行，不產生成功回執",
+    "このモックアップでは未実行。成功の受領書は発行しません",
+    "이 모형에서는 미실행. 성공 수신증을 만들지 않습니다",
+    "No se ejecutó en esta maqueta; sin recibo de éxito",
+    "Non exécuté dans cette maquette ; aucun reçu de succès"
+  ],
+  "publish.target.h5.row.3.label": [
+    "Run on the target",
+    "目标端试玩",
+    "目標端試玩",
+    "ターゲットで試遊",
+    "대상에서 플레이테스트",
+    "Prueba en el destino",
+    "Essai sur la cible"
+  ],
+  "publish.target.h5.row.3.note": [
+    "Browser input, audio, rendering and save recovery",
+    "浏览器操控、音画和存档恢复",
+    "瀏覽器操控、音畫和存檔恢復",
+    "ブラウザ入力、音と映像、セーブの復帰",
+    "브라우저 입력, 오디오/비디오, 세이브 복구",
+    "Entrada del navegador, audio/vídeo y recuperación de guardado",
+    "Entrée navigateur, audio/vidéo et récupération de sauvegarde"
+  ],
+  "publish.target.apk.row.3.note": [
+    "Touch, safe areas, sleep and offline recovery",
+    "触控、安全区、休眠与断网恢复",
+    "觸控、安全區、休眠與斷網恢復",
+    "タッチ、セーフエリア、スリープ、オフライン復帰",
+    "터치, 안전 영역, 절전, 오프라인 복구",
+    "Táctil, áreas seguras, suspensión y recuperación sin conexión",
+    "Tactile, zones sûres, veille et récupération hors ligne"
+  ],
+  "publish.target.mac.row.1.note": [
+    "Local .app, device launch, signing and notarization tracked separately",
+    "本地 .app、目标机启动、签名和公证分别记录",
+    "本機 .app、目標機啟動、簽署和公證分別記錄",
+    "ローカル .app、実機起動、署名、公証を個別に記録",
+    "로컬 .app, 실기 실행, 서명, 공증을 별도 기록",
+    "Paquete .app local, inicio en dispositivo, firma y notarización registrados por separado",
+    ".app locale, lancement sur appareil, signature et notarisation suivies séparément"
+  ],
+  "publish.target.mac.row.2.label": [
+    "Intel · x86_64",
+    "Intel · x86_64",
+    "Intel · x86_64",
+    "Intel · x86_64",
+    "Intel · x86_64",
+    "Intel · x86_64",
+    "Intel · x86_64"
+  ],
+  "publish.target.mac.row.2.note": [
+    "Does not inherit the Apple silicon result",
+    "不沿用 Apple 芯片的结果",
+    "不沿用 Apple 晶片的結果",
+    "Apple シリコンの結果を引き継ぎません",
+    "Apple 실리콘 결과를 계승하지 않습니다",
+    "No hereda el resultado de Apple silicon",
+    "N’hérite pas du résultat de la puce Apple"
+  ],
+  "publish.target.mac.option.1": [
+    "Apple silicon",
+    "Apple 芯片",
+    "Apple 晶片",
+    "Apple シリコン",
+    "Apple 실리콘",
+    "Apple silicon",
+    "Puce Apple"
+  ],
+  "publish.target.mac.option.2": [
+    "Intel",
+    "Intel",
+    "Intel",
+    "Intel",
+    "Intel",
+    "Intel",
+    "Intel"
+  ],
+  "publish.target.mac.option.note.1": [
+    "Minimum OS, signing and notarization are verified separately per build.",
+    "最低系统、签名与公证由两行记录分别核实。",
+    "最低系統、簽署與公證由兩行記錄分別核實。",
+    "最小 OS、署名、公証は各ビルドで個別に検証します。",
+    "최소 OS, 서명, 공증은 빌드마다 별도로 검증합니다.",
+    "El SO mínimo, la firma y la notarización se verifican por separado en cada compilación.",
+    "L’OS minimum, la signature et la notarisation sont vérifiés séparément pour chaque compilation."
+  ],
+  "publish.target.wechat.row.1.note": [
+    "This platform’s base library, graphics capabilities and subpackages",
+    "该平台的基础库、图形能力及分包",
+    "該平台的基礎庫、圖形能力及分包",
+    "このプラットフォームの基盤ライブラリ、描画能力、サブパッケージ",
+    "해당 플랫폼의 기본 라이브러리, 그래픽 능력, 하위 패키지",
+    "Biblioteca base, capacidades gráficas y subpaquetes de la plataforma",
+    "Bibliothèque de base, capacités graphiques et sous-paquets de la plateforme"
+  ],
+  "publish.target.wechat.row.2.label": [
+    "Platform tools and device preview",
+    "平台工具和真机预览",
+    "平台工具和實機預覽",
+    "プラットフォームツールと実機プレビュー",
+    "플랫폼 도구와 실기 미리 보기",
+    "Herramientas de plataforma y vista en dispositivo",
+    "Outils de plateforme et aperçu sur appareil"
+  ],
+  "publish.target.wechat.row.2.note": [
+    "Check installed tools, account and target device",
+    "检查已安装工具、账号与目标设备",
+    "檢查已安裝工具、帳號與目標設備",
+    "インストール済みツール、アカウント、対象デバイスを確認",
+    "설치된 도구, 계정, 대상 기기를 확인",
+    "Comprueba las herramientas instaladas, la cuenta y el dispositivo de destino",
+    "Vérifie les outils installés, le compte et l’appareil cible"
+  ],
+  "publish.target.wechat.row.3.label": [
+    "Upload and review",
+    "上传与审核",
+    "上傳與審核",
+    "アップロードと審査",
+    "업로드와 심사",
+    "Subida y revisión",
+    "Téléversement et révision"
+  ],
+  "publish.target.wechat.row.3.note": [
+    "Requires platform permission and separate authorization",
+    "需要平台许可和单独授权",
+    "需要平台許可和單獨授權",
+    "プラットフォーム許可と別の承認が必要です",
+    "플랫폼 권한과 별도 승인이 필요합니다",
+    "Requiere permiso de la plataforma y autorización aparte",
+    "Nécessite l’autorisation de la plateforme et une approbation distincte"
+  ],
+  "publish.target.douyin.row.1.note": [
+    "This platform’s base library, graphics capabilities and subpackages",
+    "该平台的基础库、图形能力及分包",
+    "該平台的基礎庫、圖形能力及分包",
+    "このプラットフォームの基盤ライブラリ、描画能力、サブパッケージ",
+    "해당 플랫폼의 기본 라이브러리, 그래픽 능력, 하위 패키지",
+    "Biblioteca base, capacidades gráficas y subpaquetes de la plataforma",
+    "Bibliothèque de base, capacités graphiques et sous-paquets de la plateforme"
+  ],
+  "publish.target.douyin.row.2.label": [
+    "Platform tools and device preview",
+    "平台工具和真机预览",
+    "平台工具和實機預覽",
+    "プラットフォームツールと実機プレビュー",
+    "플랫폼 도구와 실기 미리 보기",
+    "Herramientas de plataforma y vista en dispositivo",
+    "Outils de plateforme et aperçu sur appareil"
+  ],
+  "publish.target.douyin.row.2.note": [
+    "Check installed tools, account and target device",
+    "检查已安装工具、账号与目标设备",
+    "檢查已安裝工具、帳號與目標設備",
+    "インストール済みツール、アカウント、対象デバイスを確認",
+    "설치된 도구, 계정, 대상 기기를 확인",
+    "Comprueba las herramientas instaladas, la cuenta y el dispositivo de destino",
+    "Vérifie les outils installés, le compte et l’appareil cible"
+  ],
+  "publish.target.douyin.row.3.label": [
+    "Upload and review",
+    "上传与审核",
+    "上傳與審核",
+    "アップロードと審査",
+    "업로드와 심사",
+    "Subida y revisión",
+    "Téléversement et révision"
+  ],
+  "publish.target.douyin.row.3.note": [
+    "Requires platform permission and separate authorization",
+    "需要平台许可和单独授权",
+    "需要平台許可和單獨授權",
+    "プラットフォーム許可と別の承認が必要です",
+    "플랫폼 권한과 별도 승인이 필요합니다",
+    "Requiere permiso de la plataforma y autorización aparte",
+    "Nécessite l’autorisation de la plateforme et une approbation distincte"
+  ],
+  "publish.target.writer.row.1.note": [
+    "Check mapping, opening in the IDE, editing and running separately",
+    "语义映射、真实 IDE 打开、编辑及运行各自核对",
+    "語義映射、真實 IDE 開啟、編輯及執行各自核對",
+    "マッピング、IDE での実際に開く動作、編集、実行を個別に確認",
+    "매핑, IDE 실제 열기, 편집, 실행을 각각 확인",
+    "Comprueba el mapeo, la apertura real en el IDE, la edición y la ejecución por separado",
+    "Vérifie séparément le mappage, l’ouverture réelle dans l’IDE, l’édition et l’exécution"
+  ],
+  "publish.writer.action.1": [
+    "View compatibility report",
+    "查看兼容报告",
+    "查看相容報告",
+    "互換レポートを表示",
+    "호환성 보고서 보기",
+    "Ver el informe de compatibilidad",
+    "Voir le rapport de compatibilité"
+  ],
+  "publish.writer.action.2": [
+    "Build the artifact",
+    "生成成品",
+    "產生成品",
+    "成果物を作成",
+    "산출물 만들기",
+    "Generar artefacto",
+    "Générer l’artefact"
+  ],
+  "publish.check.action.1": [
+    "Check this target",
+    "检查此目标",
+    "檢查此目標",
+    "このターゲットを確認",
+    "이 대상 검사",
+    "Comprobar este destino",
+    "Vérifier cette cible"
+  ],
+  "publish.check.action.2": [
+    "Preview quality change",
+    "预览画质建议",
+    "預覽畫質建議",
+    "画質変更をプレビュー",
+    "화질 변경 미리 보기",
+    "Previsualizar cambio de calidad",
+    "Prévisualiser le changement de qualité"
+  ],
+  "publish.quality.action.1": [
+    "Check this target",
+    "检查此目标",
+    "檢查此目標",
+    "このターゲットを確認",
+    "이 대상 검사",
+    "Comprobar este destino",
+    "Vérifier cette cible"
+  ],
+  "publish.quality.action.2": [
+    "Preview quality change",
+    "预览画质建议",
+    "預覽畫質建議",
+    "画質変更をプレビュー",
+    "화질 변경 미리 보기",
+    "Previsualizar cambio de calidad",
+    "Prévisualiser le changement de qualité"
+  ],
+  "publish.cancel.action.1": [
+    "Check this target",
+    "检查此目标",
+    "檢查此目標",
+    "このターゲットを確認",
+    "이 대상 검사",
+    "Comprobar este destino",
+    "Vérifier cette cible"
+  ],
+  "publish.cancel.action.2": [
+    "Preview quality change",
+    "预览画质建议",
+    "預覽畫質建議",
+    "画質変更をプレビュー",
+    "화질 변경 미리 보기",
+    "Previsualizar cambio de calidad",
+    "Prévisualiser le changement de qualité"
+  ],
+  "publish.mac.action.1": [
+    "Check this target",
+    "检查此目标",
+    "檢查此目標",
+    "このターゲットを確認",
+    "이 대상 검사",
+    "Comprobar este destino",
+    "Vérifier cette cible"
+  ],
+  "publish.mac.action.2": [
+    "Preview quality change",
+    "预览画质建议",
+    "預覽畫質建議",
+    "画質変更をプレビュー",
+    "화질 변경 미리 보기",
+    "Previsualizar cambio de calidad",
+    "Prévisualiser le changement de qualité"
+  ],
+  "publish.target.apk.row.2.label": [
+    "Local build and artifact readback",
+    "本地构建与产物读回",
+    "本機建置與產物讀回",
+    "ローカルビルドと成果物の読み戻し",
+    "로컬 빌드와 산출물 읽기",
+    "Compilación local y lectura del artefacto",
+    "Compilation locale et relecture de l’artefact"
+  ],
+  "publish.target.apk.row.2.note": [
+    "Not run in this mockup; no success receipt",
+    "示例未执行，不生成成功回执",
+    "示例未執行，不產生成功回執",
+    "このモックアップでは未実行。成功の受領書は発行しません",
+    "이 모형에서는 미실행. 성공 수신증을 만들지 않습니다",
+    "No se ejecutó en esta maqueta; sin recibo de éxito",
+    "Non exécuté dans cette maquette ; aucun reçu de succès"
+  ],
+  "publish.target.apk.row.3.label": [
+    "Run on the target",
+    "目标端试玩",
+    "目標端試玩",
+    "ターゲットで試遊",
+    "대상에서 플레이테스트",
+    "Prueba en el destino",
+    "Essai sur la cible"
+  ],
+  "publish.target.writer.row.2.label": [
+    "LayaAir",
+    "LayaAir",
+    "LayaAir",
+    "LayaAir",
+    "LayaAir",
+    "LayaAir",
+    "LayaAir"
+  ],
+  "publish.target.writer.row.3.label": [
+    "Godot",
+    "Godot",
+    "Godot",
+    "Godot",
+    "Godot",
+    "Godot",
+    "Godot"
+  ],
+  "publish.target.writer.row.2.note": [
+    "Check mapping, opening in the IDE, editing and running separately",
+    "语义映射、真实 IDE 打开、编辑及运行各自核对",
+    "語義映射、真實 IDE 開啟、編輯及執行各自核對",
+    "マッピング、IDE での実際に開く動作、編集、実行を個別に確認",
+    "매핑, IDE 실제 열기, 편집, 실행을 각각 확인",
+    "Comprueba el mapeo, la apertura real en el IDE, la edición y la ejecución por separado",
+    "Vérifie séparément le mappage, l’ouverture réelle dans l’IDE, l’édition et l’exécution"
+  ],
+  "publish.target.writer.row.3.note": [
+    "Check mapping, opening in the IDE, editing and running separately",
+    "语义映射、真实 IDE 打开、编辑及运行各自核对",
+    "語義映射、真實 IDE 開啟、編輯及執行各自核對",
+    "マッピング、IDE での実際に開く動作、編集、実行を個別に確認",
+    "매핑, IDE 실제 열기, 편집, 실행을 각각 확인",
+    "Comprueba el mapeo, la apertura real en el IDE, la edición y la ejecución por separado",
+    "Vérifie séparément le mappage, l’ouverture réelle dans l’IDE, l’édition et l’exécution"
+  ],
+  "publish.target.mac.legend.1": [
+    "Select packages to build in the Mac editor",
+    "选择要由 Mac 编辑器生成的包",
+    "選擇要由 Mac 編輯器產生的套件",
+    "Mac エディターで作成するパッケージを選択",
+    "Mac 편집기에서 만들 패키지 선택",
+    "Selecciona los paquetes que creará el editor Mac",
+    "Sélectionne les paquets à créer dans l’éditeur Mac"
+  ]
+}

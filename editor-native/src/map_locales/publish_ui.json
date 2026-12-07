@@ -1,0 +1,10 @@
+{
+  "publish.ui.build.not_run": ["Not built yet", "尚未出包", "尚未出包", "まだビルドされていません", "아직 빌드되지 않음", "Aún sin compilar", "Pas encore compilé"],
+  "publish.ui.build.interrupted": ["Interrupted; temporary output is not a completed build", "已中断；临时输出不算完成", "已中斷；臨時輸出不算完成", "中断されました。一時出力は完成したビルドではありません", "중단됨. 임시 출력은 완료된 빌드가 아닙니다", "Interrumpido; la salida temporal no es una compilación completa", "Interrompu ; la sortie temporaire n’est pas une compilation terminée"],
+  "publish.ui.build.blocked": ["Blocked by required gameplay", "因关键玩法被阻断", "因關鍵玩法被阻斷", "必須のゲームプレイによりブロック", "필수 게임플레이로 차단됨", "Bloqueado por el juego requerido", "Bloqué par le gameplay requis"],
+  "publish.ui.unavailable.check": ["This version does not check 3D targets yet.", "当前版本尚未提供 3D 工程的目标检查。", "目前版本尚未提供 3D 工程的目標檢查。", "このバージョンはまだ 3D プロジェクトのターゲット検査に対応していません。", "이 버전은 아직 3D 프로젝트의 대상 검사를 제공하지 않습니다.", "Esta versión aún no comprueba objetivos 3D.", "Cette version ne vérifie pas encore les cibles 3D."],
+  "publish.ui.unavailable.build": ["This version does not build 3D targets yet.", "当前版本尚未提供 3D 工程的出包。", "目前版本尚未提供 3D 工程的出包。", "このバージョンはまだ 3D プロジェクトのビルドに対応していません。", "이 버전은 아직 3D 프로젝트 빌드를 제공하지 않습니다.", "Esta versión aún no compila objetivos 3D.", "Cette version ne compile pas encore les cibles 3D."],
+  "publish.ui.unavailable.upload": ["This version does not upload to platforms yet.", "当前版本尚未提供平台上传。", "目前版本尚未提供平台上傳。", "このバージョンはまだプラットフォームへのアップロードに対応していません。", "이 버전은 아직 플랫폼 업로드를 제공하지 않습니다.", "Esta versión aún no sube contenido a las plataformas.", "Cette version ne téléverse pas encore vers les plateformes."],
+  "publish.ui.mac.intel": ["Intel / x86_64", "Intel / x86_64", "Intel / x86_64", "Intel / x86_64", "Intel / x86_64", "Intel / x86_64", "Intel / x86_64"],
+  "publish.ui.snapshot": ["{0} / {1}", "{0} / {1}", "{0} / {1}", "{0} / {1}", "{0} / {1}", "{0} / {1}", "{0} / {1}"]
+}

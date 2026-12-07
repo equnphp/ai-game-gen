@@ -201,7 +201,7 @@ fn record_panel(ui: &egui::Ui, top: egui::Pos2, name: &str) {
 fn record_panel(_ui: &egui::Ui, _top: egui::Pos2, _name: &str) {}
 
 /// 面板头（.panelhead）：16px 标题在左，右侧内容靠右，顶端对齐，下方留 10px。
-fn head<R>(ui: &mut egui::Ui, title: &str, side: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn head<R>(ui: &mut egui::Ui, title: &str, side: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let width = ui.available_width();
     let galley = line(ui, title, |value| RichText::new(value).size(16.).strong().color(design::INK), (width - 110.).max(1.));
     let height = galley.size().y.max(22.);
@@ -331,7 +331,7 @@ pub(crate) fn entries(ui: &mut egui::Ui, rows: &[(&str, &str)]) {
 }
 
 /// 折叠说明（details / summary）：标题行可点击，展开后在下方显示 12px 说明。
-fn access(ui: &mut egui::Ui, title: &str, body: &str, open: &mut bool) {
+pub(crate) fn access(ui: &mut egui::Ui, title: &str, body: &str, open: &mut bool) {
     let width = ui.available_width();
     let galley = line(ui, title, |value| RichText::new(value).size(13.).color(design::INK), width - 20.);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 19.5), egui::Sense::click());

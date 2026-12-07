@@ -8,6 +8,7 @@ use crate::{
     map_copy,
     scene_panel::{self, SceneFacts, SceneIntent},
     capture_panel::{CaptureFacts, CaptureIntent},
+    publish_panel::{Build, PublishFacts, PublishIntent},
     workflow_panel::{WorkflowFacts, WorkflowIntent},
     shell::{self, Place, ShellState},
 };
@@ -180,7 +181,10 @@ impl Editor {
                 }
             }
             Place::Publish => {
-                if let Some(panel) = self.exports.as_mut() {
+                // 3D 工程用新发布画板；2D 工程在导出任务接入新画板前继续用既有导出面板。
+                if self.project_dimension() == "3D" {
+                    self.publish_page(ui);
+                } else if let Some(panel) = self.exports.as_mut() {
                     #[cfg(all(windows, target_arch = "x86_64"))]
                     let hwnd = {
                         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -293,6 +297,27 @@ impl Editor {
             Some(WorkflowIntent::LocateObject) => self.go(Place::Scene, ui.ctx()),
             Some(WorkflowIntent::SeeFailedStep) => self.go(Place::Evidence, ui.ctx()),
             None => {}
+        }
+    }
+
+    /// 3D 发布页：出包与上传状态取真实任务回执；当前版本未提供 3D 出包，相关操作禁用并说明原因。
+    fn publish_page(&mut self, ui: &mut egui::Ui) {
+        let revision = format!("r{}", self.view.head);
+        let facts = PublishFacts {
+            build: Build::NotRun,
+            revision: &revision,
+            snapshot: "",
+            request: "",
+            build_available: false,
+            upload_available: false,
+            busy: self.busy,
+        };
+        match self.publish.show(ui, self.map_copy, facts) {
+            Some(PublishIntent::LocateWorkflow) => self.go(Place::Workflow, ui.ctx()),
+            Some(PublishIntent::PromotionalMedia) => self.go(Place::Capture, ui.ctx()),
+            // 3D 目标检查、出包与平台上传的回执接入前按钮保持禁用，不会走到这里。
+            Some(PublishIntent::Check | PublishIntent::Build | PublishIntent::CheckUpload | PublishIntent::UploadAgain) => {}
+            Some(PublishIntent::PreviewQuality) | None => {}
         }
     }
 
