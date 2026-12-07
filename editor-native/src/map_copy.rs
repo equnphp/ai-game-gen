@@ -23,6 +23,8 @@ static CHAT: OnceLock<Strings> = OnceLock::new();
 static WORKSPACE: OnceLock<Strings> = OnceLock::new();
 static SCENE: OnceLock<Strings> = OnceLock::new();
 static SCENE_UI: OnceLock<Strings> = OnceLock::new();
+static WORKFLOW: OnceLock<Strings> = OnceLock::new();
+static WORKFLOW_UI: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
     "简体中文",
@@ -81,6 +83,22 @@ impl Copy {
                     .get_or_init(|| {
                         serde_json::from_str(include_str!("map_locales/scene_ui.json"))
                             .expect("embedded scene ui copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                WORKFLOW
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/workflow.json"))
+                            .expect("embedded workflow copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                WORKFLOW_UI
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/workflow_ui.json"))
+                            .expect("embedded workflow ui copy")
                     })
                     .get(key)
             })

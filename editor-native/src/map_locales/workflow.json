@@ -1,0 +1,470 @@
+{
+  "workflow.title": [
+    "Workflow",
+    "工作流",
+    "工作流程",
+    "ワークフロー",
+    "워크플로",
+    "Flujo de trabajo",
+    "Workflow"
+  ],
+  "workflow.state.node": [
+    "Inspect a scene node",
+    "检查场景节点",
+    "檢查場景節點",
+    "シーンノードを確認",
+    "장면 노드 검사",
+    "Inspeccionar un nodo de escena",
+    "Inspecter un nœud de scène"
+  ],
+  "workflow.state.invalid": [
+    "Node unsupported on target",
+    "目标不支持节点",
+    "目標不支援節點",
+    "ターゲットがノードを非対応",
+    "대상이 노드를 지원하지 않음",
+    "Nodo no compatible con el destino",
+    "Nœud non pris en charge par la cible"
+  ],
+  "workflow.state.manual": [
+    "Overlapping manual edit",
+    "有重叠手工编辑",
+    "有重疊手動編輯",
+    "手動編集が重複しています",
+    "수동 편집이 겹칩니다",
+    "Edición manual solapada",
+    "Modification manuelle superposée"
+  ],
+  "workflow.node.label.1": [
+    "Workflow nodes",
+    "工作流节点",
+    "工作流程節點",
+    "ワークフローノード",
+    "워크플로 노드",
+    "Nodos del flujo de trabajo",
+    "Nœuds du workflow"
+  ],
+  "workflow.node.button.1": [
+    "Enter trigger",
+    "进入触发区",
+    "進入觸發區",
+    "トリガーに進入",
+    "트리거 진입",
+    "Entrar en el activador",
+    "Entrer dans le déclencheur"
+  ],
+  "workflow.node.listsub.1": [
+    "3D trigger volume",
+    "3D 触发区",
+    "3D 觸發區",
+    "3D トリガー領域",
+    "3D 트리거 영역",
+    "Volumen de activación 3D",
+    "Volume de déclenchement 3D"
+  ],
+  "workflow.node.button.2": [
+    "Locate scene object",
+    "定位场景对象",
+    "定位場景物件",
+    "シーンオブジェクトを特定",
+    "장면 오브젝트 찾기",
+    "Ubicar el objeto de escena",
+    "Localiser l’objet de scène"
+  ],
+  "workflow.node.button.3": [
+    "See failed step",
+    "查看失败步骤",
+    "查看失敗步驟",
+    "失敗したステップを表示",
+    "실패한 단계 보기",
+    "Ver el paso con error",
+    "Voir l’étape en échec"
+  ],
+  "workflow.node.pill.1": [
+    "Editable",
+    "可编辑",
+    "可編輯",
+    "編集可能",
+    "편집 가능",
+    "Editable",
+    "Modifiable"
+  ],
+  "workflow.node.label.2": [
+    "Reference",
+    "引用",
+    "引用",
+    "参照",
+    "참조",
+    "Referencia",
+    "Référence"
+  ],
+  "workflow.node.label.3": [
+    "Type and unit",
+    "类型与单位",
+    "類型與單位",
+    "タイプと単位",
+    "유형과 단위",
+    "Tipo y unidad",
+    "Type et unité"
+  ],
+  "workflow.node.value.1": [
+    "Object reference / distances in meters",
+    "对象引用 / 距离用米",
+    "物件參照 / 距離用公尺",
+    "オブジェクト参照 / 距離はメートル",
+    "오브젝트 참조 / 거리는 미터",
+    "Referencia de objeto / distancias en metros",
+    "Référence d’objet / distances en mètres"
+  ],
+  "workflow.node.label.4": [
+    "Execution domain",
+    "执行域",
+    "執行域",
+    "実行ドメイン",
+    "실행 도메인",
+    "Dominio de ejecución",
+    "Domaine d’exécution"
+  ],
+  "workflow.node.value.2": [
+    "Local game runtime",
+    "本机运行时",
+    "本機執行環境",
+    "ローカルゲームランタイム",
+    "로컬 게임 런타임",
+    "Motor local del juego",
+    "Runtime local du jeu"
+  ],
+  "workflow.node.label.5": [
+    "Applicable revision",
+    "适用版本",
+    "適用版本",
+    "適用リビジョン",
+    "적용 리비전",
+    "Revisión aplicable",
+    "Révision applicable"
+  ],
+  "workflow.node.label.6": [
+    "3D node categories",
+    "3D 节点类别",
+    "3D 節點類別",
+    "3D ノードカテゴリ",
+    "3D 노드 범주",
+    "Categorías de nodos 3D",
+    "Catégories de nœuds 3D"
+  ],
+  "workflow.node.note.1": [
+    "Position, distance, ray query, collision, navigation, camera and animation. Show registered capabilities only.",
+    "位置、距离、射线、碰撞、导航、摄像机和动画；只显示已登记的能力。",
+    "位置、距離、射線、碰撞、導航、攝影機和動畫；只顯示已登記的能力。",
+    "位置、距離、レイクエリ、衝突、ナビゲーション、カメラ、アニメーション。登録済みの能力のみ表示します。",
+    "위치, 거리, 레이 쿼리, 충돌, 내비게이션, 카메라, 애니메이션. 등록된 능력만 표시합니다.",
+    "Posición, distancia, consulta de rayos, colisión, navegación, cámara y animación. Muestra solo las capacidades registradas.",
+    "Position, distance, requête de rayon, collision, navigation, caméra et animation. Affiche uniquement les capacités enregistrées."
+  ],
+  "workflow.invalid.label.1": [
+    "Workflow nodes",
+    "工作流节点",
+    "工作流程節點",
+    "ワークフローノード",
+    "워크플로 노드",
+    "Nodos del flujo de trabajo",
+    "Nœuds du workflow"
+  ],
+  "workflow.invalid.button.1": [
+    "Enter trigger",
+    "进入触发区",
+    "進入觸發區",
+    "トリガーに進入",
+    "트리거 진입",
+    "Entrar en el activador",
+    "Entrer dans le déclencheur"
+  ],
+  "workflow.invalid.listsub.1": [
+    "3D trigger volume",
+    "3D 触发区",
+    "3D 觸發區",
+    "3D トリガー領域",
+    "3D 트리거 영역",
+    "Volumen de activación 3D",
+    "Volume de déclenchement 3D"
+  ],
+  "workflow.invalid.button.2": [
+    "Locate scene object",
+    "定位场景对象",
+    "定位場景物件",
+    "シーンオブジェクトを特定",
+    "장면 오브젝트 찾기",
+    "Ubicar el objeto de escena",
+    "Localiser l’objet de scène"
+  ],
+  "workflow.invalid.button.3": [
+    "See failed step",
+    "查看失败步骤",
+    "查看失敗步驟",
+    "失敗したステップを表示",
+    "실패한 단계 보기",
+    "Ver el paso con error",
+    "Voir l’étape en échec"
+  ],
+  "workflow.invalid.pill.1": [
+    "Editable",
+    "可编辑",
+    "可編輯",
+    "編集可能",
+    "편집 가능",
+    "Editable",
+    "Modifiable"
+  ],
+  "workflow.invalid.banner.1": [
+    "Selected node is unsupported on this target",
+    "此目标不支持所选节点",
+    "此目標不支援所選節點",
+    "選択したノードはこのターゲットで対応していません",
+    "선택한 노드는 이 대상에서 지원되지 않습니다",
+    "El nodo seleccionado no es compatible con este destino",
+    "Le nœud sélectionné n’est pas pris en charge par cette cible"
+  ],
+  "workflow.invalid.note.1": [
+    "A graphics fallback must not bypass required gameplay; inspect the target profile.",
+    "在目标档检查明确前，不允许用替代画质设置绕过关键玩法。",
+    "在目標檔檢查明確前，不允許用替代畫質設定繞過關鍵玩法。",
+    "必須のゲームプレイを回避するために画質フォールバックを使用してはなりません。ターゲットプロファイルを確認してください。",
+    "필수 게임플레이를 우회하기 위해 그래픽 대체 설정을 사용해서는 안 됩니다. 대상 프로필을 검사하세요.",
+    "Una alternativa gráfica no debe eludir el juego requerido; inspecciona el perfil del destino.",
+    "Un repli graphique ne doit pas contourner le gameplay requis ; inspecte le profil de la cible."
+  ],
+  "workflow.invalid.button.4": [
+    "Open target report",
+    "打开目标报告",
+    "開啟目標報告",
+    "ターゲットレポートを開く",
+    "대상 보고서 열기",
+    "Abrir el informe del destino",
+    "Ouvrir le rapport de la cible"
+  ],
+  "workflow.invalid.label.2": [
+    "Reference",
+    "引用",
+    "引用",
+    "参照",
+    "참조",
+    "Referencia",
+    "Référence"
+  ],
+  "workflow.invalid.label.3": [
+    "Type and unit",
+    "类型与单位",
+    "類型與單位",
+    "タイプと単位",
+    "유형과 단위",
+    "Tipo y unidad",
+    "Type et unité"
+  ],
+  "workflow.invalid.value.1": [
+    "Object reference / distances in meters",
+    "对象引用 / 距离用米",
+    "物件參照 / 距離用公尺",
+    "オブジェクト参照 / 距離はメートル",
+    "오브젝트 참조 / 거리는 미터",
+    "Referencia de objeto / distancias en metros",
+    "Référence d’objet / distances en mètres"
+  ],
+  "workflow.invalid.label.4": [
+    "Execution domain",
+    "执行域",
+    "執行域",
+    "実行ドメイン",
+    "실행 도메인",
+    "Dominio de ejecución",
+    "Domaine d’exécution"
+  ],
+  "workflow.invalid.value.2": [
+    "Local game runtime",
+    "本机运行时",
+    "本機執行環境",
+    "ローカルゲームランタイム",
+    "로컬 게임 런타임",
+    "Motor local del juego",
+    "Runtime local du jeu"
+  ],
+  "workflow.invalid.label.5": [
+    "Applicable revision",
+    "适用版本",
+    "適用版本",
+    "適用リビジョン",
+    "적용 리비전",
+    "Revisión aplicable",
+    "Révision applicable"
+  ],
+  "workflow.invalid.label.6": [
+    "3D node categories",
+    "3D 节点类别",
+    "3D 節點類別",
+    "3D ノードカテゴリ",
+    "3D 노드 범주",
+    "Categorías de nodos 3D",
+    "Catégories de nœuds 3D"
+  ],
+  "workflow.invalid.note.2": [
+    "Position, distance, ray query, collision, navigation, camera and animation. Show registered capabilities only.",
+    "位置、距离、射线、碰撞、导航、摄像机和动画；只显示已登记的能力。",
+    "位置、距離、射線、碰撞、導航、攝影機和動畫；只顯示已登記的能力。",
+    "位置、距離、レイクエリ、衝突、ナビゲーション、カメラ、アニメーション。登録済みの能力のみ表示します。",
+    "위치, 거리, 레이 쿼리, 충돌, 내비게이션, 카메라, 애니메이션. 등록된 능력만 표시합니다.",
+    "Posición, distancia, consulta de rayos, colisión, navegación, cámara y animación. Muestra solo las capacidades registradas.",
+    "Position, distance, requête de rayon, collision, navigation, caméra et animation. Affiche uniquement les capacités enregistrées."
+  ],
+  "workflow.manual.banner.1": [
+    "Your manual condition was edited",
+    "你手工加的条件已有更新",
+    "你手動加的條件已有更新",
+    "手動で追加した条件が更新されました",
+    "수동으로 추가한 조건이 변경되었습니다",
+    "Tu condición manual fue editada",
+    "Ta condition manuelle a été modifiée"
+  ],
+  "workflow.manual.note.1": [
+    "Keep the latest manual node. Refresh the proposal before confirming; the earlier draft is still available.",
+    "保留最新手工节点。重新生成当前版本的差异后再确认，旧草稿仍可查看。",
+    "保留最新手動節點。重新產生目前版本的差異後再確認，舊草稿仍可查看。",
+    "最新の手動ノードを保持します。確認前に現在バージョンの差分を再生成してください。以前の草案は引き続き表示できます。",
+    "최신 수동 노드를 유지합니다. 확인하기 전에 현재 버전의 차이를 다시 만드세요. 이전 초안은 계속 볼 수 있습니다.",
+    "Conserva el nodo manual más reciente. Actualiza la propuesta antes de confirmar; el borrador anterior sigue disponible.",
+    "Conserve le dernier nœud manuel. Actualise la proposition avant de confirmer ; le brouillon précédent reste disponible."
+  ],
+  "workflow.manual.button.1": [
+    "Review the refreshed changes",
+    "重新审阅差异",
+    "重新審閱差異",
+    "更新された差分を再確認",
+    "새로 고친 변경 사항 검토",
+    "Revisar los cambios actualizados",
+    "Réexaminer les modifications actualisées"
+  ],
+  "workflow.manual.label.1": [
+    "Workflow nodes",
+    "工作流节点",
+    "工作流程節點",
+    "ワークフローノード",
+    "워크플로 노드",
+    "Nodos del flujo de trabajo",
+    "Nœuds du workflow"
+  ],
+  "workflow.manual.button.2": [
+    "Enter trigger",
+    "进入触发区",
+    "進入觸發區",
+    "トリガーに進入",
+    "트리거 진입",
+    "Entrar en el activador",
+    "Entrer dans le déclencheur"
+  ],
+  "workflow.manual.listsub.1": [
+    "3D trigger volume",
+    "3D 触发区",
+    "3D 觸發區",
+    "3D トリガー領域",
+    "3D 트리거 영역",
+    "Volumen de activación 3D",
+    "Volume de déclenchement 3D"
+  ],
+  "workflow.manual.button.3": [
+    "Locate scene object",
+    "定位场景对象",
+    "定位場景物件",
+    "シーンオブジェクトを特定",
+    "장면 오브젝트 찾기",
+    "Ubicar el objeto de escena",
+    "Localiser l’objet de scène"
+  ],
+  "workflow.manual.button.4": [
+    "See failed step",
+    "查看失败步骤",
+    "查看失敗步驟",
+    "失敗したステップを表示",
+    "실패한 단계 보기",
+    "Ver el paso con error",
+    "Voir l’étape en échec"
+  ],
+  "workflow.manual.pill.1": [
+    "Editable",
+    "可编辑",
+    "可編輯",
+    "編集可能",
+    "편집 가능",
+    "Editable",
+    "Modifiable"
+  ],
+  "workflow.manual.label.2": [
+    "Reference",
+    "引用",
+    "引用",
+    "参照",
+    "참조",
+    "Referencia",
+    "Référence"
+  ],
+  "workflow.manual.label.3": [
+    "Type and unit",
+    "类型与单位",
+    "類型與單位",
+    "タイプと単位",
+    "유형과 단위",
+    "Tipo y unidad",
+    "Type et unité"
+  ],
+  "workflow.manual.value.1": [
+    "Object reference / distances in meters",
+    "对象引用 / 距离用米",
+    "物件參照 / 距離用公尺",
+    "オブジェクト参照 / 距離はメートル",
+    "오브젝트 참조 / 거리는 미터",
+    "Referencia de objeto / distancias en metros",
+    "Référence d’objet / distances en mètres"
+  ],
+  "workflow.manual.label.4": [
+    "Execution domain",
+    "执行域",
+    "執行域",
+    "実行ドメイン",
+    "실행 도메인",
+    "Dominio de ejecución",
+    "Domaine d’exécution"
+  ],
+  "workflow.manual.value.2": [
+    "Local game runtime",
+    "本机运行时",
+    "本機執行環境",
+    "ローカルゲームランタイム",
+    "로컬 게임 런타임",
+    "Motor local del juego",
+    "Runtime local du jeu"
+  ],
+  "workflow.manual.label.5": [
+    "Applicable revision",
+    "适用版本",
+    "適用版本",
+    "適用リビジョン",
+    "적용 리비전",
+    "Revisión aplicable",
+    "Révision applicable"
+  ],
+  "workflow.manual.label.6": [
+    "3D node categories",
+    "3D 节点类别",
+    "3D 節點類別",
+    "3D ノードカテゴリ",
+    "3D 노드 범주",
+    "Categorías de nodos 3D",
+    "Catégories de nœuds 3D"
+  ],
+  "workflow.manual.note.2": [
+    "Position, distance, ray query, collision, navigation, camera and animation. Show registered capabilities only.",
+    "位置、距离、射线、碰撞、导航、摄像机和动画；只显示已登记的能力。",
+    "位置、距離、射線、碰撞、導航、攝影機和動畫；只顯示已登記的能力。",
+    "位置、距離、レイクエリ、衝突、ナビゲーション、カメラ、アニメーション。登録済みの能力のみ表示します。",
+    "위치, 거리, 레이 쿼리, 충돌, 내비게이션, 카메라, 애니메이션. 등록된 능력만 표시합니다.",
+    "Posición, distancia, consulta de rayos, colisión, navegación, cámara y animación. Muestra solo las capacidades registradas.",
+    "Position, distance, requête de rayon, collision, navigation, caméra et animation. Affiche uniquement les capacités enregistrées."
+  ]
+}

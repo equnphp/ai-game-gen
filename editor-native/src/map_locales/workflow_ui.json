@@ -1,0 +1,146 @@
+{
+  "workflow.ui.rules": [
+    "{0} / rules",
+    "{0} / 规则",
+    "{0} / 規則",
+    "{0} / ルール",
+    "{0} / 규칙",
+    "{0} / reglas",
+    "{0} / règles"
+  ],
+  "workflow.ui.empty": [
+    "Select a scene object to see its workflow nodes.",
+    "选择一个场景对象后，这里显示它的工作流节点。",
+    "選擇一個場景物件後，這裡顯示它的工作流程節點。",
+    "シーンオブジェクトを選ぶと、ここにワークフローノードが表示されます。",
+    "장면 객체를 선택하면 여기에 워크플로 노드가 표시됩니다.",
+    "Selecciona un objeto de escena para ver sus nodos de flujo de trabajo.",
+    "Sélectionnez un objet de scène pour voir ses nœuds de flux de travail."
+  ],
+  "workflow.ui.node.trigger": [
+    "Trigger volume",
+    "触发区",
+    "觸發區",
+    "トリガー領域",
+    "트리거 영역",
+    "Volumen de activación",
+    "Volume de déclenchement"
+  ],
+  "workflow.ui.node.trigger.sub": [
+    "3D trigger volume · size in meters",
+    "3D 触发区 · 尺寸用米",
+    "3D 觸發區 · 尺寸用公尺",
+    "3D トリガー領域 · サイズはメートル",
+    "3D 트리거 영역 · 크기는 미터",
+    "Volumen de activación 3D · tamaño en metros",
+    "Volume de déclenchement 3D · taille en mètres"
+  ],
+  "workflow.ui.node.collider": [
+    "Collider",
+    "碰撞体",
+    "碰撞體",
+    "コライダー",
+    "콜라이더",
+    "Colisionador",
+    "Collisionneur"
+  ],
+  "workflow.ui.node.collider.sub": [
+    "Box or ramp · size in meters",
+    "盒体或坡道 · 尺寸用米",
+    "盒體或坡道 · 尺寸用公尺",
+    "ボックスまたは坂 · サイズはメートル",
+    "박스 또는 경사로 · 크기는 미터",
+    "Caja o rampa · tamaño en metros",
+    "Boîte ou rampe · taille en mètres"
+  ],
+  "workflow.ui.node.character": [
+    "Character control",
+    "角色控制",
+    "角色控制",
+    "キャラクター操作",
+    "캐릭터 조작",
+    "Control del personaje",
+    "Contrôle du personnage"
+  ],
+  "workflow.ui.node.character.sub": [
+    "Height and radius in meters",
+    "高度与半径 · 米",
+    "高度與半徑 · 公尺",
+    "高さと半径 · メートル",
+    "높이와 반지름 · 미터",
+    "Altura y radio en metros",
+    "Hauteur et rayon en mètres"
+  ],
+  "workflow.ui.node.model": [
+    "Model",
+    "模型",
+    "模型",
+    "モデル",
+    "모델",
+    "Modelo",
+    "Modèle"
+  ],
+  "workflow.ui.node.model.sub": [
+    "GLB · bound resource",
+    "GLB · 已绑定资源",
+    "GLB · 已綁定資源",
+    "GLB · 紐付け済みリソース",
+    "GLB · 연결된 리소스",
+    "GLB · recurso vinculado",
+    "GLB · ressource liée"
+  ],
+  "workflow.ui.node.key": [
+    "Key",
+    "钥匙",
+    "鑰匙",
+    "鍵",
+    "열쇠",
+    "Llave",
+    "Clé"
+  ],
+  "workflow.ui.node.key.sub": [
+    "Pick up and carry",
+    "拾取与持有",
+    "拾取與持有",
+    "拾得と所持",
+    "습득 및 보유",
+    "Recoger y llevar",
+    "Ramasser et porter"
+  ],
+  "workflow.ui.node.door": [
+    "Door",
+    "门",
+    "門",
+    "ドア",
+    "문",
+    "Puerta",
+    "Porte"
+  ],
+  "workflow.ui.node.door.sub": [
+    "Required key",
+    "所需钥匙",
+    "所需鑰匙",
+    "必要な鍵",
+    "필요한 열쇠",
+    "Llave necesaria",
+    "Clé requise"
+  ],
+  "workflow.ui.node.checkpoint": [
+    "Checkpoint",
+    "检查点",
+    "檢查點",
+    "チェックポイント",
+    "체크포인트",
+    "Punto de control",
+    "Point de contrôle"
+  ],
+  "workflow.ui.node.checkpoint.sub": [
+    "Passing order",
+    "通过顺序",
+    "通過順序",
+    "通過順",
+    "통과 순서",
+    "Orden de paso",
+    "Ordre de passage"
+  ]
+}

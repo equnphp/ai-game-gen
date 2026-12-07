@@ -138,7 +138,7 @@ fn extra(copy: map_copy::Copy, key: &str) -> &'static str {
     copy.t(key)
 }
 
-fn objects(document: Option<&serde_json::Value>) -> &[serde_json::Value] {
+pub(crate) fn objects(document: Option<&serde_json::Value>) -> &[serde_json::Value] {
     document
         .and_then(|document| document.pointer("/body/objects"))
         .and_then(|value| value.as_array())
@@ -655,6 +655,18 @@ fn field_path(field: Field) -> &'static str {
 }
 
 impl ScenePanel {
+    /// 场景树当前选中的对象 id；工作流页据此显示同一对象的规则节点。
+    pub(crate) fn selected_object(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    /// 没有选中对象时默认选中第一个，与场景页首次进入的选择一致。
+    pub(crate) fn ensure_selection(&mut self, objects: &[serde_json::Value]) {
+        if self.selected.is_none() && let Some(first) = objects.first() {
+            self.selected = first["id"].as_str().map(str::to_owned);
+        }
+    }
+
     /// 切换工程或文档时清空选择与草稿。
     pub(crate) fn reset(&mut self) {
         self.search.clear();
@@ -1050,9 +1062,7 @@ impl ScenePanel {
         if self.selected.is_some() && self.object(objects).is_none() {
             self.reset();
         }
-        if self.selected.is_none() && let Some(first) = objects.first() {
-            self.selected = first["id"].as_str().map(str::to_owned);
-        }
+        self.ensure_selection(objects);
         // 文档版本变化时按已保存值重建草稿；冲突期间保留用户手里的草稿。
         let identity = facts.document.map(identity).unwrap_or_default();
         let keep = self.state == SceneState::Conflict && self.draft.is_some();
