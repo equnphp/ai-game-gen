@@ -24,6 +24,8 @@ struct Builder {
     std::map<std::string, Json> graphs;
     // 已烹饪的资产到缓冲键的对应；同一资产被多个音源引用时只烹饪一次。
     std::map<std::string, std::string> bound;
+    // 全部行为图经逐块校验推导出的能力并集。
+    std::set<std::string> capabilities;
 
     const Document& document(const std::string& id, const char* kind, int version, const char* role) {
         checkpoint();
@@ -178,6 +180,9 @@ void Builder::behavior(Json& component, const std::string& controller,
         {"irExecutionHash", program.execution_hash}, {"irVersion", 1}, {"irRevision", 2}, {"sourceSchemaVersion", 1}};
     const auto [it, first] = graphs.emplace(graph.id, row);
     require(first || it->second == row, "INPUT_CONTEXT_MISMATCH");
+    // 包层能力取逐块校验的实际结果：含 AUDIO_PLAY 的图在这里派生 audio.source.play.v1。
+    const auto verified = runtime::verify_ir(program.ir, profile);
+    capabilities.insert(verified.required_capabilities().begin(), verified.required_capabilities().end());
     component["data"] = {{"graphId", graph.id}, {"graphIRHash", program.ir_hash}, {"defaultEntry", data.at("entry")},
         {"inputControllerId", controller.empty() ? Json(nullptr) : Json(controller)},
         {"initialVariables", data.at("initialVariables")}};
@@ -217,7 +222,7 @@ Output compile_snapshot(SnapshotReadPort& source, const std::string& settings_id
             {"substeps", 4}, {"maxLinearSpeedMetersPerSecond", 200}, {"heightPolicy", "interval_intersection_closed"},
             {"categoryPairs", Json::array()}, {"materials", Json::array()}, {"contactEnterDistanceMeters", 0.005},
             {"contactExitDistanceMeters", 0.01}, {"maxBodies", 10000}, {"maxShapes", 40000}, {"maxPairs", 8192}}}};
-    b.out.source_closure = {{"format", "gg-h5-fixed-source/1"}, {"snapshot", source.reference()},
+    b.out.source_closure = {{"format", "gg-audio-fixed-source/1"}, {"snapshot", source.reference()},
         {"settingsId", settings_id}, {"entrySceneId", scene.id},
         {"route", "whole-wav-f32le-resident-1"}, {"assets", Json::array()}, {"documents", Json::array()}};
     unsigned ordinal = 0;
@@ -248,7 +253,8 @@ Output compile_snapshot(SnapshotReadPort& source, const std::string& settings_id
     }
     require(!m["scene"]["activeCamera"].is_null(), "CAMERA_MAIN_MISSING");
     for (const auto& [id, row] : b.graphs) m["graphs"].push_back(row);
-    if (!m["graphs"].empty()) m["requiredCapabilities"].push_back("graph1.base.v1");
+    // 全部行为图编译并逐块校验后，再写入包层能力集合。
+    m["requiredCapabilities"] = required_capabilities(b.capabilities);
     for (const auto& [id, roles] : b.roles) {
         const auto& doc = source.state().documents.at(id);
         b.out.source_closure["documents"].push_back({{"documentId", id}, {"kind", doc.kind},

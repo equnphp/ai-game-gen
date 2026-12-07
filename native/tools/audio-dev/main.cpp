@@ -6,6 +6,7 @@
 #include "engine/catalog.hpp"
 #include "engine/port.hpp"
 #include "platform/platform.hpp"
+#include "tools/audio-dev/bundle.hpp"
 #include <algorithm>
 #include <deque>
 #include <filesystem>
@@ -43,65 +44,9 @@ void write(const fs::path& path, std::string_view bytes) {
     file.write(bytes.data(), bytes.size());
 }
 
-Json xy(double x, double y) { return {{"x",x},{"y",y}}; }
-
 // 断言失败时把快照拼进错误信息，便于在回执日志里定位首个不符的状态。
 void check(bool condition, const std::string& detail) {
-    // 诊断可能带对象与数组，截断上限放宽到足以放下一条完整诊断。
     if (!condition) throw Error(detail.substr(0, 900));
-}
-
-Json build_bundle(const WavCook& cook, const WavCookSource& source, std::string_view wav, bool loop,
-    const std::string& build, const std::string& profile_hash) {
-    Json blocks = Json::array();
-    blocks.push_back({{"hash",source.blob_hash},{"bytes",std::to_string(wav.size())},
-        {"mediaType","audio/wav"},{"purpose","asset"}});
-    for (const auto& chunk : cook.descriptor.at("once").at("chunks"))
-        blocks.push_back({{"hash",chunk.at("block").at("hash")},{"bytes",chunk.at("block").at("bytes")},
-            {"mediaType","application/octet-stream"},{"purpose","audio_pcm"}});
-    Json components = Json::object();
-    components[camera_id] = {{"id",camera_id},{"schemaVersion",1},{"enabled",true},{"type","camera2d"},
-        {"data",{{"followEntity",nullptr},{"main",true},{"projection","orthographic"},
-                 {"viewport",{{"width",640},{"height",360}}},{"zoom",1}}}};
-    components[source_id] = {{"id",source_id},{"schemaVersion",1},{"enabled",true},{"type","audio.source"},
-        {"data",{{"clip",{{"kind","asset"},{"id",source.asset_id},{"type","audio"},{"scopeDocumentId",nullptr}}},
-                 {"bus","master"},{"volume",0.8},{"loop",loop},{"playOnStart",true},{"spatial",false}}}};
-    Json entities = Json::object();
-    entities[entity_id] = {{"parentId",nullptr},{"scheduleOrdinal",0},
-        {"transform",{{"x",0},{"y",0},{"rotationRadians",0},{"scaleX",1},{"scaleY",1}}},
-        {"spatial",{{"planeId",plane_id},{"heightOffset",0},{"vertical",{{"min",0},{"max",0}}},
-                    {"visualOffset",{{"x",0},{"y",0}}}}},
-        {"components",components}};
-    Json pairs = Json::array();
-    for (unsigned a=0;a<32;++a) for (unsigned b=a;b<32;++b) pairs.push_back(std::to_string(a)+":"+std::to_string(b));
-    Json buffers = Json::array(), sources = Json::array(), assets = Json::array();
-    buffers.push_back({{"bufferKey",cook.buffer_key},{"descriptor",cook.descriptor}});
-    sources.push_back({{"entityId",entity_id},{"componentId",source_id},{"bufferKey",cook.buffer_key},
-        {"busId","master"},{"volume",0.8},{"loop",loop},{"playOnStart",true},{"spatial",false},
-        {"nativeTransport",nullptr}});
-    assets.push_back({{"assetId",source.asset_id},{"assetVersionId",source.version_id},
-        {"sourceBlobHash",source.blob_hash},{"sourceMetadataHash",source.metadata_hash},
-        {"cookProfileId","gg-audio-pcm-1"},{"blockHash",source.blob_hash},{"mediaType","audio/wav"},
-        {"bytes",std::to_string(wav.size())}});
-    return {
-        {"bundleFormat","gg-runtime-bundle-1.2"},{"capabilitySet","scene2-media-physics-1"},
-        {"unitsVersion","gg-plane-down-radian-runtime-1"},{"compilerBuild",build},
-        {"catalogHash",contracts::graph_nodes_hash()},{"schemaCatalogHash",registry},{"runtimeProfileId",profile},
-        {"runtimeProfileHash",profile_hash},{"fixedStepHz",60},{"unitsPerMeter",100},{"entrySceneId",scene_id},
-        {"inputPolicy","gg-action-state-1"},{"requiredCapabilities",Json::array({"audio.io.v1"})},
-        {"graphs",Json::array()},{"blocks",blocks},{"assets",assets},{"inputMaps",Json::object()},
-        {"scene",{{"documentId",scene_id},{"planes",{{plane_id,{{"name","Ground"},{"baseHeight",0}}}}},
-                  {"entities",entities},{"activeCamera",{{"entityId",entity_id},{"componentId",camera_id}}}}},
-        {"render",{{"profileId","gg-webgl1-quad80-1"},{"clearColor","#000000ff"},
-                   {"textures",Json::array()},{"bindings",Json::array()}}},
-        {"audio",{{"profileId","gg-audio-io-1"},{"buffers",buffers},{"sources",sources},{"buses",Json::array()},
-                  {"masterBusId","master"},{"listenerEntityId",nullptr}}},
-        {"physics",{{"profileId","gg-box2d-3.1.1-scalar-1"},
-                    {"gravityAuthorUnitsPerSecondSquared",xy(0,9.80665*100)},{"substeps",4},
-                    {"maxLinearSpeedMetersPerSecond",200},{"heightPolicy","interval_intersection_closed"},
-                    {"categoryPairs",pairs},{"materials",Json::array()},{"contactEnterDistanceMeters",0.005},
-                    {"contactExitDistanceMeters",0.01},{"maxBodies",10000},{"maxShapes",40000},{"maxPairs",8192}}},
-    };
 }
 
 std::string base64(std::string_view raw) {
@@ -309,7 +254,9 @@ int main(int argc,char** argv) {
                      {"descriptor",cook.descriptor}}},{"scenarios",Json::object()}};
         for (const auto& name : {"locked","once","loop"}) {
             const bool loop=std::string_view(name)=="loop";
-            const auto bundle=build_bundle(cook,source,wav,loop,cooker_build,profile_hash);
+            const auto packaged=audio_dev::build_bundle(cook,source,wav,loop,cooker_build,profile_hash,{},
+                Json::array({"audio.io.v1"}));
+            const auto& bundle=packaged.at("manifest");
             require(contracts::check_bundle_profile(bundle,profile,profile_hash)==contracts::BundleProfile::audio_dev,
                     "DEV_AUDIO_PROFILE");
             const auto bytes=bundle.dump();const auto digest=hash(bytes);
