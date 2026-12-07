@@ -1,0 +1,165 @@
+{
+  "status": "design-only",
+  "vectors": [
+    {
+      "id": "N01-riff-length",
+      "stage": "decode",
+      "wavHex": "524946462b00000057415645666d74201000000001000200401f0000007d0000040010006461746108000000008000400000ff7f",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_WAV_INVALID",
+      "publish": false
+    },
+    {
+      "id": "N02-byte-rate",
+      "stage": "decode",
+      "wavHex": "524946462c00000057415645666d74201000000001000200401f00007b000000040010006461746108000000008000400000ff7f",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_WAV_INVALID",
+      "publish": false
+    },
+    {
+      "id": "N03-block-align",
+      "stage": "decode",
+      "wavHex": "524946462c00000057415645666d74201000000001000200401f0000007d0000020010006461746108000000008000400000ff7f",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_WAV_INVALID",
+      "publish": false
+    },
+    {
+      "id": "N04-partial-frame",
+      "stage": "decode",
+      "wavHex": "524946462800000057415645666d74201000000001000100401f0000803e000002001000646174610300000000010000",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_WAV_INVALID",
+      "publish": false
+    },
+    {
+      "id": "N05-duplicate-data",
+      "stage": "decode",
+      "wavHex": "524946463000000057415645666d74201000000001000100401f0000803e0000020010006461746102000000000064617461020000000000",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_WAV_INVALID",
+      "publish": false
+    },
+    {
+      "id": "N06-nan",
+      "stage": "decode",
+      "wavHex": "524946462800000057415645666d74201000000003000100401f0000007d00000400200064617461040000000100c07f",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_PCM_NONFINITE_SAMPLE",
+      "publish": false
+    },
+    {
+      "id": "N07-unsupported-codec",
+      "stage": "decode",
+      "wavHex": "524946462600000057415645666d74201000000006000100401f0000401f00000100080064617461020000000000",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_PROCESSOR_UNAVAILABLE",
+      "publish": false
+    },
+    {
+      "id": "N08-f32-infinity",
+      "stage": "decode",
+      "wavHex": "524946462800000057415645666d74201000000003000100401f0000007d0000040020006461746104000000000080ff",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_PCM_NONFINITE_SAMPLE",
+      "publish": false
+    },
+    {
+      "id": "N09-missing-pad",
+      "stage": "decode",
+      "wavHex": "524946462500000057415645666d74201000000001000100401f0000401f000001000800646174610100000080",
+      "rebind": "build sourceHash and complete generated metadata for these bytes before invocation",
+      "expectedDiagnostic": "AUDIO_WAV_INVALID",
+      "publish": false
+    },
+    {
+      "id": "N10-metadata",
+      "stage": "fixed_input",
+      "base": "P01",
+      "change": "append 0x20 to metadata bytes while retaining the original selected metadataHash",
+      "expectedDiagnostic": "HASH_MISMATCH",
+      "publish": false
+    },
+    {
+      "id": "N11-source",
+      "stage": "fixed_input",
+      "base": "P01",
+      "change": "replace final source byte 0x7f with 0x3f while retaining the original sourceHash",
+      "expectedDiagnostic": "HASH_MISMATCH",
+      "publish": false
+    },
+    {
+      "id": "N12-import",
+      "stage": "admission",
+      "base": "P08",
+      "change": "set /importSettings/values/normalize/mode to peak in metadata and rebind full metadataHash",
+      "expectedDiagnostic": "AUDIO_IMPORT_UNSUPPORTED",
+      "publish": false
+    },
+    {
+      "id": "N13-executable",
+      "stage": "activation",
+      "base": "P01",
+      "change": "use a different actual processor digest from the selected cookerBuild",
+      "expectedDiagnostic": "COOKER_BUILD_MISMATCH",
+      "publish": false
+    },
+    {
+      "id": "N14-key",
+      "stage": "readback",
+      "base": "P01",
+      "change": "use sourceAssetVersionId ending in 003 in descriptor only; recompute bufferKey; selected source version remains 002",
+      "expectedDiagnostic": "AUDIO_ASSET_SOURCE_MISMATCH",
+      "publish": false
+    },
+    {
+      "id": "N15-corrupt-pcm",
+      "stage": "readback",
+      "base": "P01",
+      "change": "flip first raw PCM byte and retain the chunk hash",
+      "expectedDiagnostic": "HASH_MISMATCH",
+      "publish": false
+    },
+    {
+      "id": "N16-chunk-boundary",
+      "stage": "readback",
+      "base": "P07",
+      "change": "swap the two chunks in once; recompute bufferKey",
+      "expectedDiagnostic": "AUDIO_PCM_CHUNK_LAYOUT",
+      "publish": false
+    },
+    {
+      "id": "N17-preimage",
+      "stage": "readback",
+      "base": "P01",
+      "change": "append LF to preimage bytes; retain descriptor and cookKey",
+      "expectedDiagnostic": "COOK_KEY_MISMATCH",
+      "publish": false
+    },
+    {
+      "id": "N18-resident-budget",
+      "stage": "preflight",
+      "base": "P01",
+      "change": "synthesize a valid RIFF PCM8 mono 8000Hz with 16777217 samples 0x80, one fmt and one data chunk, padded to even; implied decoded size=67108868",
+      "expectedDiagnostic": "AUDIO_PCM_RESIDENT_LIMIT",
+      "publish": false
+    },
+    {
+      "id": "N19-source-registry",
+      "stage": "load",
+      "base": "P01",
+      "change": "substitute H1 for authoritative SnapshotRef.schemaCatalogHash",
+      "expectedDiagnostic": "UNSUPPORTED_SCHEMA",
+      "publish": false
+    },
+    {
+      "id": "N20-wrong-catalog",
+      "stage": "load",
+      "base": "P01",
+      "change": "registered A bundle/snapshot but use H2 for bundle.catalogHash",
+      "expectedDiagnostic": "BUNDLE_PROFILE_MISMATCH",
+      "publish": false
+    }
+  ]
+}

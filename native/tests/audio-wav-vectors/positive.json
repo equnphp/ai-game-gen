@@ -1,0 +1,401 @@
+{
+  "status": "independent_design_vectors_not_executed",
+  "syntheticBinding": {
+    "cookerBuild": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "profileHash": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "vectors": [
+    {
+      "id": "P01-s16-stereo",
+      "wavHex": "524946462c00000057415645666d74201000000001000200401f0000007d0000040010006461746108000000008000400000ff7f",
+      "pcmHex": "000080bf0000003f0000000000fe7f3f",
+      "wavBytes": 52,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:0e7941d5b0837821d221606df7c303d899cb3854e6cac66e960b8e02d5733c72\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:89c5790a23bd52fd40f8814148937a2a4c39201f5992480677efa36531dc6923\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:0e7941d5b0837821d221606df7c303d899cb3854e6cac66e960b8e02d5733c72\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:2713f2581a47a50b08c0b61c5acfcfca6b34d61554b1ba76c552bc8ac769652c",
+      "pcmHash": "sha256:4a7d95ce8adc43b162e8b5365154d8cae815ac3b1b48c0403dcf30cfcea0edf6",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:2713f2581a47a50b08c0b61c5acfcfca6b34d61554b1ba76c552bc8ac769652c",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:0e7941d5b0837821d221606df7c303d899cb3854e6cac66e960b8e02d5733c72",
+        "sourceMetadataHash": "sha256:89c5790a23bd52fd40f8814148937a2a4c39201f5992480677efa36531dc6923",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 2,
+        "once": {
+          "frames": "2",
+          "chunks": [
+            {
+              "firstFrame": "0",
+              "frameCount": 2,
+              "block": {
+                "hash": "sha256:4a7d95ce8adc43b162e8b5365154d8cae815ac3b1b48c0403dcf30cfcea0edf6",
+                "bytes": "16"
+              }
+            }
+          ]
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "2",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:e2f7807bb6c5eaf51d812946f8d6f5bf0fd2019f84ef838450e4cd6c2d437416"
+    },
+    {
+      "id": "P02-u8-odd-padding",
+      "wavHex": "524946463400000057415645666d74201000000001000100401f0000401f0000010008004a554e4b03000000cafe010064617461030000000080ff00",
+      "pcmHex": "000080bf0000000000007e3f",
+      "wavBytes": 60,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.import\",\"settingsVersion\":1,\"values\":{\"channels\":\"preserve\",\"codec\":\"preserve\",\"dither\":false,\"normalize\":{\"lufs\":-16,\"mode\":\"none\",\"peakDb\":-1},\"quality\":0.8,\"sampleRateHz\":null}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:e3a5357b5c87811f044ad69cbc96c1d1c569a793558cb342c05bf4fe9f76bf22\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:1056fc6e0b96faf27e50472cfe01d04200ebd60f3787c080b2add715be85cb2c\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.import\",\"settingsVersion\":1,\"values\":{\"channels\":\"preserve\",\"codec\":\"preserve\",\"dither\":false,\"normalize\":{\"lufsF64BE\":\"c030000000000000\",\"mode\":\"none\",\"peakDbF64BE\":\"bff0000000000000\"},\"qualityF64BE\":\"3fe999999999999a\",\"sampleRateHz\":null}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:e3a5357b5c87811f044ad69cbc96c1d1c569a793558cb342c05bf4fe9f76bf22\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:ca4bf413f27af4593c3700ff7735a4a5d7865bb572426f380f3be1beee800cc0",
+      "pcmHash": "sha256:af0d06aea877ec8b0ae424d4849be4bd60e1cd56ec20e0e3e373f10d0589b1e5",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:ca4bf413f27af4593c3700ff7735a4a5d7865bb572426f380f3be1beee800cc0",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:e3a5357b5c87811f044ad69cbc96c1d1c569a793558cb342c05bf4fe9f76bf22",
+        "sourceMetadataHash": "sha256:1056fc6e0b96faf27e50472cfe01d04200ebd60f3787c080b2add715be85cb2c",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 1,
+        "once": {
+          "frames": "3",
+          "chunks": [
+            {
+              "firstFrame": "0",
+              "frameCount": 3,
+              "block": {
+                "hash": "sha256:af0d06aea877ec8b0ae424d4849be4bd60e1cd56ec20e0e3e373f10d0589b1e5",
+                "bytes": "12"
+              }
+            }
+          ]
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "3",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:bf5f8bdcf149efe36e921ee42ee8a838f8f414d701643105523873f4907c3c29"
+    },
+    {
+      "id": "P03-s24",
+      "wavHex": "524946462a00000057415645666d74201000000001000100401f0000c05d0000030018006461746106000000000080ffff7f",
+      "pcmHex": "000080bffeff7f3f",
+      "wavBytes": 50,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:047601c46950a380d1fba0ed525dd6bb3bda9a77be431c57d9961b008fc827da\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:f1d5f4d59fc6971da53c2ed42490ef6236f3c2d8b96bdb75e5a1f34d8119f4ae\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:047601c46950a380d1fba0ed525dd6bb3bda9a77be431c57d9961b008fc827da\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:9c634cb4df1eef3346e877d987bf7b105d532fefd501f9159d1f0c658302c1fc",
+      "pcmHash": "sha256:68ec2ebbe508721de682c23dc3e6c21dff7611c99c9d3bc2e7b8010901e85e7d",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:9c634cb4df1eef3346e877d987bf7b105d532fefd501f9159d1f0c658302c1fc",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:047601c46950a380d1fba0ed525dd6bb3bda9a77be431c57d9961b008fc827da",
+        "sourceMetadataHash": "sha256:f1d5f4d59fc6971da53c2ed42490ef6236f3c2d8b96bdb75e5a1f34d8119f4ae",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 1,
+        "once": {
+          "frames": "2",
+          "chunks": [
+            {
+              "firstFrame": "0",
+              "frameCount": 2,
+              "block": {
+                "hash": "sha256:68ec2ebbe508721de682c23dc3e6c21dff7611c99c9d3bc2e7b8010901e85e7d",
+                "bytes": "8"
+              }
+            }
+          ]
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "2",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:389d7454bf19f519768ad3593a70314076d746e2e918e17b6f92c718f17ac6d7"
+    },
+    {
+      "id": "P04-s32-ties-even",
+      "wavHex": "524946463000000057415645666d74201000000001000100401f0000007d000004002000646174610c0000000100000103000001ffffff7f",
+      "pcmHex": "0000003c0200003c0000803f",
+      "wavBytes": 56,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:b6d3c7e037fbef221c375ce120c7f80fd640a18d79c61c51423a5dcd558e6e59\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:f76102d1536053d16af972cdb7663bfcd3d6abbffb9e6d93ebff1a2dfc6277e4\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:b6d3c7e037fbef221c375ce120c7f80fd640a18d79c61c51423a5dcd558e6e59\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:5642845468ca9960fca013a62586c02981c2bb1455e73c7a65131e67544e27a5",
+      "pcmHash": "sha256:d413ddc1b78e703f575b91aab0909803034a61d2ed361281d190ee8a5be992cd",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:5642845468ca9960fca013a62586c02981c2bb1455e73c7a65131e67544e27a5",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:b6d3c7e037fbef221c375ce120c7f80fd640a18d79c61c51423a5dcd558e6e59",
+        "sourceMetadataHash": "sha256:f76102d1536053d16af972cdb7663bfcd3d6abbffb9e6d93ebff1a2dfc6277e4",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 1,
+        "once": {
+          "frames": "3",
+          "chunks": [
+            {
+              "firstFrame": "0",
+              "frameCount": 3,
+              "block": {
+                "hash": "sha256:d413ddc1b78e703f575b91aab0909803034a61d2ed361281d190ee8a5be992cd",
+                "bytes": "12"
+              }
+            }
+          ]
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "3",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:273e1e747c02e7ad6b434701ef3ed16e1ba6abd7275a1f41f13cda82520cea91"
+    },
+    {
+      "id": "P05-f32-negative-zero-subnormal-over-one",
+      "wavHex": "524946463000000057415645666d74201000000003000100401f0000007d000004002000646174610c000000000000800100000000000040",
+      "pcmHex": "000000800100000000000040",
+      "wavBytes": 56,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:78442c481dad448546f5628aa219ffc1101ff426939276bcd68301c5cb6c16a7\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:075024e9a3a8d319fc56bc2e2d09530edb47a7a0fa768007bdee83f013351b5b\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:78442c481dad448546f5628aa219ffc1101ff426939276bcd68301c5cb6c16a7\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:1a6185bb8d448b3c53dd7fc80e2467c63a671c727ea3d7ab61da19a0b0c0d508",
+      "pcmHash": "sha256:6f9d91b58c5ab7cd1b4ef438d398e68f159d003bde1828c71deef3eb1046ebc9",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:1a6185bb8d448b3c53dd7fc80e2467c63a671c727ea3d7ab61da19a0b0c0d508",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:78442c481dad448546f5628aa219ffc1101ff426939276bcd68301c5cb6c16a7",
+        "sourceMetadataHash": "sha256:075024e9a3a8d319fc56bc2e2d09530edb47a7a0fa768007bdee83f013351b5b",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 1,
+        "once": {
+          "frames": "3",
+          "chunks": [
+            {
+              "firstFrame": "0",
+              "frameCount": 3,
+              "block": {
+                "hash": "sha256:6f9d91b58c5ab7cd1b4ef438d398e68f159d003bde1828c71deef3eb1046ebc9",
+                "bytes": "12"
+              }
+            }
+          ]
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "3",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:474f1fbbf4464993ad79608d9d08c3a7b924e455f8aeba874779b429067bb363"
+    },
+    {
+      "id": "P06-zero-frames",
+      "wavHex": "524946462400000057415645666d74201000000001000100401f0000803e0000020010006461746100000000",
+      "pcmHex": "",
+      "wavBytes": 44,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:4f8734c5e13ac599e168cf247a51c1dd0758537ce00bf16d7fed1a3d14d07041\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:3357c3f1ae03c9a9a5a21220344aa096cf02d0b933bb5f7ec27b65daab1087fe\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:4f8734c5e13ac599e168cf247a51c1dd0758537ce00bf16d7fed1a3d14d07041\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:77b27e2e820f3fcf768940b92cd338f84bd53cebafee877d29c254b9b2cdc5b3",
+      "pcmHash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:77b27e2e820f3fcf768940b92cd338f84bd53cebafee877d29c254b9b2cdc5b3",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:4f8734c5e13ac599e168cf247a51c1dd0758537ce00bf16d7fed1a3d14d07041",
+        "sourceMetadataHash": "sha256:3357c3f1ae03c9a9a5a21220344aa096cf02d0b933bb5f7ec27b65daab1087fe",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 1,
+        "once": {
+          "frames": "0",
+          "chunks": []
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "0",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:7f0e8892f2a2a9ace734ba08e3d33527fd6ed63d2816b08f34f3b4c7066d5955"
+    },
+    {
+      "id": "P07-boundary",
+      "wavPrefixHex": "524946462680000057415645666d74201000000001000100401f0000803e0000020010006461746102800000",
+      "wavSuffixZeroBytes": 32770,
+      "pcmZeroBytes": 65540,
+      "wavBytes": 32814,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:b1455e6800e031ae9544cd68a863baad5873e84b6905b4e12b0c40312329824d\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:31e24640768093d48945ce4d1c6c778ea391194a549835e61d92dbaa7c91e9c4\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.default\",\"settingsVersion\":1,\"values\":{}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:b1455e6800e031ae9544cd68a863baad5873e84b6905b4e12b0c40312329824d\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:bbc72ea336b197faffd803e3c8749b414ff181ed09854aacb29ec0f99ee68e56",
+      "pcmHash": "sha256:3c78fb99a026e181c88fd31947d06ac9e4106ac5e922462fabe089ca1de9f9b3",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:bbc72ea336b197faffd803e3c8749b414ff181ed09854aacb29ec0f99ee68e56",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:b1455e6800e031ae9544cd68a863baad5873e84b6905b4e12b0c40312329824d",
+        "sourceMetadataHash": "sha256:31e24640768093d48945ce4d1c6c778ea391194a549835e61d92dbaa7c91e9c4",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 1,
+        "once": {
+          "frames": "16385",
+          "chunks": [
+            {
+              "firstFrame": "0",
+              "frameCount": 16384,
+              "block": {
+                "hash": "sha256:de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+                "bytes": "65536"
+              }
+            },
+            {
+              "firstFrame": "16384",
+              "frameCount": 1,
+              "block": {
+                "hash": "sha256:df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+                "bytes": "4"
+              }
+            }
+          ]
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "16385",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:b5c64b73c6c2155f48fdeb725528bfe189424c89e4c56c4ea80644542086268b"
+    },
+    {
+      "id": "P08-same-pcm-import",
+      "wavHex": "524946462c00000057415645666d74201000000001000200401f0000007d0000040010006461746108000000008000400000ff7f",
+      "pcmHex": "000080bf0000003f0000000000fe7f3f",
+      "wavBytes": 52,
+      "metadataCanonicalUtf8": "{\"assetType\":\"audio\",\"favorite\":false,\"importSettings\":{\"settingsKind\":\"audio.import\",\"settingsVersion\":1,\"values\":{\"channels\":\"preserve\",\"codec\":\"preserve\",\"dither\":false,\"normalize\":{\"lufs\":-16,\"mode\":\"none\",\"peakDb\":-1},\"quality\":0.8,\"sampleRateHz\":null}},\"logicalPath\":\"audio/tone.wav\",\"name\":\"Tone\",\"provenance\":{\"attribution\":\"\",\"commercialUse\":\"allowed\",\"licenseId\":\"CC0-1.0\",\"localOnly\":true,\"sourceHash\":\"sha256:0e7941d5b0837821d221606df7c303d899cb3854e6cac66e960b8e02d5733c72\",\"sourceKind\":\"generated\",\"sourceName\":\"tone.wav\"},\"tags\":[]}",
+      "preimageCanonicalUtf8": "{\"cookerBuild\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"dependencyHashes\":[],\"metadataHash\":\"sha256:9dfe316829e14126f1f72016bb53efaf8ec7bc8e19dca68998e7c0714c91d5b9\",\"options\":{\"importSettings\":{\"settingsKind\":\"audio.import\",\"settingsVersion\":1,\"values\":{\"channels\":\"preserve\",\"codec\":\"preserve\",\"dither\":false,\"normalize\":{\"lufsF64BE\":\"c030000000000000\",\"mode\":\"none\",\"peakDbF64BE\":\"bff0000000000000\"},\"qualityF64BE\":\"3fe999999999999a\",\"sampleRateHz\":null}},\"sourceAssetId\":\"81100000-0000-4000-8000-000000000001\",\"variant\":\"whole-wav-f32le-resident-1\"},\"profileHash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"recipeVersion\":\"gg-audio-pcm-1\",\"sourceHash\":\"sha256:0e7941d5b0837821d221606df7c303d899cb3854e6cac66e960b8e02d5733c72\",\"sourceVersion\":\"81100000-0000-4000-8000-000000000002\"}",
+      "cookKey": "sha256:a8a58dd5a2299834c8e22d6c2c3e35ec322894b66abc25ab343bb519a55e92fc",
+      "pcmHash": "sha256:4a7d95ce8adc43b162e8b5365154d8cae815ac3b1b48c0403dcf30cfcea0edf6",
+      "descriptor": {
+        "descriptorVersion": "gg-audio-pcm-1",
+        "cookKey": "sha256:a8a58dd5a2299834c8e22d6c2c3e35ec322894b66abc25ab343bb519a55e92fc",
+        "clipDocumentId": null,
+        "sourceAssetId": "81100000-0000-4000-8000-000000000001",
+        "sourceAssetVersionId": "81100000-0000-4000-8000-000000000002",
+        "sourceBlobHash": "sha256:0e7941d5b0837821d221606df7c303d899cb3854e6cac66e960b8e02d5733c72",
+        "sourceMetadataHash": "sha256:9dfe316829e14126f1f72016bb53efaf8ec7bc8e19dca68998e7c0714c91d5b9",
+        "format": "f32le_interleaved",
+        "sampleRateHz": 8000,
+        "channels": 2,
+        "once": {
+          "frames": "2",
+          "chunks": [
+            {
+              "firstFrame": "0",
+              "frameCount": 2,
+              "block": {
+                "hash": "sha256:4a7d95ce8adc43b162e8b5365154d8cae815ac3b1b48c0403dcf30cfcea0edf6",
+                "bytes": "16"
+              }
+            }
+          ]
+        },
+        "intro": null,
+        "loop": null,
+        "loopPolicy": {
+          "regionStartFrame": "0",
+          "regionEndFrame": "2",
+          "crossfadeFrames": "0",
+          "fullClipLoop": true
+        },
+        "stream": false,
+        "envelope": {
+          "fadeInFrames": "0",
+          "fadeOutFrames": "0"
+        }
+      },
+      "bufferKey": "sha256:5486b68271cb3e729c7c1ed0225ee5858cd7b6bd341d952e17096df313f30eb3"
+    }
+  ]
+}
