@@ -120,7 +120,7 @@ std::string read_verified(const AudioArtifactRead& read, const std::string& key,
 }
 
 AudioPcmResources bind_audio_pcm(const Json& bundle, const AudioArtifactRead& read,
-    std::uint64_t resident_limit) {
+    std::uint64_t resident_limit, const std::map<std::string, std::uint64_t>* verified_originals) {
     require(bundle.at("bundleFormat") == "gg-runtime-bundle-1.2", "BUNDLE_FORMAT_UNSUPPORTED");
     const auto& audio = bundle.at("audio");
     require(audio.at("profileId") == "gg-audio-io-1" && bool(read), "AUDIO_PCM_PROFILE_UNSUPPORTED");
@@ -170,7 +170,14 @@ AudioPcmResources bind_audio_pcm(const Json& bundle, const AudioArtifactRead& re
     require(used.size() == candidate.descriptors.size(), "AUDIO_PCM_BUFFER_UNBOUND");
 
     // 任何错误只销毁候选，已经发布的上一代资源集由调用方继续持有。
-    for (const auto& [key, bytes] : originals) (void)read_verified(read, key, bytes, false);
+    for (const auto& [key, bytes] : originals) {
+        if (verified_originals) {
+            const auto known = verified_originals->find(key);
+            require(known != verified_originals->end() && known->second == bytes, "AUDIO_RESOURCE_LENGTH_MISMATCH");
+            continue;
+        }
+        (void)read_verified(read, key, bytes, false);
+    }
     for (const auto& [key, bytes] : pcm) candidate.pcm_blocks.emplace(key, read_verified(read, key, bytes, true));
     return candidate;
 }

@@ -1,6 +1,7 @@
 // 合同来自构建时嵌入资源，游戏包不能用项目文件替换验证器的指令定义。
 #include "engine/catalog.hpp"
 #include "contracts.hpp"
+#include <algorithm>
 #include <set>
 namespace gg::contracts {
 // 编译、校验和装载选用同一份冻结目录；作者图的编译子集只嵌入原生编译器。
@@ -44,18 +45,26 @@ std::string physics_profile_hash() {
     return {};
 #endif
 }
+std::string audio_profile_hash() {
+#ifdef GG_AUDIO_DEV_HASH
+    return GG_AUDIO_DEV_HASH;
+#else
+    return {};
+#endif
+}
 BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
     const bool mixed=native_st01_profile(profile);
     const bool sprites=profile=="gg-wasm32-graph1-sprite-png-dev-1";
     const bool physics=profile=="gg-native-physics-box2d-dev-1";
-    if(physics || sprites) {
+    const bool audible=profile=="gg-native-audio-pcm-dev-1";
+    if(physics || sprites || audible) {
         require(bundle.at("bundleFormat")=="gg-runtime-bundle-1.2","BUNDLE_PROFILE_MISMATCH");
         static const auto schema=parse(bundle_12_json,1048576);
         schema_check(bundle,schema);
         const auto& registry=bundle.at("schemaCatalogHash");
         require(registry=="sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec" ||
-            (physics && registry=="sha256:4f092310d60ece922e68d4d52c62160d74088fa0dbd9e78803bbfc921f386e79"),
+            ((physics || audible) && registry=="sha256:4f092310d60ece922e68d4d52c62160d74088fa0dbd9e78803bbfc921f386e79"),
             "BUNDLE_PROFILE_MISMATCH");
         std::set<std::string> supported;
         if(physics){
@@ -64,14 +73,31 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
             if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
             require(bundle.at("audio").at("buses").empty() && bundle.at("render").at("textures").empty() &&
                 bundle.at("render").at("bindings").empty() && bundle.at("assets").empty(),"BUNDLE_CAPABILITY_MISMATCH");
+        }else if(audible) {
+            // 整段 WAV 首变体：单一 master、非流式 F32、无渲染目标；图形与音频能力按实际内容登记。
+            require(!audio_profile_hash().empty() && profile_hash==audio_profile_hash(),"BUNDLE_PROFILE_MISMATCH");
+            const auto& audio=bundle.at("audio");
+            require(audio.at("profileId")=="gg-audio-io-1" && audio.at("masterBusId")=="master" &&
+                audio.at("buses").empty() && audio.at("listenerEntityId").is_null() &&
+                !audio.at("buffers").empty() && !audio.at("sources").empty(),"BUNDLE_CAPABILITY_MISMATCH");
+            require(bundle.at("render").at("textures").empty() && bundle.at("render").at("bindings").empty(),
+                "BUNDLE_CAPABILITY_MISMATCH");
+            supported={"audio.io.v1"};
+            if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
+            supported.insert("audio.source.play.v1");
         }else supported={"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"};
-        require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==supported &&
+        if(audible) {
+            // 声明的能力只能是实际内容对应的子集，且必须包含音频 IO。
+            const auto declared=bundle.at("requiredCapabilities").get<std::set<std::string>>();
+            require(declared.contains("audio.io.v1") && std::ranges::includes(supported,declared),"BUNDLE_CAPABILITY_MISMATCH");
+        } else require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==supported &&
             bundle.at("audio").at("buffers").empty() && bundle.at("audio").at("sources").empty() &&
             bundle.at("audio").at("listenerEntityId").is_null(),"BUNDLE_CAPABILITY_MISMATCH");
         for(const auto& block:bundle.at("blocks")) {
             const auto& purpose=block.at("purpose");
             if(physics)require(purpose=="graph_ir","BUNDLE_CAPABILITY_MISMATCH");
-            require(purpose=="asset" || purpose=="texture_pixels" || purpose=="graph_ir","BUNDLE_CAPABILITY_MISMATCH");
+            require(purpose=="asset" || purpose=="texture_pixels" || purpose=="graph_ir" ||
+                (audible && purpose=="audio_pcm"),"BUNDLE_CAPABILITY_MISMATCH");
         }
     } else {
         require(bundle.at("bundleFormat")==(mixed?"gg-runtime-bundle-1.1":"gg-runtime-bundle-1"),"BUNDLE_PROFILE_MISMATCH");
@@ -81,6 +107,7 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
         bundle.at("runtimeProfileHash")==profile_hash && bundle.at("catalogHash")==
         (mixed?graph2_nodes_hash():graph_nodes_hash()),"BUNDLE_PROFILE_MISMATCH");
     if(physics)return BundleProfile::physics_dev;
+    if(audible)return BundleProfile::audio_dev;
     if(sprites)return BundleProfile::sprite_png;
     return mixed?BundleProfile::mixed_st01:BundleProfile::graph1;
 }

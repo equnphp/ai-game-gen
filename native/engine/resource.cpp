@@ -82,8 +82,14 @@ void BundleLoader::complete(const Json& reply) {
         else require(resource.offset+count<=8388608,"BUNDLE_LIMIT_EXCEEDED");
         resource.digest->update(bytes);resource.offset+=count;
         if(resource.purpose=="manifest" || resource.purpose=="graph_ir")resource.bytes.append(bytes);
+        if(resource.purpose=="audio_pcm") {
+            // 运行时驻留上限 64 MiB 在接收时就检查，超限的包不会进入 READY。
+            require(audio_bytes_+bytes.size()<=64ULL*1024*1024,"AUDIO_PCM_RESIDENT_LIMIT");
+            audio_blocks_[resource.hash].append(bytes);audio_bytes_+=bytes.size();
+        }
         if(eof) {
             require(resource.digest->finish()==resource.hash,"HASH_MISMATCH");resource.size=resource.offset;resource.done=true;verified_bytes_+=resource.size;
+            verified_[resource.hash]=resource.size;
             if(pending.resource==0)finish_manifest();else if(resource.purpose=="graph_ir")ir_blocks_.emplace(resource.hash,std::move(resource.bytes));
         }
         pending_.erase(id);
@@ -94,7 +100,8 @@ bool BundleLoader::accepts(const Json& result)const {
     return result.is_object() && result.value("epoch","")==epoch_ && result.value("runtimeId","")==runtime_ &&
         result.contains("requestId") && result.at("requestId").is_string() && pending_.contains(text(result.at("requestId")));
 }
-void BundleLoader::cancel(){cancelled_=true;pending_.clear();resources_.clear();ir_blocks_.clear();bundle_=nullptr;}
+void BundleLoader::cancel(){cancelled_=true;pending_.clear();resources_.clear();ir_blocks_.clear();audio_blocks_.clear();audio_bytes_=0;bundle_=nullptr;}
+std::map<std::string,std::string> BundleLoader::take_audio_blocks(){return std::move(audio_blocks_);}
 const Json& BundleLoader::bundle()const{require(ready_,"RESOURCE_NOT_READY");return bundle_;}
 const std::map<std::string,std::string>& BundleLoader::ir_blocks()const{require(ready_,"RESOURCE_NOT_READY");return ir_blocks_;}
 }

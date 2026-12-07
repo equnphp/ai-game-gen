@@ -20,6 +20,11 @@ class BundleLoader {
     std::vector<Resource> resources_;
     std::map<std::string,Pending> pending_;
     std::map<std::string,std::string> ir_blocks_;
+    // 整段 WAV 首变体的 canonical PCM：逐块校验后留在内存，交给 bind_audio_pcm 读取。
+    std::map<std::string,std::string> audio_blocks_;
+    std::uint64_t audio_bytes_=0;
+    // 每个已完成校验的块：内容摘要到实际长度。原始资产只流式摘要，不保留字节。
+    std::map<std::string,std::uint64_t> verified_;
     std::uint64_t verified_bytes_=0;
     bool cancelled_=false,ready_=false,failed_=false;
     void finish_manifest();
@@ -35,5 +40,8 @@ public:
     bool failed()const{return failed_;}
     const Json& bundle()const;
     const std::map<std::string,std::string>& ir_blocks()const;
+    // 取走已校验的 PCM 块（摘要到原字节）；调用后加载器不再持有这些字节。
+    std::map<std::string,std::string> take_audio_blocks();
+    const std::map<std::string,std::uint64_t>& verified()const{return verified_;}
 };
 }

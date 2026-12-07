@@ -1,0 +1,28 @@
+# 原生开发身份和实际编入的引擎、合同、工具链一起锁定；整段 WAV 首变体只开放 Windows x64。
+if(NOT GG_NATIVE_PLATFORM STREQUAL "windows-x64")
+  message(FATAL_ERROR "GG_ENABLE_AUDIO_DEV requires the Windows x64 native developer adapter")
+endif()
+file(GLOB_RECURSE audio_inputs CONFIGURE_DEPENDS RELATIVE "${GG_SOURCE_ROOT}"
+  "${GG_SOURCE_ROOT}/engine/*.cpp" "${GG_SOURCE_ROOT}/engine/*.hpp" "${GG_SOURCE_ROOT}/engine/*.json"
+  "${GG_SOURCE_ROOT}/core/schema/value.*"
+  "${GG_SOURCE_ROOT}/core/schema/validator.cpp" "${GG_SOURCE_ROOT}/third_party/mbedtls/library/sha256.c")
+list(APPEND audio_inputs cmake/AudioRuntime.cmake cmake/RuntimeLibraries.cmake CMakeLists.txt)
+list(SORT audio_inputs)
+file(SHA256 "${CMAKE_C_COMPILER}" audio_cc_sha)
+file(SHA256 "${CMAKE_CXX_COMPILER}" audio_cxx_sha)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" audio_config)
+set(audio_receipt "gg-native-audio-pcm-dev-1\n${GG_NATIVE_PLATFORM}\n${CMAKE_C_COMPILER_ID}/${CMAKE_C_COMPILER_VERSION}/${audio_cc_sha}\n${CMAKE_CXX_COMPILER_ID}/${CMAKE_CXX_COMPILER_VERSION}/${audio_cxx_sha}\n${audio_config}\n${CMAKE_C_FLAGS}|${CMAKE_C_FLAGS_${audio_config}}\n${CMAKE_CXX_FLAGS}|${CMAKE_CXX_FLAGS_${audio_config}}\n")
+foreach(input IN LISTS audio_inputs)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_SOURCE_ROOT}/${input}")
+  file(SHA256 "${GG_SOURCE_ROOT}/${input}" source_sha)
+  string(APPEND audio_receipt "${source_sha}  ${input}\n")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/audio-dev-inventory.txt" "${audio_receipt}")
+string(SHA256 audio_digest "${audio_receipt}")
+target_compile_definitions(gg_values PRIVATE GG_AUDIO_DEV_HASH="sha256:${audio_digest}")
+target_compile_definitions(gg_runtime PRIVATE GG_AUDIO_DEV=1)
+foreach(source IN ITEMS audio_pcm audio_voices audio_wav)
+  target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/${source}.cpp")
+endforeach()
+add_library(gg_audio_runtime INTERFACE)
+target_link_libraries(gg_audio_runtime INTERFACE gg_runtime)

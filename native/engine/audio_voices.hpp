@@ -77,6 +77,8 @@ public:
     // 必须先由外层按方法完成 Host IO 消息 schema 校验并提供实际投递代次。
     bool complete(std::uint64_t generation, const Json& message);
     const AudioVoiceSnapshot* current(const AudioSourceKey& source) const;
+    // 开发读口使用的全部逻辑音源快照，按开始 tick、开始顺序、voiceId 排序。
+    std::vector<AudioVoiceSnapshot> snapshot() const;
     bool unlocked() const { return state_.unlocked; }
 };
 }

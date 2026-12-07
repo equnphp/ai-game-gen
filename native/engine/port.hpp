@@ -28,5 +28,12 @@ public:
     void present_touch_frame(const std::string& runtime,TouchFrame frame);
     void touch_pointer(const std::string& runtime,const std::string& world,const TouchPointer& point);
     void cancel_touch(const std::string& runtime,const std::string& world,std::uint64_t surface_generation);
+    // 以下三项只供持有当前实例的音频开发驱动调用；RuntimePort JSON 与 Game ABI 保持原版本。
+    // 已提交固定步之后的逻辑音源快照，只含仍在进行或等待回执的音源。
+    Json audio_snapshot(const std::string& runtime)const;
+    // 当前运行实例的音频代次；宿主回执与事件必须带同一代次，迟到的旧代次一律丢弃。
+    std::uint64_t audio_generation(const std::string& runtime)const;
+    // 外层先按 Host IO 消息 schema 校验，再把回执或事件交给同代实例；返回是否被采纳。
+    bool audio_complete(const std::string& runtime,std::uint64_t generation,const Json& message);
 };
 }

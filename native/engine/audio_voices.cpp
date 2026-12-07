@@ -283,6 +283,17 @@ const AudioVoiceSnapshot* AudioVoices::current(const AudioSourceKey& source) con
     return it == state_.voices.end() ? nullptr : &it->second;
 }
 
+std::vector<AudioVoiceSnapshot> AudioVoices::snapshot() const {
+    std::vector<AudioVoiceSnapshot> voices;
+    for (const auto& [key, voice] : state_.voices) {
+        if (sources_.contains(key) && !terminal(voice.state)) voices.push_back(voice);
+    }
+    std::ranges::sort(voices, {}, [](const AudioVoiceSnapshot& voice) {
+        return std::tie(voice.start_tick, voice.start_order, voice.voice_id);
+    });
+    return voices;
+}
+
 bool AudioVoices::reply(const Json& message) {
     const auto request_id = text(message.at("requestId"));
     const auto pending = state_.pending.find(request_id);

@@ -1,6 +1,7 @@
 // 回执、只读帧和事件分别保留；读取不会推进模拟，所有修改只在actor调用栈发生。
 #include "engine/port.hpp"
 #include "engine/sprite_host.hpp"
+#include "engine/audio_voices.hpp"
 #include "engine/catalog.hpp"
 #include <algorithm>
 #include <chrono>
@@ -30,6 +31,9 @@ public:
         std::unique_ptr<BundleLoader> loader;
         std::unique_ptr<WorldRunner> world;
         std::unique_ptr<SpriteHost> graphics;
+        // 整段 WAV 首变体的逻辑音源；回执与事件只对同一 generation 生效。
+        std::unique_ptr<AudioVoices> audio;
+        std::uint64_t generation=0;
         std::deque<Json> events;
         std::optional<Operation> operation;
         std::optional<Frame> frame;
@@ -52,9 +56,47 @@ public:
         if(sprite_profile())require(config.adapter=="wasm" && config.development,"INVALID_PORT_CONFIG");
         if(physics_profile())require(config.adapter=="native" && config.development &&
             config.profile_hash==contracts::physics_profile_hash(),"INVALID_PORT_CONFIG");
+        if(audio_profile())require(config.adapter=="native" && config.development &&
+            config.profile_hash==contracts::audio_profile_hash(),"INVALID_PORT_CONFIG");
     }
     bool sprite_profile()const{return config.profile_id=="gg-wasm32-graph1-sprite-png-dev-1";}
     bool physics_profile()const{return config.profile_id=="gg-native-physics-box2d-dev-1";}
+    bool audio_profile()const{return config.profile_id=="gg-native-audio-pcm-dev-1";}
+    static std::string audio_entity(const Json& reference) {
+        if(reference.is_string())return reference.get<std::string>();
+        return text(reference.contains("entityId")?reference.at("entityId"):reference.at("id"));
+    }
+    void audio_issue(Instance& instance,const std::vector<AudioVoiceDiagnostic>& issues) {
+        for(const auto& [source,code]:issues) {
+            auto value=diagnostic(code);value["sourceIds"]=Json{source.first,source.second};
+            if(instance.diagnostics.size()==256)instance.diagnostics.erase(instance.diagnostics.begin());
+            instance.diagnostics.push_back(value);event(instance,"diagnostic",value);
+        }
+    }
+    void audio_send(const std::vector<Json>& requests) { for(const auto& request:requests)config.host_request(request); }
+    // 只在固定步成功提交后调用：playOnStart 的首拍与 AUDIO_PLAY 的当拍意图在这里同步产出请求。
+    void audio_commit(Instance& instance,const TickReceipt& receipt) {
+        if(!instance.audio)return;
+        std::vector<AudioSourceKey> plays;
+        for(const auto& command:receipt.outputs)
+            if(command.kind==CommandKind::audio_play)plays.push_back({audio_entity(command.entity),command.component_id});
+        auto batch=instance.audio->commit(instance.tick,plays);
+        audio_issue(instance,batch.diagnostics);audio_send(batch.requests);
+    }
+    // 加载器已逐块核过原始资产与 PCM 的长度和摘要；绑定只重读 canonical PCM 并检查有限值。
+    void audio_bind(Instance& instance) {
+        auto blocks=instance.loader->take_audio_blocks();const auto& verified=instance.loader->verified();
+        const AudioArtifactRead read=[blocks](const std::string& key,std::uint64_t offset,std::size_t maximum) {
+            const auto found=blocks.find(key);require(found!=blocks.end(),"AUDIO_RESOURCE_MISSING");
+            require(offset<=found->second.size(),"AUDIO_RESOURCE_LENGTH_MISMATCH");
+            const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(maximum,found->second.size()-offset));
+            return found->second.substr(static_cast<std::size_t>(offset),count);
+        };
+        auto pcm=bind_audio_pcm(instance.loader->bundle(),read,64ULL*1024*1024,&verified);
+        ++instance.generation;
+        instance.audio=std::make_unique<AudioVoices>(instance.loader->bundle(),std::move(pcm),config.epoch,
+            instance.id,instance.generation,config.new_id);
+    }
     WorldRunner& touch_world(const std::string& runtime,const std::string& world) {
         auto it=instances.find(runtime);
         require(it!=instances.end() && it->second.world &&
@@ -74,6 +116,7 @@ public:
         if(instance.state==target)return;event(instance,"state_changed",{{"from",instance.state},{"to",target},{"reasonCode",reason}});instance.state=target;
     }
     void fail(Instance& instance,const std::string& code) {
+        if(instance.audio){audio_send(instance.audio->release());instance.audio.reset();}
         if(instance.graphics)instance.graphics->release();
         if(instance.loader)instance.loader->cancel();
         if(instance.diagnostics.size()==256)instance.diagnostics.erase(instance.diagnostics.begin());
@@ -89,6 +132,8 @@ public:
     }
     void stop(Instance& instance) {
         if(instance.state=="STOPPED")return;finish_operation(instance,"stopped");
+        // 先使本代失效并释放全部音源，再通知宿主清理；迟到回执按代次丢弃。
+        if(instance.audio){audio_send(instance.audio->release());instance.audio.reset();}
         if(instance.graphics)instance.graphics->release();
         if(instance.loader){instance.loader->cancel();instance.loader.reset();}
         InputResetReceipt reset;
@@ -143,7 +188,8 @@ public:
                 {"irRevisions",st01?Json{"1.2","1.3"}:Json{"1.2"}},
                 {"capabilities",st01?Json{"graph1.base.v1","graph2.events.v1","scene.transform.v1"}:
                     sprite_profile()?Json{"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"}:
-                    physics_profile()?Json{"graph1.base.v1","physics.box2d.core.v1"}:Json{"scene2-graph1-first-path-1"}}};
+                    physics_profile()?Json{"graph1.base.v1","physics.box2d.core.v1"}:
+                    audio_profile()?Json{"graph1.base.v1","audio.io.v1"}:Json{"scene2-graph1-first-path-1"}}};
             Json methods={"runtime.describe","runtime.create","runtime.start","runtime.pause","runtime.resume","runtime.stop","runtime.dispose",
                 "runtime.input","runtime.read","runtime.events.read","runtime.request.lookup"};if(config.development)methods.push_back("runtime.step");
             return {{"apiVersion",version},{"epoch",config.epoch},{"adapterKind",config.adapter},{"runtimeBuild",config.build},
@@ -190,6 +236,8 @@ public:
             require(instance.state==expected && !instance.operation,"RUNTIME_STATE_INVALID");
             if(method!="runtime.pause" && instance.graphics)require(instance.graphics->ready(),"RENDER_TARGET_NOT_READY");
             if(method=="runtime.start")instance.world->start();else if(method=="runtime.pause")instance.world->pause();else instance.world->resume();
+            if(instance.audio && method=="runtime.pause")audio_send(instance.audio->pause());
+            if(instance.audio && method=="runtime.resume")audio_send(instance.audio->resume());
             const auto target=method=="runtime.pause"?"PAUSED":"RUNNING";instance.pause_reason=method=="runtime.pause"?"user":"none";
             instance.reset_clock=true;instance.debt=0;
             state(instance,target,"USER_REQUESTED");return {{"runtimeId",id},{"state",target},{"tick",std::to_string(instance.tick)}};
@@ -302,6 +350,7 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
                     instance.world=std::make_unique<WorldRunner>(impl_->config.new_id(),instance.loader->bundle(),instance.loader->ir_blocks(),impl_->config.profile_id,impl_->config.profile_hash);
                     if(impl_->sprite_profile())instance.graphics=std::make_unique<SpriteHost>(impl_->config.epoch,id,
                         text(instance.artifact.at("artifactId")),instance.loader->bundle(),impl_->config.new_id,impl_->config.host_request);
+                    if(impl_->audio_profile())impl_->audio_bind(instance);
                     instance.loader.reset();if(!instance.graphics)impl_->state(instance,"READY","RESOURCE_READY");
                 }
             }
@@ -332,6 +381,7 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
                 }
                 if(instance.world->state()==RunState::failed){impl_->fail(instance,"WORLD_FAILED");break;}
                 require(receipt.completed,"RUNTIME_STATE_INVALID");instance.tick=receipt.next_tick;++completed;
+                impl_->audio_commit(instance,receipt);
                 if(instance.operation){if(++instance.operation->completed==instance.operation->requested){impl_->finish_operation(instance,"completed");break;}}
                 else instance.debt-=step;
             }
@@ -342,6 +392,32 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
         }catch(const Error& error){impl_->fail(instance,error.code);}
     }
     return total;
+}
+Json RuntimePort::audio_snapshot(const std::string& runtime)const {
+    const auto it=impl_->instances.find(runtime);
+    require(impl_->audio_profile() && it!=impl_->instances.end() && it->second.audio,"RUNTIME_STATE_INVALID");
+    const auto& voices=*it->second.audio;Json rows=Json::array();
+    static const char* names[]={"accepted","scheduled","playing","blocked","pause_requested","paused",
+        "resume_requested","stop_requested","stopped","ended","failed"};
+    for(const auto& voice:voices.snapshot())rows.push_back({{"voiceId",voice.voice_id},{"ordinal",std::to_string(voice.ordinal)},
+        {"startTick",std::to_string(voice.start_tick)},{"startOrder",std::to_string(voice.start_order)},
+        {"state",names[static_cast<std::size_t>(voice.state)]},{"evidence",voice.evidence},{"reasonCode",voice.reason},
+        {"positionFrame",voice.position?Json(std::to_string(*voice.position)):Json(nullptr)},
+        {"part",voice.part.empty()?Json(nullptr):Json(voice.part)},{"positionSource",voice.position_source}});
+    return {{"runtimeId",runtime},{"generation",std::to_string(it->second.generation)},
+        {"tick",std::to_string(it->second.tick)},{"unlocked",voices.unlocked()},{"voices",rows}};
+}
+std::uint64_t RuntimePort::audio_generation(const std::string& runtime)const {
+    const auto it=impl_->instances.find(runtime);
+    require(impl_->audio_profile() && it!=impl_->instances.end() && it->second.audio,"RUNTIME_STATE_INVALID");
+    return it->second.generation;
+}
+bool RuntimePort::audio_complete(const std::string& runtime,std::uint64_t generation,const Json& message) {
+    const auto it=impl_->instances.find(runtime);
+    require(impl_->audio_profile() && it!=impl_->instances.end(),"RUNTIME_STATE_INVALID");
+    auto& instance=it->second;if(!instance.audio)return false;
+    try{return instance.audio->complete(generation,message);}
+    catch(const Error& error){impl_->fail(instance,error.code);return false;}
 }
 unsigned RuntimePort::pending_flags()const {
     unsigned result=0;for(const auto& [id,instance]:impl_->instances) {

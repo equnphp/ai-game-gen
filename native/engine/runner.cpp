@@ -67,7 +67,13 @@ class WorldRunner::Impl {
             const auto map=text(control.at("map").at("id"));const auto& actions=owner.bundle.at("inputMaps").at(map).at("actions");
             return actions.contains(action) && actions.at(action).at("valueType")==type;
         }
-        bool supports_audio(const std::string&)const override{return false;}
+        // 音频意图只对该配置已登记的启用音源成立；绑定失败由 VM 按未解析报错。
+        bool supports_audio(const std::string& component)const override {
+            if(!owner.audible)return false;
+            const auto found=owner.components.find(component);
+            return found!=owner.components.end() && found->second.at("type")=="audio.source" &&
+                found->second.at("enabled")==true;
+        }
         void begin_entry()override {
             require(!edit && owner.work!=nullptr,"ENTRY_STATE_INVALID");
             edit.emplace(*owner.scene,owner.work->transform_budget);
@@ -78,17 +84,21 @@ class WorldRunner::Impl {
         }
         void commit_entry(const std::vector<RuntimeCommand>& commands)override {
             require(edit.has_value() && owner.work!=nullptr,"ENTRY_STATE_INVALID");auto& current=*owner.work;
-            std::size_t emits=0;
+            std::size_t emits=0,plays=0;
             for(const auto& command:commands) {
                 if(command.kind==CommandKind::signal_emit)++emits;
-                if(command.kind==CommandKind::audio_play)throw Error("CAPABILITY_NOT_IMPLEMENTED");
+                // 音频意图随成功提交的固定步交给宿主；未启用音频的配置保持拒绝。
+                if(command.kind==CommandKind::audio_play){require(owner.audible,"CAPABILITY_NOT_IMPLEMENTED");++plays;}
             }
+            require(current.outputs.size()+plays<=1024,"AUDIO_PLAY_BUDGET");
             require(current.emitted.size()+emits<=1024 && current.emitted.size()+emits<=4096,"SIGNAL_BUDGET_EXCEEDED");
             require(current.signal_sequence<=UINT64_MAX-emits,"SIGNAL_SEQUENCE_EXHAUSTED");
             // 预留完成后才改变计数；分配失败由整个tick的事务边界处理。
             current.emitted.reserve(current.emitted.size()+emits);
+            current.outputs.reserve(current.outputs.size()+plays);
             for(const auto& command:commands) {
                 if(command.kind==CommandKind::signal_emit)current.emitted.push_back({++current.signal_sequence,owner.tick,command.name});
+                if(command.kind==CommandKind::audio_play)current.outputs.push_back(command);
             }
             edit->commit();
             edit.reset();
@@ -106,6 +116,8 @@ public:
 #endif
     std::map<std::string,Json> components;
     std::map<std::string,std::string> assets,documents;
+    // 整段 WAV 首变体的音频开发组合：登记后 AUDIO_PLAY 指令才被接受。
+    bool audible=false;
     std::vector<Behavior> behaviors;
     // 调度表只在创建 World 时生成，保存 VM 的入口索引，暂停时无需重建订阅。
     std::map<std::string,std::vector<Invocation>> lifecycle,signals;
@@ -125,6 +137,7 @@ public:
         const bool mixed=selected==contracts::BundleProfile::mixed_st01;
         const bool sprites=selected==contracts::BundleProfile::sprite_png;
         const bool physical=selected==contracts::BundleProfile::physics_dev;
+        audible=selected==contracts::BundleProfile::audio_dev;
         if(sprites)sprite_layout=bind_sprite_scene(bundle);
         const auto scene_id=text(bundle.at("scene").at("documentId"));require(bundle.at("entrySceneId")==scene_id,"BUNDLE_SCENE_MISMATCH");
         std::set<std::string> identities{scene_id};
@@ -151,7 +164,7 @@ public:
             if(!mixed)require(ir.contains("irRevision") && ir.at("irRevision")==2,"IR_REVISION_UNSUPPORTED");
             auto verified=std::make_shared<const VerifiedProgram>(verify_ir(ir,profile));
             const bool graph2=ir.at("irRevision")==3;
-            if(mixed || sprites || physical) {
+            if(mixed || sprites || physical || audible) {
                 require(graph.at("irRevision")==ir.at("irRevision") && graph.at("sourceSchemaVersion")==
                     (graph2?2:1),"BUNDLE_IR_MISMATCH");
                 // 旧 IR 没有能力字段，统一使用逐块校验时从实际指令推导的集合。
@@ -163,6 +176,11 @@ public:
             for(const auto& node:node_ids)require(identities.insert(node).second,"BUNDLE_DUPLICATE_IDENTITY");
             for(const auto& variable:ir.at("variables"))require(identities.insert(text(variable.at("id"))).second,"BUNDLE_DUPLICATE_IDENTITY");
             require(programs.emplace(key,std::move(verified)).second,"BUNDLE_DUPLICATE_GRAPH");documents[text(graph.at("documentId"))]="graph";
+        }
+        if(audible) {
+            // 声明的能力必须等于 IR 推导的能力加音频 IO，不靠目录放宽。
+            auto expected=required_caps;expected.insert("audio.io.v1");
+            require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==expected,"BUNDLE_CAPABILITY_MISMATCH");
         }
         if(mixed) {
             // 包层能力是集合，Schema 已拒绝重复项。各 IR 块仍各自校验规范排序。
@@ -198,7 +216,7 @@ public:
                         value.at("data").at("map").at("scopeDocumentId").is_null(),"INPUT_CONTEXT_MISSING");
                     controller=component.key();require(bundle.at("inputMaps").contains(text(value.at("data").at("map").at("id"))),"INPUT_CONTEXT_MISSING");
                 }
-                if((mixed || sprites || physical) && type=="graph.behavior") {
+                if((mixed || sprites || physical || audible) && type=="graph.behavior") {
                     const auto& data=value.at("data");
                     const auto graph=programs.find(text(data.at("graphIRHash")));
                     require(graph!=programs.end() && graph->second->ir().at("documentId")==data.at("graphId"),"BUNDLE_IR_MISMATCH");
@@ -217,6 +235,8 @@ public:
                     type=="physics.collider2d" || type=="physics.body2d","CAPABILITY_NOT_IMPLEMENTED");
                 if(sprites)require(type=="camera2d" || type=="input.controller" || type=="graph.behavior" ||
                     type=="sprite2d","CAPABILITY_NOT_IMPLEMENTED");
+                if(audible)require(type=="camera2d" || type=="input.controller" || type=="graph.behavior" ||
+                    type=="audio.source","CAPABILITY_NOT_IMPLEMENTED");
                 if(type=="camera2d" && !value.at("data").at("followEntity").is_null()) {
                     const auto& follow=value.at("data").at("followEntity");
                     require(follow.at("kind")=="entity" && follow.at("type")=="entity" && follow.at("scopeDocumentId")==scene_id &&
@@ -228,7 +248,11 @@ public:
                         assets.contains(text(asset.at("id"))) && assets.at(text(asset.at("id")))=="image","BUNDLE_ASSET_MISSING");
                     require(value.at("data").at("frame").is_null(),"CAPABILITY_NOT_IMPLEMENTED");
                 }
-                if(type=="audio.source" || (type=="physics.collider2d" && !physical))throw Error("CAPABILITY_NOT_IMPLEMENTED");
+                if(type=="audio.source") {
+                    require(audible,"CAPABILITY_NOT_IMPLEMENTED");
+                    // 首变体只接非空间声；音源与缓冲、总线的绑定由 AudioVoices 逐项核对。
+                    require(value.at("data").at("spatial")==false,"AUDIO_SPATIAL_UNSUPPORTED");
+                } else if(type=="physics.collider2d" && !physical)throw Error("CAPABILITY_NOT_IMPLEMENTED");
                 // 没有显式 body 的碰撞体也是静态刚体，登记到同一套场景子树写守卫。
                 if(type=="physics.collider2d" && entity.body==BodyMode::none)entity.body=BodyMode::static_body;
                 if(type=="physics.body2d") {
@@ -249,7 +273,7 @@ public:
                     behavior.ordinal=source.at("scheduleOrdinal");behavior.program=programs.at(ir);
                     for(const auto& instruction:behavior.program->ir().at("code")) {
                         if(instruction.at("op")=="INPUT_VEC2")require(!behavior.controller.empty(),"INPUT_CONTEXT_MISSING");
-                        if(instruction.at("op")=="AUDIO_PLAY")throw Error("CAPABILITY_NOT_IMPLEMENTED");
+                        if(instruction.at("op")=="AUDIO_PLAY")require(audible,"CAPABILITY_NOT_IMPLEMENTED");
                     }
                     behaviors.push_back(std::move(behavior));
                 }

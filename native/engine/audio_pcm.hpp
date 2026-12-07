@@ -16,6 +16,9 @@ struct AudioPcmResources {
 };
 
 // 先核对完整资源表并预留逻辑驻留预算，再读取和核验实际字节；全部通过才返回。
+// verified_originals 给出加载器已逐块核过长度与摘要的原始资产（摘要到长度）；命中的原始块不再重复读取，
+// 只核对长度一致。其余原始块仍通过 read 完整重读并核摘要。
 AudioPcmResources bind_audio_pcm(const Json& bundle, const AudioArtifactRead& read,
-    std::uint64_t resident_limit = 64ULL * 1024 * 1024);
+    std::uint64_t resident_limit = 64ULL * 1024 * 1024,
+    const std::map<std::string, std::uint64_t>* verified_originals = nullptr);
 }
