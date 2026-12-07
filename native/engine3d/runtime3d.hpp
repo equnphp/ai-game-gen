@@ -51,7 +51,9 @@ struct RenderFrame {
 
 class Runtime {
 public:
-    explicit Runtime(const CompiledScene& scene, const std::optional<Json>& saved = std::nullopt);
+    // injected_world 仅供测试注入探针世界；生产路径留空使用 Jolt。
+    explicit Runtime(const CompiledScene& scene, const std::optional<Json>& saved = std::nullopt,
+                     std::unique_ptr<PhysicsWorld3D> injected_world = {});
     ~Runtime();
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;

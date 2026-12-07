@@ -240,7 +240,7 @@ class Build:
             if path.suffix in SOURCE_SUFFIXES and not path.name.endswith("README.txt")
             and not path.is_relative_to(self.build)
         ]
-        for name in ("contracts.hpp", "compiler-configuration.json", "compiler-packages.json", "engine3d/scene3d.schema.hpp"):
+        for name in ("contracts.hpp", "compiler-configuration.json", "compiler-packages.json", "engine3d/scene3d.schema.hpp", "engine3d/playtest-replay.schema.hpp"):
             records.append({"logicalPath": f"generated/{name}", **file_digest(self.generated / name)})
         records.append({"logicalPath": "generated/build.ninja", **file_digest(self.build / "build.ninja")})
         records.append({"logicalPath": "generated/rules.ninja", **file_digest(self.build / "CMakeFiles/rules.ninja")})
@@ -446,7 +446,7 @@ class Build:
         targets = ["ggartifact", "ggcore"]
         if self.jolt_root is not None:
             # 开发库与测试也进入真实动作闭包，不能只登记包而漏掉Jolt编译参数。
-            targets.extend(["gg_engine3d", "gg-engine3d-tests", "gg-engine3d-authoring-tests", "gg-engine3d-asset-tests"])
+            targets.extend(["gg_engine3d", "gg-engine3d-tests", "gg-engine3d-authoring-tests", "gg-engine3d-asset-tests", "gg-engine3d-playtest-tests"])
         if self.cfg["platform"] == "android-arm64-v8a":
             targets.append("ggcore_jni")
         actions = []
@@ -480,7 +480,7 @@ class Build:
         names = list(("ggcore.dll", "ggartifact.dll", "gg_sqlite3.dll") if self.cfg["platform"] == "windows-x64"
                      else ("libggcore.so", "libggartifact.so", "libgg_sqlite3.so"))
         if self.jolt_root is not None:
-            names.extend(["libJolt.a", "libgg_engine3d.a", "gg-engine3d-tests.exe", "gg-engine3d-authoring-tests.exe", "gg-engine3d-asset-tests.exe"])
+            names.extend(["libJolt.a", "libgg_engine3d.a", "gg-engine3d-tests.exe", "gg-engine3d-authoring-tests.exe", "gg-engine3d-asset-tests.exe", "gg-engine3d-playtest-tests.exe"])
         require(compiler_build.encode("ascii") in (self.build / names[1]).read_bytes(),
                 "Artifact did not embed this compiler input identity")
         known = {item["logicalPath"] for item in identity["sourceFiles"]}
@@ -554,3 +554,5 @@ if __name__ == "__main__":
         main()
     except (ValueError, OSError, KeyError, IndexError, TypeError, struct.error, subprocess.CalledProcessError) as error:
         sys.exit(f"Compiler identity: {error}")
+
+

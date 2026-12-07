@@ -1,0 +1,806 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:playtest:scene3d:1",
+  "title": "GameGen private Scene3D playtest replay",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "axis": {
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "vector3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      }
+    },
+    "snapshotRef": {
+      "type": "object",
+      "properties": {
+        "snapshotId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "branchId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "headRevision": {
+          "$ref": "#/$defs/decimal"
+        },
+        "manifestHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "schemaCatalogHash": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "projectId",
+        "branchId",
+        "headRevision",
+        "manifestHash",
+        "schemaCatalogHash"
+      ],
+      "additionalProperties": false
+    },
+    "inputFrame": {
+      "type": "object",
+      "properties": {
+        "tick": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "moveX": {
+          "$ref": "#/$defs/axis"
+        },
+        "moveZ": {
+          "$ref": "#/$defs/axis"
+        },
+        "respawn": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tick",
+        "sequence",
+        "moveX",
+        "moveZ",
+        "respawn"
+      ],
+      "additionalProperties": false
+    },
+    "sample": {
+      "type": "object",
+      "properties": {
+        "tick": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "characterPosition": {
+          "$ref": "#/$defs/vector3"
+        },
+        "grounded": {
+          "type": "boolean"
+        },
+        "nextCheckpoint": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4097
+        }
+      },
+      "required": [
+        "tick",
+        "characterPosition",
+        "grounded",
+        "nextCheckpoint"
+      ],
+      "additionalProperties": false
+    },
+    "runtimeFailure": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "enum": [
+            "initialize",
+            "step"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Z][A-Z0-9_]+$"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attemptedTick": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600
+        }
+      },
+      "required": [
+        "phase",
+        "code",
+        "path",
+        "attemptedTick"
+      ],
+      "additionalProperties": false
+    },
+    "serviceError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Z][A-Z0-9_]+$"
+        },
+        "messageKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "messageKey",
+        "path",
+        "retryable"
+      ],
+      "additionalProperties": false
+    },
+    "saveState": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "gg-scene3d-save/1"
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "tick": {
+          "$ref": "#/$defs/decimal"
+        },
+        "sequence": {
+          "$ref": "#/$defs/decimal"
+        },
+        "nextCheckpoint": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4097
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "characterPosition": {
+          "$ref": "#/$defs/vector3"
+        },
+        "respawnPosition": {
+          "$ref": "#/$defs/vector3"
+        },
+        "collected": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/uuid"
+          },
+          "uniqueItems": true
+        },
+        "openDoors": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/uuid"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "format",
+        "snapshotHash",
+        "tick",
+        "sequence",
+        "nextCheckpoint",
+        "completed",
+        "characterPosition",
+        "respawnPosition",
+        "collected",
+        "openDoors"
+      ],
+      "additionalProperties": false
+    },
+    "params": {
+      "type": "object",
+      "properties": {
+        "snapshotRef": {
+          "$ref": "#/$defs/snapshotRef"
+        },
+        "consumerId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "sceneDocumentId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3600,
+          "items": {
+            "$ref": "#/$defs/inputFrame"
+          }
+        },
+        "returnSamples": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "snapshotRef",
+        "consumerId",
+        "sceneDocumentId",
+        "inputs",
+        "returnSamples"
+      ],
+      "additionalProperties": false
+    },
+    "event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "tick": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "type": {
+              "const": "checkpoint.respawned"
+            },
+            "objectId": {
+              "type": "null"
+            },
+            "keyId": {
+              "type": "null"
+            },
+            "checkpointOrder": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "tick",
+            "eventSeq",
+            "type",
+            "objectId",
+            "keyId",
+            "checkpointOrder"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tick": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "type": {
+              "const": "key.collected"
+            },
+            "objectId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "keyId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "checkpointOrder": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "tick",
+            "eventSeq",
+            "type",
+            "objectId",
+            "keyId",
+            "checkpointOrder"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tick": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "type": {
+              "const": "door.unlocked"
+            },
+            "objectId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "keyId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "checkpointOrder": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "tick",
+            "eventSeq",
+            "type",
+            "objectId",
+            "keyId",
+            "checkpointOrder"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tick": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "type": {
+              "const": "checkpoint.entered"
+            },
+            "objectId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "keyId": {
+              "type": "null"
+            },
+            "checkpointOrder": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            }
+          },
+          "required": [
+            "tick",
+            "eventSeq",
+            "type",
+            "objectId",
+            "keyId",
+            "checkpointOrder"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tick": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "eventSeq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "type": {
+              "const": "run.completed"
+            },
+            "objectId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "keyId": {
+              "type": "null"
+            },
+            "checkpointOrder": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            }
+          },
+          "required": [
+            "tick",
+            "eventSeq",
+            "type",
+            "objectId",
+            "keyId",
+            "checkpointOrder"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "const": "gg-scene3d-playtest-result/1"
+            },
+            "snapshotRef": {
+              "$ref": "#/$defs/snapshotRef"
+            },
+            "sceneDocumentId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "sceneVersionId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "sceneContentHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "runtimeSnapshotHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "runtimeBuildHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "profileId": {
+              "const": "gg-native-scene3d-replay-dev-1"
+            },
+            "profileHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "inputTraceHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "tickRate": {
+              "const": 60
+            },
+            "requestedTicks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "committedTicks": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600
+            },
+            "events": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 4096,
+              "items": {
+                "$ref": "#/$defs/event"
+              }
+            },
+            "samples": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "minItems": 0,
+                  "maxItems": 62,
+                  "items": {
+                    "$ref": "#/$defs/sample"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "completed",
+                "input_exhausted"
+              ]
+            },
+            "saveState": {
+              "$ref": "#/$defs/saveState"
+            },
+            "failure": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "format",
+            "snapshotRef",
+            "sceneDocumentId",
+            "sceneVersionId",
+            "sceneContentHash",
+            "runtimeSnapshotHash",
+            "runtimeBuildHash",
+            "profileId",
+            "profileHash",
+            "inputTraceHash",
+            "tickRate",
+            "requestedTicks",
+            "committedTicks",
+            "events",
+            "samples",
+            "status",
+            "saveState",
+            "failure"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "const": "gg-scene3d-playtest-result/1"
+            },
+            "snapshotRef": {
+              "$ref": "#/$defs/snapshotRef"
+            },
+            "sceneDocumentId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "sceneVersionId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "sceneContentHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "runtimeSnapshotHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "runtimeBuildHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "profileId": {
+              "const": "gg-native-scene3d-replay-dev-1"
+            },
+            "profileHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "inputTraceHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "tickRate": {
+              "const": 60
+            },
+            "requestedTicks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "committedTicks": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600
+            },
+            "events": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 4096,
+              "items": {
+                "$ref": "#/$defs/event"
+              }
+            },
+            "samples": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "minItems": 0,
+                  "maxItems": 62,
+                  "items": {
+                    "$ref": "#/$defs/sample"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "const": "failed"
+            },
+            "saveState": {
+              "type": "null"
+            },
+            "failure": {
+              "$ref": "#/$defs/runtimeFailure"
+            }
+          },
+          "required": [
+            "format",
+            "snapshotRef",
+            "sceneDocumentId",
+            "sceneVersionId",
+            "sceneContentHash",
+            "runtimeSnapshotHash",
+            "runtimeBuildHash",
+            "profileId",
+            "profileHash",
+            "inputTraceHash",
+            "tickRate",
+            "requestedTicks",
+            "committedTicks",
+            "events",
+            "samples",
+            "status",
+            "saveState",
+            "failure"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-scene3d-playtest/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "op": {
+          "const": "playtest.scene3d.run"
+        },
+        "params": {
+          "$ref": "#/$defs/params"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "gg-scene3d-playtest/1"
+            },
+            "requestId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "op": {
+              "const": "playtest.scene3d.run"
+            },
+            "ok": {
+              "const": true
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "result": {
+                  "$ref": "#/$defs/result"
+                },
+                "resultHash": {
+                  "$ref": "#/$defs/sha256"
+                }
+              },
+              "required": [
+                "result",
+                "resultHash"
+              ],
+              "additionalProperties": false
+            },
+            "error": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "op",
+            "ok",
+            "data",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "gg-scene3d-playtest/1"
+            },
+            "requestId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "op": {
+              "const": "playtest.scene3d.run"
+            },
+            "ok": {
+              "const": false
+            },
+            "data": {
+              "type": "null"
+            },
+            "error": {
+              "$ref": "#/$defs/serviceError"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "op",
+            "ok",
+            "data",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

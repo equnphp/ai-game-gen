@@ -44,7 +44,8 @@ Json require_object(const Json& value, const std::string& path) {
 }
 }
 
-Runtime::Runtime(const CompiledScene& scene, const std::optional<Json>& saved) {
+Runtime::Runtime(const CompiledScene& scene, const std::optional<Json>& saved,
+                             std::unique_ptr<PhysicsWorld3D> injected_world) {
 
     if (!scene.preimage.is_object() || scene.preimage.at("format") != "gg-scene3d-runtime/1")
         reject("SCENE3D_SNAPSHOT_FORMAT", "#/snapshot");
@@ -111,7 +112,7 @@ Runtime::Runtime(const CompiledScene& scene, const std::optional<Json>& saved) {
         }
     }
 
-    physics_ = make_jolt_world(scene_);
+    physics_ = injected_world ? std::move(injected_world) : make_jolt_world(scene_);
 
     for (const auto& [id, open] : open_)
         if (open) physics_->set_door_open(id, true);

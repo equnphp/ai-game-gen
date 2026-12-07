@@ -51,3 +51,17 @@ CTest：`engine3d.scene`、`engine3d.glb`、`engine3d.runtime`、`engine3d.autho
 - 历史快照重建：`manifest()` 增加 `schema_catalog_hash` 覆盖参数，`repository.cpp` 用快照行里保存的原始摘要重建比对，旧行不会被现行哈希覆盖。
 - 两条历史行的文档读回语义：当前编译语义是行内放宽规则的超集（D1 严格规则接受的文档在放宽规则下逐字节同判），校验只读不改写正文。
 - 回归证据：`native/out/engine3d-d1/compat-evidence/` 下 `run-p4-regression.ps1`、`p4-regression-report.json`——9bc 样本（旧 D1 构建保存）与 a9 样本均以真实读写入口打开（无 UNSUPPORTED_SCHEMA）、旧快照可读、首次普通编辑持久化、撤销/重做生成带新注册的新修订；旧 D1 构建读新工程按现有规则只读（HOST_READ_ONLY+UNSUPPORTED_SCHEMA）。
+
+## 试玩运行入口（2026-12-08，裁定「固定步和诊断」/「回放」）
+
+'`playtest3d.hpp/.cpp` 提供 `run_playtest(CompiledScene, inputs, options)`：固定快照编译产物 + 按 tick 输入脚本的确定性回放，返回 `PlaytestReceipt`（snapshotHash、ticks、completed、failed、failCode、已提交领域事件、saveState，可选每 tick 角色采样）。同输入两次运行的规范 JSON `dump()` 逐字节一致；Jolt 配置已开 `CROSS_PLATFORM_DETERMINISTIC`。
+
+`playtest_service.hpp/.cpp`（第二步）在引擎层之上增加服务层：请求校验（字段必须齐全、序号连续、轴幅值合法、请求 ≤512 KiB）、结果组装（`gg-scene3d-playtest-result/1` 格式、`resultHash`/`inputTraceHash` 为规范 JSON SHA-256、事件 `eventSeq` 从 1 连续递增、空 ID/0 阶次投影为 null、`checkpointOrder` 从 1 起、采样点 tick 0/每 60 步/最后成功步去重升序）、累计事件预算 4096（超限丢整步证据、`PLAYTEST_EVENT_LIMIT` failed 边界、committedTicks 为上一步）、`profileHash` 绑定 Jolt 版本与预算参数、`PROFILE_UNAVAILABLE` 能力缺失、状态 `completed|input_exhausted|failed` 三种。
+
+无窗口开发驱动 `native/tools/playtest3d-driver/` 产出 `gg-playtest3d`：经 Core C ABI 以 preview 租约 capture/retain、只读 SnapshotReadPort 核快照身份与 consumer、校验 sceneDocumentId 属于该快照且 kind=scene3d schemaVersion=1、按资产行核对版本/摘要/长度/媒体类型、关闭 SQLite 视图、compile_scene、run_playtest、写出回执 JSON。子命令 setup-route / setup-event-limit / example-inputs / event-limit-inputs / capture / touch-name / run。'
+
+- 输入脚本在进入运行代之前整体校验（数量上限、tick/sequence 必须从 1 起严格递增、轴幅值有限且模长 ≤1）：调用方错误不污染运行状态，跳过的 tick 不模拟（暂停不补步）。
+- 运行代失败（物理异常等）返回 `failed` 回执并带 `SCENE3D_*` 错误码：保留已提交事件，不发布失败 tick 的候选状态，`saveState` 为 null。
+- `Runtime` 构造支持注入探针世界（`PhysicsWorld3D`），生产路径留空仍走 Jolt；`runtime3d` 的钥匙门/检查点语义与快照哈希绑定不变。
+- 回执的 Core 事务入口（`playtest.scene3d.run`、租约校验、快照固定读）等架构师对 Core 操作合同裁定后再接。
+

@@ -1,0 +1,6 @@
+// 由 CMake 从同目录冻结 Schema 生成；私有协议 gg-scene3d-playtest/1 不进入公开 ABI。
+#pragma once
+#include <string_view>
+namespace gg::engine3d {
+inline constexpr std::string_view playtest_replay_schema_json = R"GGPLAY(@GG_PLAYTEST_REPLAY_SCHEMA@)GGPLAY";
+}

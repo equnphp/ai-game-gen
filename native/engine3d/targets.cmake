@@ -2,6 +2,9 @@
 
 file(READ "${GG_ENGINE3D_ROOT}/scene3d.schema.json" GG_SCENE3D_SCHEMA)
 configure_file("${GG_ENGINE3D_ROOT}/scene3d.schema.hpp.in" "${CMAKE_CURRENT_BINARY_DIR}/generated/engine3d/scene3d.schema.hpp" @ONLY)
+file(READ "${GG_ENGINE3D_ROOT}/playtest-replay.schema.json" GG_PLAYTEST_REPLAY_SCHEMA)
+configure_file("${GG_ENGINE3D_ROOT}/playtest-replay.schema.hpp.in" "${CMAKE_CURRENT_BINARY_DIR}/generated/engine3d/playtest-replay.schema.hpp" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_ENGINE3D_ROOT}/playtest-replay.schema.json")
 
 add_library(gg_scene3d STATIC "${GG_ENGINE3D_ROOT}/scene3d.cpp" "${GG_ENGINE3D_ROOT}/glb3d.cpp")
 target_compile_features(gg_scene3d PUBLIC cxx_std_20)
@@ -41,7 +44,8 @@ if(GG_BUILD_ENGINE3D)
     target_compile_options(Jolt PRIVATE -include type_traits)
   endif()
 
-  add_library(gg_engine3d STATIC "${GG_ENGINE3D_ROOT}/runtime3d.cpp" "${GG_ENGINE3D_ROOT}/jolt_world.cpp")
+  add_library(gg_engine3d STATIC "${GG_ENGINE3D_ROOT}/runtime3d.cpp" "${GG_ENGINE3D_ROOT}/playtest3d.cpp" "${GG_ENGINE3D_ROOT}/playtest_service.cpp" "${GG_ENGINE3D_ROOT}/jolt_world.cpp")
+  target_include_directories(gg_engine3d PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_features(gg_engine3d PUBLIC cxx_std_20)
   set_target_properties(gg_engine3d PROPERTIES CXX_SCAN_FOR_MODULES OFF POSITION_INDEPENDENT_CODE ON ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
   target_link_libraries(gg_engine3d PUBLIC gg_scene3d PRIVATE Jolt)
@@ -106,4 +110,29 @@ if(GG_BUILD_ENGINE3D)
   endif()
   add_test(NAME engine3d.asset COMMAND gg-engine3d-asset-tests "${CMAKE_BINARY_DIR}/asset-smoke")
   set_tests_properties(engine3d.asset PROPERTIES ENVIRONMENT "PATH=${GG_ENGINE3D_TOOLCHAIN_BIN}\;$ENV{PATH}")
+  add_executable(gg-engine3d-playtest-tests
+    "${GG_ENGINE3D_ROOT}/../tests/engine3d_playtest_tests.cpp")
+  target_compile_features(gg-engine3d-playtest-tests PRIVATE cxx_std_20)
+  set_target_properties(gg-engine3d-playtest-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+  target_link_libraries(gg-engine3d-playtest-tests PRIVATE gg_engine3d)
+  if(WIN32)
+    target_link_options(gg-engine3d-playtest-tests PRIVATE -static)
+  endif()
+  add_test(NAME engine3d.playtest COMMAND gg-engine3d-playtest-tests)
+  add_executable(gg-playtest3d
+    "${GG_ENGINE3D_ROOT}/../tools/playtest3d-driver/main.cpp"
+    "${GG_ENGINE3D_ROOT}/../platform/platform.cpp")
+  target_compile_features(gg-playtest3d PRIVATE cxx_std_20)
+  set_target_properties(gg-playtest3d PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+  target_include_directories(gg-playtest3d PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    "${GG_ENGINE3D_ROOT}/.."
+    "${GG_ENGINE3D_ROOT}/../tests"
+    "${GG_ENGINE3D_ROOT}/../sdk/include")
+  target_compile_definitions(gg-playtest3d PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-playtest3d PRIVATE gg_engine3d gg_repository gg_compiler gg_runtime ggcore bcrypt)
+  if(WIN32)
+    target_link_options(gg-playtest3d PRIVATE -static)
+  endif()
+  get_filename_component(GG_PLAYTEST_TOOLCHAIN_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 endif()
