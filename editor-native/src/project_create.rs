@@ -211,23 +211,37 @@ fn cover_image(
 
 impl Editor {
     pub(super) fn project_creation(&mut self, ui: &mut egui::Ui) {
-        let intent = {
-            let mut page = CreatePage::new(
-                &mut self.project_create,
-                self.view.create_modes.clone(),
-                self.available,
-                self.busy,
-                &self.notice,
-                self.map_copy,
-                &mut self.illustrations,
-            );
-            page.show(ui)
-        };
+        // 从工程列表进入时自带工作区栏；在已打开工程的工作区里由外壳提供标题栏。
+        let intent = self.create_page(ui, true);
         match intent {
             Some(Intent::Leave) => self.show_project_create = false,
             Some(Intent::OpenReadOnly(directory)) => self.open_project(directory, true),
-            Some(Intent::Create(name, mode)) => self.send(Action::Create(name, mode)),
+            Some(Intent::Create(name, mode)) => self.start_create(name, mode),
             None => {}
+        }
+    }
+
+    /// 绘制新建页并返回用户决定。chrome 为假时不重复绘制工作区栏。
+    pub(super) fn create_page(&mut self, ui: &mut egui::Ui, chrome: bool) -> Option<Intent> {
+        let mut page = CreatePage::new(
+            &mut self.project_create,
+            self.view.create_modes.clone(),
+            self.available,
+            self.busy,
+            &self.notice,
+            self.map_copy,
+            &mut self.illustrations,
+        );
+        page.show(ui, chrome)
+    }
+
+    /// 已有工程打开时先关闭再创建：Core 一次只持有一个工程，创建意图排队到关闭回执之后。
+    pub(super) fn start_create(&mut self, name: String, mode: AuthoringMode) {
+        if self.view.project_id.is_some() {
+            self.queued_create = Some((name, mode));
+            self.send(Action::Close);
+        } else {
+            self.send(Action::Create(name, mode));
         }
     }
 }
@@ -257,14 +271,14 @@ impl<'a> CreatePage<'a> {
     }
 
     /// 绘制整页并返回用户这次做出的决定；桌面两栏、窄屏上下排列。
-    pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<Intent> {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, chrome: bool) -> Option<Intent> {
         self.intent = None;
         #[cfg(test)]
         self.probe.clear();
         let copy = self.copy;
         let phone = cfg!(target_os = "android");
         let intent = &mut self.intent;
-        if !phone {
+        if chrome && !phone {
             let bar = design::workspace_bar(
                 ui,
                 &format!("GameGen Studio / {}", copy.t("create.state.mode")),
@@ -588,7 +602,7 @@ mod tests {
                             crate::map_copy::Copy::for_test(1),
                             &mut illustrations,
                         );
-                        intent = page.show(ui);
+                        intent = page.show(ui, true);
                         rects = page.probe().to_vec();
                     });
             }),

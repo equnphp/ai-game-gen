@@ -1,0 +1,2225 @@
+{
+  "scene.title": [
+    "Scene",
+    "3D 场景",
+    "3D 場景",
+    "3D シーン",
+    "3D 장면",
+    "Escena 3D",
+    "Scène 3D"
+  ],
+  "scene.state.edit": [
+    "Scene editing",
+    "正常编辑",
+    "正常編輯",
+    "通常編集",
+    "정상 편집",
+    "Edición",
+    "Édition"
+  ],
+  "scene.state.proposal": [
+    "Layout proposal · not applied",
+    "布局提案 · 尚未应用",
+    "配置提案 · 尚未套用",
+    "レイアウト案（未適用）",
+    "배치 제안(미적용)",
+    "Propuesta de diseño sin aplicar",
+    "Proposition de disposition non appliquée"
+  ],
+  "scene.state.loading": [
+    "Opening the scene",
+    "正在打开场景",
+    "正在開啟場景",
+    "シーンを読み込み中",
+    "장면을 여는 중",
+    "Abriendo la escena",
+    "Ouverture de la scène"
+  ],
+  "scene.state.component": [
+    "Missing viewport component",
+    "缺少视口组件",
+    "缺少檢視區元件",
+    "ビューポートコンポーネントがありません",
+    "뷰포트 구성 요소 없음",
+    "Falta el componente de vista",
+    "Composant de vue manquant"
+  ],
+  "scene.state.unsupported": [
+    "WebGL 2 could not start",
+    "设备未能启用 WebGL 2",
+    "裝置無法啟用 WebGL 2",
+    "WebGL 2 を起動できませんでした",
+    "WebGL 2를 시작할 수 없습니다",
+    "No se pudo iniciar WebGL 2",
+    "Impossible de démarrer WebGL 2"
+  ],
+  "scene.state.conflict": [
+    "Object revision conflict",
+    "对象版本冲突",
+    "物件版本衝突",
+    "オブジェクトのリビジョン競合",
+    "오브젝트 버전 충돌",
+    "Conflicto de revisión de objeto",
+    "Conflit de révision d’objet"
+  ],
+  "scene.state.recover": [
+    "Recover a disconnected viewport",
+    "视口断开与恢复",
+    "檢視區斷線與復原",
+    "切断されたビューポートの復旧",
+    "연결 끊긴 뷰포트 복구",
+    "Recuperar una vista desconectada",
+    "Récupérer une vue déconnectée"
+  ],
+  "scene.edit.heading.1": [
+    "Scene tree",
+    "场景树",
+    "場景樹",
+    "シーンツリー",
+    "장면 트리",
+    "Árbol de escena",
+    "Arborescence de la scène"
+  ],
+  "scene.edit.label.1": [
+    "Search scene objects",
+    "搜索场景对象",
+    "搜尋場景物件",
+    "シーンオブジェクトを検索",
+    "장면 오브젝트 검색",
+    "Buscar objetos de escena",
+    "Rechercher des objets de scène"
+  ],
+  "scene.edit.placeholder.1": [
+    "Find an object",
+    "搜索对象",
+    "搜尋物件",
+    "オブジェクトを検索",
+    "오브젝트 찾기",
+    "Buscar un objeto",
+    "Rechercher un objet"
+  ],
+  "scene.edit.button.1": [
+    "Add object",
+    "添加对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "오브젝트 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "scene.edit.button.2": [
+    "Layers",
+    "图层",
+    "圖層",
+    "レイヤー",
+    "레이어",
+    "Capas",
+    "Calques"
+  ],
+  "scene.edit.label.2": [
+    "3D viewport",
+    "3D 视口",
+    "3D 檢視區",
+    "3D ビューポート",
+    "3D 뷰포트",
+    "Vista 3D",
+    "Vue 3D"
+  ],
+  "scene.edit.button.3": [
+    "Move",
+    "移动",
+    "移動",
+    "移動",
+    "이동",
+    "Mover",
+    "Déplacer"
+  ],
+  "scene.edit.button.4": [
+    "Rotate",
+    "旋转",
+    "旋轉",
+    "回転",
+    "회전",
+    "Rotar",
+    "Pivoter"
+  ],
+  "scene.edit.button.5": [
+    "Scale",
+    "缩放",
+    "縮放",
+    "拡大・縮小",
+    "크기",
+    "Escalar",
+    "Redimensionner"
+  ],
+  "scene.edit.button.6": [
+    "World",
+    "世界",
+    "世界",
+    "ワールド",
+    "월드",
+    "Mundo",
+    "Monde"
+  ],
+  "scene.edit.button.7": [
+    "Perspective",
+    "透视",
+    "透視",
+    "透視",
+    "원근",
+    "Perspectiva",
+    "Perspective"
+  ],
+  "scene.edit.button.8": [
+    "Snap",
+    "吸附",
+    "吸附",
+    "スナップ",
+    "스냅",
+    "Ajuste",
+    "Aimantation"
+  ],
+  "scene.edit.note.1": [
+    "Right-handed · Y up · meters",
+    "右手系 · Y 向上 · 米",
+    "右手系 · Y 向上 · 公尺",
+    "右手系 · Y アップ · メートル",
+    "오른손계 · Y 업 · 미터",
+    "Mano derecha · Y arriba · metros",
+    "Main droite · Y vers le haut · mètres"
+  ],
+  "scene.edit.heading.2": [
+    "Inspector",
+    "对象属性",
+    "物件屬性",
+    "インスペクター",
+    "속성 검사기",
+    "Inspector",
+    "Inspecteur"
+  ],
+  "scene.edit.label.3": [
+    "Scene object",
+    "场景对象",
+    "場景物件",
+    "シーンオブジェクト",
+    "장면 오브젝트",
+    "Objeto de escena",
+    "Objet de scène"
+  ],
+  "scene.edit.heading.3": [
+    "Position (m)",
+    "位置（米）",
+    "位置（公尺）",
+    "位置（m）",
+    "위치(m)",
+    "Posición (m)",
+    "Position (m)"
+  ],
+  "scene.edit.label.4": [
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X"
+  ],
+  "scene.edit.label.5": [
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y"
+  ],
+  "scene.edit.label.6": [
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z"
+  ],
+  "scene.edit.note.2": [
+    "A completed gesture or numeric edit becomes one undoable change.",
+    "手势或数值编辑结束时形成一笔可撤销修改。",
+    "手勢或數值編輯結束時形成一筆可復原修改。",
+    "ジェスチャーまたは数値編集の完了時に、取り消しできる 1 件の変更になります。",
+    "제스처 또는 숫자 편집이 완료되면 실행 취소 가능한 한 번의 변경이 됩니다.",
+    "Un gesto o edición numérica completada se convierte en un cambio reversible.",
+    "Un geste ou une édition numérique terminée devient une modification annulable."
+  ],
+  "scene.edit.list.1": [
+    "Collision and trigger",
+    "碰撞与触发",
+    "碰撞與觸發",
+    "衝突とトリガー",
+    "충돌과 트리거",
+    "Colisión y activación",
+    "Collision et déclencheur"
+  ],
+  "scene.edit.list.2": [
+    "Camera and lighting",
+    "相机与光照",
+    "相機與光照",
+    "カメラとライティング",
+    "카메라와 조명",
+    "Cámara e iluminación",
+    "Caméra et éclairage"
+  ],
+  "scene.edit.listsub.1": [
+    "Locate, edit and inspect them separately",
+    "可分别定位、编辑和调试",
+    "可分別定位、編輯和偵錯",
+    "それぞれ個別に特定、編集、検査できます",
+    "각각 따로 찾기, 편집, 검사할 수 있습니다",
+    "Permiten ubicarse, editarse e inspeccionarse por separado",
+    "Peuvent être localisés, modifiés et inspectés séparément"
+  ],
+  "scene.edit.button.9": [
+    "Find workflow",
+    "定位工作流",
+    "定位工作流程",
+    "ワークフローを表示",
+    "워크플로 찾기",
+    "Localizar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "scene.edit.button.10": [
+    "Review layout draft",
+    "审阅布局草稿",
+    "審閱配置草稿",
+    "レイアウト案を確認",
+    "배치 초안 검토",
+    "Revisar el borrador de diseño",
+    "Examiner le brouillon de disposition"
+  ],
+  "scene.edit.button.11": [
+    "Import a model",
+    "模型导入",
+    "模型匯入",
+    "モデルをインポート",
+    "모델 가져오기",
+    "Importar modelo",
+    "Importer un modèle"
+  ],
+  "scene.edit.button.12": [
+    "Landscape tools",
+    "横屏工具",
+    "橫向工具",
+    "横向ツール",
+    "가로 도구",
+    "Herramientas horizontales",
+    "Outils paysage"
+  ],
+  "scene.edit.button.13": [
+    "Inspect recovery",
+    "查看恢复状态",
+    "檢視復原狀態",
+    "復旧状態を確認",
+    "복구 상태 확인",
+    "Inspeccionar la recuperación",
+    "Inspecter la recuperación"
+  ],
+  "scene.edit.label.7": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.edit.label.8": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.edit.button.14": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.edit.button.15": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.proposal.banner.1": [
+    "Layout proposal · not applied",
+    "布局提案 · 尚未应用",
+    "配置提案 · 尚未套用",
+    "レイアウト案（未適用）",
+    "배치 제안(미적용)",
+    "Propuesta de diseño sin aplicar",
+    "Proposition de disposition non appliquée"
+  ],
+  "scene.proposal.note.1": [
+    "“{0}” Adds {1} regions, {2} connection and {3} objects. The current scene is unchanged.",
+    "原文“{0}”。新增 {1} 个区域、{2} 处连接与 {3} 个对象；现有场景未改。",
+    "原文「{0}」。新增 {1} 個區域、{2} 處連接與 {3} 個物件；現有場景未改。",
+    "元テキスト「{0}」。{1} 個のエリア、{2} 件の接続、{3} 個のオブジェクトを追加します。現在のシーンは変更されません。",
+    "원문 “{0}”. 지역 {1}개, 연결 {2}곳, 오브젝트 {3}개를 추가합니다. 현재 장면은 변경되지 않습니다.",
+    "“{0}” Añade {1} regiones, {2} conexión y {3} objetos. La escena actual no cambia.",
+    "« {0} » Ajoute {1} zones, {2} connexion et {3} objets. La scène actuelle reste inchangée."
+  ],
+  "scene.proposal.button.1": [
+    "Adopt layout",
+    "采用布局",
+    "採用配置",
+    "レイアウトを採用",
+    "배치 채택",
+    "Aplicar diseño",
+    "Adopter la disposition"
+  ],
+  "scene.proposal.button.2": [
+    "Keep the draft",
+    "暂不采用",
+    "暫不採用",
+    "いったん保留",
+    "당분간 채택하지 않기",
+    "Conservar el borrador",
+    "Conserver le brouillon"
+  ],
+  "scene.proposal.heading.1": [
+    "Scene tree",
+    "场景树",
+    "場景樹",
+    "シーンツリー",
+    "장면 트리",
+    "Árbol de escena",
+    "Arborescence de la scène"
+  ],
+  "scene.proposal.label.1": [
+    "Search scene objects",
+    "搜索场景对象",
+    "搜尋場景物件",
+    "シーンオブジェクトを検索",
+    "장면 오브젝트 검색",
+    "Buscar objetos de escena",
+    "Rechercher des objets de scène"
+  ],
+  "scene.proposal.placeholder.1": [
+    "Find an object",
+    "搜索对象",
+    "搜尋物件",
+    "オブジェクトを検索",
+    "오브젝트 찾기",
+    "Buscar un objeto",
+    "Rechercher un objet"
+  ],
+  "scene.proposal.button.3": [
+    "Add object",
+    "添加对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "오브젝트 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "scene.proposal.button.4": [
+    "Layers",
+    "图层",
+    "圖層",
+    "レイヤー",
+    "레이어",
+    "Capas",
+    "Calques"
+  ],
+  "scene.proposal.label.2": [
+    "3D viewport",
+    "3D 视口",
+    "3D 檢視區",
+    "3D ビューポート",
+    "3D 뷰포트",
+    "Vista 3D",
+    "Vue 3D"
+  ],
+  "scene.proposal.button.5": [
+    "Move",
+    "移动",
+    "移動",
+    "移動",
+    "이동",
+    "Mover",
+    "Déplacer"
+  ],
+  "scene.proposal.button.6": [
+    "Rotate",
+    "旋转",
+    "旋轉",
+    "回転",
+    "회전",
+    "Rotar",
+    "Pivoter"
+  ],
+  "scene.proposal.button.7": [
+    "Scale",
+    "缩放",
+    "縮放",
+    "拡大・縮小",
+    "크기",
+    "Escalar",
+    "Redimensionner"
+  ],
+  "scene.proposal.button.8": [
+    "World",
+    "世界",
+    "世界",
+    "ワールド",
+    "월드",
+    "Mundo",
+    "Monde"
+  ],
+  "scene.proposal.button.9": [
+    "Perspective",
+    "透视",
+    "透視",
+    "透視",
+    "원근",
+    "Perspectiva",
+    "Perspective"
+  ],
+  "scene.proposal.button.10": [
+    "Snap",
+    "吸附",
+    "吸附",
+    "スナップ",
+    "스냅",
+    "Ajuste",
+    "Aimantation"
+  ],
+  "scene.proposal.note.2": [
+    "Right-handed · Y up · meters",
+    "右手系 · Y 向上 · 米",
+    "右手系 · Y 向上 · 公尺",
+    "右手系 · Y アップ · メートル",
+    "오른손계 · Y 업 · 미터",
+    "Mano derecha · Y arriba · metros",
+    "Main droite · Y vers le haut · mètres"
+  ],
+  "scene.proposal.heading.2": [
+    "Inspector",
+    "对象属性",
+    "物件屬性",
+    "インスペクター",
+    "속성 검사기",
+    "Inspector",
+    "Inspecteur"
+  ],
+  "scene.proposal.label.3": [
+    "Scene object",
+    "场景对象",
+    "場景物件",
+    "シーンオブジェクト",
+    "장면 오브젝트",
+    "Objeto de escena",
+    "Objet de scène"
+  ],
+  "scene.proposal.heading.3": [
+    "Position (m)",
+    "位置（米）",
+    "位置（公尺）",
+    "位置（m）",
+    "위치(m)",
+    "Posición (m)",
+    "Position (m)"
+  ],
+  "scene.proposal.label.4": [
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X"
+  ],
+  "scene.proposal.label.5": [
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y"
+  ],
+  "scene.proposal.label.6": [
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z"
+  ],
+  "scene.proposal.note.3": [
+    "A completed gesture or numeric edit becomes one undoable change.",
+    "手势或数值编辑结束时形成一笔可撤销修改。",
+    "手勢或數值編輯結束時形成一筆可復原修改。",
+    "ジェスチャーまたは数値編集の完了時に、取り消しできる 1 件の変更になります。",
+    "제스처 또는 숫자 편집이 완료되면 실행 취소 가능한 한 번의 변경이 됩니다.",
+    "Un gesto o edición numérica completada se convierte en un cambio reversible.",
+    "Un geste ou une édition numérique terminée devient une modification annulable."
+  ],
+  "scene.proposal.list.1": [
+    "Collision and trigger",
+    "碰撞与触发",
+    "碰撞與觸發",
+    "衝突とトリガー",
+    "충돌과 트리거",
+    "Colisión y activación",
+    "Collision et déclencheur"
+  ],
+  "scene.proposal.list.2": [
+    "Camera and lighting",
+    "相机与光照",
+    "相機與光照",
+    "カメラとライティング",
+    "카메라와 조명",
+    "Cámara e iluminación",
+    "Caméra et éclairage"
+  ],
+  "scene.proposal.listsub.1": [
+    "Locate, edit and inspect them separately",
+    "可分别定位、编辑和调试",
+    "可分別定位、編輯和偵錯",
+    "それぞれ個別に特定、編集、検査できます",
+    "각각 따로 찾기, 편집, 검사할 수 있습니다",
+    "Permiten ubicarse, editarse e inspeccionarse por separado",
+    "Peuvent être localisés, modifiés et inspectés séparément"
+  ],
+  "scene.proposal.button.11": [
+    "Find workflow",
+    "定位工作流",
+    "定位工作流程",
+    "ワークフローを表示",
+    "워크플로 찾기",
+    "Localizar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "scene.proposal.button.12": [
+    "Review layout draft",
+    "审阅布局草稿",
+    "審閱配置草稿",
+    "レイアウト案を確認",
+    "배치 초안 검토",
+    "Revisar el borrador de diseño",
+    "Examiner le brouillon de disposition"
+  ],
+  "scene.proposal.button.13": [
+    "Import a model",
+    "模型导入",
+    "模型匯入",
+    "モデルをインポート",
+    "모델 가져오기",
+    "Importar modelo",
+    "Importer un modèle"
+  ],
+  "scene.proposal.button.14": [
+    "Landscape tools",
+    "横屏工具",
+    "橫向工具",
+    "横向ツール",
+    "가로 도구",
+    "Herramientas horizontales",
+    "Outils paysage"
+  ],
+  "scene.proposal.button.15": [
+    "Inspect recovery",
+    "查看恢复状态",
+    "檢視復原狀態",
+    "復旧状態を確認",
+    "복구 상태 확인",
+    "Inspeccionar la recuperación",
+    "Inspecter la recuperación"
+  ],
+  "scene.proposal.label.7": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.proposal.label.8": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.proposal.button.16": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.proposal.button.17": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.loading.button.1": [
+    "Return to project picker",
+    "返回新建／打开",
+    "返回新建／開啟",
+    "新規／を開くに戻る",
+    "새로 만들기／열기로 돌아가기",
+    "Volver a crear o abrir",
+    "Retour à créer ou ouvrir"
+  ],
+  "scene.loading.heading.1": [
+    "Scene tree",
+    "场景树",
+    "場景樹",
+    "シーンツリー",
+    "장면 트리",
+    "Árbol de escena",
+    "Arborescence de la scène"
+  ],
+  "scene.loading.label.1": [
+    "Search scene objects",
+    "搜索场景对象",
+    "搜尋場景物件",
+    "シーンオブジェクトを検索",
+    "장면 오브젝트 검색",
+    "Buscar objetos de escena",
+    "Rechercher des objets de scène"
+  ],
+  "scene.loading.placeholder.1": [
+    "Find an object",
+    "搜索对象",
+    "搜尋物件",
+    "オブジェクトを検索",
+    "오브젝트 찾기",
+    "Buscar un objeto",
+    "Rechercher un objet"
+  ],
+  "scene.loading.button.2": [
+    "Add object",
+    "添加对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "오브젝트 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "scene.loading.button.3": [
+    "Layers",
+    "图层",
+    "圖層",
+    "レイヤー",
+    "레이어",
+    "Capas",
+    "Calques"
+  ],
+  "scene.loading.label.2": [
+    "3D viewport",
+    "3D 视口",
+    "3D 檢視區",
+    "3D ビューポート",
+    "3D 뷰포트",
+    "Vista 3D",
+    "Vue 3D"
+  ],
+  "scene.loading.button.4": [
+    "Move",
+    "移动",
+    "移動",
+    "移動",
+    "이동",
+    "Mover",
+    "Déplacer"
+  ],
+  "scene.loading.button.5": [
+    "Rotate",
+    "旋转",
+    "旋轉",
+    "回転",
+    "회전",
+    "Rotar",
+    "Pivoter"
+  ],
+  "scene.loading.button.6": [
+    "Scale",
+    "缩放",
+    "縮放",
+    "拡大・縮小",
+    "크기",
+    "Escalar",
+    "Redimensionner"
+  ],
+  "scene.loading.button.7": [
+    "World",
+    "世界",
+    "世界",
+    "ワールド",
+    "월드",
+    "Mundo",
+    "Monde"
+  ],
+  "scene.loading.button.8": [
+    "Perspective",
+    "透视",
+    "透視",
+    "透視",
+    "원근",
+    "Perspectiva",
+    "Perspective"
+  ],
+  "scene.loading.button.9": [
+    "Snap",
+    "吸附",
+    "吸附",
+    "スナップ",
+    "스냅",
+    "Ajuste",
+    "Aimantation"
+  ],
+  "scene.loading.note.1": [
+    "Viewport unavailable",
+    "视口不可交互",
+    "檢視區不可互動",
+    "ビューポートは操作できません",
+    "뷰포트를 사용할 수 없습니다",
+    "Vista no disponible",
+    "Vue indisponible"
+  ],
+  "scene.loading.note.2": [
+    "Right-handed · Y up · meters",
+    "右手系 · Y 向上 · 米",
+    "右手系 · Y 向上 · 公尺",
+    "右手系 · Y アップ · メートル",
+    "오른손계 · Y 업 · 미터",
+    "Mano derecha · Y arriba · metros",
+    "Main droite · Y vers le haut · mètres"
+  ],
+  "scene.loading.heading.2": [
+    "Inspector",
+    "对象属性",
+    "物件屬性",
+    "インスペクター",
+    "속성 검사기",
+    "Inspector",
+    "Inspecteur"
+  ],
+  "scene.loading.label.3": [
+    "Scene object",
+    "场景对象",
+    "場景物件",
+    "シーンオブジェクト",
+    "장면 오브젝트",
+    "Objeto de escena",
+    "Objet de scène"
+  ],
+  "scene.loading.heading.3": [
+    "Position (m)",
+    "位置（米）",
+    "位置（公尺）",
+    "位置（m）",
+    "위치(m)",
+    "Posición (m)",
+    "Position (m)"
+  ],
+  "scene.loading.label.4": [
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X"
+  ],
+  "scene.loading.label.5": [
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y"
+  ],
+  "scene.loading.label.6": [
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z"
+  ],
+  "scene.loading.note.3": [
+    "A completed gesture or numeric edit becomes one undoable change.",
+    "手势或数值编辑结束时形成一笔可撤销修改。",
+    "手勢或數值編輯結束時形成一筆可復原修改。",
+    "ジェスチャーまたは数値編集の完了時に、取り消しできる 1 件の変更になります。",
+    "제스처 또는 숫자 편집이 완료되면 실행 취소 가능한 한 번의 변경이 됩니다.",
+    "Un gesto o edición numérica completada se convierte en un cambio reversible.",
+    "Un geste ou une édition numérique terminée devient une modification annulable."
+  ],
+  "scene.loading.list.1": [
+    "Collision and trigger",
+    "碰撞与触发",
+    "碰撞與觸發",
+    "衝突とトリガー",
+    "충돌과 트리거",
+    "Colisión y activación",
+    "Collision et déclencheur"
+  ],
+  "scene.loading.list.2": [
+    "Camera and lighting",
+    "相机与光照",
+    "相機與光照",
+    "カメラとライティング",
+    "카메라와 조명",
+    "Cámara e iluminación",
+    "Caméra et éclairage"
+  ],
+  "scene.loading.listsub.1": [
+    "Locate, edit and inspect them separately",
+    "可分别定位、编辑和调试",
+    "可分別定位、編輯和偵錯",
+    "それぞれ個別に特定、編集、検査できます",
+    "각각 따로 찾기, 편집, 검사할 수 있습니다",
+    "Permiten ubicarse, editarse e inspeccionarse por separado",
+    "Peuvent être localisés, modifiés et inspectés séparément"
+  ],
+  "scene.loading.button.10": [
+    "Find workflow",
+    "定位工作流",
+    "定位工作流程",
+    "ワークフローを表示",
+    "워크플로 찾기",
+    "Localizar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "scene.loading.button.11": [
+    "Review layout draft",
+    "审阅布局草稿",
+    "審閱配置草稿",
+    "レイアウト案を確認",
+    "배치 초안 검토",
+    "Revisar el borrador de diseño",
+    "Examiner le brouillon de disposition"
+  ],
+  "scene.loading.button.12": [
+    "Import a model",
+    "模型导入",
+    "模型匯入",
+    "モデルをインポート",
+    "모델 가져오기",
+    "Importar modelo",
+    "Importer un modèle"
+  ],
+  "scene.loading.button.13": [
+    "Landscape tools",
+    "横屏工具",
+    "橫向工具",
+    "横向ツール",
+    "가로 도구",
+    "Herramientas horizontales",
+    "Outils paysage"
+  ],
+  "scene.loading.button.14": [
+    "Inspect recovery",
+    "查看恢复状态",
+    "檢視復原狀態",
+    "復旧状態を確認",
+    "복구 상태 확인",
+    "Inspeccionar la recuperación",
+    "Inspecter la recuperación"
+  ],
+  "scene.loading.label.7": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.loading.label.8": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.loading.button.15": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.loading.button.16": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.component.note.1": [
+    "The project and last saved revision are safe. Check verified components for this platform.",
+    "保留工程和上次保存版本。查看与当前平台匹配的已核验组件。",
+    "保留專案和上次儲存版本。查看與目前平台符合的已核驗元件。",
+    "プロジェクトと最後に保存したリビジョンは安全です。このプラットフォーム用の検証済みコンポーネントを確認してください。",
+    "프로젝트와 마지막 저장 리비전은 안전합니다. 현재 플랫폼에 맞는 검증된 구성 요소를 확인하세요.",
+    "El proyecto y la última revisión guardada están seguros. Revisa los componentes verificados para esta plataforma.",
+    "Le projet et la dernière révision enregistrée sont conservés. Vérifie les composants validés pour cette plateforme."
+  ],
+  "scene.component.button.1": [
+    "View component requirements",
+    "查看组件要求",
+    "檢視元件需求",
+    "コンポーネント要件を表示",
+    "구성 요소 요구 사항 보기",
+    "Ver requisitos de componente",
+    "Voir les exigences du composant"
+  ],
+  "scene.component.heading.1": [
+    "Scene tree",
+    "场景树",
+    "場景樹",
+    "シーンツリー",
+    "장면 트리",
+    "Árbol de escena",
+    "Arborescence de la scène"
+  ],
+  "scene.component.label.1": [
+    "Search scene objects",
+    "搜索场景对象",
+    "搜尋場景物件",
+    "シーンオブジェクトを検索",
+    "장면 오브젝트 검색",
+    "Buscar objetos de escena",
+    "Rechercher des objets de scène"
+  ],
+  "scene.component.placeholder.1": [
+    "Find an object",
+    "搜索对象",
+    "搜尋物件",
+    "オブジェクトを検索",
+    "오브젝트 찾기",
+    "Buscar un objeto",
+    "Rechercher un objet"
+  ],
+  "scene.component.button.2": [
+    "Add object",
+    "添加对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "오브젝트 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "scene.component.button.3": [
+    "Layers",
+    "图层",
+    "圖層",
+    "レイヤー",
+    "레이어",
+    "Capas",
+    "Calques"
+  ],
+  "scene.component.label.2": [
+    "3D viewport",
+    "3D 视口",
+    "3D 檢視區",
+    "3D ビューポート",
+    "3D 뷰포트",
+    "Vista 3D",
+    "Vue 3D"
+  ],
+  "scene.component.button.4": [
+    "Move",
+    "移动",
+    "移動",
+    "移動",
+    "이동",
+    "Mover",
+    "Déplacer"
+  ],
+  "scene.component.button.5": [
+    "Rotate",
+    "旋转",
+    "旋轉",
+    "回転",
+    "회전",
+    "Rotar",
+    "Pivoter"
+  ],
+  "scene.component.button.6": [
+    "Scale",
+    "缩放",
+    "縮放",
+    "拡大・縮小",
+    "크기",
+    "Escalar",
+    "Redimensionner"
+  ],
+  "scene.component.button.7": [
+    "World",
+    "世界",
+    "世界",
+    "ワールド",
+    "월드",
+    "Mundo",
+    "Monde"
+  ],
+  "scene.component.button.8": [
+    "Perspective",
+    "透视",
+    "透視",
+    "透視",
+    "원근",
+    "Perspectiva",
+    "Perspective"
+  ],
+  "scene.component.button.9": [
+    "Snap",
+    "吸附",
+    "吸附",
+    "スナップ",
+    "스냅",
+    "Ajuste",
+    "Aimantation"
+  ],
+  "scene.component.note.2": [
+    "Viewport unavailable",
+    "视口不可交互",
+    "檢視區不可互動",
+    "ビューポートは操作できません",
+    "뷰포트를 사용할 수 없습니다",
+    "Vista no disponible",
+    "Vue indisponible"
+  ],
+  "scene.component.note.3": [
+    "Right-handed · Y up · meters",
+    "右手系 · Y 向上 · 米",
+    "右手系 · Y 向上 · 公尺",
+    "右手系 · Y アップ · メートル",
+    "오른손계 · Y 업 · 미터",
+    "Mano derecha · Y arriba · metros",
+    "Main droite · Y vers le haut · mètres"
+  ],
+  "scene.component.heading.2": [
+    "Inspector",
+    "对象属性",
+    "物件屬性",
+    "インスペクター",
+    "속성 검사기",
+    "Inspector",
+    "Inspecteur"
+  ],
+  "scene.component.label.3": [
+    "Scene object",
+    "场景对象",
+    "場景物件",
+    "シーンオブジェクト",
+    "장면 오브젝트",
+    "Objeto de escena",
+    "Objet de scène"
+  ],
+  "scene.component.heading.3": [
+    "Position (m)",
+    "位置（米）",
+    "位置（公尺）",
+    "位置（m）",
+    "위치(m)",
+    "Posición (m)",
+    "Position (m)"
+  ],
+  "scene.component.label.4": [
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X"
+  ],
+  "scene.component.label.5": [
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y"
+  ],
+  "scene.component.label.6": [
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z"
+  ],
+  "scene.component.note.4": [
+    "A completed gesture or numeric edit becomes one undoable change.",
+    "手势或数值编辑结束时形成一笔可撤销修改。",
+    "手勢或數值編輯結束時形成一筆可復原修改。",
+    "ジェスチャーまたは数値編集の完了時に、取り消しできる 1 件の変更になります。",
+    "제스처 또는 숫자 편집이 완료되면 실행 취소 가능한 한 번의 변경이 됩니다.",
+    "Un gesto o edición numérica completada se convierte en un cambio reversible.",
+    "Un geste ou une édition numérique terminée devient une modification annulable."
+  ],
+  "scene.component.list.1": [
+    "Collision and trigger",
+    "碰撞与触发",
+    "碰撞與觸發",
+    "衝突とトリガー",
+    "충돌과 트리거",
+    "Colisión y activación",
+    "Collision et déclencheur"
+  ],
+  "scene.component.list.2": [
+    "Camera and lighting",
+    "相机与光照",
+    "相機與光照",
+    "カメラとライティング",
+    "카메라와 조명",
+    "Cámara e iluminación",
+    "Caméra et éclairage"
+  ],
+  "scene.component.listsub.1": [
+    "Locate, edit and inspect them separately",
+    "可分别定位、编辑和调试",
+    "可分別定位、編輯和偵錯",
+    "それぞれ個別に特定、編集、検査できます",
+    "각각 따로 찾기, 편집, 검사할 수 있습니다",
+    "Permiten ubicarse, editarse e inspeccionarse por separado",
+    "Peuvent être localisés, modifiés et inspectés séparément"
+  ],
+  "scene.component.button.10": [
+    "Find workflow",
+    "定位工作流",
+    "定位工作流程",
+    "ワークフローを表示",
+    "워크플로 찾기",
+    "Localizar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "scene.component.button.11": [
+    "Review layout draft",
+    "审阅布局草稿",
+    "審閱配置草稿",
+    "レイアウト案を確認",
+    "배치 초안 검토",
+    "Revisar el borrador de diseño",
+    "Examiner le brouillon de disposition"
+  ],
+  "scene.component.button.12": [
+    "Import a model",
+    "模型导入",
+    "模型匯入",
+    "モデルをインポート",
+    "모델 가져오기",
+    "Importar modelo",
+    "Importer un modèle"
+  ],
+  "scene.component.button.13": [
+    "Landscape tools",
+    "横屏工具",
+    "橫向工具",
+    "横向ツール",
+    "가로 도구",
+    "Herramientas horizontales",
+    "Outils paysage"
+  ],
+  "scene.component.button.14": [
+    "Inspect recovery",
+    "查看恢复状态",
+    "檢視復原狀態",
+    "復旧状態を確認",
+    "복구 상태 확인",
+    "Inspeccionar la recuperación",
+    "Inspecter la recuperación"
+  ],
+  "scene.component.label.7": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.component.label.8": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.component.button.15": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.component.button.16": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.unsupported.button.1": [
+    "WebGL 2 could not start",
+    "设备未能启用 WebGL 2",
+    "裝置無法啟用 WebGL 2",
+    "WebGL 2 を起動できませんでした",
+    "WebGL 2를 시작할 수 없습니다",
+    "No se pudo iniciar WebGL 2",
+    "Impossible de démarrer WebGL 2"
+  ],
+  "scene.unsupported.heading.1": [
+    "Scene tree",
+    "场景树",
+    "場景樹",
+    "シーンツリー",
+    "장면 트리",
+    "Árbol de escena",
+    "Arborescence de la scène"
+  ],
+  "scene.unsupported.label.1": [
+    "Search scene objects",
+    "搜索场景对象",
+    "搜尋場景物件",
+    "シーンオブジェクトを検索",
+    "장면 오브젝트 검색",
+    "Buscar objetos de escena",
+    "Rechercher des objets de scène"
+  ],
+  "scene.unsupported.placeholder.1": [
+    "Find an object",
+    "搜索对象",
+    "搜尋物件",
+    "オブジェクトを検索",
+    "오브젝트 찾기",
+    "Buscar un objeto",
+    "Rechercher un objet"
+  ],
+  "scene.unsupported.button.2": [
+    "Add object",
+    "添加对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "오브젝트 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "scene.unsupported.button.3": [
+    "Layers",
+    "图层",
+    "圖層",
+    "レイヤー",
+    "레이어",
+    "Capas",
+    "Calques"
+  ],
+  "scene.unsupported.label.2": [
+    "3D viewport",
+    "3D 视口",
+    "3D 檢視區",
+    "3D ビューポート",
+    "3D 뷰포트",
+    "Vista 3D",
+    "Vue 3D"
+  ],
+  "scene.unsupported.button.4": [
+    "Move",
+    "移动",
+    "移動",
+    "移動",
+    "이동",
+    "Mover",
+    "Déplacer"
+  ],
+  "scene.unsupported.button.5": [
+    "Rotate",
+    "旋转",
+    "旋轉",
+    "回転",
+    "회전",
+    "Rotar",
+    "Pivoter"
+  ],
+  "scene.unsupported.button.6": [
+    "Scale",
+    "缩放",
+    "縮放",
+    "拡大・縮小",
+    "크기",
+    "Escalar",
+    "Redimensionner"
+  ],
+  "scene.unsupported.button.7": [
+    "World",
+    "世界",
+    "世界",
+    "ワールド",
+    "월드",
+    "Mundo",
+    "Monde"
+  ],
+  "scene.unsupported.button.8": [
+    "Perspective",
+    "透视",
+    "透視",
+    "透視",
+    "원근",
+    "Perspectiva",
+    "Perspective"
+  ],
+  "scene.unsupported.button.9": [
+    "Snap",
+    "吸附",
+    "吸附",
+    "スナップ",
+    "스냅",
+    "Ajuste",
+    "Aimantation"
+  ],
+  "scene.unsupported.note.1": [
+    "Viewport unavailable",
+    "视口不可交互",
+    "檢視區不可互動",
+    "ビューポートは操作できません",
+    "뷰포트를 사용할 수 없습니다",
+    "Vista no disponible",
+    "Vue indisponible"
+  ],
+  "scene.unsupported.note.2": [
+    "Right-handed · Y up · meters",
+    "右手系 · Y 向上 · 米",
+    "右手系 · Y 向上 · 公尺",
+    "右手系 · Y アップ · メートル",
+    "오른손계 · Y 업 · 미터",
+    "Mano derecha · Y arriba · metros",
+    "Main droite · Y vers le haut · mètres"
+  ],
+  "scene.unsupported.heading.2": [
+    "Inspector",
+    "对象属性",
+    "物件屬性",
+    "インスペクター",
+    "속성 검사기",
+    "Inspector",
+    "Inspecteur"
+  ],
+  "scene.unsupported.label.3": [
+    "Scene object",
+    "场景对象",
+    "場景物件",
+    "シーンオブジェクト",
+    "장면 오브젝트",
+    "Objeto de escena",
+    "Objet de scène"
+  ],
+  "scene.unsupported.heading.3": [
+    "Position (m)",
+    "位置（米）",
+    "位置（公尺）",
+    "位置（m）",
+    "위치(m)",
+    "Posición (m)",
+    "Position (m)"
+  ],
+  "scene.unsupported.label.4": [
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X"
+  ],
+  "scene.unsupported.label.5": [
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y"
+  ],
+  "scene.unsupported.label.6": [
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z"
+  ],
+  "scene.unsupported.note.3": [
+    "A completed gesture or numeric edit becomes one undoable change.",
+    "手势或数值编辑结束时形成一笔可撤销修改。",
+    "手勢或數值編輯結束時形成一筆可復原修改。",
+    "ジェスチャーまたは数値編集の完了時に、取り消しできる 1 件の変更になります。",
+    "제스처 또는 숫자 편집이 완료되면 실행 취소 가능한 한 번의 변경이 됩니다.",
+    "Un gesto o edición numérica completada se convierte en un cambio reversible.",
+    "Un geste ou une édition numérique terminée devient une modification annulable."
+  ],
+  "scene.unsupported.list.1": [
+    "Collision and trigger",
+    "碰撞与触发",
+    "碰撞與觸發",
+    "衝突とトリガー",
+    "충돌과 트리거",
+    "Colisión y activación",
+    "Collision et déclencheur"
+  ],
+  "scene.unsupported.list.2": [
+    "Camera and lighting",
+    "相机与光照",
+    "相機與光照",
+    "カメラとライティング",
+    "카메라와 조명",
+    "Cámara e iluminación",
+    "Caméra et éclairage"
+  ],
+  "scene.unsupported.listsub.1": [
+    "Locate, edit and inspect them separately",
+    "可分别定位、编辑和调试",
+    "可分別定位、編輯和偵錯",
+    "それぞれ個別に特定、編集、検査できます",
+    "각각 따로 찾기, 편집, 검사할 수 있습니다",
+    "Permiten ubicarse, editarse e inspeccionarse por separado",
+    "Peuvent être localisés, modifiés et inspectés séparément"
+  ],
+  "scene.unsupported.button.10": [
+    "Find workflow",
+    "定位工作流",
+    "定位工作流程",
+    "ワークフローを表示",
+    "워크플로 찾기",
+    "Localizar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "scene.unsupported.button.11": [
+    "Review layout draft",
+    "审阅布局草稿",
+    "審閱配置草稿",
+    "レイアウト案を確認",
+    "배치 초안 검토",
+    "Revisar el borrador de diseño",
+    "Examiner le brouillon de disposition"
+  ],
+  "scene.unsupported.button.12": [
+    "Import a model",
+    "模型导入",
+    "模型匯入",
+    "モデルをインポート",
+    "모델 가져오기",
+    "Importar modelo",
+    "Importer un modèle"
+  ],
+  "scene.unsupported.button.13": [
+    "Landscape tools",
+    "横屏工具",
+    "橫向工具",
+    "横向ツール",
+    "가로 도구",
+    "Herramientas horizontales",
+    "Outils paysage"
+  ],
+  "scene.unsupported.button.14": [
+    "Inspect recovery",
+    "查看恢复状态",
+    "檢視復原狀態",
+    "復旧状態を確認",
+    "복구 상태 확인",
+    "Inspeccionar la recuperación",
+    "Inspecter la recuperación"
+  ],
+  "scene.unsupported.label.7": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.unsupported.label.8": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.unsupported.button.15": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.unsupported.button.16": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.conflict.button.1": [
+    "Compare against the current value",
+    "查看原值和当前值",
+    "查看原始值和目前值",
+    "元の値と現在の値を比較",
+    "원래 값과 현재 값 비교",
+    "Comparar con el valor actual",
+    "Comparer avec la valeur actuelle"
+  ],
+  "scene.conflict.heading.1": [
+    "Scene tree",
+    "场景树",
+    "場景樹",
+    "シーンツリー",
+    "장면 트리",
+    "Árbol de escena",
+    "Arborescence de la scène"
+  ],
+  "scene.conflict.label.1": [
+    "Search scene objects",
+    "搜索场景对象",
+    "搜尋場景物件",
+    "シーンオブジェクトを検索",
+    "장면 오브젝트 검색",
+    "Buscar objetos de escena",
+    "Rechercher des objets de scène"
+  ],
+  "scene.conflict.placeholder.1": [
+    "Find an object",
+    "搜索对象",
+    "搜尋物件",
+    "オブジェクトを検索",
+    "오브젝트 찾기",
+    "Buscar un objeto",
+    "Rechercher un objet"
+  ],
+  "scene.conflict.button.2": [
+    "Add object",
+    "添加对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "오브젝트 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "scene.conflict.button.3": [
+    "Layers",
+    "图层",
+    "圖層",
+    "レイヤー",
+    "레이어",
+    "Capas",
+    "Calques"
+  ],
+  "scene.conflict.label.2": [
+    "3D viewport",
+    "3D 视口",
+    "3D 檢視區",
+    "3D ビューポート",
+    "3D 뷰포트",
+    "Vista 3D",
+    "Vue 3D"
+  ],
+  "scene.conflict.button.4": [
+    "Move",
+    "移动",
+    "移動",
+    "移動",
+    "이동",
+    "Mover",
+    "Déplacer"
+  ],
+  "scene.conflict.button.5": [
+    "Rotate",
+    "旋转",
+    "旋轉",
+    "回転",
+    "회전",
+    "Rotar",
+    "Pivoter"
+  ],
+  "scene.conflict.button.6": [
+    "Scale",
+    "缩放",
+    "縮放",
+    "拡大・縮小",
+    "크기",
+    "Escalar",
+    "Redimensionner"
+  ],
+  "scene.conflict.button.7": [
+    "World",
+    "世界",
+    "世界",
+    "ワールド",
+    "월드",
+    "Mundo",
+    "Monde"
+  ],
+  "scene.conflict.button.8": [
+    "Perspective",
+    "透视",
+    "透視",
+    "透視",
+    "원근",
+    "Perspectiva",
+    "Perspective"
+  ],
+  "scene.conflict.button.9": [
+    "Snap",
+    "吸附",
+    "吸附",
+    "スナップ",
+    "스냅",
+    "Ajuste",
+    "Aimantation"
+  ],
+  "scene.conflict.note.1": [
+    "Right-handed · Y up · meters",
+    "右手系 · Y 向上 · 米",
+    "右手系 · Y 向上 · 公尺",
+    "右手系 · Y アップ · メートル",
+    "오른손계 · Y 업 · 미터",
+    "Mano derecha · Y arriba · metros",
+    "Main droite · Y vers le haut · mètres"
+  ],
+  "scene.conflict.heading.2": [
+    "Inspector",
+    "对象属性",
+    "物件屬性",
+    "インスペクター",
+    "속성 검사기",
+    "Inspector",
+    "Inspecteur"
+  ],
+  "scene.conflict.label.3": [
+    "Scene object",
+    "场景对象",
+    "場景物件",
+    "シーンオブジェクト",
+    "장면 오브젝트",
+    "Objeto de escena",
+    "Objet de scène"
+  ],
+  "scene.conflict.heading.3": [
+    "Position (m)",
+    "位置（米）",
+    "位置（公尺）",
+    "位置（m）",
+    "위치(m)",
+    "Posición (m)",
+    "Position (m)"
+  ],
+  "scene.conflict.label.4": [
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X"
+  ],
+  "scene.conflict.label.5": [
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y"
+  ],
+  "scene.conflict.label.6": [
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z"
+  ],
+  "scene.conflict.note.2": [
+    "A completed gesture or numeric edit becomes one undoable change.",
+    "手势或数值编辑结束时形成一笔可撤销修改。",
+    "手勢或數值編輯結束時形成一筆可復原修改。",
+    "ジェスチャーまたは数値編集の完了時に、取り消しできる 1 件の変更になります。",
+    "제스처 또는 숫자 편집이 완료되면 실행 취소 가능한 한 번의 변경이 됩니다.",
+    "Un gesto o edición numérica completada se convierte en un cambio reversible.",
+    "Un geste ou une édition numérique terminée devient une modification annulable."
+  ],
+  "scene.conflict.list.1": [
+    "Collision and trigger",
+    "碰撞与触发",
+    "碰撞與觸發",
+    "衝突とトリガー",
+    "충돌과 트리거",
+    "Colisión y activación",
+    "Collision et déclencheur"
+  ],
+  "scene.conflict.list.2": [
+    "Camera and lighting",
+    "相机与光照",
+    "相機與光照",
+    "カメラとライティング",
+    "카메라와 조명",
+    "Cámara e iluminación",
+    "Caméra et éclairage"
+  ],
+  "scene.conflict.listsub.1": [
+    "Locate, edit and inspect them separately",
+    "可分别定位、编辑和调试",
+    "可分別定位、編輯和偵錯",
+    "それぞれ個別に特定、編集、検査できます",
+    "각각 따로 찾기, 편집, 검사할 수 있습니다",
+    "Permiten ubicarse, editarse e inspeccionarse por separado",
+    "Peuvent être localisés, modifiés et inspectés séparément"
+  ],
+  "scene.conflict.button.10": [
+    "Find workflow",
+    "定位工作流",
+    "定位工作流程",
+    "ワークフローを表示",
+    "워크플로 찾기",
+    "Localizar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "scene.conflict.button.11": [
+    "Review layout draft",
+    "审阅布局草稿",
+    "審閱配置草稿",
+    "レイアウト案を確認",
+    "배치 초안 검토",
+    "Revisar el borrador de diseño",
+    "Examiner le brouillon de disposition"
+  ],
+  "scene.conflict.button.12": [
+    "Import a model",
+    "模型导入",
+    "模型匯入",
+    "モデルをインポート",
+    "모델 가져오기",
+    "Importar modelo",
+    "Importer un modèle"
+  ],
+  "scene.conflict.button.13": [
+    "Landscape tools",
+    "横屏工具",
+    "橫向工具",
+    "横向ツール",
+    "가로 도구",
+    "Herramientas horizontales",
+    "Outils paysage"
+  ],
+  "scene.conflict.button.14": [
+    "Inspect recovery",
+    "查看恢复状态",
+    "檢視復原狀態",
+    "復旧状態を確認",
+    "복구 상태 확인",
+    "Inspeccionar la recuperación",
+    "Inspecter la recuperación"
+  ],
+  "scene.conflict.label.7": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.conflict.label.8": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.conflict.button.15": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.conflict.button.16": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.recover.note.1": [
+    "Rebuild from the last committed frame. The project version is intact; unconfirmed edits are not shown as saved.",
+    "以最后已提交画面重建视口，保留工程版本，不显示未确认的写入。",
+    "以最後已提交畫面重建檢視區，保留專案版本，不顯示未確認的寫入。",
+    "最後に確定したフレームからビューポートを再構築します。プロジェクトのバージョンは保持され、未確定の書き込みは保存済みとして表示されません。",
+    "마지막으로 커밋된 프레임으로 뷰포트를 다시 만듭니다. 프로젝트 버전은 유지되며, 확인되지 않은 쓰기는 저장된 것으로 표시하지 않습니다.",
+    "Reconstruye la vista desde el último fotograma confirmado. La versión del proyecto permanece intacta; las ediciones sin confirmar no se muestran como guardadas.",
+    "Reconstruis la vue à partir du dernier cadre validé. La version du projet reste intacte ; les modifications non confirmées ne sont pas présentées comme enregistrées."
+  ],
+  "scene.recover.button.1": [
+    "Rebuild viewport",
+    "重建视口",
+    "重建檢視區",
+    "ビューポートを再構築",
+    "뷰포트 다시 만들기",
+    "Reconstruir la vista",
+    "Reconstruire la vue"
+  ],
+  "scene.recover.heading.1": [
+    "Scene tree",
+    "场景树",
+    "場景樹",
+    "シーンツリー",
+    "장면 트리",
+    "Árbol de escena",
+    "Arborescence de la scène"
+  ],
+  "scene.recover.label.1": [
+    "Search scene objects",
+    "搜索场景对象",
+    "搜尋場景物件",
+    "シーンオブジェクトを検索",
+    "장면 오브젝트 검색",
+    "Buscar objetos de escena",
+    "Rechercher des objets de scène"
+  ],
+  "scene.recover.placeholder.1": [
+    "Find an object",
+    "搜索对象",
+    "搜尋物件",
+    "オブジェクトを検索",
+    "오브젝트 찾기",
+    "Buscar un objeto",
+    "Rechercher un objet"
+  ],
+  "scene.recover.button.2": [
+    "Add object",
+    "添加对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "오브젝트 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "scene.recover.button.3": [
+    "Layers",
+    "图层",
+    "圖層",
+    "レイヤー",
+    "레이어",
+    "Capas",
+    "Calques"
+  ],
+  "scene.recover.label.2": [
+    "3D viewport",
+    "3D 视口",
+    "3D 檢視區",
+    "3D ビューポート",
+    "3D 뷰포트",
+    "Vista 3D",
+    "Vue 3D"
+  ],
+  "scene.recover.button.4": [
+    "Move",
+    "移动",
+    "移動",
+    "移動",
+    "이동",
+    "Mover",
+    "Déplacer"
+  ],
+  "scene.recover.button.5": [
+    "Rotate",
+    "旋转",
+    "旋轉",
+    "回転",
+    "회전",
+    "Rotar",
+    "Pivoter"
+  ],
+  "scene.recover.button.6": [
+    "Scale",
+    "缩放",
+    "縮放",
+    "拡大・縮小",
+    "크기",
+    "Escalar",
+    "Redimensionner"
+  ],
+  "scene.recover.button.7": [
+    "World",
+    "世界",
+    "世界",
+    "ワールド",
+    "월드",
+    "Mundo",
+    "Monde"
+  ],
+  "scene.recover.button.8": [
+    "Perspective",
+    "透视",
+    "透視",
+    "透視",
+    "원근",
+    "Perspectiva",
+    "Perspective"
+  ],
+  "scene.recover.button.9": [
+    "Snap",
+    "吸附",
+    "吸附",
+    "スナップ",
+    "스냅",
+    "Ajuste",
+    "Aimantation"
+  ],
+  "scene.recover.note.2": [
+    "Viewport unavailable",
+    "视口不可交互",
+    "檢視區不可互動",
+    "ビューポートは操作できません",
+    "뷰포트를 사용할 수 없습니다",
+    "Vista no disponible",
+    "Vue indisponible"
+  ],
+  "scene.recover.note.3": [
+    "Right-handed · Y up · meters",
+    "右手系 · Y 向上 · 米",
+    "右手系 · Y 向上 · 公尺",
+    "右手系 · Y アップ · メートル",
+    "오른손계 · Y 업 · 미터",
+    "Mano derecha · Y arriba · metros",
+    "Main droite · Y vers le haut · mètres"
+  ],
+  "scene.recover.heading.2": [
+    "Inspector",
+    "对象属性",
+    "物件屬性",
+    "インスペクター",
+    "속성 검사기",
+    "Inspector",
+    "Inspecteur"
+  ],
+  "scene.recover.label.3": [
+    "Scene object",
+    "场景对象",
+    "場景物件",
+    "シーンオブジェクト",
+    "장면 오브젝트",
+    "Objeto de escena",
+    "Objet de scène"
+  ],
+  "scene.recover.heading.3": [
+    "Position (m)",
+    "位置（米）",
+    "位置（公尺）",
+    "位置（m）",
+    "위치(m)",
+    "Posición (m)",
+    "Position (m)"
+  ],
+  "scene.recover.label.4": [
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X",
+    "X"
+  ],
+  "scene.recover.label.5": [
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y",
+    "Y"
+  ],
+  "scene.recover.label.6": [
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z",
+    "Z"
+  ],
+  "scene.recover.note.4": [
+    "A completed gesture or numeric edit becomes one undoable change.",
+    "手势或数值编辑结束时形成一笔可撤销修改。",
+    "手勢或數值編輯結束時形成一筆可復原修改。",
+    "ジェスチャーまたは数値編集の完了時に、取り消しできる 1 件の変更になります。",
+    "제스처 또는 숫자 편집이 완료되면 실행 취소 가능한 한 번의 변경이 됩니다.",
+    "Un gesto o edición numérica completada se convierte en un cambio reversible.",
+    "Un geste ou une édition numérique terminée devient une modification annulable."
+  ],
+  "scene.recover.list.1": [
+    "Collision and trigger",
+    "碰撞与触发",
+    "碰撞與觸發",
+    "衝突とトリガー",
+    "충돌과 트리거",
+    "Colisión y activación",
+    "Collision et déclencheur"
+  ],
+  "scene.recover.list.2": [
+    "Camera and lighting",
+    "相机与光照",
+    "相機與光照",
+    "カメラとライティング",
+    "카메라와 조명",
+    "Cámara e iluminación",
+    "Caméra et éclairage"
+  ],
+  "scene.recover.listsub.1": [
+    "Locate, edit and inspect them separately",
+    "可分别定位、编辑和调试",
+    "可分別定位、編輯和偵錯",
+    "それぞれ個別に特定、編集、検査できます",
+    "각각 따로 찾기, 편집, 검사할 수 있습니다",
+    "Permiten ubicarse, editarse e inspeccionarse por separado",
+    "Peuvent être localisés, modifiés et inspectés séparément"
+  ],
+  "scene.recover.button.10": [
+    "Find workflow",
+    "定位工作流",
+    "定位工作流程",
+    "ワークフローを表示",
+    "워크플로 찾기",
+    "Localizar el flujo de trabajo",
+    "Localiser le workflow"
+  ],
+  "scene.recover.button.11": [
+    "Review layout draft",
+    "审阅布局草稿",
+    "審閱配置草稿",
+    "レイアウト案を確認",
+    "배치 초안 검토",
+    "Revisar el borrador de diseño",
+    "Examiner le brouillon de disposition"
+  ],
+  "scene.recover.button.12": [
+    "Import a model",
+    "模型导入",
+    "模型匯入",
+    "モデルをインポート",
+    "모델 가져오기",
+    "Importar modelo",
+    "Importer un modèle"
+  ],
+  "scene.recover.button.13": [
+    "Landscape tools",
+    "横屏工具",
+    "橫向工具",
+    "横向ツール",
+    "가로 도구",
+    "Herramientas horizontales",
+    "Outils paysage"
+  ],
+  "scene.recover.button.14": [
+    "Inspect recovery",
+    "查看恢复状态",
+    "檢視復原狀態",
+    "復旧状態を確認",
+    "복구 상태 확인",
+    "Inspeccionar la recuperación",
+    "Inspecter la recuperación"
+  ],
+  "scene.recover.label.7": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.recover.label.8": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ],
+  "scene.recover.button.15": [
+    "Local",
+    "局部",
+    "局部",
+    "ローカル",
+    "로컬",
+    "Local",
+    "Local"
+  ],
+  "scene.recover.button.16": [
+    "Orthographic",
+    "正交",
+    "正交",
+    "正交",
+    "직교",
+    "Ortográfica",
+    "Orthographique"
+  ]
+}

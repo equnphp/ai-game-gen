@@ -28,7 +28,7 @@ const BUTTON_TEXT: Color32 = Color32::from_rgb(25, 79, 180);
 const BUTTON_DANGER: Color32 = Color32::from_rgb(155, 43, 66);
 
 /// 状态语气同时决定颜色和前置图标，避免只靠红绿表达状态。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
     Neutral,
     Ok,
@@ -112,21 +112,26 @@ fn blend(from: Color32, to: Color32, t: f32) -> Color32 {
 /// 带前置圆点的状态标签，对应样式表 .pill。
 pub(crate) fn pill(ui: &mut egui::Ui, text: &str, tone: Tone) -> egui::Response {
     let (color, fill, border) = tone.colors();
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1., border))
-        .corner_radius(5)
-        .inner_margin(egui::Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.set_min_height(18.);
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.;
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(5., 5.), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 2.5, color);
-                ui.label(RichText::new(text).size(11.).color(color));
+    // 标签是行内元素：高度固定为内容行，不随所在面板的可用高度拉伸。
+    ui.scope(|ui| {
+        ui.set_max_height(22.);
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1., border))
+            .corner_radius(5)
+            .inner_margin(egui::Margin::symmetric(7, 2))
+            .show(ui, |ui| {
+                // border-box 下最小高度 22：去掉上下内边距 4 与描边 2，内容至少 16。
+                ui.set_min_height(16.);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(5., 5.), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 2.5, color);
+                    ui.label(RichText::new(text).size(11.).color(color));
+                })
             })
-        })
-        .response
+    })
+    .response
 }
 
 /// 标题加说明的提示条，可带一行操作，对应样式表 .banner。

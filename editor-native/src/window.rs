@@ -1,7 +1,8 @@
 use crate::project::{self, Action, Snapshot, Update};
 use crate::{
-    map_copy,
+    chat_panel, map_copy,
     map_workspace::{self, MapContext, ReviewIntent, Workspace},
+    shell,
 };
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
@@ -49,6 +50,11 @@ pub(crate) fn open(
                 project_create: Default::default(),
                 illustrations: Default::default(),
                 show_project_create: false,
+                place: shell::Place::Scene,
+                chat: Default::default(),
+                chat_messages: Vec::new(),
+                queued_create: None,
+                created_pending: false,
                 pending_open: None,
                 read_only: false,
                 draft: String::new(),
@@ -85,6 +91,8 @@ mod project_home;
 mod project_create;
 #[path = "window_chrome.rs"]
 mod window_chrome;
+#[path = "workspace.rs"]
+mod workspace;
 struct Editor {
     versions: Option<crate::versions::Panel>,
     title_glyphs: egui::TextureHandle,
@@ -114,6 +122,13 @@ struct Editor {
     project_create: project_create::Form,
     illustrations: project_create::Illustrations,
     show_project_create: bool,
+    /// 已打开工程时侧栏所在的页面。
+    place: shell::Place,
+    chat: chat_panel::ChatPanel,
+    chat_messages: Vec<chat_panel::ChatMessage>,
+    /// 已有工程打开时排队的新建意图，等关闭回执到达后再创建。
+    queued_create: Option<(String, project::AuthoringMode)>,
+    created_pending: bool,
     /// 已发出打开请求、尚未收到回执的工程目录，用来把 Core 的只读拒绝落到对应提示。
     pending_open: Option<String>,
     read_only: bool,
@@ -202,6 +217,16 @@ impl Editor {
             if self.show_project_create && update.result.is_ok() && self.view.project_id.is_some() {
                 self.show_project_create = false;
                 self.home_details = false;
+                self.project_create = Default::default();
+            }
+            // 已有工程关闭后执行排队的新建；创建成功回到场景页。
+            if self.view.project_id.is_none() && let Some((name, mode)) = self.queued_create.take() {
+                self.created_pending = true;
+                self.send(Action::Create(name, mode));
+            }
+            if self.created_pending && self.view.project_id.is_some() {
+                self.created_pending = false;
+                self.place = shell::Place::Scene;
                 self.project_create = Default::default();
             }
             // 只读查询保留编辑内容和最近的写入回执；其结果只更新采用状态。
@@ -943,186 +968,6 @@ impl eframe::App for Editor {
             self.navigate(target, ui.ctx());
             ui.ctx().request_repaint();
         }
-        let dirty = self.dirty();
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("GameGen");
-                egui::ComboBox::from_id_salt("editor-language")
-                    .selected_text(map_copy::LANGUAGES[self.map_copy.locale()])
-                    .show_ui(ui, |ui| {
-                        for (i, label) in map_copy::LANGUAGES.iter().enumerate() {
-                            if ui
-                                .selectable_label(i == self.map_copy.locale(), *label)
-                                .clicked()
-                                && let Err(e) = self.map_copy.select(i, &self.projects_root)
-                            {
-                                self.notice = e;
-                            }
-                        }
-                    });
-                if ui
-                    .add_enabled(
-                        !dirty && !self.busy,
-                        egui::Button::new(self.map_copy.t("sComponents")),
-                    )
-                    .clicked()
-                {
-                    self.components = Some(Default::default());
-                }
-                if open {
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            !dirty && !self.busy,
-                            egui::Button::new(self.map_copy.t("hTitle")),
-                        )
-                        .clicked()
-                    {
-                        self.open_versions();
-                    }
-                    let writable = self.available && !self.busy && !self.view.read_only;
-                    if ui
-                        .add_enabled(
-                            !dirty && !self.busy,
-                            egui::Button::new(self.map_copy.t("xTitle")),
-                        )
-                        .clicked()
-                    {
-                        self.view.exports = None;
-                        self.exports = Some(Default::default());
-                        self.send(Action::ExportCatalog);
-                    }
-                    let selected_graph = self
-                        .view
-                        .selected
-                        .as_ref()
-                        .is_some_and(|d| d["kind"] == "graph" && d["schemaVersion"] == 2);
-                    for (key, workflow) in [("gBehavior", false), ("gWorkflow", true)] {
-                        if selected_graph && workflow {
-                            continue;
-                        }
-                        let label = if selected_graph {
-                            self.map_copy.t("gTitle")
-                        } else {
-                            self.map_copy.t(key)
-                        };
-                        if ui
-                            .add_enabled(!dirty && !self.busy, egui::Button::new(label))
-                            .clicked()
-                        {
-                            self.graph =
-                                Some(crate::graph_panel::GraphPanel::open(&self.view, workflow));
-                            self.send(Action::GraphCatalog);
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            !dirty && !self.busy,
-                            egui::Button::new(self.map_copy.t("library")),
-                        )
-                        .clicked()
-                    {
-                        self.assets = Some(crate::asset_panel::AssetPanel::default());
-                        self.send(Action::Assets);
-                    }
-                    if let (Some(project), Some(branch)) =
-                        (&self.view.project_id, &self.view.branch_id)
-                        && ui
-                            .add_enabled(
-                                !dirty && !self.busy,
-                                egui::Button::new(self.map_copy.t("map_title")),
-                            )
-                            .clicked()
-                    {
-                        self.map_notice = None;
-                        self.map = Some(Workspace::open(
-                            self.projects_root.clone(),
-                            project.clone(),
-                            branch.clone(),
-                            self.view.head.clone(),
-                            ui.ctx(),
-                        ));
-                    }
-                    if ui
-                        .add_enabled(
-                            writable && dirty && !self.draft.trim().is_empty(),
-                            egui::Button::new(self.map_copy.t("aSave")),
-                        )
-                        .clicked()
-                    {
-                        self.send(Action::Rename(self.draft.clone()));
-                    }
-                    if ui
-                        .add_enabled(
-                            dirty && !self.busy,
-                            egui::Button::new(self.map_copy.t("aDiscard")),
-                        )
-                        .clicked()
-                    {
-                        self.draft = self.saved_name().to_owned();
-                    }
-                    if ui
-                        .add_enabled(
-                            writable && !dirty && self.view.undo,
-                            egui::Button::new(self.map_copy.t("aUndo")),
-                        )
-                        .clicked()
-                    {
-                        self.send(Action::Undo);
-                    }
-                    if ui
-                        .add_enabled(
-                            writable && !dirty && self.view.redo,
-                            egui::Button::new(self.map_copy.t("aRedo")),
-                        )
-                        .clicked()
-                    {
-                        self.send(Action::Redo);
-                    }
-                    if ui
-                        .add_enabled(
-                            !dirty && !self.busy,
-                            egui::Button::new(self.map_copy.t("aReload")),
-                        )
-                        .clicked()
-                    {
-                        self.send(Action::Refresh);
-                    }
-                    if ui
-                        .add_enabled(
-                            !dirty && !self.busy,
-                            egui::Button::new(self.map_copy.t("pClose")),
-                        )
-                        .clicked()
-                    {
-                        self.send(Action::Close);
-                    }
-                }
-                if self.busy {
-                    ui.spinner();
-                }
-            });
-        });
-        if !self.notice.trim().is_empty() {
-            egui::Panel::bottom("status").show(ui, |ui| {
-                ui.label(&self.notice);
-            });
-        }
-        if open {
-            egui::Panel::left("documents")
-                .default_size(270.0)
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(!self.busy, |ui| self.documents(ui));
-                });
-        }
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_enabled_ui(self.available && !self.busy, |ui| {
-                if open {
-                    self.inspector(ui);
-                } else {
-                    self.projects(ui);
-                }
-            });
-        });
+        self.show_workspace(ui, _frame);
     }
 }

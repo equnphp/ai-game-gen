@@ -1,0 +1,74 @@
+{
+  "shell.saved": [
+    "Saved · {0}",
+    "已保存 · {0}",
+    "已儲存 · {0}",
+    "保存済み · {0}",
+    "저장됨 · {0}",
+    "Guardado · {0}",
+    "Enregistré · {0}"
+  ],
+  "shell.pending.title": [
+    "Not available in this build yet",
+    "当前版本尚未提供此页面",
+    "目前版本尚未提供此頁面",
+    "このビルドではまだ利用できません",
+    "이 빌드에서는 아직 제공되지 않음",
+    "Aún no disponible en esta versión",
+    "Pas encore disponible dans cette version"
+  ],
+  "shell.pending.note": [
+    "This page is being developed and will appear here when it is ready. Existing projects are not changed.",
+    "该页面正在开发，完成后会出现在这里。已有工程不受影响。",
+    "此頁面正在開發，完成後會出現在這裡。既有工程不受影響。",
+    "開発中です。完了するとここに表示されます。既存のプロジェクトは変更されません。",
+    "개발 중이며 완료되면 여기에 표시됩니다. 기존 프로젝트는 변경되지 않습니다.",
+    "Está en desarrollo y aparecerá aquí cuando esté listo. Los proyectos existentes no cambian.",
+    "En cours de développement ; cette page apparaîtra ici lorsqu’elle sera prête. Les projets existants ne sont pas modifiés."
+  ],
+  "shell.legacy.menu": [
+    "Project tools",
+    "工程工具",
+    "工程工具",
+    "プロジェクトツール",
+    "프로젝트 도구",
+    "Herramientas del proyecto",
+    "Outils du projet"
+  ],
+  "shell.legacy.documents": [
+    "All documents",
+    "全部文档",
+    "全部文件",
+    "すべてのドキュメント",
+    "모든 문서",
+    "Todos los documentos",
+    "Tous les documents"
+  ],
+  "shell.legacy.history": [
+    "History",
+    "历史记录",
+    "歷史記錄",
+    "履歴",
+    "기록",
+    "Historial",
+    "Historique"
+  ],
+  "shell.legacy.settings": [
+    "Components and settings",
+    "组件与设置",
+    "元件與設定",
+    "コンポーネントと設定",
+    "구성 요소 및 설정",
+    "Componentes y ajustes",
+    "Composants et paramètres"
+  ],
+  "workspace.playtest": [
+    "Playtest",
+    "试玩",
+    "試玩",
+    "テストプレイ",
+    "플레이테스트",
+    "Probar",
+    "Tester"
+  ]
+}

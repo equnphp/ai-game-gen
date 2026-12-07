@@ -1,0 +1,137 @@
+{
+  "shell.nav.create": [
+    "New project",
+    "新建工程",
+    "新建工程",
+    "新規プロジェクト",
+    "새 프로젝트",
+    "Nuevo proyecto",
+    "Nouveau projet"
+  ],
+  "shell.nav.templates": [
+    "Templates",
+    "模板库",
+    "範本庫",
+    "テンプレート",
+    "템플릿",
+    "Plantillas",
+    "Modèles"
+  ],
+  "shell.nav.scene": [
+    "3D scene",
+    "3D 场景",
+    "3D 場景",
+    "3D シーン",
+    "3D 장면",
+    "Escena 3D",
+    "Scène 3D"
+  ],
+  "shell.nav.imports": [
+    "Models & assets",
+    "模型与资源",
+    "模型與資源",
+    "モデルとアセット",
+    "모델 및 에셋",
+    "Modelos y recursos",
+    "Modèles et ressources"
+  ],
+  "shell.nav.workflow": [
+    "Workflow",
+    "工作流",
+    "工作流",
+    "ワークフロー",
+    "워크플로",
+    "Flujo de trabajo",
+    "Flux de travail"
+  ],
+  "shell.nav.chat": [
+    "Chat authoring",
+    "对话创作",
+    "對話創作",
+    "対話制作",
+    "대화 제작",
+    "Creación por chat",
+    "Création par chat"
+  ],
+  "shell.nav.tuning": [
+    "Playtest tuning",
+    "试玩调参",
+    "試玩調參",
+    "テストプレイ調整",
+    "플레이테스트 조정",
+    "Ajuste de prueba",
+    "Réglage de test"
+  ],
+  "shell.nav.evidence": [
+    "Run history",
+    "试玩与复验",
+    "試玩與複驗",
+    "実行履歴",
+    "실행 기록",
+    "Historial de ejecuciones",
+    "Historique des exécutions"
+  ],
+  "shell.nav.capture": [
+    "Covers & screenshots",
+    "封面与截图",
+    "封面與截圖",
+    "カバーとスクリーンショット",
+    "커버 및 스크린샷",
+    "Portadas y capturas",
+    "Pochettes et captures"
+  ],
+  "shell.nav.clip": [
+    "Trailer editor",
+    "预告剪辑",
+    "預告剪輯",
+    "トレーラー編集",
+    "트레일러 편집",
+    "Editor de tráiler",
+    "Éditeur de bande-annonce"
+  ],
+  "shell.nav.publish": [
+    "Publish & export",
+    "发布与导出",
+    "發布與匯出",
+    "公開と書き出し",
+    "게시 및 내보내기",
+    "Publicar y exportar",
+    "Publier et exporter"
+  ],
+  "shell.workspace": [
+    "Workspace",
+    "创作工作区",
+    "創作工作區",
+    "ワークスペース",
+    "작업 공간",
+    "Espacio de trabajo",
+    "Espace de travail"
+  ],
+  "shell.local": [
+    "Local project · {0}",
+    "本机工程 · {0}",
+    "本機工程 · {0}",
+    "ローカルプロジェクト · {0}",
+    "로컬 프로젝트 · {0}",
+    "Proyecto local · {0}",
+    "Projet local · {0}"
+  ],
+  "shell.stored": [
+    "Project stored locally",
+    "当前工程保存在本机",
+    "目前工程保存在本機",
+    "プロジェクトはこの端末に保存されています",
+    "프로젝트가 이 기기에 저장되어 있습니다",
+    "Proyecto guardado en este equipo",
+    "Projet enregistré sur cet appareil"
+  ],
+  "shell.nav.scene2d": [
+    "Scene",
+    "场景",
+    "場景",
+    "シーン",
+    "장면",
+    "Escena",
+    "Scène"
+  ]
+}

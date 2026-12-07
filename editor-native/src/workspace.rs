@@ -1,0 +1,424 @@
+//! 打开工程后的工作区：新设计稿的外壳（侧栏、工作区栏、页面内容）与导航。
+//! 已有页面（场景编辑、资源、工作流、发布）先嵌入工作区，新画板逐个接入；
+//! 尚未实现的页面如实说明，不用示例数据冒充结果。
+use super::{Action, Editor, Workspace};
+use crate::{
+    chat_panel::{self, ChatFacts, ChatIntent, ChatMessage, ReadScope, Speaker},
+    design::{self, ButtonKind, Tone},
+    map_copy,
+    shell::{self, Place, ShellState},
+};
+use eframe::egui::{self, RichText};
+
+impl Editor {
+    /// 示例工程之外的维度：含 scene3d 文档为 3D，其余按 2D。
+    pub(super) fn project_dimension(&self) -> &'static str {
+        if self.view.documents.iter().any(|document| document["kind"] == "scene3d") {
+            "3D"
+        } else {
+            "2D"
+        }
+    }
+
+    /// 侧栏导航。忙碌或场景页有未保存的名称草稿时保留当前页并提示。
+    fn go(&mut self, place: Place, ctx: &egui::Context) {
+        if place == self.place {
+            return;
+        }
+        if self.busy {
+            self.notice = self.map_copy.t("pBusy").into();
+            return;
+        }
+        if self.place == Place::Scene && self.dirty() && place != Place::Scene {
+            self.notice = self.map_copy.t("pDirty").into();
+            return;
+        }
+        self.place = place;
+        // 资源、工作流与发布沿用既有页面，首次进入时加载各自的目录。
+        match place {
+            Place::Imports if self.assets.is_none() => {
+                self.assets = Some(Default::default());
+                self.send(Action::Assets);
+            }
+            Place::Workflow if self.graph.is_none() => {
+                self.graph = Some(crate::graph_panel::GraphPanel::open(&self.view, true));
+                self.send(Action::GraphCatalog);
+            }
+            Place::Publish if self.exports.is_none() => {
+                self.view.exports = None;
+                self.exports = Some(Default::default());
+                self.send(Action::ExportCatalog);
+            }
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+
+    fn page_title(&self) -> String {
+        match (self.place, self.project_dimension()) {
+            (Place::Scene, "2D" | "2.5D") => self.map_copy.t("shell.nav.scene2d").to_owned(),
+            _ => self.map_copy.t(&format!("shell.nav.{}", self.place.id())).to_owned(),
+        }
+    }
+
+    /// 工作区栏路径里的状态名；没有对应状态文案的页面沿用页面标题。
+    fn state_title(&self) -> String {
+        let key = match self.place {
+            Place::Create => "create.state.mode",
+            Place::Chat => match self.chat.phase() {
+                chat_panel::ChatPhase::Consult => "chat.state.consult",
+                chat_panel::ChatPhase::Scope => "chat.state.scope",
+                chat_panel::ChatPhase::Plan => "chat.state.plan",
+                chat_panel::ChatPhase::Clarify => "chat.state.clarify",
+                chat_panel::ChatPhase::Quote => "chat.state.quote",
+                chat_panel::ChatPhase::Unknown => "chat.state.unknown",
+                chat_panel::ChatPhase::Offline => "chat.state.offline",
+            },
+            Place::Scene => "scene.state.edit",
+            _ => "",
+        };
+        let title = self.map_copy.t(key);
+        if title.is_empty() {
+            self.page_title()
+        } else {
+            title.to_owned()
+        }
+    }
+
+    pub(super) fn show_workspace(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let copy = self.map_copy;
+        // 样式表在 780px 以下把侧栏收成顶部导航条。
+        let narrow = ui.available_width() < 780.;
+        let state = ShellState {
+            project: &self.view.name,
+            dimension: self.project_dimension(),
+            current: self.place,
+            copy,
+        };
+        let go = if narrow { shell::strip(ui, state) } else { shell::sidebar(ui, state) };
+        let path = format!("{} / {}", self.view.name, self.state_title());
+        let title = self.page_title();
+        let mut play = false;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(design::PAPER))
+            .show(ui, |ui| {
+                let saved = copy.t("shell.saved").replace("{0}", &format!("r{}", self.view.head));
+                let scene = self.place == Place::Scene;
+                design::workspace_bar(ui, &path, &title, |ui| {
+                    design::pill(ui, &saved, Tone::Ok);
+                    if scene {
+                        ui.add_space(8.);
+                        let button = design::button(copy.t("workspace.playtest"), Some("播放"), ButtonKind::Primary);
+                        play = ui.add(button).clicked();
+                    }
+                });
+                egui::Frame::new()
+                    .fill(design::CANVAS)
+                    .inner_margin(if narrow { 9 } else { 17 })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(ui.available_height());
+                        self.desk(ui, frame);
+                    });
+            });
+        if play {
+            self.go(Place::Tuning, ui.ctx());
+        }
+        if let Some(place) = go {
+            self.go(place, ui.ctx());
+        }
+    }
+
+    fn desk(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        match self.place {
+            Place::Create => {
+                // 外壳已经提供工作区栏，新建页只画表单。
+                if let Some(intent) = self.create_page(ui, false) {
+                    match intent {
+                        super::project_create::Intent::Leave => self.place = Place::Scene,
+                        super::project_create::Intent::OpenReadOnly(directory) => {
+                            self.open_project(directory, true)
+                        }
+                        super::project_create::Intent::Create(name, mode) => self.start_create(name, mode),
+                    }
+                }
+            }
+            Place::Chat => self.chat_page(ui),
+            Place::Scene => self.legacy_editor(ui),
+            Place::Imports => {
+                if let Some(panel) = self.assets.as_mut() {
+                    let intent = panel.show(ui, self.map_copy, &self.view, self.busy);
+                    if let crate::asset_panel::Intent::Run(action) = intent {
+                        self.send(action);
+                    }
+                } else {
+                    self.pending(ui);
+                }
+            }
+            Place::Workflow => {
+                if let Some(panel) = self.graph.as_mut() {
+                    let intent = panel.show(ui, self.map_copy, &self.view, self.busy);
+                    if let crate::graph_panel::Intent::Run(action) = intent {
+                        self.send(action);
+                    }
+                } else {
+                    self.pending(ui);
+                }
+            }
+            Place::Publish => {
+                if let Some(panel) = self.exports.as_mut() {
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    let hwnd = {
+                        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                        match frame.window_handle().map(|handle| handle.as_raw()) {
+                            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+                            _ => 0,
+                        }
+                    };
+                    #[cfg(not(all(windows, target_arch = "x86_64")))]
+                    let _ = frame;
+                    let intent = panel.show(
+                        ui,
+                        self.map_copy,
+                        &self.view,
+                        self.busy,
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        hwnd,
+                    );
+                    if let crate::export_panel::Intent::Run(action) = intent {
+                        self.send(action);
+                    }
+                } else {
+                    self.pending(ui);
+                }
+            }
+            Place::Templates | Place::Tuning | Place::Evidence | Place::Capture | Place::Clip => self.pending(ui),
+        }
+    }
+
+    /// 该画板尚未实现：如实说明，不展示示例数据。
+    fn pending(&mut self, ui: &mut egui::Ui) {
+        let copy = self.map_copy;
+        design::panel(ui, |ui| {
+            design::panel_heading(ui, copy.t("shell.pending.title"));
+            design::section_note(ui, copy.t("shell.pending.note"));
+        });
+    }
+
+    /// 对话创作页。当前没有模型服务：保持离线状态，用户的发言照常进入记录。
+    fn chat_page(&mut self, ui: &mut egui::Ui) {
+        let copy = self.map_copy;
+        let offline = || ChatMessage {
+            speaker: Speaker::Assistant,
+            text: copy.t("chat.offline.assistant.1").to_owned(),
+        };
+        if self.chat_messages.is_empty() {
+            self.chat_messages.push(offline());
+        }
+        let revision = format!("r{}", self.view.head);
+        let stages = Vec::new();
+        let facts = ChatFacts {
+            saved_revision: &revision,
+            stages: &stages,
+            confirm_enabled: false,
+            busy: self.busy,
+            read_scope: ReadScope::Project,
+        };
+        let intent = self.chat.show(ui, copy, &self.chat_messages, facts);
+        if let Some(ChatIntent::Send(text)) = intent {
+            self.chat_messages.push(ChatMessage { speaker: Speaker::User, text });
+            self.chat_messages.push(offline());
+        }
+        if !self.notice.is_empty() {
+            ui.add_space(4.);
+            ui.label(RichText::new(&self.notice).size(12.).color(design::RED));
+        }
+    }
+
+    /// 既有场景编辑页（工具栏、文档列表、检查器）。新场景画板接入前，
+    /// 它作为「场景」页内容保留历史记录、组件、地图、撤销重做等全部既有能力。
+    fn legacy_editor(&mut self, ui: &mut egui::Ui) {
+        let open = self.view.project_id.is_some();
+        let dirty = self.dirty();
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("GameGen");
+                egui::ComboBox::from_id_salt("editor-language")
+                    .selected_text(map_copy::LANGUAGES[self.map_copy.locale()])
+                    .show_ui(ui, |ui| {
+                        for (i, label) in map_copy::LANGUAGES.iter().enumerate() {
+                            if ui
+                                .selectable_label(i == self.map_copy.locale(), *label)
+                                .clicked()
+                                && let Err(e) = self.map_copy.select(i, &self.projects_root)
+                            {
+                                self.notice = e;
+                            }
+                        }
+                    });
+                if ui
+                    .add_enabled(
+                        !dirty && !self.busy,
+                        egui::Button::new(self.map_copy.t("sComponents")),
+                    )
+                    .clicked()
+                {
+                    self.components = Some(Default::default());
+                }
+                if open {
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("hTitle")),
+                        )
+                        .clicked()
+                    {
+                        self.open_versions();
+                    }
+                    let writable = self.available && !self.busy && !self.view.read_only;
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("xTitle")),
+                        )
+                        .clicked()
+                    {
+                        self.view.exports = None;
+                        self.exports = Some(Default::default());
+                        self.send(Action::ExportCatalog);
+                    }
+                    let selected_graph = self
+                        .view
+                        .selected
+                        .as_ref()
+                        .is_some_and(|d| d["kind"] == "graph" && d["schemaVersion"] == 2);
+                    for (key, workflow) in [("gBehavior", false), ("gWorkflow", true)] {
+                        if selected_graph && workflow {
+                            continue;
+                        }
+                        let label = if selected_graph {
+                            self.map_copy.t("gTitle")
+                        } else {
+                            self.map_copy.t(key)
+                        };
+                        if ui
+                            .add_enabled(!dirty && !self.busy, egui::Button::new(label))
+                            .clicked()
+                        {
+                            self.graph =
+                                Some(crate::graph_panel::GraphPanel::open(&self.view, workflow));
+                            self.send(Action::GraphCatalog);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("library")),
+                        )
+                        .clicked()
+                    {
+                        self.assets = Some(crate::asset_panel::AssetPanel::default());
+                        self.send(Action::Assets);
+                    }
+                    if let (Some(project), Some(branch)) =
+                        (&self.view.project_id, &self.view.branch_id)
+                        && ui
+                            .add_enabled(
+                                !dirty && !self.busy,
+                                egui::Button::new(self.map_copy.t("map_title")),
+                            )
+                            .clicked()
+                    {
+                        self.map_notice = None;
+                        self.map = Some(Workspace::open(
+                            self.projects_root.clone(),
+                            project.clone(),
+                            branch.clone(),
+                            self.view.head.clone(),
+                            ui.ctx(),
+                        ));
+                    }
+                    if ui
+                        .add_enabled(
+                            writable && dirty && !self.draft.trim().is_empty(),
+                            egui::Button::new(self.map_copy.t("aSave")),
+                        )
+                        .clicked()
+                    {
+                        self.send(Action::Rename(self.draft.clone()));
+                    }
+                    if ui
+                        .add_enabled(
+                            dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("aDiscard")),
+                        )
+                        .clicked()
+                    {
+                        self.draft = self.saved_name().to_owned();
+                    }
+                    if ui
+                        .add_enabled(
+                            writable && !dirty && self.view.undo,
+                            egui::Button::new(self.map_copy.t("aUndo")),
+                        )
+                        .clicked()
+                    {
+                        self.send(Action::Undo);
+                    }
+                    if ui
+                        .add_enabled(
+                            writable && !dirty && self.view.redo,
+                            egui::Button::new(self.map_copy.t("aRedo")),
+                        )
+                        .clicked()
+                    {
+                        self.send(Action::Redo);
+                    }
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("aReload")),
+                        )
+                        .clicked()
+                    {
+                        self.send(Action::Refresh);
+                    }
+                    if ui
+                        .add_enabled(
+                            !dirty && !self.busy,
+                            egui::Button::new(self.map_copy.t("pClose")),
+                        )
+                        .clicked()
+                    {
+                        self.send(Action::Close);
+                    }
+                }
+                if self.busy {
+                    ui.spinner();
+                }
+            });
+        });
+        if !self.notice.trim().is_empty() {
+            egui::Panel::bottom("status").show(ui, |ui| {
+                ui.label(&self.notice);
+            });
+        }
+        if open {
+            egui::Panel::left("documents")
+                .default_size(270.0)
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(!self.busy, |ui| self.documents(ui));
+                });
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.add_enabled_ui(self.available && !self.busy, |ui| {
+                if open {
+                    self.inspector(ui);
+                } else {
+                    self.projects(ui);
+                }
+            });
+        });
+    }
+}

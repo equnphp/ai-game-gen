@@ -20,6 +20,8 @@ static EXPORTS: OnceLock<Strings> = OnceLock::new();
 static GRAPHS: OnceLock<Strings> = OnceLock::new();
 static PROJECT_MODES: OnceLock<Strings> = OnceLock::new();
 static CHAT: OnceLock<Strings> = OnceLock::new();
+static WORKSPACE: OnceLock<Strings> = OnceLock::new();
+static SCENE: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
     "简体中文",
@@ -70,6 +72,22 @@ impl Copy {
                     .get_or_init(|| {
                         serde_json::from_str(include_str!("map_locales/chat.json"))
                             .expect("embedded chat copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                SCENE
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/scene.json"))
+                            .expect("embedded scene copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                WORKSPACE
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/workspace.json"))
+                            .expect("embedded workspace copy")
                     })
                     .get(key)
             })
