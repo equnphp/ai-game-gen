@@ -2,7 +2,7 @@ use crate::project::{self, Action, Snapshot, Update};
 use crate::{
     chat_panel, map_copy,
     map_workspace::{self, MapContext, ReviewIntent, Workspace},
-    shell,
+    scene_panel, shell,
 };
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
@@ -53,6 +53,9 @@ pub(crate) fn open(
                 place: shell::Place::Scene,
                 chat: Default::default(),
                 chat_messages: Vec::new(),
+                scene: Default::default(),
+                scene_requested: None,
+                scene_notice: None,
                 queued_create: None,
                 created_pending: false,
                 pending_open: None,
@@ -126,6 +129,12 @@ struct Editor {
     place: shell::Place,
     chat: chat_panel::ChatPanel,
     chat_messages: Vec<chat_panel::ChatMessage>,
+    /// 3D 场景页的树选择、工具与变换草稿。
+    scene: scene_panel::ScenePanel,
+    /// 场景文档读取请求尚未回执时登记的文档 id，避免重复发起。
+    scene_requested: Option<String>,
+    /// 场景页最近一次写入的错误码；下一次成功回执清除。
+    scene_notice: Option<String>,
     /// 已有工程打开时排队的新建意图，等关闭回执到达后再创建。
     queued_create: Option<(String, project::AuthoringMode)>,
     created_pending: bool,
@@ -195,6 +204,16 @@ impl Editor {
             self.busy = false;
             if update.result.is_err() {
                 self.home_target = None;
+            }
+            // 场景页按 Core 的原始错误码判断冲突与过期；成功回执清除上一次的错误。
+            if self.place == shell::Place::Scene {
+                match &update.result {
+                    Err(error) => self.scene_notice = Some(error.clone()),
+                    Ok(_) => self.scene_notice = None,
+                }
+            }
+            if self.scene_requested.is_some() && self.view.selected.is_some() {
+                self.scene_requested = None;
             }
             // 读写打开被格式原因拒绝时，保留原工程并进入新建页的「此工程只能读取」状态。
             if let (Some(directory), Err(error)) = (self.pending_open.take(), &update.result) {

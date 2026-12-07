@@ -6,8 +6,10 @@ use crate::{
     chat_panel::{self, ChatFacts, ChatIntent, ChatMessage, ReadScope, Speaker},
     design::{self, ButtonKind, Tone},
     map_copy,
+    scene_panel::{SceneFacts, SceneIntent},
     shell::{self, Place, ShellState},
 };
+use uuid::Uuid;
 use eframe::egui::{self, RichText};
 
 impl Editor {
@@ -144,7 +146,14 @@ impl Editor {
                 }
             }
             Place::Chat => self.chat_page(ui),
-            Place::Scene => self.legacy_editor(ui),
+            Place::Scene => {
+                // 3D 工程用新场景画板；2D 工程在 2D 场景画板实现前继续用既有编辑器。
+                if self.project_dimension() == "3D" {
+                    self.scene_page(ui);
+                } else {
+                    self.legacy_editor(ui);
+                }
+            }
             Place::Imports => {
                 if let Some(panel) = self.assets.as_mut() {
                     let intent = panel.show(ui, self.map_copy, &self.view, self.busy);
@@ -193,6 +202,60 @@ impl Editor {
                 }
             }
             Place::Templates | Place::Tuning | Place::Evidence | Place::Capture | Place::Clip => self.pending(ui),
+        }
+    }
+
+    /// 3D 场景页：进入时读取 kind 为 scene3d 的文档，编辑结果经既有写入事务提交。
+    fn scene_page(&mut self, ui: &mut egui::Ui) {
+        let scene_id = self
+            .view
+            .documents
+            .iter()
+            .find(|document| document["kind"] == "scene3d")
+            .map(|document| document["id"].as_str().unwrap_or("").to_owned());
+        // 文档在本帧内会被发送动作替换，先取独立副本再决定是否重新读取。
+        let selected = self.view.selected.clone();
+        let loaded = selected.as_ref().filter(|document| document["kind"] == "scene3d");
+        if let Some(id) = &scene_id {
+            let current = loaded.map(|document| document["documentId"].as_str().unwrap_or(""));
+            if current != Some(id.as_str()) && self.scene_requested.as_deref() != Some(id.as_str()) {
+                self.scene_requested = Some(id.clone());
+                self.scene.reset();
+                self.send(Action::Select(id.clone()));
+            }
+        }
+        let document = loaded.map(|document| document as &serde_json::Value);
+        let facts = SceneFacts {
+            document,
+            notice: self.scene_notice.as_deref(),
+            busy: self.busy,
+            writable: self.available && !self.busy && !self.view.read_only,
+            viewport_available: false,
+        };
+        let intent = self.scene.show(ui, self.map_copy, facts);
+        let project = self.view.project_id.clone().unwrap_or_default();
+        match intent {
+            Some(SceneIntent::Write { document, operations }) => self.send(Action::WriteDocument {
+                project,
+                revision: self.view.head.clone(),
+                target: document,
+                operations,
+                request_id: Uuid::new_v4(),
+            }),
+            Some(SceneIntent::Retry) => {
+                self.scene_notice = None;
+                if let Some(id) = scene_id {
+                    self.scene_requested = Some(id.clone());
+                    self.send(Action::Select(id));
+                }
+            }
+            Some(SceneIntent::ViewComponents) => self.components = Some(Default::default()),
+            Some(SceneIntent::ImportModel) => self.go(Place::Imports, ui.ctx()),
+            Some(SceneIntent::FindWorkflow) => self.go(Place::Workflow, ui.ctx()),
+            Some(SceneIntent::Leave) => self.send(Action::Close),
+            // 视口重建与布局提案要等原生视口组件和提案数据接通后才有实际动作。
+            Some(SceneIntent::Reconnect | SceneIntent::AdoptLayout | SceneIntent::KeepDraft) => {}
+            None => {}
         }
     }
 
