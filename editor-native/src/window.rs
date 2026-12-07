@@ -2,7 +2,7 @@ use crate::project::{self, Action, Snapshot, Update};
 use crate::{
     chat_panel, map_copy,
     map_workspace::{self, MapContext, ReviewIntent, Workspace},
-    capture_panel, clip_panel, imports_panel, publish_panel, scene_panel, shell, tuning_panel, workflow_panel,
+    capture_panel, clip_panel, evidence_panel, imports_panel, publish_panel, scene_panel, shell, tuning_panel, workflow_panel,
 };
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
@@ -60,6 +60,7 @@ pub(crate) fn open(
                 clip: Default::default(),
                 tuning: Default::default(),
                 imports: Default::default(),
+                evidence: Default::default(),
                 assets_requested: false,
                 scene_requested: None,
                 scene_notice: None,
@@ -154,6 +155,8 @@ struct Editor {
     tuning: tuning_panel::TuningPanel,
     /// 模型与资源页的路径输入与导入请求。
     imports: imports_panel::ImportsPanel,
+    /// 试玩与复验页的复验准备与折叠状态。
+    evidence: evidence_panel::EvidencePanel,
     /// 已发起资产列表读取，回执到达前不重复发起。
     assets_requested: bool,
     /// 已有工程打开时排队的新建意图，等关闭回执到达后再创建。

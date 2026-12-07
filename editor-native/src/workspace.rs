@@ -9,6 +9,7 @@ use crate::{
     scene_panel::{self, SceneFacts, SceneIntent},
     capture_panel::{CaptureFacts, CaptureIntent},
     clip_panel::{ClipFacts, ClipIntent, Encode},
+    evidence_panel::{EvidenceFacts, EvidenceIntent},
     imports_panel::ImportFacts,
     tuning_panel::{TuningFacts, TuningIntent},
     publish_panel::{Build, PublishFacts, PublishIntent},
@@ -240,7 +241,20 @@ impl Editor {
             }
             // 试玩调参：参数取自场景文档，采用经文档事务写回。
             Place::Tuning => self.tuning_page(ui),
-            Place::Templates | Place::Evidence => self.pending(ui),
+            // 试玩与复验：运行记录来自真实试玩与回放；记录来源接入前显示空态。
+            Place::Evidence => {
+                let facts = EvidenceFacts { run: None, stale: None };
+                match self.evidence.show(ui, self.map_copy, facts) {
+                    Some(EvidenceIntent::LocateWorkflow) => self.go(Place::Workflow, ui.ctx()),
+                    Some(EvidenceIntent::Tune) => self.go(Place::Tuning, ui.ctx()),
+                    Some(EvidenceIntent::Capture) => self.go(Place::Capture, ui.ctx()),
+                    Some(EvidenceIntent::InspectTarget) => self.go(Place::Publish, ui.ctx()),
+                    // 隔离复验要等试玩运行时接入；按钮已禁用，不会走到这里。
+                    Some(EvidenceIntent::Replay) => {}
+                    None => {}
+                }
+            }
+            Place::Templates => self.pending(ui),
         }
     }
 

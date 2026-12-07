@@ -1,0 +1,443 @@
+{
+  "evidence.title": [
+    "Run history",
+    "试玩与复验",
+    "試玩與復驗",
+    "試遊と再検証",
+    "플레이테스트 기록",
+    "Historial de ejecuciones",
+    "Historique des exécutions"
+  ],
+  "evidence.state.failed.title": [
+    "Locate the first mismatch",
+    "定位首个偏差",
+    "定位首個偏差",
+    "最初の不一致を特定",
+    "첫 불일치 찾기",
+    "Localizar la primera discrepancia",
+    "Repérer le premier écart"
+  ],
+  "evidence.state.stale.title": [
+    "Evidence is out of date",
+    "原证据过期",
+    "原證據過期",
+    "証拠が期限切れ",
+    "증거가 오래됨",
+    "La evidencia está obsoleta",
+    "La preuve est périmée"
+  ],
+  "evidence.state.rerun.title": [
+    "Replay with the same inputs",
+    "按原条件复验",
+    "按原條件復驗",
+    "同じ入力で再検証",
+    "같은 입력으로 재검증",
+    "Repetir con las mismas entradas",
+    "Rejouer avec les mêmes entrées"
+  ],
+  "evidence.state.paused.title": [
+    "Playtest paused",
+    "试玩已暂停",
+    "試玩已暫停",
+    "試遊は一時停止中",
+    "플레이테스트 일시 중지",
+    "Prueba en pausa",
+    "Essai en pause"
+  ],
+  "evidence.state.unknown.title": [
+    "Run outcome pending confirmation",
+    "运行结果待核实",
+    "執行結果待核實",
+    "実行結果は未確認",
+    "실행 결과 확인 대기",
+    "Resultado de la ejecución pendiente",
+    "Résultat de l’exécution à confirmer"
+  ],
+  "evidence.state.unobserved.title": [
+    "Manual observation required",
+    "需要人工观察",
+    "需要人工觀察",
+    "手動での観察が必要",
+    "수동 관찰 필요",
+    "Se requiere observación manual",
+    "Observation manuelle requise"
+  ],
+  "evidence.failed.banner.1": [
+    "First mismatch: {0}",
+    "首个偏差：{0}",
+    "首個偏差：{0}",
+    "最初の不一致：{0}",
+    "첫 불일치: {0}",
+    "Primera discrepancia: {0}",
+    "Premier écart : {0}"
+  ],
+  "evidence.failed.note.1": [
+    "An unlock event was expected. The trace only shows entering the trigger. Inspect the gate node and its conditions.",
+    "预期有解锁事件；该步骤只记录到进入触发区。定位门节点与触发条件后再改。",
+    "預期有解鎖事件；該步驟只記錄到進入觸發區。定位門節點與觸發條件後再改。",
+    "解錠イベントが期待されていましたが、記録にはトリガー領域への進入のみが残っています。ゲートノードと条件を確認してから修正してください。",
+    "해제 이벤트가 예상되었지만 기록에는 트리거 진입만 남아 있습니다. 게이트 노드와 조건을 확인한 뒤 수정하세요.",
+    "Se esperaba un evento de desbloqueo. La traza solo muestra la entrada al disparador. Revisa el nodo y sus condiciones.",
+    "Un événement de déverrouillage était attendu. La trace ne montre que l’entrée dans le déclencheur. Examinez le nœud et ses conditions."
+  ],
+  "evidence.failed.action.1": [
+    "Locate and edit",
+    "定位并修改",
+    "定位並修改",
+    "特定して修正",
+    "찾아서 수정",
+    "Localizar y editar",
+    "Repérer et modifier"
+  ],
+  "evidence.stale.banner.1": [
+    "Evidence outdated: {0} changed",
+    "证据过期：{0}已改动",
+    "證據過期：{0}已改動",
+    "証拠が期限切れ：{0}が変更されました",
+    "증거 오래됨: {0}이(가) 변경됨",
+    "Evidencia obsoleta: {0} cambió",
+    "Preuve périmée : {0} a changé"
+  ],
+  "evidence.stale.note.1": [
+    "The original record is retained. The current revision has not verified the route.",
+    "原记录仍保留。当前版本尚未完成条件路线验证。",
+    "原記錄仍保留。目前版本尚未完成條件路線驗證。",
+    "元の記録は保持されます。現在のリビジョンでは経路の検証がまだ済んでいません。",
+    "원래 기록은 유지됩니다. 현재 리비전은 경로 검증이 아직 끝나지 않았습니다.",
+    "El registro original se conserva. La revisión actual no ha verificado la ruta.",
+    "L’enregistrement d’origine est conservé. La révision actuelle n’a pas vérifié le parcours."
+  ],
+  "evidence.stale.action.1": [
+    "Replay with the same input",
+    "按原输入复验",
+    "按原輸入復驗",
+    "同じ入力で再検証",
+    "같은 입력으로 재검증",
+    "Repetir con la misma entrada",
+    "Rejouer avec la même entrée"
+  ],
+  "evidence.rerun.banner.1": [
+    "Replay prepared",
+    "复验准备就绪",
+    "復驗準備就緒",
+    "再検証の準備ができました",
+    "재검증 준비 완료",
+    "Repetición preparada",
+    "Rejeu prêt"
+  ],
+  "evidence.rerun.note.1": [
+    "Use the original input trace, seed and equivalent starting conditions. Record the repaired snapshot separately.",
+    "使用原输入轨迹、原种子和等价初始条件。采用修复后的快照另建记录，不覆盖原失败。",
+    "使用原輸入軌跡、原種子和等價初始條件。採用修復後的快照另建記錄，不覆蓋原失敗。",
+    "元の入力軌跡・シード・同等の初期条件を使います。修正後のスナップショットは別の記録にし、元の失敗を上書きしません。",
+    "원래 입력 궤적, 시드, 동등한 시작 조건을 사용합니다. 수정된 스냅샷은 별도 기록으로 남기고 원래 실패를 덮어쓰지 않습니다.",
+    "Usa la traza de entrada original, la semilla y condiciones iniciales equivalentes. Registra la instantánea reparada por separado.",
+    "Utilisez la trace d’entrée, la graine et les conditions de départ d’origine. Enregistrez l’instantané réparé séparément."
+  ],
+  "evidence.rerun.action.1": [
+    "Begin isolated replay",
+    "开始隔离复验",
+    "開始隔離復驗",
+    "隔離再検証を開始",
+    "격리 재검증 시작",
+    "Iniciar repetición aislada",
+    "Lancer le rejeu isolé"
+  ],
+  "evidence.paused.banner.1": [
+    "Playtest paused",
+    "试玩已暂停",
+    "試玩已暫停",
+    "試遊は一時停止中",
+    "플레이테스트 일시 중지",
+    "Prueba en pausa",
+    "Essai en pause"
+  ],
+  "evidence.paused.note.1": [
+    "On return, resume from the last committed state without catching up for time spent in the background.",
+    "回到应用后可从最后提交状态继续，不补跑后台时间。",
+    "回到應用後可從最後提交狀態繼續，不補跑背景時間。",
+    "戻ったときは最後に確定した状態から再開し、バックグラウンドで経過した時間は補間しません。",
+    "돌아오면 마지막으로 커밋된 상태에서 이어가며 백그라운드 시간은 보충하지 않습니다.",
+    "Al volver, reanuda desde el último estado confirmado sin recuperar el tiempo en segundo plano.",
+    "Au retour, reprenez depuis le dernier état validé sans rattraper le temps passé en arrière-plan."
+  ],
+  "evidence.paused.action.1": [
+    "Resume this playtest",
+    "继续当前试玩",
+    "繼續目前試玩",
+    "この試遊を再開",
+    "이 플레이테스트 계속",
+    "Reanudar esta prueba",
+    "Reprendre cet essai"
+  ],
+  "evidence.unknown.banner.1": [
+    "Run outcome still unconfirmed",
+    "仍未核实此次运行的结果",
+    "仍未核實此次執行的結果",
+    "この実行の結果はまだ確認されていません",
+    "이번 실행 결과가 아직 확인되지 않음",
+    "El resultado de la ejecución sigue sin confirmar",
+    "Le résultat de l’exécution reste non confirmé"
+  ],
+  "evidence.unknown.note.1": [
+    "Keep the request and observed events. Check the existing result first; unknown is neither fail nor pass.",
+    "保留原请求和已观察事件。先查询原记录，不把未知当失败或通过。",
+    "保留原請求和已觀察事件。先查詢原記錄，不把未知當失敗或通過。",
+    "要求と観察イベントを保持します。先に既存の結果を確認し、不明を失敗にも成功にも扱いません。",
+    "요청과 관찰된 이벤트를 유지합니다. 먼저 기존 결과를 확인하고, 미확인을 실패도 통과도 아닌 것으로 둡니다.",
+    "Conserva la solicitud y los eventos observados. Consulta primero el resultado existente; lo desconocido no es fallo ni éxito.",
+    "Conservez la requête et les événements observés. Vérifiez d’abord le résultat existant ; l’inconnu n’est ni un échec ni une réussite."
+  ],
+  "evidence.unknown.action.1": [
+    "Check original run",
+    "查询原记录",
+    "查詢原記錄",
+    "元の実行を確認",
+    "원래 실행 확인",
+    "Consultar la ejecución original",
+    "Vérifier l’exécution d’origine"
+  ],
+  "evidence.unobserved.banner.1": [
+    "Visual feedback needs manual observation",
+    "需要人工确认画面反馈",
+    "需要人工確認畫面回饋",
+    "映像フィードバックには手動観察が必要です",
+    "화면 피드백에 수동 관찰 필요",
+    "La respuesta visual necesita observación manual",
+    "Le retour visuel nécessite une observation manuelle"
+  ],
+  "evidence.unobserved.note.1": [
+    "The data shows a structure check only. It does not verify audio or visuals on a target device.",
+    "当前数据只证明结构通过；没有对目标设备音画做真实观察。",
+    "目前資料只證明結構通過；沒有對目標裝置音畫做真實觀察。",
+    "このデータは構造チェックのみを示します。対象端末の音や映像を実際に観察したものではありません。",
+    "이 데이터는 구조 검사만 보여 줍니다. 대상 기기의 소리와 화면을 실제로 관찰한 것이 아닙니다.",
+    "Los datos solo muestran una comprobación de estructura. No verifican el audio o los visuales en un dispositivo.",
+    "Les données ne montrent qu’un contrôle de structure. Elles ne vérifient ni l’audio ni le visuel sur un appareil."
+  ],
+  "evidence.unobserved.action.1": [
+    "See manual observations",
+    "查看人工观察项",
+    "查看人工觀察項",
+    "手動観察項目を見る",
+    "수동 관찰 항목 보기",
+    "Ver observaciones manuales",
+    "Voir les observations manuelles"
+  ],
+  "evidence.shared.heading.1": [
+    "Route evidence / historical example",
+    "路线证据 / 历史示例",
+    "路線證據 / 歷史示例",
+    "経路の証拠 / 履歴例",
+    "경로 증거 / 기록 예",
+    "Evidencia de ruta / ejemplo histórico",
+    "Preuve de parcours / exemple historique"
+  ],
+  "evidence.shared.pill.1": [
+    "Observed",
+    "已观察",
+    "已觀察",
+    "観察済み",
+    "관찰됨",
+    "Observado",
+    "Observé"
+  ],
+  "evidence.shared.pill.2": [
+    "First mismatch",
+    "首次偏差",
+    "首次偏差",
+    "最初の不一致",
+    "첫 불일치",
+    "Primera discrepancia",
+    "Premier écart"
+  ],
+  "evidence.shared.pill.3": [
+    "Not run",
+    "未执行",
+    "未執行",
+    "未実行",
+    "실행 안 함",
+    "No ejecutado",
+    "Non exécuté"
+  ],
+  "evidence.shared.button.1": [
+    "Replay the same input",
+    "同输入复验",
+    "同輸入復驗",
+    "同じ入力で再検証",
+    "같은 입력으로 재검증",
+    "Repetir la misma entrada",
+    "Rejouer la même entrée"
+  ],
+  "evidence.shared.button.2": [
+    "Capture from an eligible run",
+    "从可用运行选帧",
+    "從可用執行選幀",
+    "有効な実行からフレームを選ぶ",
+    "사용 가능한 실행에서 프레임 선택",
+    "Capturar desde una ejecución válida",
+    "Capturer depuis une exécution valide"
+  ],
+  "evidence.shared.pill.4": [
+    "Historical",
+    "历史记录",
+    "歷史記錄",
+    "履歴",
+    "기록",
+    "Histórico",
+    "Historique"
+  ],
+  "evidence.shared.heading.2": [
+    "Source and applicability",
+    "来源与适用范围",
+    "來源與適用範圍",
+    "出所と適用範囲",
+    "출처와 적용 범위",
+    "Fuente y aplicabilidad",
+    "Source et portée"
+  ],
+  "evidence.shared.label.1": [
+    "Evidence type",
+    "证据种类",
+    "證據種類",
+    "証拠の種類",
+    "증거 유형",
+    "Tipo de evidencia",
+    "Type de preuve"
+  ],
+  "evidence.shared.label.2": [
+    "Original snapshot",
+    "原项目快照",
+    "原專案快照",
+    "元のスナップショット",
+    "원래 스냅샷",
+    "Instantánea original",
+    "Instantané d’origine"
+  ],
+  "evidence.shared.label.3": [
+    "Input and seed",
+    "固定输入与种子",
+    "固定輸入與種子",
+    "入力とシード",
+    "입력과 시드",
+    "Entrada y semilla",
+    "Entrée et graine"
+  ],
+  "evidence.shared.label.4": [
+    "Initial condition",
+    "起始条件",
+    "起始條件",
+    "初期条件",
+    "초기 조건",
+    "Condición inicial",
+    "Condition initiale"
+  ],
+  "evidence.shared.label.5": [
+    "Actual review state",
+    "真实状态",
+    "真實狀態",
+    "実際の確認状態",
+    "실제 검토 상태",
+    "Estado real de revisión",
+    "État réel de la vérification"
+  ],
+  "evidence.shared.access.1": [
+    "Other evidence types",
+    "其他证据类型",
+    "其他證據類型",
+    "他の証拠の種類",
+    "다른 증거 유형",
+    "Otros tipos de evidencia",
+    "Autres types de preuve"
+  ],
+  "evidence.shared.access.2": [
+    "Structure checks, simulations, playtests, target runs and manual observations remain distinct.",
+    "结构检查、规则模拟、真实试玩、目标运行及人工观察分开。",
+    "結構檢查、規則模擬、真實試玩、目標執行及人工觀察分開。",
+    "構造チェック、シミュレーション、実際の試遊、対象端末での実行、手動観察は別々に扱います。",
+    "구조 검사, 시뮬레이션, 실제 플레이테스트, 대상 실행, 수동 관찰은 구분됩니다.",
+    "Las comprobaciones de estructura, simulaciones, pruebas, ejecuciones en el destino y observaciones manuales se mantienen separadas.",
+    "Contrôles de structure, simulations, essais, exécutions sur la cible et observations manuelles restent distincts."
+  ],
+  "evidence.shared.button.3": [
+    "Inspect target",
+    "目标检查",
+    "目標檢查",
+    "ターゲットを確認",
+    "대상 검사",
+    "Inspeccionar destino",
+    "Examiner la cible"
+  ],
+  "evidence.ui.empty.banner.1": [
+    "No runs recorded yet",
+    "尚无运行记录",
+    "尚無執行記錄",
+    "まだ実行記録がありません",
+    "아직 실행 기록이 없음",
+    "Aún no hay ejecuciones registradas",
+    "Aucune exécution enregistrée"
+  ],
+  "evidence.ui.empty.note.1": [
+    "Run records come from real playtests and replays. Tune the playtest to start recording.",
+    "运行记录来自真实试玩与回放。先去试玩调参开始记录。",
+    "執行記錄來自真實試玩與回放。先去試玩調參開始記錄。",
+    "実行記録は実際の試遊とリプレイから作られます。試遊パラメータ調整から記録を始めてください。",
+    "실행 기록은 실제 플레이테스트와 리플레이에서 만들어집니다. 플레이테스트 조정에서 기록을 시작하세요.",
+    "Los registros provienen de pruebas y repeticiones reales. Ajusta la prueba para empezar a registrar.",
+    "Les enregistrements proviennent d’essais et de rejeux réels. Réglez l’essai pour commencer l’enregistrement."
+  ],
+  "evidence.ui.empty.action.1": [
+    "Tune the playtest",
+    "调参",
+    "調參",
+    "調整する",
+    "조정",
+    "Ajustar la prueba",
+    "Régler l’essai"
+  ],
+  "evidence.ui.none": [
+    "Not recorded",
+    "未记录",
+    "未記錄",
+    "未記録",
+    "기록 없음",
+    "Sin registrar",
+    "Non enregistré"
+  ],
+  "evidence.ui.rule": [
+    "{0} rule",
+    "{0}规则",
+    "{0}規則",
+    "{0}のルール",
+    "{0} 규칙",
+    "la regla de {0}",
+    "la règle de {0}"
+  ],
+  "evidence.ui.observed.banner.1": [
+    "Route observed in this run",
+    "本次运行已观察完整路线",
+    "本次執行已觀察完整路線",
+    "この実行で経路全体を観察しました",
+    "이 실행에서 경로 전체를 관찰함",
+    "Ruta observada en esta ejecución",
+    "Parcours observé dans cette exécution"
+  ],
+  "evidence.ui.observed.note.1": [
+    "Structure and events were recorded. Audio and visuals on a target device still need manual observation.",
+    "结构与事件已有记录；目标设备的音画仍需人工观察。",
+    "結構與事件已有記錄；目標裝置的音畫仍需人工觀察。",
+    "構造とイベントは記録済みです。対象端末の音と映像はまだ手動での観察が必要です。",
+    "구조와 이벤트는 기록되었습니다. 대상 기기의 소리와 화면은 아직 수동 관찰이 필요합니다.",
+    "La estructura y los eventos quedaron registrados. El audio y los visuales en un dispositivo siguen necesitando observación manual.",
+    "La structure et les événements sont enregistrés. L’audio et le visuel sur un appareil nécessitent encore une observation manuelle."
+  ],
+  "evidence.ui.replay.unavailable": [
+    "This version does not run isolated replays yet.",
+    "当前版本尚未提供隔离复验。",
+    "目前版本尚未提供隔離復驗。",
+    "このバージョンはまだ隔離再検証を実行できません。",
+    "이 버전은 아직 격리 재검증을 실행하지 않습니다.",
+    "Esta versión aún no ejecuta repeticiones aisladas.",
+    "Cette version ne lance pas encore de rejeux isolés."
+  ]
+}
