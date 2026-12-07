@@ -543,3 +543,21 @@ mod tests {
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(WorkflowIntent::LocateObject));
     }
 }
+    #[test]
+    fn objects_returns_empty_or_document_array_slice() {
+        // 文档缺失时视口没有可遍历对象。
+        assert!(objects(None).is_empty());
+
+        // body 缺 objects 字段时同样没有对象。
+        let no_objects = serde_json::json!({"body":{"name":"Beacon Dock"}});
+        assert!(objects(Some(&no_objects)).is_empty());
+
+        // objects 字段类型不是数组时不产生对象。
+        let not_array = serde_json::json!({"body":{"objects":"bad"}});
+        assert!(objects(Some(&not_array)).is_empty());
+
+        // 正常文档返回完整数组切片，顺序保持源文档顺序。
+        let document = serde_json::json!({"body":{"objects":[{"id":"a"},{"id":"b"}]}});
+        assert_eq!(objects(Some(&document)), [serde_json::json!({"id":"a"}), serde_json::json!({"id":"b"})]);
+    }
+

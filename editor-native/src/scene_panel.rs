@@ -604,9 +604,9 @@ fn object_depth(objects: &[serde_json::Value], object: &serde_json::Value) -> u3
     let mut depth = 0;
     let mut parent = object.get("parent").and_then(|value| value.as_str()).map(str::to_owned);
     while let Some(id) = parent {
-        // 父链成环或断链时在对象数处停下，不让界面无限循环。
+        // 父链成环时深度不会超过对象数：到达对象数即停下，不让界面无限循环。
         depth += 1;
-        if depth > objects.len() as u32 {
+        if depth >= objects.len() as u32 {
             break;
         }
         parent = objects
@@ -1185,3 +1185,53 @@ fn gizmo(painter: &egui::Painter, rect: egui::Rect) {
     }
     record("scene.gizmo", rect);
 }
+    #[test]
+    fn number_parse_depth_icons_and_conflicts_match_design() {
+        // 整数不显示小数点，一位小数保留一位，更多精度保留两位。
+        assert_eq!(format_number(3.), "3");
+        assert_eq!(format_number(3.2), "3.2");
+        assert_eq!(format_number(3.24), "3.24");
+
+        // 输入解析必须接受空串、全角负号，拒绝非数字和非有限值。
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("−2.5"), Some(-2.5));
+        assert_eq!(parse("abc"), None);
+        assert_eq!(parse("inf"), None);
+        assert_eq!(parse("NaN"), None);
+
+        // A 是根，B 挂在 A 下，C 挂在 B 下；只统计父辈数量。
+        let objects = vec![
+            serde_json::json!({"id":"a","parent":null}),
+            serde_json::json!({"id":"b","parent":"a"}),
+            serde_json::json!({"id":"c","parent":"b"}),
+        ];
+        assert_eq!(object_depth(&objects, &objects[2]), 2);
+
+        // 父 id 不存在时立即停止；互相指向的断链父链也不能无限循环。
+        assert_eq!(object_depth(&objects, &serde_json::json!({"id":"x","parent":"missing"})), 1);
+        let cycle = vec![
+            serde_json::json!({"id":"a","parent":"b"}),
+            serde_json::json!({"id":"b","parent":"a"}),
+        ];
+        assert_eq!(object_depth(&cycle, &cycle[0]), 2);
+
+        // 每种对象类型对应设计稿中的一个固定图标，未知类型回退到立方体。
+        assert_eq!(kind_icon("ramp"), "移动");
+        assert_eq!(kind_icon("key"), "锁");
+        assert_eq!(kind_icon("door"), "锁");
+        assert_eq!(kind_icon("checkpoint"), "地图");
+        assert_eq!(kind_icon("exit"), "地图");
+        assert_eq!(kind_icon("camera"), "相机");
+        assert_eq!(kind_icon("model"), "组件包");
+        assert_eq!(kind_icon("trigger"), "信息");
+        assert_eq!(kind_icon("character"), "节点");
+        assert_eq!(kind_icon("other"), "立方体");
+
+        // 只有三个冲突码会被界面提升为冲突。
+        assert!(conflict_code(Some("pre VERSION_MISMATCH post")));
+        assert!(conflict_code(Some("pre REVISION_CONFLICT post")));
+        assert!(conflict_code(Some("pre PROPOSAL_EXPIRED post")));
+        assert!(!conflict_code(Some("OTHER_ERROR")));
+        assert!(!conflict_code(None));
+    }
+

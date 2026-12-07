@@ -667,3 +667,29 @@ mod tests {
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(PublishIntent::PromotionalMedia));
     }
 }
+    #[test]
+    fn target_all_maps_fixed_ids_and_icons() {
+        // 六个目标顺序、id 和图标都固定；两个小游戏共用叠层图标是设计稿要求。
+        let expected = [
+            (Target::H5, "h5", "地球"),
+            (Target::Apk, "apk", "手机"),
+            (Target::Mac, "mac", "显示器"),
+            (Target::Wechat, "wechat", "叠层"),
+            (Target::Douyin, "douyin", "叠层"),
+            (Target::Writer, "writer", "文件夹"),
+        ];
+        assert_eq!(Target::ALL.len(), expected.len());
+        for (target, id, icon) in expected {
+            assert_eq!(target.id(), id);
+            assert_eq!(target.icon(), icon);
+        }
+        let mut ids: Vec<_> = Target::ALL.map(Target::id).to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), Target::ALL.len());
+
+        // enabled 是给 DOM/无障碍标签用的固定布尔文本。
+        assert_eq!(enabled(true), "true");
+        assert_eq!(enabled(false), "false");
+    }
+

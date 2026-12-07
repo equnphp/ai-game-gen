@@ -534,3 +534,13 @@ mod tests {
         assert!(settings.top() >= timeline.bottom() + 11., "设置面板排在片段之后");
     }
 }
+    #[test]
+    fn clock_formats_minutes_and_seconds() {
+        // 0 到 59 秒保持在第一分钟；60 秒进位；3599 秒是最后一分钟。
+        assert_eq!(clock(0), "00:00");
+        assert_eq!(clock(59), "00:59");
+        assert_eq!(clock(60), "01:00");
+        assert_eq!(clock(125), "02:05");
+        assert_eq!(clock(3599), "59:59");
+    }
+

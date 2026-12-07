@@ -708,3 +708,25 @@ mod tests {
         assert!(probes.iter().all(|(key, _)| key != "tuning.slider" && key != "tuning.play"), "没有可调参数时不画控件");
     }
 }
+    #[test]
+    fn number_parse_and_conflict_helpers_use_design_precision() {
+        // 试玩数值固定显示一位小数；保存值带第二位精度时保留两位。
+        assert_eq!(number(3.), "3.0");
+        assert_eq!(number(3.2), "3.2");
+        assert_eq!(number(3.24), "3.24");
+
+        // 空串无效；U+2212 负号可输入；非数字和非有限值都被拒绝。
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("−2.4"), Some(-2.4));
+        assert_eq!(parse("abc"), None);
+        assert_eq!(parse("inf"), None);
+        assert_eq!(parse("NaN"), None);
+
+        // 三个冲突码与 scene 面板保持同一判定。
+        assert!(conflict_code(Some("pre VERSION_MISMATCH post")));
+        assert!(conflict_code(Some("pre REVISION_CONFLICT post")));
+        assert!(conflict_code(Some("pre PROPOSAL_EXPIRED post")));
+        assert!(!conflict_code(Some("OTHER_ERROR")));
+        assert!(!conflict_code(None));
+    }
+

@@ -513,3 +513,40 @@ mod tests {
         assert!(right.top() >= left.bottom() + 11., "影响面板排在导入之后");
     }
 }
+    #[test]
+    fn files_and_file_name_keep_each_selected_path() {
+        // 空串没有路径；空行和前后空白行都会被过滤。
+        assert!(files("").is_empty());
+        assert_eq!(files("\n   \n"), Vec::<PathBuf>::new());
+
+        // 每个非空行是一个完整路径；Windows 盘符不会在冒号处拆开。
+        let paths = files("  \nC:\\assets\\keeper.glb\n\nD:/models/door.glb\n");
+        assert_eq!(paths, [PathBuf::from("C:\\assets\\keeper.glb"), PathBuf::from("D:/models/door.glb")]);
+
+        // 普通路径返回文件名；没有文件名的路径回退为原始整串。
+        assert_eq!(file_name(&PathBuf::from("C:\\assets\\keeper.glb")), "keeper.glb");
+        assert_eq!(file_name(&PathBuf::from("C:\\")), "C:\\");
+    }
+
+    #[test]
+    fn binding_resolves_object_resource_and_version() {
+        // 场景对象通过 model.resourceId 指到资源表，再读资源版本。
+        let scene = serde_json::json!({"body":{
+            "objects":[{"id":"gate","name":"Signal Gate","model":{"resourceId":"model-1"}}],
+            "resources":[{"id":"model-1","version":"v3"}]
+        }});
+        assert_eq!(binding(Some(&scene), Some("gate")), Some(("Signal Gate", "model-1", "v3")));
+
+        // 对象不存在时没有绑定。
+        assert_eq!(binding(Some(&scene), Some("missing")), None);
+        // 资源不存在时绑定不完整，返回 None。
+        let missing_resource = serde_json::json!({"body":{
+            "objects":[{"id":"gate","name":"Signal Gate","model":{"resourceId":"missing"}}],
+            "resources":[]
+        }});
+        assert_eq!(binding(Some(&missing_resource), Some("gate")), None);
+        // 对象没有 model 字段时没有绑定。
+        let no_model = serde_json::json!({"body":{"objects":[{"id":"gate","name":"Signal Gate"}]}});
+        assert_eq!(binding(Some(&no_model), Some("gate")), None);
+    }
+
