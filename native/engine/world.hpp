@@ -2,8 +2,10 @@
 #pragma once
 #include "core/schema/value.hpp"
 #include "engine/math2d.hpp"
+#include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 
 namespace gg::runtime {
@@ -19,6 +21,8 @@ struct EntityDefinition {
 };
 struct EntityState {
     EntityDefinition definition;
+    // 动画覆盖的 straight RGBA8 精灵颜色；为空时沿用静态 SpriteScene 绑定的 tint。
+    std::optional<std::array<std::uint8_t,4>> tint;
     RuntimeTransform transform,previous_transform;
     engine::Affine2D world,previous_world;
     double height_offset=0;
@@ -63,7 +67,7 @@ public:
 
 // 每个脚本入口独占候选场景，保存首次写入前的值。暂停保留入口，异常析构时全部还原。
 class SceneTransformEntry {
-    struct Saved {RuntimeTransform transform; engine::Affine2D world; double height_offset;};
+    struct Saved {RuntimeTransform transform; engine::Affine2D world; double height_offset; std::optional<std::array<std::uint8_t,4>> tint;};
     SceneWorld& scene_;
     std::size_t& remaining_;
     std::map<EntityState*,Saved> undo_;
@@ -90,7 +94,10 @@ public:
     void set_local_position(const Json& ref,engine::Vec2 position);
     void set_world_position(const Json& ref,engine::Vec2 position);
     void set_local_rotation_degrees(const Json& ref,double degrees);
+    void set_local_rotation_radians(const Json& ref,double radians);
     void set_local_scale(const Json& ref,engine::Vec2 scale);
+    // 动画写入精灵颜色覆盖；与变换同一事务提交或回滚，不修改静态绑定。
+    void set_tint(const Json& ref,std::array<std::uint8_t,4> rgba);
     void set_height(const Json& ref,double height);
 };
 }

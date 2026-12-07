@@ -26,6 +26,9 @@ inline constexpr char graph2_catalog_json[]=R"GGSCHEMA(@GG_GRAPH2_NODES@)GGSCHEM
 inline constexpr char graph_ir_13_json[]=R"GGSCHEMA(@GG_IR_13@)GGSCHEMA";
 inline constexpr char bundle_11_json[]=R"GGSCHEMA(@GG_BUNDLE_11@)GGSCHEMA";
 inline constexpr char bundle_12_json[]=R"GGSCHEMA(@GG_BUNDLE_12@)GGSCHEMA";
+// 精灵动画开发档：私有封套 Schema 与轨道注册。
+inline constexpr char animation_plan_json[]=R"GGSCHEMA(@GG_ANIMATION_PLAN@)GGSCHEMA";
+inline constexpr char animation_tracks_json[]=R"GGSCHEMA(@GG_ANIMATION_TRACKS@)GGSCHEMA";
 inline constexpr char sprite_host_json[]=R"GGHOSTIO(@GG_SPRITE_HOST@)GGHOSTIO";
 inline constexpr char graph2_compile_json[]=R"GGSCHEMA(@GG_GRAPH2_COMPILE@)GGSCHEMA";
 inline constexpr char runtime_port_1_0_schema[]=R"GGRPC10(@GG_RUNTIME_PORT_1_0@)GGRPC10";

@@ -13,6 +13,8 @@ target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/sprite_host.cpp")
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/port.cpp")
 # 端口的声音路径在所有配置都存在，音源状态机不依赖平台，因此默认配置也编入运行库；开发档开关只控制 cooker 与档身份。
 target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/audio_pcm.cpp" "${GG_SOURCE_ROOT}/engine/audio_voices.cpp")
+# 动画求值与平台无关：关键帧、插值、有理时间与事件跨越在所有配置都编入运行库。
+target_sources(gg_runtime PRIVATE "${GG_SOURCE_ROOT}/engine/animation.cpp")
 target_include_directories(gg_runtime PUBLIC "${GG_SOURCE_ROOT}")
 target_link_libraries(gg_runtime PUBLIC gg_values gg_engine)
 if(NOT GG_RUNTIME_ONLY)

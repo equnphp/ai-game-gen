@@ -40,6 +40,8 @@ class WorldRunner::Impl {
         std::size_t transform_budget=SceneTransformEntry::tick_budget;
         std::uint64_t signal_sequence=0;
         PlayerActions rpc_actions;
+        // 动画播放头随候选提交；回滚时恢复到本步之前的值。
+        std::vector<std::pair<std::uint64_t,bool>> animation_heads;
     };
     struct Binding final:VMHost {
         Impl& owner;std::size_t index;
@@ -118,6 +120,9 @@ public:
     std::map<std::string,std::string> assets,documents;
     // 整段 WAV 首变体的音频开发组合：登记后 AUDIO_PLAY 指令才被接受。
     bool audible=false;
+    // 精灵动画开发档：没有登记计划就不能开始；其它档不接受动画计划。
+    bool animated_only=false;
+    std::optional<AnimationPlan> animation;
     std::vector<Behavior> behaviors;
     // 调度表只在创建 World 时生成，保存 VM 的入口索引，暂停时无需重建订阅。
     std::map<std::string,std::vector<Invocation>> lifecycle,signals;
@@ -135,7 +140,9 @@ public:
         require(bundle.dump().size()<=8388608,"BUNDLE_LIMIT_EXCEEDED");
         const auto selected=contracts::check_bundle_profile(bundle,profile,profile_hash);
         const bool mixed=selected==contracts::BundleProfile::mixed_st01;
-        const bool sprites=selected==contracts::BundleProfile::sprite_png;
+        const bool animated=selected==contracts::BundleProfile::sprite_anim_dev;
+        animated_only=animated;
+        const bool sprites=selected==contracts::BundleProfile::sprite_png || animated;
         const bool physical=selected==contracts::BundleProfile::physics_dev;
         audible=selected==contracts::BundleProfile::audio_dev;
         if(sprites)sprite_layout=bind_sprite_scene(bundle);
@@ -368,7 +375,33 @@ public:
         }
         // 同一动作的订阅保持实体、组件和入口的顺序。
         std::stable_sort(current->input_calls.begin(),current->input_calls.end(),[](const auto& a,const auto& b){return a.action<b.action;});
+        if(animation)for(const auto& player:animation->players)current->animation_heads.emplace_back(player.committed_steps,player.finished);
         scene->begin_fixed_step();work=std::move(current);
+    }
+    // Graph 之后、物理之前应用动画：按 player.componentId、trackIndex 排序，覆盖同 tick 的图写入。
+    void apply_animation(Work& current) {
+        std::vector<AnimPlayhead> heads;
+        for(const auto& player:animation->players)heads.push_back(player.finished?AnimPlayhead{anim_advance(player,player.committed_steps).clip_tick,true}:anim_advance(player,player.committed_steps+1));
+        SceneTransformEntry edit(*scene,current.transform_budget);
+        for(std::size_t p=0;p<animation->players.size();++p) {
+            auto& player=animation->players[p];
+            for(const auto& track:player.tracks) {
+                const auto ref=scene->entity_reference(track.target_entity);
+                const auto tick=heads[p].clip_tick;
+                switch(track.field) {
+                    case AnimField::local_x: {auto position=edit.local_position(ref);position.x=anim_sample_scalar(track,tick);edit.set_local_position(ref,position);break;}
+                    case AnimField::local_y: {auto position=edit.local_position(ref);position.y=anim_sample_scalar(track,tick);edit.set_local_position(ref,position);break;}
+                    case AnimField::local_rotation: edit.set_local_rotation_radians(ref,anim_sample_scalar(track,tick));break;
+                    case AnimField::local_scale_x: {auto scale=edit.local_scale(ref);scale.x=anim_sample_scalar(track,tick);edit.set_local_scale(ref,scale);break;}
+                    case AnimField::local_scale_y: {auto scale=edit.local_scale(ref);scale.y=anim_sample_scalar(track,tick);edit.set_local_scale(ref,scale);break;}
+                    case AnimField::sprite_tint: edit.set_tint(ref,anim_sample_rgba(track,tick));break;
+                }
+            }
+        }
+        edit.commit();
+        for(std::size_t p=0;p<animation->players.size();++p)if(!animation->players[p].finished) {
+            ++animation->players[p].committed_steps;animation->players[p].finished=heads[p].finished;
+        }
     }
     std::optional<Invocation> next() {
         auto& current=*work;
@@ -413,6 +446,9 @@ public:
         if(!work)return;
         for(auto& behavior:behaviors)behavior.vm->discard_frame();
         scene->swap(*work->previous);
+        if(animation)for(std::size_t i=0;i<animation->players.size() && i<work->animation_heads.size();++i) {
+            animation->players[i].committed_steps=work->animation_heads[i].first;animation->players[i].finished=work->animation_heads[i].second;
+        }
         for(std::size_t i=0;i<behaviors.size();++i)try{behaviors[i].vm->restore(std::move(work->checkpoints[i]));}catch(...){}
         work.reset();
     }
@@ -422,7 +458,7 @@ WorldRunner::WorldRunner(std::string id,const Json& bundle,const std::map<std::s
 WorldRunner::~WorldRunner()=default;
 RunState WorldRunner::state()const{return impl_->state;}
 std::uint64_t WorldRunner::next_tick()const{return impl_->tick;}
-void WorldRunner::start(){require(impl_->state==RunState::ready,"RUNTIME_STATE_INVALID");impl_->state=RunState::running;}
+void WorldRunner::start(){require(impl_->state==RunState::ready,"RUNTIME_STATE_INVALID");require(!impl_->animated_only || impl_->animation.has_value(),"ANIMATION_PLAN_REQUIRED");impl_->state=RunState::running;}
 void WorldRunner::pause(){require(impl_->state==RunState::running,"RUNTIME_STATE_INVALID");auto frozen=impl_->input;frozen.finish_tick();impl_->paused_physical=std::move(frozen);impl_->state=RunState::paused;}
 void WorldRunner::resume(){require(impl_->state==RunState::paused,"RUNTIME_STATE_INVALID");impl_->paused_physical.reset();impl_->state=RunState::running;}
 InputResetReceipt WorldRunner::reset_input(){
@@ -533,6 +569,7 @@ TickReceipt WorldRunner::fixed_step(const DebugControl& debug) {
             }
             work.active.reset();
         }
+        if(impl_->animation)impl_->apply_animation(work);
 #ifdef GG_PHYSICS_DEV
         if(impl_->solver){
             impl_->solver->prepare(*impl_->scene,impl_->tick);
@@ -563,6 +600,47 @@ Json WorldRunner::physics_events(std::uint64_t deliver_at_tick)const{
     }
 #endif
     throw Error("PHYSICS_PROFILE_UNSUPPORTED");
+}
+void WorldRunner::attach_animation(AnimationPlan plan) {
+    require(impl_->state==RunState::ready && !impl_->work,"RUNTIME_STATE_INVALID");
+    require(impl_->animated_only,"ANIMATION_PROFILE_REQUIRED");
+    const auto issues=validate_animation_plan(plan);
+    if(!issues.empty())throw Error(issues.front().code);
+    require(plan.track_registry_hash==contracts::animation_track_registry_hash(),"ANIMATION_TRACK_REGISTRY_MISMATCH");
+    // 目标绑定：实体存在、所属精灵组件为同一实体上启用的 sprite2d@2、缩放键的符号与初始轴一致。
+    std::set<std::string> owners;
+    for(auto& player:plan.players) {
+        require(owners.insert(player.owner_entity).second,"ANIMATION_PLAYER_DUPLICATE");
+        require(impl_->scene->entities().contains(player.owner_entity),"ANIMATION_TRACK_TARGET");
+        const auto& entity=impl_->bundle.at("scene").at("entities").at(player.owner_entity);
+        const auto& initial=impl_->scene->entity(player.owner_entity).definition.transform.scale;
+        std::set<std::string> channels;
+        for(const auto& track:player.tracks) {
+            const auto channel=std::string(anim_field_id(track.field))+"/"+track.target_component;
+            require(channels.insert(channel).second,"ANIMATION_TRACK_DUPLICATE");
+            if(anim_field_is_tint(track.field)) {
+                const auto component=entity.at("components").find(track.target_component);
+                require(component!=entity.at("components").end() && component->at("type")=="sprite2d" &&
+                    component->at("schemaVersion")==2 && component->at("enabled")==true,"ANIMATION_TRACK_TARGET");
+            } else if(anim_field_is_scale(track.field)) {
+                const double sign=track.field==AnimField::local_scale_x?initial.x:initial.y;
+                for(const auto& key:track.keys)require((key.value<0)==(sign<0),"ANIMATION_SCALE_SIGN");
+            }
+        }
+    }
+    std::sort(plan.players.begin(),plan.players.end(),[](const auto& a,const auto& b){return a.component_id<b.component_id;});
+    for(auto& player:plan.players) {player.committed_steps=0;player.finished=false;}
+    impl_->animation=std::move(plan);
+}
+Json WorldRunner::animation_state()const {
+    Json state=Json::array();
+    if(!impl_->animation)return state;
+    for(const auto& player:impl_->animation->players) {
+        const auto head=anim_advance(player,player.committed_steps);
+        state.push_back({{"componentId",player.component_id},{"committedSteps",player.committed_steps},
+            {"finished",player.finished},{"clipTick",player.finished?std::min(player.committed_steps,player.duration_ticks):head.clip_tick}});
+    }
+    return state;
 }
 SpriteFrame WorldRunner::sprite_frame(double alpha,std::uint64_t frame_id,std::uint64_t generation)const {
     require(impl_->sprite_layout.has_value(),"RENDER_PROFILE_UNSUPPORTED");

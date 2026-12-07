@@ -13,11 +13,15 @@ const Json& sprite_host_schema();
 // ST01 的保留配置由当前编译目标决定，不能借用另一台宿主的预览身份。
 bool native_st01_profile(const std::string& profile);
 // 两种装载入口都先按已选运行配置限定包格式，再核该格式的图目录。
-enum class BundleProfile { graph1, mixed_st01, sprite_png, physics_dev, audio_dev };
+enum class BundleProfile { graph1, mixed_st01, sprite_png, physics_dev, audio_dev, sprite_anim_dev };
 std::string physics_profile_hash();
 // 私有音频开发组合的身份；未启用该开发选项时为空。
 std::string audio_profile_hash();
 BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
+// 编入运行库的精灵动画轨道注册的规范摘要，供装载时核对动画计划的 trackRegistryHash。
+std::string animation_track_registry_hash();
+// 精灵动画开发档的 profileHash；没有安装绑定时为空。
+std::string sprite_anim_profile_hash();
 const Json& runtime_bundle();
 const Json& runtime_resources();
 const Json& runtime_port(const std::string& protocol_version);

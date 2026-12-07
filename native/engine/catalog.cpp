@@ -52,13 +52,22 @@ std::string audio_profile_hash() {
     return {};
 #endif
 }
+// 精灵动画开发档的 profileHash 来自受控构建的安装绑定；没有绑定时为空，入口关闭。
+std::string sprite_anim_profile_hash() {
+#ifdef GG_SPRITE_ANIM_DEV_HASH
+    return GG_SPRITE_ANIM_DEV_HASH;
+#else
+    return {};
+#endif
+}
 BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
     const bool mixed=native_st01_profile(profile);
     const bool sprites=profile=="gg-wasm32-graph1-sprite-png-dev-1";
     const bool physics=profile=="gg-native-physics-box2d-dev-1";
     const bool audible=profile=="gg-native-audio-pcm-dev-1";
-    if(physics || sprites || audible) {
+    const bool animated=profile=="gg-native-sprite-anim-dev-1";
+    if(physics || sprites || audible || animated) {
         require(bundle.at("bundleFormat")=="gg-runtime-bundle-1.2","BUNDLE_PROFILE_MISMATCH");
         static const auto schema=parse(bundle_12_json,1048576);
         schema_check(bundle,schema);
@@ -67,7 +76,13 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
             ((physics || audible) && registry=="sha256:4f092310d60ece922e68d4d52c62160d74088fa0dbd9e78803bbfc921f386e79"),
             "BUNDLE_PROFILE_MISMATCH");
         std::set<std::string> supported;
-        if(physics){
+        if(animated) {
+            // 基础包仍是冻结的 Bundle1.2 精灵路线：能力只含 quad80 渲染，有 Graph1 时再加基础图能力；
+            // 音频为空与块用途沿下面的通用检查，动画计划走独立封套。
+            require(!sprite_anim_profile_hash().empty() && profile_hash==sprite_anim_profile_hash(),"BUNDLE_PROFILE_MISMATCH");
+            supported={"render.webgl1.quad80.v1"};
+            if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
+        } else if(physics){
             require(!physics_profile_hash().empty() && profile_hash==physics_profile_hash(),"BUNDLE_PROFILE_MISMATCH");
             supported={"physics.box2d.core.v1"};
             if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
@@ -108,7 +123,12 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
         (mixed?graph2_nodes_hash():graph_nodes_hash()),"BUNDLE_PROFILE_MISMATCH");
     if(physics)return BundleProfile::physics_dev;
     if(audible)return BundleProfile::audio_dev;
+    if(animated)return BundleProfile::sprite_anim_dev;
     if(sprites)return BundleProfile::sprite_png;
     return mixed?BundleProfile::mixed_st01:BundleProfile::graph1;
+}
+std::string animation_track_registry_hash() {
+    static const std::string value=hash(parse(animation_tracks_json,1048576).dump());
+    return value;
 }
 }

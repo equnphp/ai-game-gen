@@ -137,6 +137,8 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/node-runtime-projection.json" G
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/ir1.3.schema.json" GG_IR_13)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime-bundle-1.1.schema.json" GG_BUNDLE_11)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime-bundle-1.2.schema.json" GG_BUNDLE_12)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/animation-plan.schema.json" GG_ANIMATION_PLAN)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/animation-track-registry.json" GG_ANIMATION_TRACKS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/sprite-host.schema.json" GG_SPRITE_HOST)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_bundle.schema.json" GG_BUNDLE_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_resources.schema.json" GG_RUNTIME_RESOURCES_SCHEMA)

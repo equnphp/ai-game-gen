@@ -109,7 +109,8 @@ std::string to_base64(std::string_view bytes) {
     return encoded;
 }
 
-void append_quad(std::string& bytes,const SpriteDraw& draw,const Corners& corners,std::uint32_t ordinal) {
+// tint 取已提交场景里的动画覆盖，没有覆盖时用静态绑定的颜色。
+void append_quad(std::string& bytes,const SpriteDraw& draw,const std::array<std::uint8_t,4>& tint,const Corners& corners,std::uint32_t ordinal) {
     static_assert(sizeof(float)==4 && std::numeric_limits<float>::is_iec559);
     append_le(bytes,draw.texture_index,2);
     append_le(bytes,0,2);
@@ -120,7 +121,7 @@ void append_quad(std::string& bytes,const SpriteDraw& draw,const Corners& corner
         for(const double n:{corners[i].x,corners[i].y,draw.flip_x?1-uv.x:uv.x,draw.flip_y?1-uv.y:uv.y})
             append_le(bytes,std::bit_cast<std::uint32_t>(static_cast<float>(n)),4);
     }
-    for(const auto channel:draw.tint)bytes.push_back(static_cast<char>(channel));
+    for(const auto channel:tint)bytes.push_back(static_cast<char>(channel));
     append_le(bytes,0,4);
 }
 }
@@ -146,7 +147,7 @@ SpriteFrame render_sprite_frame(const SpriteScene& layout,const SceneWorld& worl
     std::string bytes;
     bytes.reserve(visible_draws.size()*record_bytes);
     for(const auto& item:visible_draws) {
-        append_quad(bytes,*item.draw,item.corners,static_cast<std::uint32_t>(frame.sources.size()));
+        append_quad(bytes,*item.draw,world.entity(item.draw->entity).tint.value_or(item.draw->tint),item.corners,static_cast<std::uint32_t>(frame.sources.size()));
         frame.sources.emplace_back(item.draw->entity,item.draw->component);
     }
     // 正交反投影的方向系数不依赖相机平移，大世界坐标下也避免两次加减原点损失精度。

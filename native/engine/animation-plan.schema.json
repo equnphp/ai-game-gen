@@ -1,0 +1,511 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:dev:sprite-animation:1",
+  "title": "Private 2D sprite animation artifact envelope",
+  "$ref": "#/$defs/envelope",
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "track": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fieldId": {
+              "const": "local.x"
+            },
+            "targetEntityId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "targetComponentId": {
+              "type": "null"
+            },
+            "valueType": {
+              "const": "f64"
+            },
+            "keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tick": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 36000
+                  },
+                  "easing": {
+                    "enum": [
+                      "step",
+                      "linear",
+                      "ease_in",
+                      "ease_out",
+                      "ease_in_out"
+                    ]
+                  },
+                  "value": {
+                    "type": "number",
+                    "minimum": -1000000000,
+                    "maximum": 1000000000
+                  }
+                },
+                "required": [
+                  "tick",
+                  "easing",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "fieldId",
+            "targetEntityId",
+            "targetComponentId",
+            "valueType",
+            "keys"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fieldId": {
+              "const": "local.y"
+            },
+            "targetEntityId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "targetComponentId": {
+              "type": "null"
+            },
+            "valueType": {
+              "const": "f64"
+            },
+            "keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tick": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 36000
+                  },
+                  "easing": {
+                    "enum": [
+                      "step",
+                      "linear",
+                      "ease_in",
+                      "ease_out",
+                      "ease_in_out"
+                    ]
+                  },
+                  "value": {
+                    "type": "number",
+                    "minimum": -1000000000,
+                    "maximum": 1000000000
+                  }
+                },
+                "required": [
+                  "tick",
+                  "easing",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "fieldId",
+            "targetEntityId",
+            "targetComponentId",
+            "valueType",
+            "keys"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fieldId": {
+              "const": "local.rotation"
+            },
+            "targetEntityId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "targetComponentId": {
+              "type": "null"
+            },
+            "valueType": {
+              "const": "f64"
+            },
+            "keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tick": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 36000
+                  },
+                  "easing": {
+                    "enum": [
+                      "step",
+                      "linear",
+                      "ease_in",
+                      "ease_out",
+                      "ease_in_out"
+                    ]
+                  },
+                  "value": {
+                    "type": "number",
+                    "minimum": -6283.185307179587,
+                    "maximum": 6283.185307179587
+                  }
+                },
+                "required": [
+                  "tick",
+                  "easing",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "fieldId",
+            "targetEntityId",
+            "targetComponentId",
+            "valueType",
+            "keys"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fieldId": {
+              "const": "local.scaleX"
+            },
+            "targetEntityId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "targetComponentId": {
+              "type": "null"
+            },
+            "valueType": {
+              "const": "f64"
+            },
+            "keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tick": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 36000
+                  },
+                  "easing": {
+                    "enum": [
+                      "step",
+                      "linear",
+                      "ease_in",
+                      "ease_out",
+                      "ease_in_out"
+                    ]
+                  },
+                  "value": {
+                    "oneOf": [
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": -0.000001
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0.000001,
+                        "maximum": 10000
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "tick",
+                  "easing",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "fieldId",
+            "targetEntityId",
+            "targetComponentId",
+            "valueType",
+            "keys"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fieldId": {
+              "const": "local.scaleY"
+            },
+            "targetEntityId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "targetComponentId": {
+              "type": "null"
+            },
+            "valueType": {
+              "const": "f64"
+            },
+            "keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tick": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 36000
+                  },
+                  "easing": {
+                    "enum": [
+                      "step",
+                      "linear",
+                      "ease_in",
+                      "ease_out",
+                      "ease_in_out"
+                    ]
+                  },
+                  "value": {
+                    "oneOf": [
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": -0.000001
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0.000001,
+                        "maximum": 10000
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "tick",
+                  "easing",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "fieldId",
+            "targetEntityId",
+            "targetComponentId",
+            "valueType",
+            "keys"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fieldId": {
+              "const": "sprite.tint"
+            },
+            "targetEntityId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "targetComponentId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "valueType": {
+              "const": "rgba"
+            },
+            "keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tick": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 36000
+                  },
+                  "easing": {
+                    "enum": [
+                      "step",
+                      "linear",
+                      "ease_in",
+                      "ease_out",
+                      "ease_in_out"
+                    ]
+                  },
+                  "value": {
+                    "type": "string",
+                    "pattern": "^#[0-9a-f]{8}$"
+                  }
+                },
+                "required": [
+                  "tick",
+                  "easing",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "fieldId",
+            "targetEntityId",
+            "targetComponentId",
+            "valueType",
+            "keys"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "player": {
+      "type": "object",
+      "properties": {
+        "componentId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "ownerEntityId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "clipId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "clipVersionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "clipSourceHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "durationTicks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 36000
+        },
+        "loop": {
+          "type": "boolean"
+        },
+        "tracks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/track"
+          }
+        }
+      },
+      "required": [
+        "componentId",
+        "ownerEntityId",
+        "clipId",
+        "clipVersionId",
+        "clipSourceHash",
+        "durationTicks",
+        "loop",
+        "tracks"
+      ],
+      "additionalProperties": false
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "gg-sprite-animation-plan/1"
+        },
+        "trackRegistryHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sourceKind": {
+          "const": "dev_fixture"
+        },
+        "players": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/player"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "trackRegistryHash",
+        "sourceKind",
+        "players"
+      ],
+      "additionalProperties": false
+    },
+    "envelope": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "gg-native-sprite-anim-artifact/1"
+        },
+        "profileId": {
+          "const": "gg-native-sprite-anim-dev-1"
+        },
+        "profileHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "baseManifestHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "animationPlanHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "capabilities": {
+          "const": [
+            "animation.sprite.tracks.v1"
+          ]
+        },
+        "animationPlan": {
+          "$ref": "#/$defs/plan"
+        }
+      },
+      "required": [
+        "format",
+        "profileId",
+        "profileHash",
+        "baseManifestHash",
+        "animationPlanHash",
+        "capabilities",
+        "animationPlan"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

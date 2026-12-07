@@ -1,0 +1,78 @@
+{
+  "version": "gg-sprite-animation-track-registry/1",
+  "profileId": "gg-native-sprite-anim-dev-1",
+  "targetKind": "entity",
+  "trackTargets": "same_owner_same_scene",
+  "semanticFlags": {
+    "scaleMinimumMagnitude": 0.000001,
+    "scaleMatchesInitialAxisSign": true,
+    "candidateSameTickOrder": "Graph1_then_animation_then_publish",
+    "rotationAuthorUnit": "degrees_clockwise_y_down",
+    "tintQuantization": "nearest_ties_even",
+    "allowDuplicateChannel": false
+  },
+  "easing": [
+    "step",
+    "linear",
+    "ease_in",
+    "ease_out",
+    "ease_in_out"
+  ],
+  "tracks": [
+    {
+      "id": "local.x",
+      "authorPath": "/transform/x",
+      "valueType": "f64",
+      "runtimeUnit": "author_units",
+      "authorMagnitudeLimit": 1000000000,
+      "componentType": null,
+      "componentSchema": null
+    },
+    {
+      "id": "local.y",
+      "authorPath": "/transform/y",
+      "valueType": "f64",
+      "runtimeUnit": "author_units",
+      "authorMagnitudeLimit": 1000000000,
+      "componentType": null,
+      "componentSchema": null
+    },
+    {
+      "id": "local.rotation",
+      "authorPath": "/transform/rotation",
+      "valueType": "f64",
+      "runtimeUnit": "radians",
+      "authorMagnitudeLimit": 360000,
+      "componentType": null,
+      "componentSchema": null
+    },
+    {
+      "id": "local.scaleX",
+      "authorPath": "/transform/scaleX",
+      "valueType": "f64",
+      "runtimeUnit": "ratio",
+      "authorMagnitudeLimit": 10000,
+      "componentType": null,
+      "componentSchema": null
+    },
+    {
+      "id": "local.scaleY",
+      "authorPath": "/transform/scaleY",
+      "valueType": "f64",
+      "runtimeUnit": "ratio",
+      "authorMagnitudeLimit": 10000,
+      "componentType": null,
+      "componentSchema": null
+    },
+    {
+      "id": "sprite.tint",
+      "authorPath": "/components/{componentId}/data/tint",
+      "valueType": "rgba",
+      "runtimeUnit": "straight_rgba8",
+      "authorMagnitudeLimit": null,
+      "componentType": "sprite2d",
+      "componentSchema": 2
+    }
+  ],
+  "execution_status": "not_run"
+}

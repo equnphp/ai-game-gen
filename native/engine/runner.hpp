@@ -5,6 +5,7 @@
 #include "engine/vm.hpp"
 #include "engine/world.hpp"
 #include "engine/sprite_frame.hpp"
+#include "engine/animation.hpp"
 #include <memory>
 namespace gg::runtime {
 enum class RunState {ready,running,paused,stopped,failed};
@@ -41,5 +42,9 @@ public:
     Json physics_events(std::uint64_t deliver_at_tick)const;
     SpriteFrame sprite_frame(double alpha,std::uint64_t frame_id,std::uint64_t generation)const;
     Json variables(const std::string& entity,const std::string& component)const;
+    // 精灵动画开发档：装载前登记动画计划，按轨道注册、目标绑定与初始缩放符号校验；失败抛 Error。
+    void attach_animation(AnimationPlan plan);
+    // 各 player 的已提交步数、结束状态与采样位置。
+    Json animation_state()const;
 };
 }

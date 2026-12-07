@@ -147,7 +147,7 @@ void SceneTransformEntry::charge_matrix() const {
 
 void SceneTransformEntry::remember(EntityState& state) {
     require(scene_.mutation_<UINT64_MAX,"RUNTIME_SEQUENCE_EXHAUSTED");
-    undo_.try_emplace(&state,Saved{state.transform,state.world,state.height_offset});
+    undo_.try_emplace(&state,Saved{state.transform,state.world,state.height_offset,state.tint});
     ++scene_.mutation_;
 }
 
@@ -190,6 +190,7 @@ SceneTransformEntry::~SceneTransformEntry() {
         state->transform=saved.transform;
         state->world=saved.world;
         state->height_offset=saved.height_offset;
+        state->tint=saved.tint;
     }
 }
 
@@ -298,6 +299,18 @@ void SceneTransformEntry::set_local_rotation_degrees(const Json& ref,double degr
     auto transform=state.transform;
     transform.rotation_radians=degrees*(std::numbers::pi/180);
     replace(state,transform);
+}
+void SceneTransformEntry::set_local_rotation_radians(const Json& ref,double radians) {
+    auto& state=scene_.resolve(ref);
+    check_movable(state);
+    auto transform=state.transform;
+    transform.rotation_radians=radians;
+    replace(state,transform);
+}
+void SceneTransformEntry::set_tint(const Json& ref,std::array<std::uint8_t,4> rgba) {
+    auto& state=scene_.resolve(ref);
+    remember(state);
+    state.tint=rgba;
 }
 void SceneTransformEntry::set_local_scale(const Json& ref,engine::Vec2 scale) {
     auto& state=scene_.resolve(ref);
