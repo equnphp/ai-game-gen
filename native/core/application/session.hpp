@@ -16,6 +16,7 @@ struct Proposal {
     std::string id, digest, validated;
     std::int64_t base = 0;
     Json operations;
+    Json changes;
     std::chrono::steady_clock::time_point expires;
     std::string registry_hash;
     std::vector<std::string> planned_versions;
@@ -76,6 +77,9 @@ class Session {
     void writable();
     void expected(const Json& request);
     void expire_proposals();
+    std::optional<Json> prepare_authoring(const Json& request, State& before, Json& operations);
+    bool mixed_authoring_project() const;
+    Json proposal_status(const Json& params);
     Json asset_metadata(const std::string& id, const std::string& version = "",Store* reader=nullptr);
     AssetVersion load_asset_version(const std::string& id, const std::string& version);
     AssetVersion load_asset_version(Store& reader,const std::string& id,const std::string& version);

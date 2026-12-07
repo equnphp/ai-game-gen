@@ -1,4 +1,5 @@
 #include "core/document/scene3d_model.hpp"
+#include "core/document/scene3d_registry_rows.hpp"
 #include "engine3d/scene3d.hpp"
 #include "contracts.hpp"
 #include <algorithm>
@@ -59,6 +60,42 @@ const std::optional<std::string>& bound_registry_hash() {
 }
 
 bool available() { return bound_registry_hash().has_value(); }
+
+namespace {
+// 历史行独立校对：预像原始字节摘要等于行声明哈希，预像与注册投影、schema 摘要互相绑定。
+// 校验失败的行直接不认，保持对真正未知哈希的保护语义。
+const std::vector<RegistryRow>& validated_history_rows() {
+    static const std::vector<RegistryRow> rows = []() -> std::vector<RegistryRow> {
+        std::vector<RegistryRow> result;
+        for (const auto& row : scene3d_registry_rows::historical_rows) {
+            try {
+                if (hash(std::string_view(row.preimage_json)) != std::string_view(row.schema_catalog_hash)) continue;
+                const auto preimage = parse(row.preimage_json);
+                if (text(preimage.at("baseRegistryHash")) != registry_hash(ModelRegistry::public_offline) ||
+                    hash(document_schema().dump()) != text(preimage.at("documentSchemaSha256")) ||
+                    hash(parse(row.registration_json).dump()) != text(preimage.at("registrationSha256")) ||
+                    hash(engine3d::scene_schema().dump()) != text(preimage.at("authorSchemaSha256")) ||
+                    row.may_generate_new_revision)
+                    continue;
+                result.push_back(RegistryRow{row.schema_catalog_hash, row.resource_validation, row.may_generate_new_revision});
+            } catch (const std::exception&) { }
+        }
+        return result;
+    }();
+    return rows;
+}
+}
+
+std::vector<RegistryRow> history_registry_rows() { return validated_history_rows(); }
+
+bool known_registry_hash(const std::string& schema_catalog_hash) {
+    const auto& bound = bound_registry_hash();
+    if (bound && *bound == schema_catalog_hash) return true;
+    for (const auto& row : validated_history_rows())
+        if (row.schema_catalog_hash == schema_catalog_hash) return true;
+    return false;
+}
+
 std::string schema_hash() {
     require(available(), "UNSUPPORTED_SCHEMA");
     return hash(document_schema().dump());
@@ -71,9 +108,41 @@ Json describe() {
             {"status", "implemented"}, {"schemaJson", document_schema()}, {"schemaHash", schema_hash()},
             {"mutablePaths", rule.at("mutationPaths").at("set_field")},
             {"mutationPaths", rule.at("mutationPaths")}, {"referenceRules", rule.at("logicalReferences")},
-            {"componentTypes", Json::array()}, {"runtimeProfiles", Json::array()},
-            {"writerProfiles", Json::array()}, {"semanticRuleIds", {"core-model.scene3d.1"}},
+            {"componentTypes", Json::array()}, {"runtimeProfiles", Json::array()}, {"fieldUnits", rule.at("fieldUnits")},
+            // 语义规则版本取现行预像（v2 行为 core-model.scene3d.2），不随历史行变化。
+            {"writerProfiles", Json::array()}, {"semanticRuleIds", {text(parse(scene3d_registry_preimage_json).at("semanticRulesVersion"))}},
             {"limits", {{"bytes", 1048576}, {"operations", 64}, {"objects", 4096}}}};
+}
+
+std::optional<std::string> field_unit(const Document& document, const std::string& path) {
+    require(supports(document), "UNSUPPORTED_SCHEMA");
+    const auto parts_of = [](const std::string& value) {
+        std::vector<std::string> result;
+        std::istringstream stream(value.substr(1));
+        std::string part;
+        while (std::getline(stream, part, '/')) result.push_back(part);
+        return result;
+    };
+    const auto path_parts = parts_of(path);
+    for (const auto& [pattern, unit] : registration().at("documentKinds").at(0).at("fieldUnits").items()) {
+        const auto pattern_parts = parts_of(pattern);
+        if (pattern_parts.size() != path_parts.size()) continue;
+        bool matches = true;
+        for (std::size_t index = 0; index < pattern_parts.size(); ++index) {
+            if (pattern_parts[index] == "{i}") {
+                if (path_parts[index].empty() || !std::all_of(path_parts[index].begin(), path_parts[index].end(),
+                                                             [](char c) { return c >= '0' && c <= '9'; })) {
+                    matches = false;
+                    break;
+                }
+            } else if (pattern_parts[index] != path_parts[index]) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return text(unit);
+    }
+    return std::nullopt;
 }
 
 Json empty_scene(const std::string& name) {
@@ -83,6 +152,16 @@ Json empty_scene(const std::string& name) {
     return engine3d::normalize_scene(body);
 }
 
+void validate_object(const Json& object) {
+    require(available(), "UNSUPPORTED_SCHEMA");
+    // 放进一个其余字段均合法的最小场景只跑 Schema：重复 ID、资源引用等依赖当前文档的判断由调用方
+    // 按合同分别给出 conflict 或专用错误码，不在这里混入。
+    const Json probe = {{"format", "gg-scene3d/1"}, {"name", "object"}, {"tickRate", 60},
+                        {"gravity", Json::array({0, 0, 0})}, {"moveSpeed", 1.0},
+                        {"resources", Json::array()}, {"objects", Json::array({object})}};
+    try { schema_check(probe, engine3d::scene_schema()); }
+    catch (const Error&) { throw Error("SCENE3D_SCHEMA"); }
+}
 void canonicalize(Document& document) {
     require(supports(document), "UNSUPPORTED_SCHEMA");
     try { document.body = engine3d::normalize_scene(document.body); }

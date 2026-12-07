@@ -311,6 +311,44 @@
         "SUR-GM-031"
       ],
       "implementation_status": "design_registered_not_runtime_verified"
+    },
+    {
+      "assetType": "model",
+      "settingsKind": "model.gltf.import",
+      "settingsVersion": 1,
+      "schemaRef": "#/$defs/model_import",
+      "description": "Basic GLB preflight attach. 64 MiB maximum, embedded textures rejected, source hash and license provenance required. Full texture and skeletal-animation cooking is not qualified by this profile.",
+      "limits": {
+        "bytes": 67108864,
+        "nodes": 4096,
+        "meshes": 1024,
+        "triangles": 600000
+      },
+      "defaults": {
+        "settingsKind": "model.gltf.import",
+        "settingsVersion": 1,
+        "values": {
+          "sourceFormat": "gltf2",
+          "sourceVersion": "2.0",
+          "unitScale": 1,
+          "sourceYAxis": "up",
+          "sourceRotationUnit": "radian",
+          "selectedAnimations": [],
+          "selectedSkins": [],
+          "includeEvents": true,
+          "includeAttachments": true,
+          "boneNameMap": [],
+          "animationNameMap": [],
+          "weightPolicy": "preserve",
+          "texturePolicy": "reject",
+          "maxTriangles": 600000,
+          "maxTextureBytes": 0
+        }
+      },
+      "sourceIds": [
+        "ENGINE-3D#glb-preflight"
+      ],
+      "implementation_status": "implemented_basic_glb_preflight_attach"
     }
   ],
   "all_fields_required": true,

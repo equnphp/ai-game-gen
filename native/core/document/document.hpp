@@ -51,6 +51,7 @@ inline void validate_state(const State& state,const std::string& settings_id) {
     validate_state(state,settings_id,minimum_registry(state));
 }
 const std::string& registry_hash(ModelRegistry registry);
+// schema_catalog_hash 非空时按原登记摘要重建（历史行），写入路径留空取 registry_hash。
 Json manifest(const State& state, const std::string& project, const std::string& branch,
-              std::int64_t revision,ModelRegistry registry);
+              std::int64_t revision,ModelRegistry registry,const std::string& schema_catalog_hash = {});
 }

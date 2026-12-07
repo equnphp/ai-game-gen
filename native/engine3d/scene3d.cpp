@@ -123,24 +123,13 @@ void check_semantics(const Json& scene) {
     for (const auto& [key, object] : door_keys)
         if (!key_ids.contains(key)) reject("SCENE3D_DOOR_WITHOUT_KEY", "#/objects/" + object + "/door/keyId");
 
+    // 资源登记与对象放置是两个独立的作者步骤：已登记资源可以暂时没有对象引用，
+    // 同一资源也允许被多个模型对象实例化；对象引用未登记资源仍按 SCENE3D_RESOURCE_REFERENCE 拒绝。
     std::set<std::string> resource_ids;
-    std::set<std::string> used_resources;
     for (const Json& resource : scene.at("resources")) {
         const auto path = resource_path(resource);
         if (!resource_ids.insert(resource.at("id").get<std::string>()).second)
             reject("SCENE3D_DUPLICATE_RESOURCE", path);
-    }
-    for (const Json& object : scene.at("objects")) {
-        if (object.at("kind") == "model") {
-            const auto id = object.at("model").at("resourceId").get<std::string>();
-            if (!used_resources.insert(id).second) reject("SCENE3D_RESOURCE_REUSE", object_path(object) + "/model/resourceId");
-        }
-    }
-    if (used_resources != resource_ids) {
-        for (const auto& id : resource_ids)
-            if (!used_resources.contains(id)) reject("SCENE3D_RESOURCE_UNUSED", "#/resources/" + id);
-        for (const auto& id : used_resources)
-            if (!resource_ids.contains(id)) reject("SCENE3D_RESOURCE_REFERENCE", "#/resources/" + id);
     }
 
     // 对象按 UUID 排序后做三色遍历，父引用缺失与环都有确定位置。

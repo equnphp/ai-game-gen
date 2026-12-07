@@ -24,6 +24,13 @@ void unique_mapping(const Json& values) {
     for(const auto& value:values)require(source.insert(text(value.at("sourceName"))).second && target.insert(text(value.at("targetName"))).second,"TYPE_MISMATCH");
 }
 }
+Json audio_import_settings() {
+    // 只取登记值，不做任何解码或转码；找不到对应 profile 属于登记损坏，按 UNSUPPORTED_SCHEMA 阻断。
+    for (const auto& profile : import_profiles().at("profiles"))
+        if (text(profile.at("settingsKind")) == "audio.import") return profile.at("defaults");
+    throw Error("UNSUPPORTED_SCHEMA");
+}
+
 void validate_asset_metadata(const Json& metadata) {
     require(metadata.dump().size()<=262144,"LIMIT_EXCEEDED");schema_check(metadata,asset_metadata_schema());
     (void)logical_path(text(metadata.at("logicalPath")));

@@ -79,9 +79,13 @@ const std::optional<std::string>& bound_export_registry() {
 }
 const Json& model_schema() { static const auto value = parse(document_schema_v2, 1048576); return value; }
 std::string model_catalog_hash() {
-    static const auto value=hash(Json{{"documents",model_schema()},{"nodeCatalogHash",compiler::node_catalog_hash()},
-        {"assetMetadata",asset_metadata_schema()},{"importProfiles",import_profiles()},
-        {"pathKeyVersion",path_key_version},{"semanticRulesVersion","core-model.2"}}.dump());
+    // 旧注册哈希继续读取冻结的资产目录；新model Schema只用于新资源校验。
+    static const auto value=[] {
+        const auto legacy = parse(legacy_registry_json);
+        return hash(Json{{"documents",model_schema()},{"nodeCatalogHash",compiler::node_catalog_hash()},
+            {"assetMetadata",legacy.at("assetMetadata")},{"importProfiles",legacy.at("importProfiles")},
+            {"pathKeyVersion",path_key_version},{"semanticRulesVersion","core-model.2"}}.dump());
+    }();
     return value;
 }
 const std::string& registry_hash(ModelRegistry registry) {
@@ -131,8 +135,8 @@ ModelRegistry active_author_registry() {
 }
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(digest==registry_hash(ModelRegistry::public_offline))return ModelRegistry::public_offline;
-    const auto& scene3d=scene3d_model::bound_registry_hash();
-    if(scene3d && digest==*scene3d)return ModelRegistry::scene3d;
+    // 三条 scene3d 注册（现行与两条历史行）都识别为 scene3d；写入恒取现行哈希（registry_hash）。
+    if(scene3d_model::known_registry_hash(std::string(digest)))return ModelRegistry::scene3d;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
     if(digest==registry_hash(ModelRegistry::graph2))return ModelRegistry::graph2;
     const auto& map=bound_map_registry();
@@ -327,7 +331,15 @@ void scene_rules(const Document& doc) {
             }
             if (type == "graph.behavior") reference_type(data.at("graph"), "document", "graph");
             if (type == "input.controller") reference_type(data.at("map"), "document", "input.map");
-            if (type == "audio.source") reference_type(data.at("clip"), "document", "audio.clip");
+            if (type == "audio.source") {
+                // audio.source@1 的 clip 只接 {kind:"asset",id,type:"audio",scopeDocumentId:null}（裁定
+                // scene3d-wav-compatibility.1 第 1 条）：document/entity/subobject、错误类型、空 clip 或非空
+                // scope 都拒绝；audio.source@2 的 document/audio.clip 形态仅预留，未注册前不得写入。
+                const auto& clip = data.at("clip");
+                require(clip.is_object() && clip.size() == 4 && text(clip.at("kind")) == "asset" &&
+                    text(clip.at("type")) == "audio" && clip.at("scopeDocumentId").is_null() &&
+                    uuid(text(clip.at("id"))), "INVALID_REFERENCE");
+            }
             if (type == "physics.collider2d") {
                 reference_type(data.at("material"), "document", "physics.material");
                 if (data.at("shape") == "box") require(data.at("size").at("x").get<double>() > 0 &&

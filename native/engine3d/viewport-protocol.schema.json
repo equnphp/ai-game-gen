@@ -1,0 +1,1238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:editor:viewport-protocol:1",
+  "title": "gg-editor-viewport/1 原生视口命令与结构化结果；进程内消息合同，不直达 Core 持久存储",
+  "description": "命令由 Rust 宿主发往视口 reducer；gesture.end 的持久编辑走既有 authoring document.propose → document.validate → document.commit 链，回执里的 requestId/revision 来自那次 Core 提交。preview 只写临时显示投影，不进入工程。",
+  "executionModel": {
+    "protocol": "gg-editor-viewport/1",
+    "transport": "editor 进程内 Rust 消息；JSON 仅用于语义驱动与文档核对",
+    "ordering": "宿主按视口代次分配 seq，起始 1 严格递增；缺口 VIEWPORT_SEQUENCE_GAP，同号不同内容 VIEWPORT_REPLAY_MISMATCH，序号已淘汰 VIEWPORT_STALE_SEQUENCE",
+    "replayCache": "每个视口代次最近 64 条回执；已提交手势缓存失效后用原 requestId 查 request.lookup",
+    "frame": "frameSeq 是 egui 接受可绘制帧并建立交互投影后的帧号；pick 只在当前交互帧有效，过期回 VIEWPORT_STALE_FRAME"
+  },
+  "previewPolicy": "gesture.preview 只更新临时显示投影并回 preview；不产生提案、不写快照、不改 author head",
+  "commitPath": "gesture.end 使用既有属性编辑命令一次 propose → validate → commit；权限不足或冲突回到既有确认入口，保留用户手改，不自动重放",
+  "limits": {
+    "viewportGeneration": "正整数，表面重建、场景切换/关闭重开、快照绑定或视口映射（含 DPI、方向、尺寸）变化时递增",
+    "sequence": "u64，序列化为无前导零十进制字符串；溢出前重开会话",
+    "pickBudget": "CPU 有界 BVH/三角形遍历；超预算 VIEWPORT_PICK_LIMIT，部分遍历不得作为成功发布",
+    "concurrentGestures": "首版每视口最多一个活跃手势；第二个 gesture.begin 返回 VIEWPORT_GESTURE_BUSY"
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "u64": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]{0,18}|0)$",
+      "description": "无前导零十进制字符串编码的 u64"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "snapshotRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "snapshotId",
+        "projectId",
+        "branchId",
+        "headRevision",
+        "manifestHash",
+        "schemaCatalogHash"
+      ],
+      "properties": {
+        "snapshotId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "branchId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "headRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "manifestHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "schemaCatalogHash": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "vector3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "minimum": -1000000,
+        "maximum": 1000000
+      }
+    },
+    "quaternion": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1
+      }
+    },
+    "scale": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "maximum": 100
+      }
+    },
+    "localTrs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "r",
+        "s"
+      ],
+      "description": "对象局部空间绝对目标，不累计增量；单位米、弧度，按 scene3d@1 的四元数、有限值与刚体缩放约束校验",
+      "properties": {
+        "t": {
+          "$ref": "#/$defs/vector3"
+        },
+        "r": {
+          "$ref": "#/$defs/quaternion"
+        },
+        "s": {
+          "$ref": "#/$defs/scale"
+        }
+      }
+    },
+    "worldPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      }
+    },
+    "handle": {
+      "enum": [
+        "translate-x",
+        "translate-y",
+        "translate-z"
+      ],
+      "description": "首版只接收平移轴手柄，坐标轴使用已选变换模式"
+    },
+    "cancelReason": {
+      "enum": [
+        "blur",
+        "touch_cancel",
+        "viewport_closed",
+        "generation_changed",
+        "mapping_changed",
+        "locked",
+        "user"
+      ],
+      "description": "系统失焦、取消触控、关闭、代次变化、映射变化或锁定改变都必须结束旧手势"
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "editorSession",
+        "viewportId",
+        "viewportGeneration",
+        "snapshotRef"
+      ],
+      "properties": {
+        "editorSession": {
+          "$ref": "#/$defs/uuid"
+        },
+        "viewportId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "viewportGeneration": {
+          "$ref": "#/$defs/u64"
+        },
+        "snapshotRef": {
+          "$ref": "#/$defs/snapshotRef"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "messageKey",
+        "retryable"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "VIEWPORT_INVALID_MESSAGE",
+            "VIEWPORT_WRONG_SESSION",
+            "VIEWPORT_STALE_GENERATION",
+            "VIEWPORT_SNAPSHOT_MISMATCH",
+            "VIEWPORT_SEQUENCE_GAP",
+            "VIEWPORT_REPLAY_MISMATCH",
+            "VIEWPORT_STALE_SEQUENCE",
+            "VIEWPORT_STALE_FRAME",
+            "VIEWPORT_INVALID_COORDINATE",
+            "VIEWPORT_OBJECT_UNAVAILABLE",
+            "VIEWPORT_PICK_LIMIT",
+            "VIEWPORT_PICK_UNSUPPORTED",
+            "VIEWPORT_GESTURE_INACTIVE",
+            "VIEWPORT_GESTURE_BUSY",
+            "VIEWPORT_INVALID_TRANSFORM",
+            "VIEWPORT_READ_ONLY",
+            "VIEWPORT_REVISION_CONFLICT",
+            "VIEWPORT_COMMIT_UNKNOWN",
+            "VIEWPORT_RESOURCE_MISSING",
+            "VIEWPORT_RESOURCE_HASH_MISMATCH",
+            "VIEWPORT_DEVICE_UNAVAILABLE"
+          ]
+        },
+        "messageKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "diagnostic": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "视口 scope 的本地诊断定位；Core 既有错误原样保留原 requestId、变更诊断与恢复动作"
+        },
+        "requestId": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/uuid"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "commands": {
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "payload"
+        ],
+        "properties": {
+          "kind": {
+            "const": "pick"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "xPx",
+              "yPx"
+            ],
+            "properties": {
+              "xPx": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "yPx": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "pickSeq",
+          "handle"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.begin"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "pickSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "handle": {
+            "$ref": "#/$defs/handle"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "localTrs"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.preview"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "localTrs": {
+            "$ref": "#/$defs/localTrs"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "localTrs"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.end"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "localTrs": {
+            "$ref": "#/$defs/localTrs"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "gestureId",
+          "objectId",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.cancel"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "reason": {
+            "$ref": "#/$defs/cancelReason"
+          }
+        }
+      }
+    ],
+    "description": "宿主发往视口 reducer 的命令；kind 与 payload 按 oneOf 分支闭合"
+  },
+  "results": {
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "objectId",
+          "worldHit"
+        ],
+        "properties": {
+          "kind": {
+            "const": "pick"
+          },
+          "status": {
+            "const": "hit"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "worldHit": {
+            "$ref": "#/$defs/worldPoint"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "objectId",
+          "worldHit"
+        ],
+        "properties": {
+          "kind": {
+            "const": "pick"
+          },
+          "status": {
+            "const": "miss"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "objectId": {
+            "type": "null"
+          },
+          "worldHit": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "objectId",
+          "worldHit"
+        ],
+        "properties": {
+          "kind": {
+            "const": "pick"
+          },
+          "status": {
+            "const": "blocked"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "objectId": {
+            "type": "null"
+          },
+          "worldHit": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "error"
+        ],
+        "properties": {
+          "kind": {
+            "const": "pick"
+          },
+          "status": {
+            "const": "failed"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "handle",
+          "anchorFrameSeq"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.begin"
+          },
+          "status": {
+            "const": "captured"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "handle": {
+            "$ref": "#/$defs/handle"
+          },
+          "anchorFrameSeq": {
+            "$ref": "#/$defs/u64"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "error"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.begin"
+          },
+          "status": {
+            "const": "failed"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "localTrs"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.preview"
+          },
+          "status": {
+            "const": "preview"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "localTrs": {
+            "$ref": "#/$defs/localTrs"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "error"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.preview"
+          },
+          "status": {
+            "const": "failed"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "requestId",
+          "revision",
+          "durable"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.end"
+          },
+          "status": {
+            "const": "committed"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "requestId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "revision": {
+            "$ref": "#/$defs/revision"
+          },
+          "durable": {
+            "type": "boolean"
+          },
+          "resultingSnapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.end"
+          },
+          "status": {
+            "const": "no_change"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "error"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.end"
+          },
+          "status": {
+            "const": "revision_conflict"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "requestId",
+          "error"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.end"
+          },
+          "status": {
+            "const": "commit_unknown"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "requestId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/uuid"
+              }
+            ]
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "frameSeq",
+          "gestureId",
+          "objectId",
+          "error"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.end"
+          },
+          "status": {
+            "const": "failed"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "frameSeq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "status",
+          "editorSession",
+          "viewportId",
+          "viewportGeneration",
+          "snapshotRef",
+          "seq",
+          "gestureId",
+          "objectId",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "const": "gesture.cancel"
+          },
+          "status": {
+            "const": "cancelled"
+          },
+          "editorSession": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "viewportGeneration": {
+            "$ref": "#/$defs/u64"
+          },
+          "snapshotRef": {
+            "$ref": "#/$defs/snapshotRef"
+          },
+          "seq": {
+            "$ref": "#/$defs/u64"
+          },
+          "gestureId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "objectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "reason": {
+            "$ref": "#/$defs/cancelReason"
+          }
+        }
+      }
+    ],
+    "description": "视口回执；committed 的 requestId/revision/durable 来自 gesture.end 触发的那次 document.propose → document.validate → document.commit"
+  },
+  "resultErrorRecovery": {
+    "VIEWPORT_STALE_FRAME|VIEWPORT_INVALID_COORDINATE": "重新对当前交互帧执行 pick 或重新选择",
+    "VIEWPORT_OBJECT_UNAVAILABLE|VIEWPORT_PICK_LIMIT|VIEWPORT_PICK_UNSUPPORTED": "显示对象、设备或素材原因；可用场景树选择",
+    "VIEWPORT_GESTURE_INACTIVE|VIEWPORT_GESTURE_BUSY|VIEWPORT_INVALID_TRANSFORM": "检查活跃捕获与字段，必要时新手势或改用属性数值输入",
+    "VIEWPORT_READ_ONLY|VIEWPORT_REVISION_CONFLICT|VIEWPORT_COMMIT_UNKNOWN": "保留既有提交态；按实际权限、版本或原 requestId 的 request.lookup 恢复",
+    "VIEWPORT_RESOURCE_MISSING|VIEWPORT_RESOURCE_HASH_MISMATCH|VIEWPORT_DEVICE_UNAVAILABLE": "资源诊断带 assetVersionId 或设备原因；重读闭包或重新初始化设备后开启新代次"
+  }
+}

@@ -196,7 +196,10 @@ void apply_operations(State& s, const Json& operations) {
                 if(parent->is_array()) {
                     const auto index=std::stoull(parts[i]);
                     require(std::to_string(index)==parts[i] && index<parent->size(),"INVALID_PATH");
-                } else require(parent->is_object() && parent->contains(parts[i]), "INVALID_PATH");
+                    parent = &parent->at(index);
+                    continue;
+                }
+                require(parent->is_object() && parent->contains(parts[i]), "INVALID_PATH");
                 parent = &parent->at(parts[i]);
             }
             require(parent->is_object(), "INVALID_PATH");
@@ -223,10 +226,13 @@ Json delta(const State& before, const State& after) {
     }
     return result;
 }
-Json manifest(const State& state, const std::string& project, const std::string& branch, std::int64_t revision,ModelRegistry registry) {
+Json manifest(const State& state, const std::string& project, const std::string& branch, std::int64_t revision,ModelRegistry registry,
+                             const std::string& schema_catalog_hash) {
     if (state.format == 2) {
+        // 历史行按原摘要重建 manifest；scene3d 枚举会解析到现行哈希，不能让重建覆盖历史身份。
         Json m = {{"manifestFormat",2},{"projectId",project},{"branchId",branch},{"headRevision",std::to_string(revision)},
-            {"projectFormat",2},{"schemaCatalogHash",registry_hash(registry)},{"documents",Json::array()},{"assets",Json::array()}};
+            {"projectFormat",2},{"schemaCatalogHash",schema_catalog_hash.empty()?Json(registry_hash(registry)):Json(schema_catalog_hash)},
+            {"documents",Json::array()},{"assets",Json::array()}};
         for (const auto& [id,d] : state.documents) m["documents"].push_back({{"documentId",id},{"versionId",d.version},
             {"kind",d.kind},{"schemaVersion",d.schema},{"contentHash",d.content_hash}});
         for (const auto& [id,asset] : state.asset_versions) m["assets"].push_back({{"assetId",id},{"assetVersionId",asset.version},

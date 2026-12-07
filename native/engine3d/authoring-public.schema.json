@@ -3,170 +3,2233 @@
   "$id": "urn:gamegen:authoring:public-actions-states-receipts:1",
   "title": "创作与试玩的用户可见合同；定义不代表对应后端已实现",
   "$defs": {
-    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
-    "revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$"},
-    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-    "state": {"enum": ["idle", "working", "awaiting_confirmation", "conflict", "blocked", "cancelled", "succeeded", "failed"]},
-    "evidenceStatus": {"enum": ["not_run", "running", "passed", "failed", "stale", "manual_required", "unknown"]},
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "state": {
+      "enum": [
+        "idle",
+        "working",
+        "awaiting_confirmation",
+        "conflict",
+        "blocked",
+        "cancelled",
+        "succeeded",
+        "failed"
+      ]
+    },
+    "evidenceStatus": {
+      "enum": [
+        "not_run",
+        "running",
+        "passed",
+        "failed",
+        "stale",
+        "manual_required",
+        "unknown"
+      ]
+    },
     "scope": {
-      "type": "object", "additionalProperties": false,
-      "required": ["documentIds"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentIds"
+      ],
       "properties": {
-        "documentIds": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/uuid"}},
-        "objectIds": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/uuid"}},
-        "nodeIds": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/uuid"}}
+        "documentIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/uuid"
+          }
+        },
+        "objectIds": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/uuid"
+          }
+        },
+        "nodeIds": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/uuid"
+          }
+        }
       }
     },
     "paramRef": {
-      "type": "object", "additionalProperties": false,
-      "required": ["documentId", "fieldPath", "valueType", "unit", "documentVersion"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentId",
+        "fieldPath",
+        "valueType",
+        "unit",
+        "documentVersion"
+      ],
       "properties": {
-        "documentId": {"$ref": "#/$defs/uuid"},
-        "objectId": {"$ref": "#/$defs/uuid"},
-        "nodeId": {"$ref": "#/$defs/uuid"},
-        "dataRowId": {"type": "string", "minLength": 1, "maxLength": 128},
-        "fieldPath": {"type": "string", "minLength": 1, "maxLength": 256},
-        "valueType": {"enum": ["bool", "integer", "number", "string", "vec3", "quat", "asset_ref", "graph_port_ref"]},
-        "unit": {"type": "string", "maxLength": 32},
-        "minimum": {"type": "number"}, "maximum": {"type": "number"},
-        "documentVersion": {"type": "string", "minLength": 1, "maxLength": 128}
+        "documentId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "objectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "nodeId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "dataRowId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "fieldPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "valueType": {
+          "enum": [
+            "bool",
+            "integer",
+            "number",
+            "string",
+            "vec3",
+            "quat",
+            "asset_ref",
+            "graph_port_ref"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "documentVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
       }
     },
     "runRef": {
-      "type": "object", "additionalProperties": false,
-      "required": ["runId", "kind", "target", "profile", "snapshotHash", "seed", "initialCheckpoint", "inputTraceHash", "evidenceStatus"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId",
+        "kind",
+        "target",
+        "profile",
+        "snapshotHash",
+        "seed",
+        "initialCheckpoint",
+        "inputTraceHash",
+        "evidenceStatus"
+      ],
       "properties": {
-        "runId": {"$ref": "#/$defs/uuid"},
-        "kind": {"enum": ["structure", "simulation", "isolated_playtest", "target_run", "manual_observation"]},
-        "target": {"type": "string", "minLength": 1, "maxLength": 80},
-        "profile": {"type": "string", "minLength": 1, "maxLength": 80},
-        "snapshotHash": {"$ref": "#/$defs/sha256"},
-        "resourceVersionsHash": {"$ref": "#/$defs/sha256"},
-        "rulesVersionHash": {"$ref": "#/$defs/sha256"},
-        "seed": {"type": "integer", "minimum": 0},
-        "initialCheckpoint": {"$ref": "#/$defs/uuid"},
-        "inputTraceHash": {"$ref": "#/$defs/sha256"},
-        "evidenceStatus": {"$ref": "#/$defs/evidenceStatus"},
-        "firstMismatchTick": {"type": "integer", "minimum": 0},
-        "firstMismatchObjectId": {"$ref": "#/$defs/uuid"},
-        "firstMismatchCode": {"type": "string", "maxLength": 128}
+        "runId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "kind": {
+          "enum": [
+            "structure",
+            "simulation",
+            "isolated_playtest",
+            "target_run",
+            "manual_observation"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "snapshotHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "resourceVersionsHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "rulesVersionHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "initialCheckpoint": {
+          "$ref": "#/$defs/uuid"
+        },
+        "inputTraceHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "evidenceStatus": {
+          "$ref": "#/$defs/evidenceStatus"
+        },
+        "firstMismatchTick": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "firstMismatchObjectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "firstMismatchCode": {
+          "type": "string",
+          "maxLength": 128
+        }
       }
     },
     "userAction": {
-      "type": "object", "additionalProperties": false,
-      "required": ["actionId", "labelKey", "enabled"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actionId",
+        "labelKey",
+        "enabled"
+      ],
       "properties": {
-        "actionId": {"enum": ["confirm", "cancel", "retry", "review", "adopt", "reset_values", "rerun", "open_original_task", "resolve_conflict"]},
-        "labelKey": {"type": "string", "minLength": 1, "maxLength": 160},
-        "enabled": {"type": "boolean"}
+        "actionId": {
+          "enum": [
+            "confirm",
+            "cancel",
+            "retry",
+            "review",
+            "adopt",
+            "reset_values",
+            "rerun",
+            "open_original_task",
+            "resolve_conflict"
+          ]
+        },
+        "labelKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "enabled": {
+          "type": "boolean"
+        }
       }
     },
     "status": {
-      "type": "object", "additionalProperties": false,
-      "required": ["requestId", "state", "messageKey", "actions"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "state",
+        "messageKey",
+        "actions"
+      ],
       "properties": {
-        "requestId": {"$ref": "#/$defs/uuid"},
-        "state": {"$ref": "#/$defs/state"},
-        "messageKey": {"type": "string", "minLength": 1, "maxLength": 160},
-        "stage": {"enum": ["planning", "capability_check", "resources", "workflow", "validation", "playtest", "adoption", "publishing"]},
-        "progress": {"type": "number", "minimum": 0, "maximum": 1},
-        "actions": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/userAction"}},
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "messageKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "stage": {
+          "enum": [
+            "planning",
+            "capability_check",
+            "resources",
+            "workflow",
+            "validation",
+            "playtest",
+            "adoption",
+            "publishing"
+          ]
+        },
+        "progress": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/userAction"
+          }
+        },
         "conflict": {
-          "type": "object", "additionalProperties": false,
-          "required": ["documentId", "fieldPath", "baseRevision", "currentRevision"],
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "documentId",
+            "objectId",
+            "fieldPath",
+            "baseRevision",
+            "currentRevision",
+            "expectedValue",
+            "currentValue"
+          ],
           "properties": {
-            "documentId": {"$ref": "#/$defs/uuid"},
-            "objectId": {"$ref": "#/$defs/uuid"},
-            "fieldPath": {"type": "string", "minLength": 1, "maxLength": 256},
-            "baseRevision": {"$ref": "#/$defs/revision"},
-            "currentRevision": {"$ref": "#/$defs/revision"}
+            "documentId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "objectId": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/uuid"
+                }
+              ]
+            },
+            "fieldPath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "baseRevision": {
+              "$ref": "#/$defs/revision"
+            },
+            "currentRevision": {
+              "$ref": "#/$defs/revision"
+            },
+            "expectedValue": {},
+            "currentValue": {},
+            "reason": {
+              "type": "string"
+            }
           }
         }
       }
     },
     "receipt": {
-      "type": "object", "additionalProperties": false,
-      "required": ["requestId", "taskId", "state", "durable", "evidenceStatus"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "taskId",
+        "state",
+        "durable",
+        "evidenceStatus"
+      ],
       "properties": {
-        "requestId": {"$ref": "#/$defs/uuid"},
-        "taskId": {"$ref": "#/$defs/uuid"},
-        "state": {"enum": ["queued", "running", "awaiting_confirmation", "conflict", "blocked", "cancelled", "succeeded", "failed", "unknown"]},
-        "durable": {"type": "boolean"},
-        "baseRevision": {"$ref": "#/$defs/revision"},
-        "resultingRevision": {"$ref": "#/$defs/revision"},
-        "proposalId": {"$ref": "#/$defs/uuid"},
-        "adoptedSnapshotId": {"$ref": "#/$defs/uuid"},
-        "coreTransactionId": {"$ref": "#/$defs/uuid"},
-        "runRef": {"$ref": "#/$defs/runRef"},
-        "errorCode": {"type": "string", "maxLength": 128},
-        "messageKey": {"type": "string", "maxLength": 160},
-        "evidenceStatus": {"$ref": "#/$defs/evidenceStatus"},
-        "conflict": {"$ref": "#/$defs/status/properties/conflict"}
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "taskId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "running",
+            "awaiting_confirmation",
+            "conflict",
+            "blocked",
+            "cancelled",
+            "succeeded",
+            "failed",
+            "unknown"
+          ]
+        },
+        "durable": {
+          "type": "boolean"
+        },
+        "baseRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "resultingRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "proposalId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "adoptedSnapshotId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "coreTransactionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "runRef": {
+          "$ref": "#/$defs/runRef"
+        },
+        "errorCode": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "messageKey": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "evidenceStatus": {
+          "$ref": "#/$defs/evidenceStatus"
+        },
+        "conflict": {
+          "$ref": "#/$defs/status/properties/conflict"
+        }
       }
+    },
+    "changeDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentId",
+        "objectId",
+        "fieldPath",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "documentId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "objectId": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/uuid"
+            }
+          ]
+        },
+        "fieldPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "before": {},
+        "after": {},
+        "unit": {
+          "type": "string",
+          "maxLength": 32
+        }
+      }
+    },
+    "proposalRead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "proposalId",
+        "baseRevision",
+        "currentRevision",
+        "proposalHash",
+        "validatedHash",
+        "registryHash",
+        "expiresInSeconds",
+        "normalizedOperations",
+        "diagnostics"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "proposed",
+            "validated",
+            "conflict"
+          ]
+        },
+        "proposalId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "baseRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "currentRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "proposalHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "validatedHash": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        },
+        "registryHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "expiresInSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "normalizedOperations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object"
+          }
+        },
+        "diagnostics": {
+          "type": "array"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "conflicts": {
+          "type": "array"
+        }
+      }
+    },
+    "preflight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "originalHash",
+        "metadataHash",
+        "nodes",
+        "meshes",
+        "triangles",
+        "hasSkin",
+        "hasAnimation",
+        "textureCooker"
+      ],
+      "properties": {
+        "originalHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "metadataHash": {
+          "$ref": "#/$defs/sha256",
+          "description": "预检对 GLB JSON 元数据计算的摘要；不能由摘要其余字段重算"
+        },
+        "nodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "meshes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "triangles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600000
+        },
+        "hasSkin": {
+          "type": "boolean"
+        },
+        "hasAnimation": {
+          "type": "boolean"
+        },
+        "textureCooker": {
+          "enum": [
+            "not_required_for_static_mesh",
+            "not_run_no_embedded_images"
+          ]
+        }
+      }
+    },
+    "licenseRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "rights"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "rights": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    "resourceIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resourceId",
+        "version",
+        "sha256",
+        "bytes",
+        "license"
+      ],
+      "properties": {
+        "resourceId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "license": {
+          "$ref": "#/$defs/licenseRef"
+        }
+      }
+    },
+    "objectReasonCode": {
+      "enum": [
+        "OBJECT_ALREADY_EXISTS",
+        "OBJECT_NOT_FOUND",
+        "BASE_REVISION_MISMATCH",
+        "RESOURCE_VERSION_MISMATCH",
+        "RESOURCE_HASH_MISMATCH",
+        "RESOURCE_BYTES_MISMATCH",
+        "RESOURCE_LICENSE_MISMATCH"
+      ]
+    },
+    "proposalBase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "proposalId",
+        "baseRevision",
+        "currentRevision",
+        "registryHash",
+        "diagnostics"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "proposed",
+            "conflict",
+            "unchanged"
+          ]
+        },
+        "proposalId": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/uuid"
+            }
+          ]
+        },
+        "baseRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "currentRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "registryHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 64
+        }
+      }
+    },
+    "optionalUuid": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/uuid"
+        }
+      ]
+    },
+    "optionalText128": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      ]
+    },
+    "optionalSha": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
     }
   },
   "oneOf": [
     {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "requestId", "projectId", "baseRevision", "scope", "userText"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "requestId",
+        "projectId",
+        "baseRevision",
+        "scope",
+        "userText"
+      ],
       "properties": {
-        "kind": {"const": "authoring.consult"}, "requestId": {"$ref": "#/$defs/uuid"},
-        "projectId": {"$ref": "#/$defs/uuid"}, "baseRevision": {"$ref": "#/$defs/revision"},
-        "scope": {"$ref": "#/$defs/scope"}, "rulesVersionHash": {"$ref": "#/$defs/sha256"},
-        "userText": {"type": "string", "minLength": 1, "maxLength": 16384}
+        "kind": {
+          "const": "authoring.consult"
+        },
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "baseRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "rulesVersionHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "userText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        }
       }
     },
     {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "requestId", "projectId", "baseRevision", "scope", "userText", "expectedRegistryHash"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "requestId",
+        "projectId",
+        "baseRevision",
+        "scope",
+        "expectedRegistryHash",
+        "changes"
+      ],
       "properties": {
-        "kind": {"const": "authoring.propose"}, "requestId": {"$ref": "#/$defs/uuid"},
-        "projectId": {"$ref": "#/$defs/uuid"}, "baseRevision": {"$ref": "#/$defs/revision"},
-        "scope": {"$ref": "#/$defs/scope"}, "rulesVersionHash": {"$ref": "#/$defs/sha256"},
-        "userText": {"type": "string", "minLength": 1, "maxLength": 16384},
-        "expectedRegistryHash": {"$ref": "#/$defs/sha256"}
+        "kind": {
+          "const": "authoring.change.propose"
+        },
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "baseRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "rulesVersionHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "userText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "expectedRegistryHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "documentId",
+              "fieldPath",
+              "expectedValue",
+              "value"
+            ],
+            "properties": {
+              "documentId": {
+                "$ref": "#/$defs/uuid"
+              },
+              "objectId": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/uuid"
+                  }
+                ]
+              },
+              "documentVersion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "fieldPath": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "expectedValue": {},
+              "value": {},
+              "unit": {
+                "type": "string",
+                "maxLength": 32
+              }
+            }
+          }
+        }
       }
     },
     {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "requestId", "projectId", "baseRevision", "brief", "expectedRegistryHash"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "requestId",
+        "projectId",
+        "baseRevision",
+        "brief",
+        "expectedRegistryHash"
+      ],
       "properties": {
-        "kind": {"const": "authoring.produce"}, "requestId": {"$ref": "#/$defs/uuid"},
-        "projectId": {"$ref": "#/$defs/uuid"}, "baseRevision": {"$ref": "#/$defs/revision"},
-        "brief": {"type": "string", "minLength": 1, "maxLength": 32768},
-        "templateId": {"type": "string", "maxLength": 128},
-        "templateVersion": {"type": "string", "maxLength": 80},
-        "targetProfile": {"type": "string", "maxLength": 80},
-        "expectedRegistryHash": {"$ref": "#/$defs/sha256"}
+        "kind": {
+          "const": "authoring.produce"
+        },
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "baseRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "brief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "templateId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "templateVersion": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "targetProfile": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "expectedRegistryHash": {
+          "$ref": "#/$defs/sha256"
+        }
       }
     },
     {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "requestId", "projectId", "snapshotId", "paramRef", "value", "restartFromCheckpoint"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "requestId",
+        "projectId",
+        "snapshotId",
+        "paramRef",
+        "value",
+        "restartFromCheckpoint"
+      ],
       "properties": {
-        "kind": {"const": "playtest.tune"}, "requestId": {"$ref": "#/$defs/uuid"},
-        "projectId": {"$ref": "#/$defs/uuid"}, "snapshotId": {"$ref": "#/$defs/uuid"},
-        "paramRef": {"$ref": "#/$defs/paramRef"}, "value": {},
-        "restartFromCheckpoint": {"type": "boolean"}
+        "kind": {
+          "const": "playtest.tune"
+        },
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "paramRef": {
+          "$ref": "#/$defs/paramRef"
+        },
+        "value": {},
+        "restartFromCheckpoint": {
+          "type": "boolean"
+        }
       }
     },
     {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "requestId", "projectId", "proposalId", "expectedProposalHash"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "requestId",
+        "projectId",
+        "proposalId",
+        "expectedProposalHash"
+      ],
       "properties": {
-        "kind": {"const": "playtest.adopt"}, "requestId": {"$ref": "#/$defs/uuid"},
-        "projectId": {"$ref": "#/$defs/uuid"}, "proposalId": {"$ref": "#/$defs/uuid"},
-        "expectedProposalHash": {"$ref": "#/$defs/sha256"}
+        "kind": {
+          "const": "playtest.adopt"
+        },
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "proposalId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expectedProposalHash": {
+          "$ref": "#/$defs/sha256"
+        }
       }
     },
     {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "requestId", "projectId", "runRef", "sameInput"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "requestId",
+        "projectId",
+        "runRef",
+        "sameInput"
+      ],
       "properties": {
-        "kind": {"const": "playtest.rerun"}, "requestId": {"$ref": "#/$defs/uuid"},
-        "projectId": {"$ref": "#/$defs/uuid"}, "runRef": {"$ref": "#/$defs/runRef"},
-        "sameInput": {"const": true}, "expectedSnapshotHash": {"$ref": "#/$defs/sha256"}
+        "kind": {
+          "const": "playtest.rerun"
+        },
+        "requestId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "runRef": {
+          "$ref": "#/$defs/runRef"
+        },
+        "sameInput": {
+          "const": true
+        },
+        "expectedSnapshotHash": {
+          "$ref": "#/$defs/sha256"
+        }
       }
     }
-  ]
+  ],
+  "executionModel": "synchronous_data",
+  "expectedRegistryHashSource": "project.create or project.read data.schemaCatalogHash; scene3d projects use the scene3d registry hash",
+  "conflictPolicy": "expectedRevision, expectedValue, objectId and documentVersion conflicts return ok:true with data.status=conflict and no proposal",
+  "limits": {
+    "proposalCount": 8,
+    "changesPerProposal": 64,
+    "diffBytes": 1048576,
+    "operationBytes": 8388608,
+    "responseBytes": 3145728
+  },
+  "errorCodes": [
+    "REGISTRY_MISMATCH",
+    "UNIT_MISMATCH",
+    "PROPOSAL_EXPIRED",
+    "VERSION_MISMATCH",
+    "REVISION_CONFLICT",
+    "IDEMPOTENCY_CONFLICT",
+    "LIMIT_EXCEEDED",
+    "INVALID_MESSAGE",
+    "INVALID_PATH",
+    "UNSUPPORTED_SCHEMA",
+    "READ_ONLY",
+    "NOT_FOUND",
+    "IO_ERROR",
+    "STORAGE_FULL",
+    "DATABASE_CORRUPT"
+  ],
+  "dataSide": {
+    "description": "3D 数据侧类型化操作的闭合合同。object 正文按 native/engine3d/scene3d.schema.json 的 /properties/objects/items（含 allOf 条件字段）校验，未知字段由作者 Schema 拒绝；冲突是 ok:true 回执，只有请求本身不合法才走 error。",
+    "conflictPolicy": "objectId 重复或不存在、baseRevision 落后、资源版本/摘要/字节数/许可不同，都返回 status=conflict 且不生成提案；同一 requestId 与同一规范请求只回原收执，内容不同 IDEMPOTENCY_CONFLICT",
+    "registryHashSource": "project.create / project.read 回执的 schemaCatalogHash",
+    "ops": {
+      "scene3d.object.add": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "op",
+            "projectId",
+            "expectedRevision",
+            "params"
+          ],
+          "properties": {
+            "protocolVersion": {
+              "const": "1.1"
+            },
+            "requestId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "op": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "projectId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "expectedRevision": {
+              "$ref": "#/$defs/revision"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "expectedRegistryHash",
+                "documentId",
+                "object"
+              ],
+              "properties": {
+                "expectedRegistryHash": {
+                  "$ref": "#/$defs/sha256",
+                  "description": "取 project.create / project.read 回执的 schemaCatalogHash"
+                },
+                "documentId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "object": {
+                  "type": "object",
+                  "description": "scene3d@1 作者对象；按 scene3d.schema.json /properties/objects/items 闭合校验"
+                }
+              }
+            }
+          }
+        },
+        "reply": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ok",
+                "requestId",
+                "op",
+                "data",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "requestId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "op": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "proposalId",
+                    "baseRevision",
+                    "proposalHash",
+                    "normalizedOperations",
+                    "diagnostics",
+                    "registryHash",
+                    "pathKeyVersion",
+                    "objectId",
+                    "index"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "proposed"
+                    },
+                    "proposalId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "baseRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "currentRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "registryHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "maxItems": 64
+                    },
+                    "proposalHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "normalizedOperations": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "pathKeyVersion": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "objectId": {
+                      "$ref": "#/$defs/uuid"
+                    },
+                    "index": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4096
+                    }
+                  }
+                },
+                "error": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ok",
+                "requestId",
+                "op",
+                "data",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "requestId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "op": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "proposalId",
+                    "baseRevision",
+                    "currentRevision",
+                    "registryHash",
+                    "diagnostics",
+                    "reasonCode",
+                    "objectId"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "conflict"
+                    },
+                    "proposalId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "baseRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "currentRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "registryHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "maxItems": 64
+                    },
+                    "reasonCode": {
+                      "$ref": "#/$defs/objectReasonCode"
+                    },
+                    "objectId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "error": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "scene3d.object.remove": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "op",
+            "projectId",
+            "expectedRevision",
+            "params"
+          ],
+          "properties": {
+            "protocolVersion": {
+              "const": "1.1"
+            },
+            "requestId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "op": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "projectId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "expectedRevision": {
+              "$ref": "#/$defs/revision"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "expectedRegistryHash",
+                "documentId",
+                "objectId"
+              ],
+              "properties": {
+                "expectedRegistryHash": {
+                  "$ref": "#/$defs/sha256",
+                  "description": "取 project.create / project.read 回执的 schemaCatalogHash"
+                },
+                "documentId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "objectId": {
+                  "$ref": "#/$defs/uuid"
+                }
+              }
+            }
+          }
+        },
+        "reply": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ok",
+                "requestId",
+                "op",
+                "data",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "requestId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "op": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "proposalId",
+                    "baseRevision",
+                    "proposalHash",
+                    "normalizedOperations",
+                    "diagnostics",
+                    "registryHash",
+                    "pathKeyVersion",
+                    "removedObjectId",
+                    "index"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "proposed"
+                    },
+                    "proposalId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "baseRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "currentRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "registryHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "maxItems": 64
+                    },
+                    "proposalHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "normalizedOperations": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "pathKeyVersion": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "removedObjectId": {
+                      "$ref": "#/$defs/uuid"
+                    },
+                    "index": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4096
+                    }
+                  }
+                },
+                "error": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ok",
+                "requestId",
+                "op",
+                "data",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "requestId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "op": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "proposalId",
+                    "baseRevision",
+                    "currentRevision",
+                    "registryHash",
+                    "diagnostics",
+                    "reasonCode",
+                    "objectId"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "conflict"
+                    },
+                    "proposalId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "baseRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "currentRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "registryHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "maxItems": 64
+                    },
+                    "reasonCode": {
+                      "$ref": "#/$defs/objectReasonCode"
+                    },
+                    "objectId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "error": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "scene3d.resource.attach": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "op",
+            "projectId",
+            "expectedRevision",
+            "params"
+          ],
+          "properties": {
+            "protocolVersion": {
+              "const": "1.1"
+            },
+            "requestId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "op": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "projectId": {
+              "$ref": "#/$defs/uuid"
+            },
+            "expectedRevision": {
+              "$ref": "#/$defs/revision"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "expectedRegistryHash",
+                "documentId",
+                "assetId"
+              ],
+              "properties": {
+                "expectedRegistryHash": {
+                  "$ref": "#/$defs/sha256",
+                  "description": "取 project.create / project.read 回执的 schemaCatalogHash"
+                },
+                "documentId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "assetId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "expectedVersionId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "显式更新到该资产版本；缺省时版本不同返回 conflict"
+                }
+              }
+            }
+          }
+        },
+        "reply": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ok",
+                "requestId",
+                "op",
+                "data",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "requestId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "op": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "proposalId",
+                    "baseRevision",
+                    "proposalHash",
+                    "normalizedOperations",
+                    "diagnostics",
+                    "registryHash",
+                    "pathKeyVersion",
+                    "resourceId",
+                    "version",
+                    "sha256",
+                    "bytes",
+                    "license"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "proposed"
+                    },
+                    "proposalId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "baseRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "currentRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "registryHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "maxItems": 64
+                    },
+                    "proposalHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "normalizedOperations": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "pathKeyVersion": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "resourceId": {
+                      "$ref": "#/$defs/uuid"
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "sha256": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 67108864
+                    },
+                    "license": {
+                      "$ref": "#/$defs/licenseRef"
+                    }
+                  }
+                },
+                "error": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ok",
+                "requestId",
+                "op",
+                "data",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "requestId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "op": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "proposalId",
+                    "baseRevision",
+                    "currentRevision",
+                    "registryHash",
+                    "diagnostics",
+                    "resourceId",
+                    "version",
+                    "sha256",
+                    "bytes",
+                    "license"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "unchanged"
+                    },
+                    "proposalId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "baseRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "currentRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "registryHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "maxItems": 64
+                    },
+                    "resourceId": {
+                      "$ref": "#/$defs/uuid"
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "sha256": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 67108864
+                    },
+                    "license": {
+                      "$ref": "#/$defs/licenseRef"
+                    }
+                  }
+                },
+                "error": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ok",
+                "requestId",
+                "op",
+                "data",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "requestId": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "op": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "proposalId",
+                    "baseRevision",
+                    "currentRevision",
+                    "registryHash",
+                    "diagnostics",
+                    "reasonCode",
+                    "resourceId"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "conflict"
+                    },
+                    "proposalId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "baseRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "currentRevision": {
+                      "$ref": "#/$defs/revision"
+                    },
+                    "registryHash": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "maxItems": 64
+                    },
+                    "reasonCode": {
+                      "$ref": "#/$defs/objectReasonCode"
+                    },
+                    "resourceId": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/uuid"
+                        }
+                      ]
+                    },
+                    "expectedVersion": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        }
+                      ]
+                    },
+                    "currentVersion": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        }
+                      ]
+                    },
+                    "expectedSha256": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/sha256"
+                        }
+                      ]
+                    },
+                    "currentSha256": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/sha256"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "error": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "assetAttachModel": {
+      "description": "asset.attach 增加 assetType=model；缺省仍是 binary，binary 回执字段与旧实现逐字节一致。",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "requestId",
+          "op",
+          "projectId",
+          "expectedRevision",
+          "params"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "const": "1.1"
+          },
+          "requestId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "op": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "projectId": {
+            "$ref": "#/$defs/uuid"
+          },
+          "expectedRevision": {
+            "$ref": "#/$defs/revision"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "uploadId"
+            ],
+            "properties": {
+              "uploadId": {
+                "$ref": "#/$defs/uuid"
+              },
+              "assetType": {
+                "enum": [
+                  "binary",
+                  "model"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ok",
+              "requestId",
+              "op",
+              "data",
+              "error"
+            ],
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "requestId": {
+                "$ref": "#/$defs/uuid"
+              },
+              "op": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "transactionId",
+                  "revision",
+                  "snapshotId",
+                  "durable",
+                  "assetId",
+                  "contentHash"
+                ],
+                "properties": {
+                  "transactionId": {
+                    "$ref": "#/$defs/uuid"
+                  },
+                  "revision": {
+                    "$ref": "#/$defs/revision"
+                  },
+                  "snapshotId": {
+                    "$ref": "#/$defs/uuid"
+                  },
+                  "durable": {
+                    "const": true
+                  },
+                  "assetId": {
+                    "$ref": "#/$defs/uuid"
+                  },
+                  "contentHash": {
+                    "$ref": "#/$defs/sha256"
+                  }
+                }
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ok",
+              "requestId",
+              "op",
+              "data",
+              "error"
+            ],
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "requestId": {
+                "$ref": "#/$defs/uuid"
+              },
+              "op": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "transactionId",
+                  "revision",
+                  "snapshotId",
+                  "durable",
+                  "assetId",
+                  "contentHash",
+                  "assetVersion",
+                  "glb"
+                ],
+                "properties": {
+                  "transactionId": {
+                    "$ref": "#/$defs/uuid"
+                  },
+                  "revision": {
+                    "$ref": "#/$defs/revision"
+                  },
+                  "snapshotId": {
+                    "$ref": "#/$defs/uuid"
+                  },
+                  "durable": {
+                    "const": true
+                  },
+                  "assetId": {
+                    "$ref": "#/$defs/uuid"
+                  },
+                  "contentHash": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "assetVersion": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "assetId",
+                      "versionId",
+                      "hash",
+                      "contentHash",
+                      "byteLength",
+                      "mediaType",
+                      "metadata",
+                      "source",
+                      "license",
+                      "localOnly",
+                      "headRevision",
+                      "decodedInfo"
+                    ],
+                    "properties": {
+                      "assetId": {
+                        "$ref": "#/$defs/uuid"
+                      },
+                      "versionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "hash": {
+                        "$ref": "#/$defs/sha256"
+                      },
+                      "contentHash": {
+                        "$ref": "#/$defs/sha256"
+                      },
+                      "byteLength": {
+                        "type": "string",
+                        "pattern": "^[0-9]{1,10}$"
+                      },
+                      "mediaType": {
+                        "const": "model/gltf-binary"
+                      },
+                      "metadata": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "logicalPath",
+                          "tags",
+                          "favorite",
+                          "assetType",
+                          "importSettings",
+                          "provenance",
+                          "model"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 80
+                          },
+                          "logicalPath": {
+                            "type": "string",
+                            "maxLength": 512
+                          },
+                          "tags": {
+                            "type": "array",
+                            "maxItems": 64,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "maxLength": 64
+                            }
+                          },
+                          "favorite": {
+                            "type": "boolean"
+                          },
+                          "assetType": {
+                            "const": "model"
+                          },
+                          "importSettings": {
+                            "$ref": "#/$defs/model_import"
+                          },
+                          "model": {
+                            "$ref": "#/$defs/model_preflight"
+                          },
+                          "provenance": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "sourceKind",
+                              "sourceName",
+                              "sourceHash",
+                              "licenseId",
+                              "attribution",
+                              "commercialUse",
+                              "localOnly"
+                            ],
+                            "properties": {
+                              "sourceKind": {
+                                "enum": [
+                                  "local_file",
+                                  "reader",
+                                  "generated",
+                                  "derived"
+                                ]
+                              },
+                              "sourceName": {
+                                "type": "string"
+                              },
+                              "sourceHash": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              },
+                              "licenseId": {
+                                "type": "string"
+                              },
+                              "attribution": {
+                                "type": "string"
+                              },
+                              "commercialUse": {
+                                "enum": [
+                                  "allowed",
+                                  "restricted",
+                                  "unknown"
+                                ]
+                              },
+                              "localOnly": {
+                                "const": true
+                              }
+                            }
+                          }
+                        },
+                        "description": "与 native/core/schema/asset_metadata.schema.json 的 model 分支一致（该 Schema 同时内嵌同步在 messages_v1_1.schema.json 的 $defs.assetMetadata）"
+                      },
+                      "source": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "kind",
+                          "displayName"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 80
+                          },
+                          "displayName": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          }
+                        }
+                      },
+                      "license": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "identifier",
+                          "status"
+                        ],
+                        "properties": {
+                          "identifier": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          "status": {
+                            "enum": [
+                              "allowed",
+                              "unknown"
+                            ]
+                          }
+                        }
+                      },
+                      "localOnly": {
+                        "const": true
+                      },
+                      "headRevision": {
+                        "$ref": "#/$defs/revision"
+                      },
+                      "decodedInfo": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "kind",
+                          "mediaType",
+                          "status",
+                          "glb"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "model"
+                          },
+                          "mediaType": {
+                            "const": "model/gltf-binary"
+                          },
+                          "status": {
+                            "const": "preflight"
+                          },
+                          "glb": {
+                            "$ref": "#/$defs/preflight"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "glb": {
+                    "$ref": "#/$defs/preflight"
+                  }
+                }
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
 }

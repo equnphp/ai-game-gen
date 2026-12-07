@@ -61,10 +61,49 @@ if(GG_BUILD_ENGINE3D)
   add_test(NAME engine3d.scene COMMAND gg-engine3d-tests scene)
   add_test(NAME engine3d.glb COMMAND gg-engine3d-tests glb)
   add_test(NAME engine3d.runtime COMMAND gg-engine3d-tests runtime)
+
+  add_executable(gg-engine3d-authoring-tests
+    "${GG_ENGINE3D_ROOT}/../tests/engine3d_authoring_tests.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/tasks/core.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/schema/request.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/session.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/migration.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/references.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/assets.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/proposal.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/catalog.cpp"
+    "${GG_ENGINE3D_ROOT}/../platform/platform.cpp")
+  target_include_directories(gg-engine3d-authoring-tests PRIVATE "${CMAKE_BINARY_DIR}/generated")
+  target_compile_features(gg-engine3d-authoring-tests PRIVATE cxx_std_20)
+  set_target_properties(gg-engine3d-authoring-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+  target_compile_definitions(gg-engine3d-authoring-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-engine3d-authoring-tests PRIVATE gg_repository bcrypt)
+  if(WIN32)
+    target_link_options(gg-engine3d-authoring-tests PRIVATE -static)
+  endif()
+  get_filename_component(GG_ENGINE3D_TOOLCHAIN_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  add_test(NAME engine3d.authoring COMMAND gg-engine3d-authoring-tests "${CMAKE_BINARY_DIR}/authoring-smoke")
+  set_tests_properties(engine3d.authoring PROPERTIES ENVIRONMENT "PATH=${GG_ENGINE3D_TOOLCHAIN_BIN}\;$ENV{PATH}")
+
+  add_executable(gg-engine3d-asset-tests
+    "${GG_ENGINE3D_ROOT}/../tests/engine3d_asset_tests.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/tasks/core.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/schema/request.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/session.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/migration.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/references.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/assets.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/proposal.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/catalog.cpp"
+    "${GG_ENGINE3D_ROOT}/../platform/platform.cpp")
+  target_include_directories(gg-engine3d-asset-tests PRIVATE "${CMAKE_BINARY_DIR}/generated")
+  target_compile_features(gg-engine3d-asset-tests PRIVATE cxx_std_20)
+  set_target_properties(gg-engine3d-asset-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+  target_compile_definitions(gg-engine3d-asset-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-engine3d-asset-tests PRIVATE gg_repository bcrypt)
+  if(WIN32)
+    target_link_options(gg-engine3d-asset-tests PRIVATE -static)
+  endif()
+  add_test(NAME engine3d.asset COMMAND gg-engine3d-asset-tests "${CMAKE_BINARY_DIR}/asset-smoke")
+  set_tests_properties(engine3d.asset PROPERTIES ENVIRONMENT "PATH=${GG_ENGINE3D_TOOLCHAIN_BIN}\;$ENV{PATH}")
 endif()
-
-
-
-
-
-

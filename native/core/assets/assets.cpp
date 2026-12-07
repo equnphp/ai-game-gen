@@ -1,7 +1,9 @@
 // SQLite摘要列显式读取为文本，保持严格类型边界，避免依赖JSON隐式比较。
 // 暂存块、READY内容与资产身份分开；只有attach生成可引用的领域成员。
 #include "core/application/session.hpp"
+#include "core/assets/metadata.hpp"
 #include "core/storage/sqlite/repository.hpp"
+#include "engine3d/scene3d.hpp"
 #include <algorithm>
 #include <filesystem>
 namespace gg {
@@ -23,11 +25,14 @@ Json Session::asset_metadata(const std::string& id, const std::string& version,S
     if (format_ == 2) {
         const auto selected = version.empty() ? text(source.scalar("SELECT asset_version_id FROM asset_heads WHERE asset_id=?", {id})) : version;
         const auto asset = load_asset_version(source,id,selected);
-        return {{"assetId",id},{"versionId",selected},{"hash",asset.content_hash},{"contentHash",asset.content_hash},
+        Json data={{"assetId",id},{"versionId",selected},{"hash",asset.content_hash},{"contentHash",asset.content_hash},
             {"byteLength",std::to_string(asset.bytes)},{"mediaType",asset.media_type},{"metadata",asset.metadata},
             {"source",asset.source},{"license",asset.license},{"localOnly",true},
             {"headRevision",std::to_string(source.scalar("SELECT head_revision FROM project WHERE singleton=1").get<std::int64_t>())},
             {"decodedInfo",{{"kind","binary"},{"mediaType",asset.media_type},{"status","not_decoded"}}}};
+        if (asset.metadata.at("assetType") == "model")
+            data["decodedInfo"]={{"kind","model"},{"mediaType",asset.media_type},{"status","preflight"},{"glb",asset.metadata.at("model")}};
+        return data;
     }
     const auto rows=store_.query("SELECT a.content_hash,b.expected_size,a.media_type,a.source_json,a.license_json "
         "FROM assets a JOIN blob_objects b ON b.content_hash=a.content_hash AND b.state='READY' WHERE a.asset_id=?", {id});
@@ -35,6 +40,21 @@ Json Session::asset_metadata(const std::string& id, const std::string& version,S
     return {{"assetId",id},{"hash",x[0]},{"byteLength",std::to_string(x[1].get<std::int64_t>())},
             {"mediaType",x[2]},{"source",parse(text(x[3]))},{"license",parse(text(x[4]))},{"localOnly",true}};
 }
+std::vector<std::uint8_t> read_upload_bytes(Store& store, const std::string& blob_id, std::uint64_t expected_size) {
+    std::vector<std::uint8_t> bytes;
+    std::uint64_t offset = 0;
+    while (offset < expected_size) {
+        const auto block = store.query("SELECT data FROM blob_chunks WHERE blob_id=? AND byte_offset=?", {blob_id, offset});
+        require(block.size() == 1, "UPLOAD_INCOMPLETE");
+        const auto data = text(block[0][0]);
+        require(!data.empty() && data.size() <= expected_size - offset, "UPLOAD_INCOMPLETE");
+        bytes.insert(bytes.end(), data.begin(), data.end());
+        offset += data.size();
+    }
+    require(bytes.size() == expected_size, "UPLOAD_INCOMPLETE");
+    return bytes;
+}
+
 std::string Session::asset_command(const Json& r, const std::string& digest, const Control& control) {
     const auto op=text(r.at("op")); const auto& p=r.at("params");
     if (op=="asset.upload_begin") {
@@ -70,17 +90,54 @@ std::string Session::asset_command(const Json& r, const std::string& digest, con
     if (op=="asset.attach") {
         expected(r); require(state=="READY","UPLOAD_INCOMPLETE");
         if (format_==2) {
-            const auto metadata=store_.query("SELECT source_json,license_json FROM uploads WHERE upload_id=?",{upload});
+            const auto metadata=store_.query("SELECT source_json,license_json,media_type FROM uploads WHERE upload_id=?",{upload});
             const auto source=parse(text(metadata[0][0])),license=parse(text(metadata[0][1]));
+            const auto upload_media_type=text(metadata[0][2]);
             auto display=text(source.at("displayName"));
             std::size_t count=0,position=0;
             for (;position<display.size();++position) if ((static_cast<unsigned char>(display[position])&0xc0)!=0x80 && ++count>80) break;
             display.resize(position);if(display.empty())display="Imported";
-            // 未完成受管解码前仅保留原始二进制，不根据扩展名宣告图片/音频可运行。
-            Json info={{"name",display},{"logicalPath","/Imported/"+text(x[1])},{"tags",Json::array()},
-                {"favorite",false},{"assetType","binary"},{"importSettings",{{"settingsKind","binary.default"},{"settingsVersion",1},{"values",Json::object()}}},
-                {"provenance",{{"sourceKind","local_file"},{"sourceName",source.at("displayName")},{"sourceHash",x[6]},
-                    {"licenseId",license.at("identifier")},{"attribution",""},{"commercialUse","unknown"},{"localOnly",true}}}};
+            // 显式声明优先；未声明时 audio/wav 登记 audio 分支，其余媒体类型保持 binary。
+            const auto asset_type = p.contains("assetType") ? text(p.at("assetType"))
+                : (upload_media_type == "audio/wav" ? "audio" : "binary");
+            require(asset_type == "binary" || asset_type == "model" || asset_type == "audio", "TYPE_MISMATCH");
+            Json info;
+            if (asset_type == "model") {
+                const auto bytes = read_upload_bytes(store_, text(x[0]), x[4].get<std::uint64_t>());
+                const std::string_view byte_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                const auto actual_hash = hash(byte_view);
+                require(actual_hash == text(x[6]), "HASH_MISMATCH");
+                const auto preflight = engine3d::preflight_glb(bytes, "#/assets/" + text(x[1]));
+                info={{"name",display},{"logicalPath","/Imported/"+text(x[1])},{"tags",Json::array()},
+                    {"favorite",false},{"assetType","model"},
+                    {"importSettings",{{"settingsKind","model.gltf.import"},{"settingsVersion",1},{"values",{
+                        {"sourceFormat","gltf2"},{"sourceVersion",preflight.metadata.at("assetVersion")},
+                        {"unitScale",1},{"sourceYAxis","up"},{"sourceRotationUnit","radian"},
+                        {"selectedAnimations",Json::array()},{"selectedSkins",Json::array()},
+                        {"includeEvents",true},{"includeAttachments",true},{"boneNameMap",Json::array()},
+                        {"animationNameMap",Json::array()},{"weightPolicy","preserve"},{"texturePolicy","reject"},
+                        {"maxTriangles",600000},{"maxTextureBytes",0}}}}},
+                    {"model",{{"originalHash",preflight.original_hash},{"metadataHash",preflight.metadata_hash},
+                        {"nodes",preflight.nodes},{"meshes",preflight.meshes},{"triangles",preflight.triangles},
+                        {"hasSkin",preflight.has_skin},{"hasAnimation",preflight.has_animation},
+                        {"textureCooker","not_required_for_static_mesh"}}},
+                    {"provenance",{{"sourceKind","local_file"},{"sourceName",source.at("displayName")},{"sourceHash",actual_hash},
+                        {"licenseId",license.at("identifier")},{"attribution",""},{"commercialUse","unknown"},{"localOnly",true}}}};
+            } else if (asset_type == "audio") {
+                // 整段 WAV 的正式来源路由：只登记原始字节与 audio.import 默认设置，不做解码或转码。
+                require(upload_media_type == "audio/wav", "TYPE_MISMATCH");
+                info={{"name",display},{"logicalPath","/Imported/"+text(x[1])},{"tags",Json::array()},
+                    {"favorite",false},{"assetType","audio"},
+                    {"importSettings",audio_import_settings()},
+                    {"provenance",{{"sourceKind","local_file"},{"sourceName",source.at("displayName")},{"sourceHash",x[6]},
+                        {"licenseId",license.at("identifier")},{"attribution",""},{"commercialUse","unknown"},{"localOnly",true}}}};
+            } else {
+                // 未完成受管解码前仅保留原始二进制，不根据扩展名宣告图片/音频可运行。
+                info={{"name",display},{"logicalPath","/Imported/"+text(x[1])},{"tags",Json::array()},
+                    {"favorite",false},{"assetType","binary"},{"importSettings",{{"settingsKind","binary.default"},{"settingsVersion",1},{"values",Json::object()}}},
+                    {"provenance",{{"sourceKind","local_file"},{"sourceName",source.at("displayName")},{"sourceHash",x[6]},
+                        {"licenseId",license.at("identifier")},{"attribution",""},{"commercialUse","unknown"},{"localOnly",true}}}};
+            }
             const Json operations=Json::array({{{"kind","attach_asset"},{"uploadId",upload},{"metadata",info}}});
             auto next=load_state();apply_proposal(next,operations,{random_uuid()});
             return commit(r,digest,std::move(next),"attach",control,"",[&](std::int64_t){adopt_uploads(operations);});

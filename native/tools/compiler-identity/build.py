@@ -446,7 +446,7 @@ class Build:
         targets = ["ggartifact", "ggcore"]
         if self.jolt_root is not None:
             # 开发库与测试也进入真实动作闭包，不能只登记包而漏掉Jolt编译参数。
-            targets.extend(["gg_engine3d", "gg-engine3d-tests"])
+            targets.extend(["gg_engine3d", "gg-engine3d-tests", "gg-engine3d-authoring-tests", "gg-engine3d-asset-tests"])
         if self.cfg["platform"] == "android-arm64-v8a":
             targets.append("ggcore_jni")
         actions = []
@@ -480,7 +480,7 @@ class Build:
         names = list(("ggcore.dll", "ggartifact.dll", "gg_sqlite3.dll") if self.cfg["platform"] == "windows-x64"
                      else ("libggcore.so", "libggartifact.so", "libgg_sqlite3.so"))
         if self.jolt_root is not None:
-            names.extend(["libJolt.a", "libgg_engine3d.a", "gg-engine3d-tests.exe"])
+            names.extend(["libJolt.a", "libgg_engine3d.a", "gg-engine3d-tests.exe", "gg-engine3d-authoring-tests.exe", "gg-engine3d-asset-tests.exe"])
         require(compiler_build.encode("ascii") in (self.build / names[1]).read_bytes(),
                 "Artifact did not embed this compiler input identity")
         known = {item["logicalPath"] for item in identity["sourceFiles"]}

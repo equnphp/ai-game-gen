@@ -9,6 +9,7 @@
 #include "contracts.hpp"
 #include <algorithm>
 #include <limits>
+#include <set>
 namespace gg {
 namespace {
 std::string host_platform() {
@@ -52,9 +53,101 @@ Json creation_capabilities(const std::string& schema_hash) {
                         {"registryHash", registry ? Json(*registry) : Json(nullptr)},
                         {"schemaVersion", available ? Json(1) : Json(nullptr)}}}}}};
 }
+const Json* json_at_path(Json& value, const std::vector<std::string>& parts) {
+    Json* current = &value;
+    for (const auto& part : parts) {
+        if (current->is_array()) {
+            const auto index = std::stoull(part);
+            if (index >= current->size()) return nullptr;
+            current = &current->at(index);
+        } else {
+            const auto found = current->find(part);
+            if (found == current->end()) return nullptr;
+            current = &found.value();
+        }
+    }
+    return current;
+}
+
+Json authoring_diff(const State& before, const State& after, const Json& changes) {
+    Json result = Json::array();
+    for (const Json& change : changes) {
+        const auto document_id = text(change.at("documentId"));
+        const auto field_path = text(change.at("fieldPath"));
+        const auto& before_document = before.documents.at(document_id);
+        const auto& after_document = after.documents.at(document_id);
+        const auto resolve_path = [](const Document& document, const Json& change, const std::string& field_path) {
+            std::string path;
+            if (change.contains("objectId") && !change.at("objectId").is_null()) {
+                const auto object_id = text(change.at("objectId"));
+                bool object_found = false;
+                for (std::size_t index = 0; index < document.body.at("objects").size(); ++index) {
+                    if (document.body.at("objects").at(index).at("id") == object_id) {
+                        path = "/objects/" + std::to_string(index) + "/" + field_path;
+                        object_found = true;
+                        break;
+                    }
+                }
+                if (!object_found) throw Error("INVALID_REFERENCE");
+            } else path = "/" + field_path;
+            return path;
+        };
+        const auto before_path = resolve_path(before_document, change, field_path);
+        const auto after_path = resolve_path(after_document, change, field_path);
+        const auto before_parts = scene3d_model::field_path(before_document, before_path, false);
+        const auto after_parts = scene3d_model::field_path(after_document, after_path, false);
+        const Json* before_value = json_at_path(const_cast<Document&>(before_document).body, before_parts);
+        const Json* after_value = json_at_path(const_cast<Document&>(after_document).body, after_parts);
+        Json item = {{"documentId", document_id}, {"objectId", change.value("objectId", Json(nullptr))},
+                     {"fieldPath", field_path}, {"before", before_value ? *before_value : Json(nullptr)},
+                     {"after", after_value ? *after_value : Json(nullptr)}};
+        if (change.contains("unit")) item["unit"] = change.at("unit");
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+Json authoring_conflicts(const Json& request, const State& state, const std::string& current_revision, const char* reason) {
+    Json result = Json::array();
+    for (const Json& change : request.at("params").at("changes")) {
+        const auto document_id = text(change.at("documentId"));
+        const auto field_path = text(change.at("fieldPath"));
+        const auto object_id = change.value("objectId", Json(nullptr));
+        Json current_value = nullptr;
+        const auto document = state.documents.find(document_id);
+        if (document != state.documents.end()) {
+            std::string path;
+            if (!object_id.is_null()) {
+                for (std::size_t index = 0; index < document->second.body.at("objects").size(); ++index) {
+                    if (document->second.body.at("objects").at(index).at("id") == object_id) {
+                        path = "/objects/" + std::to_string(index) + "/" + field_path;
+                        break;
+                    }
+                }
+            } else path = "/" + field_path;
+            if (!path.empty()) {
+                const auto registered_unit = scene3d_model::field_unit(document->second, path);
+                if (change.contains("unit") && (!registered_unit.has_value() || text(change.at("unit")) != *registered_unit))
+                    throw Error("UNIT_MISMATCH");
+                const auto parts = scene3d_model::field_path(document->second, path, false);
+                const Json* value = json_at_path(const_cast<Document&>(document->second).body, parts);
+                if (value) current_value = *value;
+            }
+        }
+        result.push_back({{"documentId", document_id}, {"objectId", object_id}, {"fieldPath", field_path},
+                          {"expectedValue", change.at("expectedValue")}, {"currentValue", current_value},
+                          {"baseRevision", text(request.at("expectedRevision"))}, {"currentRevision", current_revision},
+                          {"reason", reason}});
+    }
+    return result;
+}
 }
 const std::string& Session::author_registry_hash() const {
-    // 活动发现和提案共用本机构建身份；持久快照另按完整候选选最小登记。
+    // 活动发现和提案共用本机构建身份；3D工程使用其独立作者注册。
+    if(format_==2 && is_open()) {
+        const auto state=const_cast<Session*>(this)->load_state();
+        for(const auto& [id,document]:state.documents)
+            if(scene3d_model::supports(document))return registry_hash(ModelRegistry::scene3d);
+    }
     return registry_hash(format_==2?active_author_registry():ModelRegistry::legacy);
 }
 std::int64_t Session::head() { return store_.scalar("SELECT head_revision FROM project WHERE singleton=1").get<std::int64_t>(); }
@@ -69,9 +162,9 @@ void Session::expected(const Json& r) {
 void Session::expire_proposals() {
     const auto now = std::chrono::steady_clock::now();
     for (auto i = proposals_.begin(); i != proposals_.end();) {
-        if (i->second.expires <= now || i->second.base != head()) i = proposals_.erase(i); else ++i;
+        if (i->second.expires <= now) i = proposals_.erase(i); else ++i;
     }
-    for(auto& [id,cached]:volatile_requests_)if(!proposals_.contains(cached.proposal))cached.result.clear();
+    for(auto& [id,cached]:volatile_requests_)if(!cached.proposal.empty() && !proposals_.contains(cached.proposal))cached.result.clear();
 }
 Document Session::load_version(const std::string& id,const std::string& version) {
     return read_document_version(store_,id,version);
@@ -261,7 +354,12 @@ std::string Session::commit(const Json& r, const std::string& digest, State next
     if (kind=="attach") {
         const auto upload = r.at("params").at("uploadId");
         data["assetId"] = store_.scalar("SELECT asset_id FROM uploads WHERE upload_id=?", {upload});
-        data["contentHash"] = asset_metadata(text(data["assetId"])).at("hash");
+        const auto metadata = asset_metadata(text(data["assetId"]));
+        data["contentHash"] = metadata.at("hash");
+        if (metadata.at("metadata").at("assetType") == "model") {
+            data["assetVersion"] = metadata;
+            data["glb"] = metadata.at("metadata").at("model");
+        }
     }
     // 收据先编码并与数据同事务保存，COMMIT后不再为业务结果分配大对象。
     auto result = envelope(r,data); save_request(r,digest,result,revision);
@@ -402,6 +500,7 @@ Json Session::query(const Json& r, const Control&) {
         }
         return {{"snapshots",entries},{"nextAfterId",rows.size()>entries.size()?entries.back().at("snapshotId"):Json(nullptr)}};
     }
+    if (op=="document.proposal.read") return proposal_status(p);
     if (op=="request.lookup") {
         const auto rows=store_.query("SELECT op,result_json FROM requests WHERE request_id=?", {p.at("targetRequestId")});
         if (rows.empty()) return {{"status","not_found"}};
@@ -424,6 +523,133 @@ Json Session::query(const Json& r, const Control&) {
     if (op=="references.read")return read_references(p);
     throw Error("INVALID_MESSAGE");
 }
+std::optional<Json> Session::prepare_authoring(const Json& request, State& before, Json& operations) {
+    const auto& p = request.at("params");
+    require(!mixed_authoring_project(), "UNSUPPORTED_SCHEMA");
+    const auto base = decimal(request.at("expectedRevision"));
+    if (text(p.at("expectedRegistryHash")) != author_registry_hash()) throw Error("REGISTRY_MISMATCH");
+    const auto current_revision = std::to_string(head());
+    const auto conflict = [&](Json conflicts, const char* reason) -> std::optional<Json> {
+        return Json{{"status", "conflict"}, {"proposalId", nullptr}, {"baseRevision", text(request.at("expectedRevision"))},
+                    {"currentRevision", current_revision}, {"reason", reason}, {"conflicts", std::move(conflicts)},
+                    {"registryHash", author_registry_hash()}, {"scope", p.at("scope")}, {"diagnostics", Json::array()}};
+    };
+    require(p.at("changes").is_array() && !p.at("changes").empty(), "INVALID_MESSAGE");
+    require(p.at("changes").size() <= 64, "LIMIT_EXCEEDED");
+    require(p.at("scope").is_object() && p.at("scope").contains("documentIds") &&
+            p.at("scope").at("documentIds").is_array() && !p.at("scope").at("documentIds").empty(), "INVALID_MESSAGE");
+    require(!p.at("scope").contains("nodeIds") || p.at("scope").at("nodeIds").empty(), "UNSUPPORTED_SCHEMA");
+    std::set<std::string> scope_documents, scope_objects;
+    for (const auto& id : p.at("scope").at("documentIds")) scope_documents.insert(text(id));
+    if (p.at("scope").contains("objectIds"))
+        for (const auto& id : p.at("scope").at("objectIds")) scope_objects.insert(text(id));
+    for (const Json& change : p.at("changes")) {
+        require(change.is_object() && change.contains("documentId") && change.contains("fieldPath") &&
+                change.contains("expectedValue") && change.contains("value"), "INVALID_MESSAGE");
+        require(scope_documents.contains(text(change.at("documentId"))), "INVALID_REFERENCE");
+        if (change.contains("objectId") && !change.at("objectId").is_null() && p.at("scope").contains("objectIds"))
+            require(scope_objects.contains(text(change.at("objectId"))), "INVALID_REFERENCE");
+    }
+    before = load_state();
+    if (base != static_cast<std::uint64_t>(head()))
+        return conflict(authoring_conflicts(request, before, current_revision, "BASE_REVISION_MISMATCH"), "BASE_REVISION_MISMATCH");
+    State candidate = before;
+    operations = Json::array();
+    for (const Json& change : p.at("changes")) {
+        const auto document_id = text(change.at("documentId"));
+        const auto field_path = text(change.at("fieldPath"));
+        require(!field_path.empty() && field_path.front() != '/' && field_path.size() <= 256, "INVALID_PATH");
+        const auto conflict_item = [&](const char* reason) {
+            Json single = request;
+            single["params"]["changes"] = Json::array({change});
+            return authoring_conflicts(single, candidate, current_revision, reason).at(0);
+        };
+        const auto found = candidate.documents.find(document_id);
+        if (found == candidate.documents.end())
+            return conflict(Json::array({conflict_item("DOCUMENT_NOT_FOUND")}), "DOCUMENT_NOT_FOUND");
+        const Document& document = found->second;
+        if (!scene3d_model::supports(document)) throw Error("UNSUPPORTED_SCHEMA");
+        if (change.contains("documentVersion") && text(change.at("documentVersion")) != document.version)
+            return conflict(Json::array({conflict_item("DOCUMENT_VERSION_MISMATCH")}), "DOCUMENT_VERSION_MISMATCH");
+        std::string path;
+        if (change.contains("objectId") && !change.at("objectId").is_null()) {
+            const auto object_id = text(change.at("objectId"));
+            require(uuid(object_id), "INVALID_MESSAGE");
+            bool object_found = false;
+            for (std::size_t index = 0; index < document.body.at("objects").size(); ++index) {
+                if (document.body.at("objects").at(index).at("id") == object_id) {
+                    path = "/objects/" + std::to_string(index) + "/" + field_path;
+                    object_found = true;
+                    break;
+                }
+            }
+            if (!object_found) return conflict(Json::array({conflict_item("OBJECT_NOT_FOUND")}), "OBJECT_NOT_FOUND");
+        } else path = "/" + field_path;
+        const auto registered_unit = scene3d_model::field_unit(document, path);
+        if (change.contains("unit")) {
+            if (!registered_unit.has_value() || text(change.at("unit")) != *registered_unit)
+                throw Error("UNIT_MISMATCH");
+        }
+        const auto parts = scene3d_model::field_path(document, path, false);
+        const Json* current_value = json_at_path(const_cast<Document&>(document).body, parts);
+        const auto& expected = change.at("expectedValue");
+        if ((current_value && *current_value != expected) || (!current_value && !expected.is_null()))
+            return conflict(Json::array({conflict_item("EXPECTED_VALUE_MISMATCH")}), "EXPECTED_VALUE_MISMATCH");
+        const Json operation = {{"kind", "set_field"}, {"documentId", document_id}, {"path", path}, {"value", change.at("value")}};
+        operations.push_back(operation);
+        apply_operations(candidate, Json::array({operation}));
+    }
+    return std::nullopt;
+}
+
+Json Session::proposal_status(const Json& params) {
+    const auto id = text(params.at("proposalId"));
+    const auto found = proposals_.find(id);
+    if (found == proposals_.end()) throw Error("PROPOSAL_EXPIRED");
+    const auto now = std::chrono::steady_clock::now();
+    if (found->second.expires <= now) {
+        proposals_.erase(found);
+        throw Error("PROPOSAL_EXPIRED");
+    }
+    const auto& proposal = found->second;
+    const auto current = head();
+    const bool conflict = proposal.base != current;
+    Json data = {{"status", conflict ? "conflict" : proposal.validated.empty() ? "proposed" : "validated"},
+                 {"proposalId", id}, {"baseRevision", std::to_string(proposal.base)},
+                 {"currentRevision", std::to_string(current)}, {"proposalHash", proposal.digest},
+                 {"validatedHash", proposal.validated.empty() ? Json(nullptr) : Json(proposal.validated)},
+                 {"registryHash", proposal.registry_hash},
+                 {"expiresInSeconds", std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::seconds>(proposal.expires - now).count())},
+                 {"normalizedOperations", proposal.operations}, {"diagnostics", Json::array()}};
+    if (conflict) {
+        data["reason"] = "BASE_REVISION_MISMATCH";
+        if (!proposal.changes.empty()) {
+            const Json request{{"expectedRevision", std::to_string(proposal.base)},
+                               {"params", {{"changes", proposal.changes}}}};
+            data["conflicts"] = authoring_conflicts(request, const_cast<Session*>(this)->load_state(), std::to_string(current), "BASE_REVISION_MISMATCH");
+        } else {
+            data["conflicts"] = Json::array();
+            for (const auto& operation : proposal.operations)
+                if (operation.contains("documentId"))
+                    data["conflicts"].push_back({{"documentId", operation.at("documentId")},
+                        {"objectId", nullptr}, {"fieldPath", operation.value("path", "")},
+                        {"baseRevision", std::to_string(proposal.base)}, {"currentRevision", std::to_string(current)}});
+        }
+    }
+    return data;
+}
+
+bool Session::mixed_authoring_project() const {
+    const auto state = const_cast<Session*>(this)->load_state();
+    bool has_scene3d = false, has_other = false;
+    for (const auto& [id, document] : state.documents) {
+        if (scene3d_model::supports(document)) has_scene3d = true;
+        else if (document.kind == "graph" || document.kind == "scene" || document.kind == "prefab" ||
+                 map_model::supports(document) || export_config(document)) has_other = true;
+    }
+    return has_scene3d && has_other;
+}
+
 std::string Session::operate(const Json& r, const std::string& digest, const Control& control) {
     const auto op=text(r.at("op")); const auto& p=r.at("params");
     if (op.starts_with("project.upgrade.")) return upgrade(r,digest,control);
@@ -450,30 +676,202 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
         store_.run("DELETE FROM snapshot_consumers WHERE consumer_id=?",{p.at("consumerId")});
         save_request(r,digest,result);transaction.commit();return result;
     }
-    if (op=="document.propose" || op=="document.validate") {
+    if (op=="scene3d.object.add" || op=="scene3d.object.remove" || op=="scene3d.resource.attach") {
+        writable();
+        const auto request_id = text(r.at("requestId"));
+        // 重放先于一切状态判断：同一 requestId 与同一规范请求只回原收据，内容不同按幂等冲突拒绝。
+        if (volatile_requests_.contains(request_id)) {
+            const auto& cached = volatile_requests_.at(request_id);
+            require(cached.digest == digest, "IDEMPOTENCY_CONFLICT");
+            if (cached.proposal.empty()) return cached.result;
+            require(proposals_.contains(cached.proposal), "PROPOSAL_EXPIRED");
+            return cached.result;
+        }
+        // 与 authoring.change.propose 共用同一套前置：混合工程不支持，注册哈希须等于当前作者注册。
+        require(!mixed_authoring_project(), "UNSUPPORTED_SCHEMA");
+        require(text(p.at("expectedRegistryHash")) == author_registry_hash(), "REGISTRY_MISMATCH");
+        const auto base = decimal(r.at("expectedRevision"));
+        const auto current_revision = std::to_string(head());
+        const auto conflict = [&](Json data) -> std::string {
+            data["status"] = "conflict";
+            data["proposalId"] = nullptr;
+            data["baseRevision"] = text(r.at("expectedRevision"));
+            data["currentRevision"] = current_revision;
+            data["registryHash"] = author_registry_hash();
+            data["diagnostics"] = Json::array();
+            auto result = envelope(r, data);
+            if (result.size() > 3145728) throw Error("LIMIT_EXCEEDED");
+            volatile_requests_.emplace(request_id, Cached{digest, result, ""});
+            return result;
+        };
+        const auto unchanged = [&](Json data) -> std::string {
+            data["status"] = "unchanged";
+            data["proposalId"] = nullptr;
+            data["baseRevision"] = text(r.at("expectedRevision"));
+            data["currentRevision"] = current_revision;
+            data["registryHash"] = author_registry_hash();
+            data["diagnostics"] = Json::array();
+            auto result = envelope(r, data);
+            if (result.size() > 3145728) throw Error("LIMIT_EXCEEDED");
+            volatile_requests_.emplace(request_id, Cached{digest, result, ""});
+            return result;
+        };
+        if (base != static_cast<std::uint64_t>(head())) {
+            Json data = {{"reasonCode", "BASE_REVISION_MISMATCH"}};
+            if (op == "scene3d.object.remove") data["objectId"] = p.at("objectId");
+            if (op == "scene3d.resource.attach") data["resourceId"] = p.at("assetId");
+            return conflict(std::move(data));
+        }
+        auto state = load_state();
+        const auto document_id = text(p.at("documentId"));
+        const auto found = state.documents.find(document_id);
+        require(found != state.documents.end() && scene3d_model::supports(found->second), "UNSUPPORTED_SCHEMA");
+        Document candidate = found->second;
+        Json operations = Json::array();
+        // 成功回执与 conflict / unchanged 一样带 status；unchanged 分支会覆盖为 unchanged。
+        Json extra = {{"status", "proposed"}};
+        if (op == "scene3d.object.add") {
+            const Json& object = p.at("object");
+            // 请求自身是否合法先于与工程状态有关的判断：未知字段、缺字段稳定走 SCENE3D_SCHEMA。
+            scene3d_model::validate_object(object);
+            const auto object_id = text(object.at("id"));
+            for (const Json& existing : candidate.body.at("objects"))
+                if (existing.at("id") == object_id)
+                    return conflict(Json{{"reasonCode", "OBJECT_ALREADY_EXISTS"}, {"objectId", object_id}});
+            if (object.at("kind") == "model") {
+                // 合同约定缺失资源用专用错误码；先于整体规范化，避免被语义检查改报成引用错误。
+                const auto resource_id = text(object.at("model").at("resourceId"));
+                bool resource_found = false;
+                for (const Json& resource : candidate.body.at("resources"))
+                    if (resource.at("id") == resource_id) resource_found = true;
+                if (!resource_found) throw Error("SCENE3D_RESOURCE_MISSING");
+            }
+            candidate.body["objects"].push_back(object);
+            scene3d_model::canonicalize(candidate);
+            for (std::size_t index = 0; index < candidate.body.at("objects").size(); ++index)
+                if (candidate.body.at("objects").at(index).at("id") == object_id) {
+                    extra["objectId"] = object_id;
+                    extra["index"] = index;
+                    break;
+                }
+            operations = Json::array({{{"kind", "set_field"}, {"documentId", document_id}, {"path", "/objects"},
+                                     {"value", candidate.body.at("objects")}}});
+        } else if (op == "scene3d.object.remove") {
+            const auto object_id = text(p.at("objectId"));
+            Json remaining = Json::array();
+            bool removed = false;
+            extra["removedObjectId"] = object_id;
+            for (std::size_t index = 0; index < candidate.body.at("objects").size(); ++index) {
+                const auto& object = candidate.body.at("objects").at(index);
+                if (object.at("id") == object_id) {
+                    extra["index"] = index;
+                    removed = true;
+                } else remaining.push_back(object);
+            }
+            if (!removed) return conflict(Json{{"reasonCode", "OBJECT_NOT_FOUND"}, {"objectId", object_id}});
+            candidate.body["objects"] = std::move(remaining);
+            scene3d_model::canonicalize(candidate);
+            operations = Json::array({{{"kind", "set_field"}, {"documentId", document_id}, {"path", "/objects"},
+                                     {"value", candidate.body.at("objects")}}});
+        } else {
+            const auto resource_id = text(p.at("assetId"));
+            const auto metadata = asset_metadata(resource_id);
+            require(metadata.at("metadata").at("assetType") == "model" &&
+                    metadata.at("mediaType") == "model/gltf-binary", "UNSUPPORTED_SCHEMA");
+            if (p.contains("expectedVersionId") && text(p.at("expectedVersionId")) != text(metadata.at("versionId")))
+                return conflict(Json{{"reasonCode", "RESOURCE_VERSION_MISMATCH"}, {"resourceId", resource_id},
+                    {"expectedVersion", p.at("expectedVersionId")}, {"currentVersion", metadata.at("versionId")}});
+            Json resource = {{"id", resource_id}, {"version", metadata.at("versionId")},
+                {"mediaType", metadata.at("mediaType")}, {"sha256", metadata.at("contentHash")},
+                {"bytes", decimal(metadata.at("byteLength"))},
+                {"license", {{"source", metadata.at("source").at("displayName")},
+                             {"rights", metadata.at("license").at("identifier")}}}};
+            extra = {{"status", "proposed"}, {"resourceId", resource_id}, {"version", resource.at("version")},
+                     {"sha256", resource.at("sha256")}, {"bytes", resource.at("bytes")}, {"license", resource.at("license")}};
+            bool exists = false;
+            for (const Json& existing : candidate.body.at("resources")) {
+                if (existing.at("id") != resource_id) continue;
+                exists = true;
+                // 版本不同默认 conflict；只有显式 expectedVersionId 指向当前资产版本时才更新到该版本。
+                if (existing.at("version") != resource.at("version")) {
+                    if (p.contains("expectedVersionId")) break;
+                    return conflict(Json{{"reasonCode", "RESOURCE_VERSION_MISMATCH"}, {"resourceId", resource_id},
+                        {"expectedVersion", existing.at("version")}, {"currentVersion", resource.at("version")}});
+                }
+                // 版本相同才算 unchanged，且摘要、字节数、许可都必须一致。
+                if (existing.at("sha256") != resource.at("sha256"))
+                    return conflict(Json{{"reasonCode", "RESOURCE_HASH_MISMATCH"}, {"resourceId", resource_id},
+                        {"expectedSha256", existing.at("sha256")}, {"currentSha256", resource.at("sha256")}});
+                if (existing.at("bytes") != resource.at("bytes"))
+                    return conflict(Json{{"reasonCode", "RESOURCE_BYTES_MISMATCH"}, {"resourceId", resource_id}});
+                if (existing.at("license") != resource.at("license"))
+                    return conflict(Json{{"reasonCode", "RESOURCE_LICENSE_MISMATCH"}, {"resourceId", resource_id}});
+                extra["status"] = "unchanged";
+                return unchanged(extra);
+            }
+            if (!exists) candidate.body["resources"].push_back(resource);
+            else for (Json& existing : candidate.body["resources"])
+                if (existing.at("id") == resource_id) existing = resource;
+            scene3d_model::canonicalize(candidate);
+            operations = Json::array({{{"kind", "set_field"}, {"documentId", document_id}, {"path", "/resources"},
+                                     {"value", candidate.body.at("resources")}}});
+        }
+        Json proposal_request = r;
+        proposal_request["op"] = "document.propose";
+        proposal_request["params"] = {{"operations", operations}};
+        auto result = parse(operate(proposal_request, digest, control));
+        result["op"] = op;
+        result["data"].update(extra);
+        auto output = result.dump();
+        if (volatile_requests_.contains(request_id)) volatile_requests_.at(request_id).result = output;
+        return output;
+    }
+    if (op=="authoring.change.propose" || op=="document.propose" || op=="document.validate") {
         writable(); expire_proposals();
         const auto request_id=text(r.at("requestId"));
         if (volatile_requests_.contains(request_id)) {
             const auto& cached=volatile_requests_.at(request_id);
             require(cached.digest==digest,"IDEMPOTENCY_CONFLICT");
+            if(cached.proposal.empty())return cached.result;
             require(proposals_.contains(cached.proposal),"PROPOSAL_EXPIRED"); return cached.result;
         }
         Json data; std::string id;
-        if (op=="document.propose") {
-            expected(r); require(proposals_.size()<8,"LIMIT_EXCEEDED");
-            std::size_t size=p.at("operations").dump().size();
+        if (op=="authoring.change.propose" || op=="document.propose") {
+            require(!mixed_authoring_project(),"UNSUPPORTED_SCHEMA");
+            require(proposals_.size()<8,"LIMIT_EXCEEDED");
+            std::size_t size=p.at(op=="authoring.change.propose"?"changes":"operations").dump().size();
             for (const auto& [key,prop]:proposals_) size+=prop.operations.dump().size();
             require(size<=8388608,"LIMIT_EXCEEDED");
-            id=random_uuid(); auto normalized=p.at("operations");
+            State before;
+            Json normalized;
+            if (op=="authoring.change.propose") {
+                auto conflict=prepare_authoring(r,before,normalized);
+                if(conflict) {
+                    auto result=envelope(r,*conflict);
+                    if(result.size()>3145728)throw Error("LIMIT_EXCEEDED");
+                    volatile_requests_.emplace(request_id,Cached{digest,result,""});
+                    return result;
+                }
+            } else normalized=p.at("operations");
+            expected(r);
+            id=random_uuid();
             for (auto& operation:normalized) if(operation.contains("metadata"))
                 operation["metadata"]["logicalPath"]=logical_path(text(operation.at("metadata").at("logicalPath"))).normalized;
-            Proposal prop{id,hash(normalized.dump()),"",head(),normalized,std::chrono::steady_clock::now()+std::chrono::minutes(10)};
+            Proposal prop{id,hash(normalized.dump()),"",head(),normalized,Json::object(),std::chrono::steady_clock::now()+std::chrono::minutes(10)};
+            if(op=="authoring.change.propose")prop.changes=p.at("changes");
             prop.registry_hash=author_registry_hash();
             for (std::size_t i=0;i<normalized.size();++i) prop.planned_versions.push_back(random_uuid());
-            auto state=load_state(); apply_proposal(state,normalized,prop.planned_versions);
+            auto state=op=="authoring.change.propose"?before:load_state(); apply_proposal(state,normalized,prop.planned_versions);
             data={{"proposalId",id},{"baseRevision",std::to_string(prop.base)},{"proposalHash",prop.digest},
                   {"normalizedOperations",normalized},{"diagnostics",Json::array()},{"registryHash",prop.registry_hash},
                   {"pathKeyVersion",path_key_version}};
+            if(op=="authoring.change.propose") {
+                data["status"]="proposed";
+                data["scope"]=p.at("scope");
+                data["diff"]=authoring_diff(before,state,p.at("changes"));
+                data["expiresInSeconds"]=std::max<std::int64_t>(0,std::chrono::duration_cast<std::chrono::seconds>(prop.expires-std::chrono::steady_clock::now()).count());
+                if(data["diff"].dump().size()>1048576)throw Error("LIMIT_EXCEEDED");
+            }
             if (format_==2) {
                 data["assetPlans"]=Json::array();
                 for (const auto& [asset_id,asset]:state.asset_versions)
@@ -484,7 +882,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
         } else {
             id=text(p.at("proposalId")); require(proposals_.contains(id),"PROPOSAL_EXPIRED");
             auto& prop=proposals_.at(id); require(prop.digest==text(p.at("proposalHash")),"PROPOSAL_EXPIRED");
-            require(prop.registry_hash==author_registry_hash(),"VERSION_MISMATCH");
+            require(prop.registry_hash==author_registry_hash(),minimum_registry(load_state())==ModelRegistry::scene3d?"REGISTRY_MISMATCH":"VERSION_MISMATCH");
             auto state=load_state(); const auto before=state; apply_proposal(state,prop.operations,prop.planned_versions); validate_state(state,settings_);
             record_identities(before,state,head(),false,true);
             prop.validated=hash(Json{{"proposalId",id},{"proposalHash",prop.digest},{"baseRevision",std::to_string(prop.base)},
@@ -508,7 +906,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
         }
         for(const auto& [key,cached]:volatile_requests_)memory+=key.size()+cached.digest.size()+cached.proposal.size()+cached.result.size();
         if(memory>8388608 || result.size()>3145728) {
-            if(op=="document.propose")proposals_.erase(id);
+            if(op!="document.validate")proposals_.erase(id);
             throw Error("LIMIT_EXCEEDED");
         }
         volatile_requests_.emplace(request_id,Cached{digest,result,id}); return result;
@@ -517,7 +915,7 @@ std::string Session::operate(const Json& r, const std::string& digest, const Con
         expire_proposals(); expected(r); const auto id=text(p.at("proposalId"));
         require(proposals_.contains(id),"PROPOSAL_EXPIRED"); const auto prop=proposals_.at(id);
         require(!prop.validated.empty() && prop.validated==text(p.at("validatedHash")),"PROPOSAL_EXPIRED");
-        require(prop.registry_hash==author_registry_hash(),"VERSION_MISMATCH");
+        require(prop.registry_hash==author_registry_hash(),minimum_registry(load_state())==ModelRegistry::scene3d?"REGISTRY_MISMATCH":"VERSION_MISMATCH");
         auto next=load_state(); apply_proposal(next,prop.operations,prop.planned_versions);
         auto result=commit(r,digest,std::move(next),"edit",control,"",[&](std::int64_t){adopt_uploads(prop.operations);});
         proposals_.erase(id); return result;
@@ -625,3 +1023,5 @@ std::string Session::execute(const std::string& raw, const Control& control) {
     }
 }
 }
+
+

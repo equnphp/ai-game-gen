@@ -90,6 +90,18 @@ int run_scene_tests() {
     missing_resource["objects"][7]["model"]["resourceId"] = "20000000-0000-4000-8000-000000000009";
     expect_error("SCENE3D_RESOURCE_REFERENCE", [&] { normalize_scene(missing_resource); });
 
+    // 资源登记与对象放置分两步：已登记但暂未引用的资源合法，同一资源可被多个模型对象实例化。
+    Json staged_resource = model_scene();
+    staged_resource["objects"].erase(staged_resource["objects"].begin() + 7);
+    check(normalize_scene(staged_resource).at("resources").size() == 1, "registered resource may be unreferenced");
+    Json shared_resource = model_scene();
+    Json instance = shared_resource["objects"][7];
+    instance["id"] = "10000000-0000-4000-8000-00000000000c";
+    instance["name"] = "model instance";
+    shared_resource["objects"].push_back(instance);
+    check(normalize_scene(shared_resource).at("objects").size() == 9, "resource shared by two model objects");
+    check(compile_scene(shared_resource, resources).resources.size() == 1, "shared resource stays one closure entry");
+
     CompiledScene tampered = compiled;
     tampered.preimage["author"]["moveSpeed"] = 9;
     check(tampered.snapshot_hash != hash(tampered.preimage.dump()), "tamper changes preimage hash");

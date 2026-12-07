@@ -3,8 +3,8 @@
   "baseRegistryHash": "sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec",
   "documentSchemaSha256": "sha256:58de0433ffa219d4bce87ffa65092bd79cb43713b21a50050c9b1579eea8f915",
   "authorSchemaSha256": "sha256:f9bffe87af2adccb99f9215f7a3d6412c3c72981573738c250f98a275e0b9b23",
-  "registrationSha256": "sha256:151515ac1d1d24f5f2da88166cee346c3ea88bd6c5cc26bf87448732c0ed6487",
-  "semanticRulesVersion": "core-model.scene3d.1",
+  "registrationSha256": "sha256:6eccf91ddfcc09f40c31a98258322b1101c74e881d25337759754796b4d08f09",
+  "semanticRulesVersion": "core-model.scene3d.2",
   "coreProtocol": "1.1",
   "projectFormat": 2
 }

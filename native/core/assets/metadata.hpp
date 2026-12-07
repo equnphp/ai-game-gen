@@ -3,6 +3,8 @@
 #include "core/schema/value.hpp"
 namespace gg {
 const Json& asset_metadata_schema();
+// audio.import 固定默认值；attach 时按 mediaType=audio/wav 登记为 audio 分支使用。
+Json audio_import_settings();
 const Json& import_profiles();
 void validate_asset_metadata(const Json& metadata);
 }
