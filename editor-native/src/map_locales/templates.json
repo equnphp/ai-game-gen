@@ -1,0 +1,326 @@
+{
+  "templates.title": [
+    "Templates",
+    "模板库",
+    "模板庫",
+    "テンプレート",
+    "템플릿",
+    "Plantillas",
+    "Modèles"
+  ],
+  "templates.shared.heading.1": [
+    "Mechanics and requirements",
+    "玩法与条件",
+    "玩法與條件",
+    "メカニクスと要件",
+    "메커니즘과 요구 사항",
+    "Mecánica y requisitos",
+    "Mécanique et exigences"
+  ],
+  "templates.shared.label.1": [
+    "Objective",
+    "目标",
+    "目標",
+    "目的",
+    "목표",
+    "Objetivo",
+    "Objectif"
+  ],
+  "templates.shared.value.1": [
+    "Find the key, open the gate and reach the exit",
+    "取钥匙、开门并到达出口",
+    "取鑰匙、開門並到達出口",
+    "鍵を取って扉を開け、出口に到達する",
+    "열쇠를 찾고 문을 연 뒤 출구에 도달합니다",
+    "Encuentra la llave, abre la puerta y llega a la salida",
+    "Trouve la clé, ouvre la porte et atteins la sortie"
+  ],
+  "templates.shared.label.2": [
+    "Controls",
+    "操作",
+    "操作",
+    "操作",
+    "조작",
+    "Controles",
+    "Commandes"
+  ],
+  "templates.shared.value.2": [
+    "Keyboard & mouse / touch",
+    "键鼠／触控",
+    "鍵鼠／觸控",
+    "キーボード／マウス／タッチ",
+    "키보드·마우스/터치",
+    "Teclado y ratón / táctil",
+    "Clavier-souris / tactile"
+  ],
+  "templates.shared.label.3": [
+    "Requirements",
+    "适用能力",
+    "適用能力",
+    "必要な能力",
+    "요구 능력",
+    "Requisitos",
+    "Prérequis"
+  ],
+  "templates.shared.value.3": [
+    "3D viewport and local playtest component",
+    "3D 视口与本地试玩组件",
+    "3D 檢視區與本機試玩元件",
+    "3D ビューポートとローカル試遊コンポーネント",
+    "3D 뷰포트와 로컬 플레이테스트 구성 요소",
+    "Vista 3D y componente local de prueba",
+    "Vue 3D et composant d’essai local"
+  ],
+  "templates.shared.label.4": [
+    "Asset rights",
+    "素材许可",
+    "素材許可",
+    "アセット権利",
+    "에셋 권한",
+    "Derechos del recurso",
+    "Droits des ressources"
+  ],
+  "templates.shared.value.4": [
+    "Review by item; mockup has no bundled game assets",
+    "单项查看；示例无随包素材",
+    "單項查看；示例無隨包素材",
+    "項目ごとに確認。例に同梱ゲームアセットはありません",
+    "항목별 확인. 예시에는 포함된 게임 에셋이 없습니다",
+    "Revisión por elemento; la maqueta no incluye recursos del juego",
+    "Vérification par élément ; la maquette n’inclut pas de ressources de jeu"
+  ],
+  "templates.shared.label.5": [
+    "Browse by",
+    "筛选",
+    "篩選",
+    "絞り込み",
+    "필터",
+    "Filtrar por",
+    "Filtrer par"
+  ],
+  "templates.shared.value.5": [
+    "Genre, aspect ratio, mechanics and playability",
+    "玩法、画幅、机制、可试玩状态",
+    "玩法、畫幅、機制、可試玩狀態",
+    "ジャンル、画面比、メカニクス、試遊可能性",
+    "장르, 화면비, 메커니즘, 플레이 가능 상태",
+    "Género, relación de aspecto, mecánica y jugabilidad",
+    "Genre, rapport d’aspect, mécanique et jouabilité"
+  ],
+  "templates.shared.caption.1": [
+    "3D exploration · landscape · read-only preview mockup",
+    "3D 探索 · 横屏 · 只读试玩示意",
+    "3D 探索 · 橫向 · 唯讀試玩示意",
+    "3D 探索 · 横画面 · 読み取り専用試遊イラスト",
+    "3D 탐색 · 가로 · 읽기 전용 플레이테스트 예시",
+    "Exploración 3D · horizontal · vista de solo lectura",
+    "Exploration 3D · paysage · aperçu en lecture seule"
+  ],
+  "templates.shared.button.1": [
+    "Play first",
+    "先试玩",
+    "先試玩",
+    "先に試遊する",
+    "먼저 플레이하기",
+    "Probar primero",
+    "Essayer d’abord"
+  ],
+  "templates.shared.button.2": [
+    "Create a copy",
+    "用这个创建",
+    "使用此範本建立副本",
+    "コピーを作成",
+    "사본 만들기",
+    "Crear una copia",
+    "Créer une copie"
+  ],
+  "templates.shared.button.3": [
+    "See missing-component state",
+    "查阅缺依赖态",
+    "查閱缺元件態",
+    "不足コンポーネント状態を表示",
+    "구성 요소 누락 상태 보기",
+    "Ver estado de componente ausente",
+    "Voir l’état de composant manquant"
+  ],
+  "templates.shared.pill.1": [
+    "Read-only",
+    "只读",
+    "唯讀",
+    "読み取り専用",
+    "읽기 전용",
+    "Solo lectura",
+    "Lecture seule"
+  ],
+  "templates.state.playing.heading.1": [
+    "Template playtest",
+    "正在试玩模板",
+    "正在試玩模板",
+    "テンプレート試遊中",
+    "템플릿 플레이테스트 중",
+    "Prueba de plantilla",
+    "Essai du modèle"
+  ],
+  "templates.state.playing.banner.1": [
+    "Using an isolated preview slot",
+    "当前使用独立试玩存档",
+    "目前使用獨立試玩存檔",
+    "独立したプレビュースロットを使用中",
+    "독립된 미리 보기 슬롯 사용 중",
+    "Usando un espacio de vista aislado",
+    "Utilisation d’un emplacement d’aperçu isolé"
+  ],
+  "templates.state.playing.note.1": [
+    "Play does not change the template. Create a copy to edit it.",
+    "试玩不会写回模板；创建副本才进入编辑。",
+    "試玩不會寫回模板；建立副本才進入編輯。",
+    "試遊はテンプレートを変更しません。編集にはコピーを作成します。",
+    "플레이테스트는 템플릿을 변경하지 않습니다. 편집하려면 사본을 만드세요.",
+    "Probar no cambia la plantilla. Crea una copia para editarla.",
+    "L’essai ne change pas le modèle. Crée une copie pour le modifier."
+  ],
+  "templates.state.playing.button.1": [
+    "Stop preview",
+    "结束试玩",
+    "結束試玩",
+    "プレビューを終了",
+    "미리 보기 종료",
+    "Detener vista",
+    "Arrêter l’aperçu"
+  ],
+  "templates.state.missing.banner.1": [
+    "The local 3D preview component is missing",
+    "本机缺少 3D 试玩组件",
+    "本機缺少 3D 試玩元件",
+    "ローカルの 3D 試遊コンポーネントがありません",
+    "로컬 3D 플레이테스트 구성 요소가 없습니다",
+    "Falta el componente local de vista 3D",
+    "Le composant local de vue 3D est manquant"
+  ],
+  "templates.state.missing.note.1": [
+    "The cover, mechanics and license are still available. Install the verified component before playing.",
+    "仍可查看封面、玩法和许可。安装已核验的组件后再试玩。",
+    "仍可查看封面、玩法和許可。安裝已核驗元件後再試玩。",
+    "カバー、メカニクス、ライセンスは引き続き確認できます。検証済みコンポーネントを導入してから試遊してください。",
+    "표지, 메커니즘, 라이선스는 계속 볼 수 있습니다. 검증된 구성 요소를 설치한 후 플레이하세요.",
+    "La portada, mecánica y licencia siguen disponibles. Instala el componente verificado antes de probar.",
+    "La couverture, la mécanique et la licence restent disponibles. Installe le composant validé avant d’essayer."
+  ],
+  "templates.state.missing.button.1": [
+    "View local components",
+    "查看本机组件",
+    "查看本機元件",
+    "ローカルコンポーネントを表示",
+    "로컬 구성 요소 보기",
+    "Ver componentes locales",
+    "Voir les composants locaux"
+  ],
+  "templates.state.swap.heading.1": [
+    "Reskin the copy",
+    "副本换皮",
+    "副本換皮",
+    "コピーのスキン変更",
+    "사본 스킨 변경",
+    "Cambiar aspecto de la copia",
+    "Changer l’apparence de la copie"
+  ],
+  "templates.state.swap.banner.1": [
+    "Check compatibility before adopting",
+    "先看兼容性，再采用",
+    "先看相容性，再採用",
+    "採用前に互換性を確認",
+    "채택 전에 호환성 확인",
+    "Comprueba compatibilidad antes de aplicar",
+    "Vérifie la compatibilité avant d’adopter"
+  ],
+  "templates.state.swap.note.1": [
+    "Only the look changes; collision, controls and workflow references stay the same.",
+    "仅换角色外观；碰撞、控制和工作流引用保持。",
+    "僅換角色外觀；碰撞、控制和工作流程參照保持。",
+    "見た目のみ変更し、衝突、操作、ワークフロー参照は変わりません。",
+    "외형만 변경하고, 충돌·조작·워크플로 참조는 유지합니다.",
+    "Solo cambia el aspecto; colisión, controles y referencias de flujo no cambian.",
+    "Seule l’apparence change ; collision, commandes et références de workflow restent identiques."
+  ],
+  "templates.state.swap.label.1": [
+    "Current",
+    "当前",
+    "目前",
+    "現在",
+    "현재",
+    "Actual",
+    "Actuel"
+  ],
+  "templates.state.swap.label.2": [
+    "Candidate",
+    "候选",
+    "候選",
+    "候補",
+    "후보",
+    "Candidato",
+    "Candidat"
+  ],
+  "templates.state.swap.label.3": [
+    "Impact",
+    "影响",
+    "影響",
+    "影響",
+    "영향",
+    "Impacto",
+    "Impact"
+  ],
+  "templates.state.swap.value.3": [
+    "Appearance only · no rule changes",
+    "角色外观 · 不改玩法",
+    "角色外觀 · 不改玩法",
+    "見た目のみ · ルール変更なし",
+    "외형만 · 규칙 변경 없음",
+    "Solo aspecto · sin cambios de reglas",
+    "Apparence seule · aucune règle modifiée"
+  ],
+  "templates.state.swap.button.1": [
+    "Adopt in the copy",
+    "采用到副本",
+    "採用到副本",
+    "コピーに採用",
+    "사본에 채택",
+    "Aplicar en la copia",
+    "Adopter dans la copie"
+  ],
+  "templates.state.swap.button.2": [
+    "See incompatibility",
+    "看不兼容情形",
+    "看不相容情形",
+    "非互換状態を表示",
+    "비호환 상태 보기",
+    "Ver incompatibilidad",
+    "Voir l’incompatibilité"
+  ],
+  "templates.state.mismatch.banner.1": [
+    "Replacement lacks a walk animation",
+    "替换项缺少行走动画",
+    "替換項缺少行走動畫",
+    "置換に歩行アニメーションがありません",
+    "교체 항목에 걷기 애니메이션이 없습니다",
+    "El reemplazo carece de animación de caminar",
+    "Le remplacement n’a pas d’animation de marche"
+  ],
+  "templates.state.mismatch.note.1": [
+    "The original character is still active. Pick a mapped animation or keep the original binding.",
+    "原角色继续有效。选择可映射的动画资源，或保留原绑定。",
+    "原角色繼續有效。選擇可映射的動畫資源，或保留原綁定。",
+    "元キャラクターは有効です。マップ済みアニメーションを選ぶか元のバインドを保持してください。",
+    "원래 캐릭터는 계속 유효합니다. 매핑된 애니메이션을 선택하거나 원래 바인딩을 유지하세요.",
+    "El personaje original sigue activo. Elige una animación mapeada o conserva la vinculación original.",
+    "Le personnage d’origine reste actif. Choisis une animation mappée ou conserve la liaison d’origine."
+  ],
+  "templates.state.mismatch.button.1": [
+    "Keep original binding",
+    "保留原绑定",
+    "保留原綁定",
+    "元のバインドを保持",
+    "기존 연결 유지",
+    "Conservar la vinculación original",
+    "Conserver la liaison d’origine"
+  ]
+}

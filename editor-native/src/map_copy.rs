@@ -33,6 +33,8 @@ static CLIP_UI: OnceLock<Strings> = OnceLock::new();
 static TUNING: OnceLock<Strings> = OnceLock::new();
 static IMPORTS: OnceLock<Strings> = OnceLock::new();
 static EVIDENCE: OnceLock<Strings> = OnceLock::new();
+static TEMPLATES: OnceLock<Strings> = OnceLock::new();
+static TEMPLATES_UI: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
     "简体中文",
@@ -171,6 +173,22 @@ impl Copy {
                     .get_or_init(|| {
                         serde_json::from_str(include_str!("map_locales/evidence.json"))
                             .expect("embedded evidence copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                TEMPLATES
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/templates.json"))
+                            .expect("embedded templates copy")
+                    })
+                    .get(key)
+            })
+            .or_else(|| {
+                TEMPLATES_UI
+                    .get_or_init(|| {
+                        serde_json::from_str(include_str!("map_locales/templates_ui.json"))
+                            .expect("embedded templates ui copy")
                     })
                     .get(key)
             })

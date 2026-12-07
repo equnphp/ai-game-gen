@@ -10,6 +10,7 @@ use crate::{
     capture_panel::{CaptureFacts, CaptureIntent},
     clip_panel::{ClipFacts, ClipIntent, Encode},
     evidence_panel::{EvidenceFacts, EvidenceIntent},
+    templates_panel::{TemplateFacts, TemplatesIntent},
     imports_panel::ImportFacts,
     tuning_panel::{TuningFacts, TuningIntent},
     publish_panel::{Build, PublishFacts, PublishIntent},
@@ -254,7 +255,15 @@ impl Editor {
                     None => {}
                 }
             }
-            Place::Templates => self.pending(ui),
+            // 模板库：模板取自随包提供并已核验的清单；当前安装包没有随附模板时显示空态。
+            Place::Templates => {
+                let facts = TemplateFacts { template: None, playtest_available: false, create_available: false };
+                match self.templates.show(ui, self.map_copy, facts) {
+                    Some(TemplatesIntent::StartBlank) => self.go(Place::Create, ui.ctx()),
+                    Some(TemplatesIntent::ViewComponents) => self.components = Some(Default::default()),
+                    None => {}
+                }
+            }
         }
     }
 

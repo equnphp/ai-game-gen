@@ -1,0 +1,9 @@
+{
+  "templates.ui.version": ["Template v{0}", "模板 v{0}", "範本 v{0}", "テンプレート v{0}", "템플릿 v{0}", "Plantilla v{0}", "Modèle v{0}"],
+  "templates.ui.empty.banner.1": ["No templates are bundled yet", "当前安装包还没有随附模板", "目前安裝包還沒有隨附範本", "このインストールにはテンプレートが同梱されていません", "이 설치 패키지에는 템플릿이 아직 없습니다", "Aún no hay plantillas incluidas", "Aucun modèle n’est encore inclus"],
+  "templates.ui.empty.note.1": ["Start from a blank project. Templates appear here once they are bundled and verified.", "先从空白工程开始。模板通过核验并随包提供后会显示在这里。", "先從空白專案開始。範本通過核驗並隨包提供後會顯示在這裡。", "まずは空のプロジェクトから始めてください。検証済みのテンプレートは同梱後にここに表示されます。", "먼저 빈 프로젝트부터 시작하세요. 검증된 템플릿은 포함된 후 여기에 표시됩니다.", "Empieza con un proyecto en blanco. Las plantillas aparecerán aquí cuando se incluyan y verifiquen.", "Commencez par un projet vide. Les modèles apparaîtront ici une fois inclus et vérifiés."],
+  "templates.ui.empty.action.1": ["Start a blank project", "新建空白工程", "新增空白專案", "空のプロジェクトを作成", "빈 프로젝트 만들기", "Crear un proyecto en blanco", "Créer un projet vide"],
+  "templates.ui.play.unavailable": ["This version does not preview 3D templates yet.", "当前版本尚未提供 3D 模板试玩。", "目前版本尚未提供 3D 範本試玩。", "このバージョンはまだ 3D テンプレートの試遊に対応していません。", "이 버전은 아직 3D 템플릿 미리보기를 제공하지 않습니다.", "Esta versión aún no permite probar plantillas 3D.", "Cette version ne permet pas encore d’essayer les modèles 3D."],
+  "templates.ui.create.unavailable": ["Creating a project from a template is not available yet.", "当前版本尚未提供从模板创建工程。", "目前版本尚未提供從範本建立專案。", "テンプレートからのプロジェクト作成はまだ利用できません。", "템플릿에서 프로젝트 만들기는 아직 제공되지 않습니다.", "Crear un proyecto desde una plantilla aún no está disponible.", "La création d’un projet depuis un modèle n’est pas encore disponible."],
+  "templates.ui.adopt.unavailable": ["Reskin adoption is not available yet.", "当前版本尚未提供换皮采用。", "目前版本尚未提供換皮採用。", "リスキンの採用はまだ利用できません。", "리스킨 채택은 아직 제공되지 않습니다.", "Adoptar un rediseño aún no está disponible.", "L’adoption d’un nouvel habillage n’est pas encore disponible."]
+}
