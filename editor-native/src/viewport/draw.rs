@@ -15,8 +15,8 @@ use wgpu::util::DeviceExt;
 
 /// 每个绘制对象一段：模型矩阵、法线矩阵、颜色。
 const OBJECT_BYTES: u64 = 144;
-/// 每帧一段：view-proj、相机位置、光方向。
-const FRAME_BYTES: u64 = 96;
+/// 每帧一段：view-proj、相机位置、光方向、粗线参数（线宽像素、视口像素宽高）。
+const FRAME_BYTES: u64 = 112;
 /// 对象槽位初始数量；每个场景对象一个槽位，网格与两条轴线再占三个。
 const INITIAL_SLOTS: u64 = 256;
 /// 对象槽位的硬上限；超过的对象不绘制。
@@ -28,7 +28,7 @@ const GRID_STEP: f32 = 1.;
 const LIGHT: [f32; 3] = [0.42, 0.78, 0.46];
 
 const SHADER: &str = r#"
-struct Frame { view_proj: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32> };
+struct Frame { view_proj: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, line: vec4<f32> };
 struct Object { model: mat4x4<f32>, normal: mat4x4<f32>, color: vec4<f32> };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;
@@ -71,9 +71,28 @@ fn vs_line(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
     return frame.view_proj * object.model * vec4<f32>(position, 1.0);
 }
 
+
 @fragment
 fn fs_line() -> @location(0) vec4<f32> {
     return object.color;
+}
+
+// 粗线：每个端点带另一端点与所在侧（±1），在屏幕空间按像素宽度展开成四边形；端点在相机后方时丢弃。
+struct ThickIn { @location(0) position: vec3<f32>, @location(1) other: vec3<f32>, @location(2) side: f32 };
+@vertex
+fn vs_thick(in: ThickIn) -> @builtin(position) vec4<f32> {
+    let a = frame.view_proj * object.model * vec4<f32>(in.position, 1.0);
+    let b = frame.view_proj * object.model * vec4<f32>(in.other, 1.0);
+    if (a.w <= 0.0 || b.w <= 0.0) { return vec4<f32>(0.0, 0.0, 4.0, 1.0); }
+    let screen_a = vec2<f32>(a.x / a.w * frame.line.y, a.y / a.w * frame.line.z);
+    let screen_b = vec2<f32>(b.x / b.w * frame.line.y, b.y / b.w * frame.line.z);
+    var direction = screen_b - screen_a;
+    let span = length(direction);
+    direction = select(vec2<f32>(1.0, 0.0), direction / span, span > 1e-6);
+    let normal = vec2<f32>(-direction.y, direction.x);
+    let offset_px = normal * in.side * frame.line.x * 0.5;
+    let offset_ndc = vec2<f32>(offset_px.x / frame.line.y * 2.0, offset_px.y / frame.line.z * 2.0);
+    return vec4<f32>(a.xy + offset_ndc * a.w, a.z, a.w);
 }
 "#;
 
@@ -245,6 +264,7 @@ pub(crate) struct Gpu {
     depth_view: wgpu::TextureView,
     mesh_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
+    thick_pipeline: wgpu::RenderPipeline,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     object_layout: wgpu::BindGroupLayout,
@@ -308,6 +328,11 @@ impl Gpu {
         const LINE_ATTRIBUTES: &[wgpu::VertexAttribute] = &[
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
         ];
+        const THICK_ATTRIBUTES: &[wgpu::VertexAttribute] = &[
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 24, shader_location: 2 },
+        ];
         let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("gamegen.viewport.mesh"),
             layout: Some(&layout),
@@ -339,6 +364,28 @@ impl Gpu {
                 buffers: &[vertex_buffer(12, LINE_ATTRIBUTES)],
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth_stencil()),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_line"),
+                compilation_options: Default::default(),
+                targets: &[color_target(Some(wgpu::BlendState::ALPHA_BLENDING))],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // 粗线：三角形列表，深度测试与普通线一致；线宽在顶点阶段按视口像素展开。
+        let thick_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gamegen.viewport.thick"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_thick"),
+                compilation_options: Default::default(),
+                buffers: &[vertex_buffer(28, THICK_ATTRIBUTES)],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
             depth_stencil: Some(depth_stencil()),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
@@ -386,6 +433,7 @@ impl Gpu {
             depth_view,
             mesh_pipeline,
             line_pipeline,
+            thick_pipeline,
             frame_buffer,
             frame_bind_group,
             object_layout,
@@ -490,19 +538,25 @@ impl Gpu {
     }
 
     /// 把一帧场景画进离屏纹理并在同一队列提交；返回实际提交的对象数与是否有对象因槽位上限被跳过。
-    /// overlays（平移手柄等）在第二个通道里画在场景上方：颜色保留、深度清空，所以不会被场景遮挡。
+    /// 三个通道：场景（清屏）；选区轮廓（沿用场景深度，遵循遮挡）；手柄（清空深度，始终可见）。
+    /// 轮廓与手柄轴线用粗线，线宽按 line_width_px（设备像素）展开。
     pub fn render(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene: &Scene,
-        overlays: &[crate::viewport::scene::DrawObject],
+        edges: &[crate::viewport::scene::DrawObject],
+        outlines: &[crate::viewport::scene::DrawObject],
+        handles: &[crate::viewport::scene::DrawObject],
+        line_width_px: f32,
         view_proj: &Mat4,
         eye: [f32; 3],
         key: u64,
     ) -> (usize, bool) {
-        let overlay_base = scene.objects.len() as u64;
-        let needed = scene.objects.len() as u64 + overlays.len() as u64 + 3;
+        let edge_base = scene.objects.len() as u64;
+        let outline_base = edge_base + edges.len() as u64;
+        let handle_base = outline_base + outlines.len() as u64;
+        let needed = handle_base + handles.len() as u64 + 3;
         if needed > self.slots {
             let grown = needed.min(MAX_SLOTS).next_power_of_two();
             if grown > self.slots {
@@ -512,85 +566,87 @@ impl Gpu {
                 self.slots = grown;
             }
         }
-        let capacity = self.slots.saturating_sub(3 + overlays.len() as u64);
+        let capacity = self.slots.saturating_sub(3 + (edges.len() + outlines.len() + handles.len()) as u64);
         let drawn = scene.objects.len().min(capacity as usize);
         self.rebuild_geometry(device, scene, key);
 
-        let mut frame = Vec::with_capacity(FRAME_BYTES as usize);
-        put_mat4(&mut frame, view_proj);
-        put_vec3(&mut frame, eye);
-        put_f32(&mut frame, 1.);
-        put_vec3(&mut frame, LIGHT);
-        put_f32(&mut frame, 0.);
-        queue.write_buffer(&self.frame_buffer, 0, &frame);
+        // 每帧 uniforms：view-proj、相机位置、光方向、粗线参数（线宽设备像素、视口像素宽、高）。
+        // 衬边通道用两倍线宽单独写一次，亮线与手柄通道再写一次。
+        let frame_bytes = |width: f32| {
+            let mut frame = Vec::with_capacity(FRAME_BYTES as usize);
+            put_mat4(&mut frame, view_proj);
+            put_vec3(&mut frame, eye);
+            put_f32(&mut frame, 1.);
+            put_vec3(&mut frame, LIGHT);
+            put_f32(&mut frame, 0.);
+            put_vec3(&mut frame, [width.max(1.), self.size[0] as f32, self.size[1] as f32]);
+            put_f32(&mut frame, 0.);
+            frame
+        };
 
         let mut objects = Vec::with_capacity((self.slots * self.stride) as usize);
-        for object in scene.objects.iter().take(drawn) {
-            objects.extend_from_slice(&object_bytes(&object.world, object.color, 1.));
+        let mut push_slot = |world: &Mat4, color: [f32; 3], alpha: f32| {
+            objects.extend_from_slice(&object_bytes(world, color, alpha));
             objects.resize(objects.len() + (self.stride - OBJECT_BYTES) as usize, 0);
+        };
+        for object in scene.objects.iter().take(drawn) {
+            push_slot(&object.world, object.color, 1.);
         }
         for color in [GRID_COLOR, AXIS_X_COLOR, AXIS_Z_COLOR] {
-            objects.extend_from_slice(&object_bytes(&Mat4::IDENTITY, color, 1.));
-            objects.resize(objects.len() + (self.stride - OBJECT_BYTES) as usize, 0);
+            push_slot(&Mat4::IDENTITY, color, 1.);
         }
-        for object in overlays {
-            objects.extend_from_slice(&object_bytes(&object.world, object.color, 1.));
-            objects.resize(objects.len() + (self.stride - OBJECT_BYTES) as usize, 0);
+        for object in edges.iter().chain(outlines).chain(handles) {
+            push_slot(&object.world, object.color, 1.);
         }
         queue.write_buffer(&self.object_buffer, 0, &objects);
 
-        // 叠加层几何每帧重建：只有几个手柄，代价可以忽略。
-        let mut overlay_positions: Vec<f32> = Vec::new();
-        let mut overlay_indices: Vec<u32> = Vec::new();
-        let mut overlay_lines: Vec<f32> = Vec::new();
-        let mut overlay_meshes = Vec::new();
-        let mut overlay_wires = Vec::new();
-        for (index, object) in overlays.iter().enumerate() {
-            let slot = overlay_base + index as u64;
+        // 叠加层几何每帧重建：只有轮廓和几个手柄，代价可以忽略。
+        let mut edge_thick = ThickLines::default();
+        for (index, object) in edges.iter().enumerate() {
+            if let Shape::Wire { lines } = &object.shape {
+                edge_thick.push(lines, edge_base + index as u64);
+            }
+        }
+        let mut outline_thick = ThickLines::default();
+        for (index, object) in outlines.iter().enumerate() {
+            if let Shape::Wire { lines } = &object.shape {
+                outline_thick.push(lines, outline_base + index as u64);
+            }
+        }
+        let mut handle_meshes: VertexMeshes = Default::default();
+        let mut handle_thick = ThickLines::default();
+        for (index, object) in handles.iter().enumerate() {
             match &object.shape {
-                Shape::Solid { mesh } if mesh.is_valid() => {
-                    let base = (overlay_positions.len() / 6) as u32;
-                    for (position, normal) in mesh.positions.iter().zip(&mesh.normals) {
-                        overlay_positions.extend_from_slice(position);
-                        overlay_positions.extend_from_slice(normal);
-                    }
-                    let range_start = overlay_indices.len() as u32;
-                    overlay_indices.extend(mesh.indices.iter().map(|index| index + base));
-                    overlay_meshes.push(Draw { slot, range: range_start..overlay_indices.len() as u32 });
-                }
-                Shape::Wire { lines } => {
-                    let range_start = (overlay_lines.len() / 3) as u32;
-                    overlay_lines.extend(flatten(lines));
-                    overlay_wires.push(Draw { slot, range: range_start..(overlay_lines.len() / 3) as u32 });
-                }
+                Shape::Solid { mesh } if mesh.is_valid() => handle_meshes.push(mesh, handle_base + index as u64),
+                Shape::Wire { lines } => handle_thick.push(lines, handle_base + index as u64),
                 Shape::Solid { .. } => {}
             }
         }
-        let overlay_vertex = (!overlay_meshes.is_empty()).then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("gamegen.viewport.overlay_vertices"), contents: &bytes_f32(&overlay_positions), usage: wgpu::BufferUsages::VERTEX }));
-        let overlay_index = (!overlay_meshes.is_empty()).then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("gamegen.viewport.overlay_indices"), contents: &bytes_u32(&overlay_indices), usage: wgpu::BufferUsages::INDEX }));
-        let overlay_line_buffer = (!overlay_wires.is_empty()).then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("gamegen.viewport.overlay_lines"), contents: &bytes_f32(&overlay_lines), usage: wgpu::BufferUsages::VERTEX }));
+        let edge_buffer = edge_thick.upload(device, "gamegen.viewport.outline_edge");
+        let outline_buffer = outline_thick.upload(device, "gamegen.viewport.outline");
+        let handle_vertex = handle_meshes.upload_vertices(device, "gamegen.viewport.handle_vertices");
+        let handle_index = handle_meshes.upload_indices(device, "gamegen.viewport.handle_indices");
+        let handle_lines = handle_thick.upload(device, "gamegen.viewport.handle_lines");
 
         let clear = wgpu::Color { r: CLEAR_COLOR[0] as f64, g: CLEAR_COLOR[1] as f64, b: CLEAR_COLOR[2] as f64, a: 1. };
-        let color = wgpu::RenderPassColorAttachment {
+        let color = |load: wgpu::LoadOp<wgpu::Color>| wgpu::RenderPassColorAttachment {
             view: &self.view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
         };
-        let depth = wgpu::RenderPassDepthStencilAttachment {
+        let depth = |load: wgpu::LoadOp<f32>| wgpu::RenderPassDepthStencilAttachment {
             view: &self.depth_view,
-            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+            depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
             stencil_ops: None,
         };
+        queue.write_buffer(&self.frame_buffer, 0, &frame_bytes(line_width_px * 2.));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.frame") });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gamegen.viewport.pass"),
-                color_attachments: &[Some(color)],
-                depth_stencil_attachment: Some(depth),
+                color_attachments: &[Some(color(wgpu::LoadOp::Clear(clear)))],
+                depth_stencil_attachment: Some(depth(wgpu::LoadOp::Clear(1.0))),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -626,42 +682,77 @@ impl Gpu {
                 }
             }
         }
-        if !overlays.is_empty() {
-            // 第二个通道：颜色沿用上一通道的结果，深度清空后画叠加层，让手柄始终可见。
-            let color = wgpu::RenderPassColorAttachment {
-                view: &self.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            };
-            let depth = wgpu::RenderPassDepthStencilAttachment {
-                view: &self.depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                stencil_ops: None,
-            };
+        queue.submit(Some(encoder.finish()));
+        // 选区衬边：两倍线宽、深色，先于亮线画；同样沿用场景深度。
+        if let Some(edge) = edge_buffer {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.outline_edge") });
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("gamegen.viewport.outline_edge"),
+                    color_attachments: &[Some(color(wgpu::LoadOp::Load))],
+                    depth_stencil_attachment: Some(depth(wgpu::LoadOp::Load)),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_viewport(0., 0., self.size[0] as f32, self.size[1] as f32, 0., 1.);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_pipeline(&self.thick_pipeline);
+                pass.set_vertex_buffer(0, edge.slice(..));
+                for draw in &edge_thick.draws {
+                    pass.set_bind_group(1, &self.object_bind_group, &[(draw.slot * self.stride) as u32]);
+                    pass.draw(draw.range.clone(), 0..1);
+                }
+            }
+            queue.submit(Some(encoder.finish()));
+        }
+        // 亮线与手柄通道：线宽回到给定值。
+        queue.write_buffer(&self.frame_buffer, 0, &frame_bytes(line_width_px));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.overlay") });
+        // 选区轮廓：颜色与深度都沿用场景结果，被前景对象遮挡时不显示。
+        if outline_buffer.is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("gamegen.viewport.overlay"),
-                color_attachments: &[Some(color)],
-                depth_stencil_attachment: Some(depth),
+                label: Some("gamegen.viewport.outline"),
+                color_attachments: &[Some(color(wgpu::LoadOp::Load))],
+                depth_stencil_attachment: Some(depth(wgpu::LoadOp::Load)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_viewport(0., 0., self.size[0] as f32, self.size[1] as f32, 0., 1.);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            if let (Some(vertex), Some(index)) = (overlay_vertex, overlay_index) {
+            pass.set_pipeline(&self.thick_pipeline);
+            pass.set_vertex_buffer(0, outline_buffer.as_ref().expect("outline buffer").slice(..));
+            for draw in &outline_thick.draws {
+                pass.set_bind_group(1, &self.object_bind_group, &[(draw.slot * self.stride) as u32]);
+                pass.draw(draw.range.clone(), 0..1);
+            }
+        }
+        // 手柄：清空深度后画在场景上方。
+        if !handles.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gamegen.viewport.handles"),
+                color_attachments: &[Some(color(wgpu::LoadOp::Load))],
+                depth_stencil_attachment: Some(depth(wgpu::LoadOp::Clear(1.0))),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_viewport(0., 0., self.size[0] as f32, self.size[1] as f32, 0., 1.);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            if let (Some(vertex), Some(index)) = (handle_vertex, handle_index) {
                 pass.set_pipeline(&self.mesh_pipeline);
                 pass.set_vertex_buffer(0, vertex.slice(..));
                 pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-                for draw in &overlay_meshes {
+                for draw in &handle_meshes.draws {
                     pass.set_bind_group(1, &self.object_bind_group, &[(draw.slot * self.stride) as u32]);
                     pass.draw_indexed(draw.range.clone(), 0, 0..1);
                 }
             }
-            if let Some(lines) = overlay_line_buffer {
-                pass.set_pipeline(&self.line_pipeline);
+            if let Some(lines) = handle_lines {
+                pass.set_pipeline(&self.thick_pipeline);
                 pass.set_vertex_buffer(0, lines.slice(..));
-                for draw in &overlay_wires {
+                for draw in &handle_thick.draws {
                     pass.set_bind_group(1, &self.object_bind_group, &[(draw.slot * self.stride) as u32]);
                     pass.draw(draw.range.clone(), 0..1);
                 }
@@ -669,6 +760,90 @@ impl Gpu {
         }
         queue.submit(Some(encoder.finish()));
         (drawn, drawn < scene.objects.len())
+    }
+}
+
+/// 粗线顶点：每段线四个顶点（本端点、另一端点、所在侧），两个三角形。
+#[derive(Default)]
+struct ThickLines {
+    positions: Vec<f32>,
+    draws: Vec<Draw>,
+}
+
+impl ThickLines {
+    fn push(&mut self, lines: &[[f32; 3]], slot: u64) {
+        let start = (self.positions.len() / 7) as u32;
+        for pair in lines.chunks_exact(2) {
+            let (a, b) = (pair[0], pair[1]);
+            // 每段线六个顶点：两个三角形 (a-, a+, b+) 与 (a-, b+, b-)。
+            for (point, other, side) in [(a, b, -1.), (a, b, 1.), (b, a, 1.), (a, b, -1.), (b, a, 1.), (b, a, -1.)] {
+                self.positions.extend_from_slice(&point);
+                self.positions.extend_from_slice(&other);
+                self.positions.push(side);
+            }
+        }
+        let end = (self.positions.len() / 7) as u32;
+        if end > start {
+            self.draws.push(Draw { slot, range: start..end });
+        }
+    }
+
+    fn upload(&self, device: &wgpu::Device, label: &str) -> Option<wgpu::Buffer> {
+        if self.draws.is_empty() {
+            return None;
+        }
+        Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: &bytes_f32(&self.positions),
+            usage: wgpu::BufferUsages::VERTEX,
+        }))
+    }
+}
+
+/// 叠加层三角网格：顶点按槽位登记，索引用同一段范围逐槽位绘制。
+#[derive(Default)]
+struct VertexMeshes {
+    positions: Vec<f32>,
+    indices: Vec<u32>,
+    draws: Vec<Draw>,
+}
+
+impl VertexMeshes {
+    fn push(&mut self, mesh: &crate::viewport::mesh::Mesh, slot: u64) {
+        let base = (self.positions.len() / 6) as u32;
+        for (position, normal) in mesh.positions.iter().zip(&mesh.normals) {
+            self.positions.extend_from_slice(position);
+            self.positions.extend_from_slice(normal);
+        }
+        let start = self.indices.len() as u32;
+        self.indices.extend(mesh.indices.iter().map(|index| index + base));
+        self.draws.push(Draw { slot, range: start..self.indices.len() as u32 });
+    }
+
+    fn upload_vertices(&self, device: &wgpu::Device, label: &str) -> Option<wgpu::Buffer> {
+        self.upload(device, label, &self.positions)
+    }
+
+    fn upload_indices(&self, device: &wgpu::Device, label: &str) -> Option<wgpu::Buffer> {
+        if self.draws.is_empty() {
+            return None;
+        }
+        Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: &bytes_u32(&self.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        }))
+    }
+
+    fn upload(&self, device: &wgpu::Device, label: &str, contents: &[f32]) -> Option<wgpu::Buffer> {
+        if self.draws.is_empty() {
+            return None;
+        }
+        Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: &bytes_f32(contents),
+            usage: wgpu::BufferUsages::VERTEX,
+        }))
     }
 }
 
@@ -713,7 +888,7 @@ mod tests {
             "transform": {"translation": [0, -0.5, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}]}})), None);
         let camera = Camera::frame(scene.bounds);
         let view_projection = camera.view_projection(width as f32 / height as f32, true).unwrap();
-        let (drawn, skipped) = gpu.render(&device, &queue, &scene, &[], &view_projection, camera.eye(), 7);
+        let (drawn, skipped) = gpu.render(&device, &queue, &scene, &[], &[], &[], 2., &view_projection, camera.eye(), 7);
         assert_eq!((drawn, skipped), (1, false));
         let row = ((width * 4 + 255) / 256) * 256;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {

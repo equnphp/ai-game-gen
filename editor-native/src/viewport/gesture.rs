@@ -6,11 +6,26 @@ use super::{
     scene::Placement,
 };
 
-/// 手柄长度、箭头长度与半径、命中容差（像素）。
-pub(crate) const HANDLE_PIXELS: f32 = 90.;
-pub(crate) const TIP_PIXELS: f32 = 14.;
-pub(crate) const TIP_RADIUS_PIXELS: f32 = 5.;
-pub(crate) const HIT_PIXELS: f32 = 10.;
+/// 手柄长度、箭头长度与半径、命中容差（逻辑像素，设计裁定）：
+/// 侧视时枢轴到端点 72，箭头 12 × 9，鼠标命中带 14；触控命中区不小于 44 × 44，所以容差取 22。
+pub(crate) const HANDLE_PIXELS: f32 = 72.;
+pub(crate) const TIP_PIXELS: f32 = 9.;
+pub(crate) const TIP_RADIUS_PIXELS: f32 = 6.;
+pub(crate) const HIT_PIXELS: f32 = 14.;
+pub(crate) const TOUCH_HIT_PIXELS: f32 = 22.;
+/// 射线与手柄轴夹角小于这个正弦值时拖动无法稳定解算，停用该轴。
+pub(crate) const PARALLEL_SINE: f32 = 0.0523;
+
+/// 当前输入是否按触控命中区处理（Android 与收到过多点触控的桌面触屏）。
+pub(crate) fn hit_tolerance(touch: bool) -> f32 {
+    if touch { TOUCH_HIT_PIXELS } else { HIT_PIXELS }
+}
+
+/// 射线与轴方向近乎平行时返回 false。
+pub(crate) fn axis_stable(ray: &Ray, direction: [f32; 3]) -> bool {
+    let cross = [ray.dir[1] * direction[2] - ray.dir[2] * direction[1], ray.dir[2] * direction[0] - ray.dir[0] * direction[2], ray.dir[0] * direction[1] - ray.dir[1] * direction[0]];
+    (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt() >= PARALLEL_SINE
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Axis {
@@ -95,7 +110,7 @@ pub(crate) fn ray_line(ray: &Ray, origin: [f32; 3], direction: [f32; 3]) -> Opti
 
 /// 命中的手柄轴：射线到手柄线段的屏幕距离不超过容差时取最近者，返回 (轴, 屏幕距离, 沿轴抓取点)。
 /// 手柄必须位于相机前方（t > 0）。
-pub(crate) fn hit_handle(ray: &Ray, handles: &Handles, world_per_pixel: f32) -> Option<(Axis, f32, f32)> {
+pub(crate) fn hit_handle(ray: &Ray, handles: &Handles, world_per_pixel: f32, tolerance: f32) -> Option<(Axis, f32, f32)> {
     if !(world_per_pixel.is_finite() && world_per_pixel > 0.) {
         return None;
     }
@@ -115,7 +130,7 @@ pub(crate) fn hit_handle(ray: &Ray, handles: &Handles, world_per_pixel: f32) -> 
         }
         let perpendicular = sub(along, [ray.dir[0] * t, ray.dir[1] * t, ray.dir[2] * t]);
         let pixels = length(perpendicular) / world_per_pixel;
-        if pixels <= HIT_PIXELS && best.is_none_or(|(_, current, _)| pixels < current) {
+        if pixels <= tolerance && best.is_none_or(|(_, current, _)| pixels < current) {
             best = Some((*axis, pixels, s));
         }
     }
@@ -163,7 +178,7 @@ mod tests {
         let identity = super::super::math::Quat { x: 0., y: 0., z: 0., w: 1. };
         let world = handles(&placement([1., 2., 3.], identity), true, 0.01).unwrap();
         assert_eq!(world.directions, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
-        assert!((world.length - 0.9).abs() < 1e-6 && (world.tip_length - 0.14).abs() < 1e-6 && (world.tip_radius - 0.05).abs() < 1e-6);
+        assert!((world.length - 0.72).abs() < 1e-6 && (world.tip_length - 0.09).abs() < 1e-6 && (world.tip_radius - 0.06).abs() < 1e-6);
         let quarter = super::super::math::Quat::from_axis_x(std::f32::consts::FRAC_PI_2);
         let local = handles(&placement([0.; 3], quarter), false, 0.01).unwrap();
         let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
@@ -187,19 +202,26 @@ mod tests {
         let h = handles(&placement([0.; 3], identity), true, 0.01).unwrap();
         // 正对 X 手柄中点：射线到 X 轴距离 0，到 Y、Z 轴的距离是 0.45 米 = 45 像素，超出容差。
         let r = ray([0.45, 0., 5.], [0., 0., -1.]);
-        assert_eq!(hit_handle(&r, &h, 0.01).map(|(axis, _, _)| axis), Some(Axis::X));
+        assert_eq!(hit_handle(&r, &h, 0.01, HIT_PIXELS).map(|(axis, _, _)| axis), Some(Axis::X));
         // 离 X 轴 8 像素仍命中，16 像素不命中。
-        assert!(hit_handle(&ray([0.45, 0.08, 5.], [0., 0., -1.]), &h, 0.01).is_some());
-        assert_eq!(hit_handle(&ray([0.45, 0.16, 5.], [0., 0., -1.]), &h, 0.01), None);
-        // 从上方俯视：射线在 z = 0.8 处离 Z 轴 3 像素、离 X 与 Y 轴 80 像素，取最近的 Z 轴。
-        let near_z = hit_handle(&ray([0.03, 5., 0.8], [0., -1., 0.]), &h, 0.01).unwrap();
+        assert!(hit_handle(&ray([0.45, 0.08, 5.], [0., 0., -1.]), &h, 0.01, HIT_PIXELS).is_some());
+        assert_eq!(hit_handle(&ray([0.45, 0.16, 5.], [0., 0., -1.]), &h, 0.01, HIT_PIXELS), None);
+        // 触控命中区 22 像素：同一位置在触控下仍命中。
+        assert!(hit_handle(&ray([0.45, 0.16, 5.], [0., 0., -1.]), &h, 0.01, hit_tolerance(true)).is_some());
+        // 从上方俯视：射线在 z = 0.6 处（手柄长 0.72）离 Z 轴 3 像素、离 X 与 Y 轴 60 像素，取最近的 Z 轴。
+        let near_z = hit_handle(&ray([0.03, 5., 0.6], [0., -1., 0.]), &h, 0.01, HIT_PIXELS).unwrap();
         assert_eq!(near_z.0, Axis::Z);
         assert!((near_z.1 - 3.).abs() < 0.1);
-        assert!((near_z.2 - 0.8).abs() < 1e-4, "抓取点沿轴的参数");
+        assert!((near_z.2 - 0.6).abs() < 1e-4, "抓取点沿轴的参数");
         // 手柄在相机身后时不命中。
-        assert_eq!(hit_handle(&ray([0.45, 0., -5.], [0., 0., -1.]), &h, 0.01), None);
+        assert_eq!(hit_handle(&ray([0.45, 0., -5.], [0., 0., -1.]), &h, 0.01, HIT_PIXELS), None);
         // 超出手柄长度末端之外仍按线段端点计算距离。
-        assert_eq!(hit_handle(&ray([2., 0., 5.], [0., 0., -1.]), &h, 0.01), None);
+        assert_eq!(hit_handle(&ray([2., 0., 5.], [0., 0., -1.]), &h, 0.01, HIT_PIXELS), None);
+        // 射线几乎沿 X 轴：与 X 手柄近乎平行，拖动不稳定。
+        assert!(!axis_stable(&ray([5., 0., 0.], [-1., 0., 0.]), [1., 0., 0.]));
+        assert!(axis_stable(&ray([0.45, 0., 5.], [0., 0., -1.]), [1., 0., 0.]));
+        assert_eq!(hit_tolerance(true), 22.);
+        assert_eq!(hit_tolerance(false), 14.);
     }
 
     #[test]

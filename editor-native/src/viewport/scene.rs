@@ -42,6 +42,8 @@ pub(crate) struct Scene {
     pub selected: Option<String>,
     /// 全部对象的世界轴对齐包围盒（最小角、最大角）。
     pub bounds: Option<[[f32; 3]; 2]>,
+    /// 选中对象的世界包围盒线框（12 条边），由视口用粗线画在场景上方并遵循遮挡。
+    pub outline: Option<Vec<[f32; 3]>>,
     /// (对象 id, 原因码)。无法投影的对象不绘制，原因交给界面显示。
     pub diagnostics: Vec<(String, String)>,
 }
@@ -118,14 +120,20 @@ pub(crate) fn world_to_local_translation(parent: Option<Frame>, world: [f32; 3])
 }
 
 /// 选区轮廓、网格与坐标轴的 sRGB 显示色，以及视口清屏色。
-pub(crate) const SELECTION_COLOR: [f32; 3] = [0.55, 0.88, 1.0];
+/// 选区按设计裁定：对象保持基础色，轮廓 #8CE0FF 2 逻辑 px，外侧 #081827 衬边 1 逻辑 px。
+pub(crate) const SELECTION_COLOR: [f32; 3] = [0x8c as f32 / 255., 0xe0 as f32 / 255., 0xff as f32 / 255.];
+pub(crate) const SELECTION_EDGE_COLOR: [f32; 3] = [0x08 as f32 / 255., 0x18 as f32 / 255., 0x27 as f32 / 255.];
 pub(crate) const GRID_COLOR: [f32; 3] = [0.17, 0.30, 0.42];
 pub(crate) const AXIS_X_COLOR: [f32; 3] = [0.80, 0.36, 0.42];
 pub(crate) const AXIS_Z_COLOR: [f32; 3] = [0.34, 0.50, 0.86];
 pub(crate) const CLEAR_COLOR: [f32; 3] = [26. / 255., 48. / 255., 70. / 255.];
 
-/// 平移手柄三个轴的颜色，沿用属性面板的轴色。
-pub(crate) const HANDLE_COLORS: [[f32; 3]; 3] = [[0.68, 0.21, 0.29], [0.09, 0.43, 0.31], [0.15, 0.35, 0.71]];
+/// 平移手柄三个轴的颜色（设计裁定，适配深色视口）：X #FF7B88、Y #63DEA0、Z #7CAEFF。
+pub(crate) const HANDLE_COLORS: [[f32; 3]; 3] = [
+    [0xff as f32 / 255., 0x7b as f32 / 255., 0x88 as f32 / 255.],
+    [0x63 as f32 / 255., 0xde as f32 / 255., 0xa0 as f32 / 255.],
+    [0x7c as f32 / 255., 0xae as f32 / 255., 0xff as f32 / 255.],
+];
 
 fn vec3(value: &Value) -> Option<[f32; 3]> {
     let items = value.as_array()?;
@@ -248,10 +256,6 @@ fn kind_color(kind: &str) -> [f32; 3] {
     }
 }
 
-fn selected_color(color: [f32; 3]) -> [f32; 3] {
-    [color[0] + (1. - color[0]) * 0.45, color[1] + (1. - color[1]) * 0.45, color[2] + (1. - color[2]) * 0.45]
-}
-
 /// 求出每个对象的坐标系。父引用缺失的对象按根对象绘制并记原因；
 /// 父链成环或自身变换非法的对象不求坐标系（调用方跳过绘制）。
 fn frames(objects: &[Value], preview: Option<(&str, [f32; 3])>, diagnostics: &mut Vec<(String, String)>) -> Vec<Option<Frame>> {
@@ -333,7 +337,8 @@ fn push(
         kind: kind.to_owned(),
         world,
         shape,
-        color: if scene.selected.as_deref() == Some(id) { selected_color(color) } else { color },
+        // 选中不改变对象本色，选区由轮廓标识。
+        color,
         pickable,
     });
 }
@@ -410,26 +415,15 @@ pub(crate) fn build_with(document: Option<&Value>, selected: Option<&str>, previ
             other => scene.diagnostics.push((id.to_owned(), format!("VIEWPORT_KIND_UNSUPPORTED:{other}"))),
         }
     }
-    // 选中对象再叠一圈世界包围盒轮廓，拖动和属性编辑时能直接看到选区。
-    let outlines: Vec<(String, Mat4, [[f32; 3]; 2])> = scene.objects.iter()
-        .filter(|object| object.pickable && scene.selected.as_deref() == Some(object.id.as_str()))
-        .map(|object| (object.id.clone(), object.world, local_bounds(&object.shape)))
-        .collect();
-    for (id, world, local) in outlines {
-        let [[min_x, min_y, min_z], [max_x, max_y, max_z]] = world_bounds(&world, local);
-        let center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5];
-        let lines: Vec<[f32; 3]> = mesh::wire_box([max_x - min_x, max_y - min_y, max_z - min_z]).iter()
-            .map(|point| [point[0] + center[0], point[1] + center[1], point[2] + center[2]]).collect();
-        scene.objects.push(DrawObject {
-            id,
-            name: String::new(),
-            kind: String::new(),
-            world: Mat4::IDENTITY,
-            shape: Shape::Wire { lines },
-            color: SELECTION_COLOR,
-            pickable: false,
+    // 选中对象叠一圈世界包围盒轮廓，拖动和属性编辑时能直接看到选区；轮廓单独交给视口叠加层。
+    scene.outline = scene.objects.iter()
+        .find(|object| object.pickable && scene.selected.as_deref() == Some(object.id.as_str()))
+        .map(|object| {
+            let [[min_x, min_y, min_z], [max_x, max_y, max_z]] = world_bounds(&object.world, local_bounds(&object.shape));
+            let center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5];
+            mesh::wire_box([max_x - min_x, max_y - min_y, max_z - min_z]).iter()
+                .map(|point| [point[0] + center[0], point[1] + center[1], point[2] + center[2]]).collect()
         });
-    }
     scene.bounds = bounds;
     scene
 }
@@ -484,15 +478,14 @@ mod tests {
         hero["character"] = json!({"height": 1.8, "radius": 0.3});
         hero["parent"] = json!(GROUND);
         let scene = build(Some(&document(vec![door, hero])), Some(HERO));
-        assert_eq!(scene.objects.len(), 3);
+        assert_eq!(scene.objects.len(), 2);
+        assert!(scene.outline.is_some(), "选中对象带轮廓");
         let ground = scene.objects.iter().find(|object| object.kind == "static").unwrap();
         assert!(matches!(ground.shape, Shape::Solid { .. }) && ground.pickable);
         let character = scene.objects.iter().find(|object| object.kind == "character").unwrap();
         // 子对象的世界坐标 = 父平移 × 自身平移。
         assert_eq!(character.world.transform_point([0., 0., 0.]), [2., 0., 0.]);
-        assert_ne!(character.color, kind_color("character"), "选中对象提亮");
-        assert_eq!(character.color, selected_color(kind_color("character")));
-        assert_eq!(scene.objects.iter().filter(|object| object.color == SELECTION_COLOR).count(), 1);
+        assert_eq!(character.color, kind_color("character"), "选中不改变对象本色");
         let [[min_x, min_y, min_z], [max_x, max_y, max_z]] = bounds_of(&scene);
         assert!((min_x - 0.).abs() < 1e-5 && (max_x - 4.).abs() < 1e-5);
         assert!((min_y - (-0.5)).abs() < 1e-5 && (max_y - 1.8).abs() < 1e-5);
@@ -642,9 +635,9 @@ mod tests {
         let plain = build(Some(&document(vec![door.clone()])), None);
         let picked = build(Some(&document(vec![door])), Some(GROUND));
         assert_eq!(plain.objects.len(), 1);
-        assert_eq!(picked.objects.len(), 2);
-        let outline = picked.objects.iter().find(|object| object.color == SELECTION_COLOR).unwrap();
-        let Shape::Wire { lines } = &outline.shape else { panic!("outline is wire") };
+        assert!(plain.outline.is_none(), "未选中没有轮廓");
+        assert_eq!(picked.objects.len(), 1);
+        let lines = picked.outline.as_ref().expect("outline");
         assert_eq!(lines.len(), 24);
         let min_y = lines.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
         let max_y = lines.iter().map(|p| p[1]).fold(f32::MIN, f32::max);

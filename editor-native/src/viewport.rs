@@ -64,6 +64,18 @@ pub(crate) struct PresentOutcome {
     /// 拾取超出三角形预算或对象超出绘制槽位。
     pub limit: bool,
     pub repaint: bool,
+    /// 手柄末端在屏幕上的位置与轴名，供页面画 X / Y / Z 标注。
+    pub labels: Vec<(egui::Pos2, &'static str)>,
+    /// 按下落在某条轴上但射线与它近乎平行、拖动无法稳定解算：提示切换视角或输入属性数值。
+    pub unstable: Option<Axis>,
+}
+
+/// 右上角三轴示意：世界 X、Y、Z 在当前相机下的屏幕方向（单位向量，y 向下为正）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AxisGizmo {
+    pub directions: [[f32; 2]; 3],
+    /// 各轴指向相机前方的分量，用来决定绘制先后。
+    pub depth: [f32; 3],
 }
 
 /// 已登记到 egui 的离屏纹理；场景页按实际绘制区域换算显示的 uv 范围。
@@ -254,6 +266,7 @@ impl Viewport {
         });
         let handles = per_pixel.zip(placement).and_then(|(per_pixel, placement)| gesture::handles(&placement, request.world_axes, per_pixel));
         // 选择变化时结束手势；按下落在手柄上时开始拖动；Esc 取消；抬手时把最终位移交给页面写入。
+        let touch = cfg!(target_os = "android") || input.touch;
         let gesture_frame = GestureFrame {
             inverse: &inverse,
             rect: request.rect,
@@ -264,7 +277,10 @@ impl Viewport {
             placement,
             per_pixel,
             selected,
+            tolerance: gesture::hit_tolerance(touch),
         };
+        // 按下落在近乎平行的轴上：不开始拖动，报告给页面提示。
+        outcome.unstable = unstable_axis(&input, &gesture_frame);
         let (write, repaint) = step_gesture(&mut self.dragging, &input, &gesture_frame);
         outcome.write = write;
         outcome.repaint |= repaint;
@@ -295,7 +311,17 @@ impl Viewport {
         let preview = self.dragging.as_ref().and_then(|drag| scene::world_to_local_translation(drag.placement.parent, drag.current).map(|local| (drag.object_id.as_str(), local)));
         let scene = scene::build_with(document, selected, preview);
         self.diagnostics = scene.diagnostics.clone();
-        let overlays = handle_overlays(handles, self.dragging.as_ref());
+        let hovered = hovered_axis(&input, &inverse, request.rect, handles, per_pixel, gesture::hit_tolerance(touch), self.dragging.is_some());
+        let active = self.dragging.as_ref().map(|drag| drag.axis).or(hovered);
+        let selection = scene.outline.clone();
+        let (edges, outlines, overlays) = handle_overlays(handles, active);
+        let (mut edges, mut outlines) = (edges, outlines);
+        if let Some(lines) = selection {
+            // 选区：深色衬边用两倍线宽画在下方，亮线 2 px 画在上面；两者都沿用场景深度、遵循遮挡。
+            edges.push(wire("__selection_edge", lines.clone(), scene::SELECTION_EDGE_COLOR));
+            outlines.push(wire("__selection", lines, scene::SELECTION_COLOR));
+        }
+        outcome.labels = handle_labels(handles, &view_projection, request.rect);
         let geometry_key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -304,7 +330,8 @@ impl Viewport {
         };
         let Some(gpu) = self.gpu.as_mut() else { return outcome };
         let rendered = [physical[0].min(gpu.size[0]), physical[1].min(gpu.size[1])];
-        let (_, skipped) = gpu.render(&render_state.device, &render_state.queue, &scene, &overlays, &view_projection, self.camera.eye(), geometry_key);
+        // 线宽按逻辑像素给到：亮线 2 px、衬边 4 px（两侧各 1 px）、手柄轴线 2 px。
+        let (_, skipped) = gpu.render(&render_state.device, &render_state.queue, &scene, &edges, &outlines, &overlays, scale, &view_projection, self.camera.eye(), geometry_key);
         outcome.limit |= skipped;
         self.frame_seq += 1;
         self.frame = Some(InteractiveFrame { generation: self.generation, frame_seq: self.frame_seq, rendered, inverse });
@@ -339,6 +366,7 @@ struct GestureFrame<'a> {
     placement: Option<Placement>,
     per_pixel: Option<f32>,
     selected: Option<&'a str>,
+    tolerance: f32,
 }
 
 fn screen_ray(frame: &GestureFrame<'_>, position: egui::Pos2) -> Option<Ray> {
@@ -359,7 +387,8 @@ fn step_gesture(dragging: &mut Option<Dragging>, input: &ViewportInput, frame: &
         && let (Some(press), Some(handles), Some(placement), Some(per_pixel)) = (input.press, frame.handles, frame.placement, frame.per_pixel)
         && frame.rect.contains(press)
         && let Some(ray) = screen_ray(frame, press)
-        && let Some((axis, _, grab)) = gesture::hit_handle(&ray, &handles, per_pixel)
+        && let Some((axis, _, grab)) = gesture::hit_handle(&ray, &handles, per_pixel, frame.tolerance)
+        && gesture::axis_stable(&ray, handles.directions[axis.index()])
     {
         *dragging = Some(Dragging {
             object_id: frame.selected.unwrap_or("").to_owned(),
@@ -394,10 +423,60 @@ fn step_gesture(dragging: &mut Option<Dragging>, input: &ViewportInput, frame: &
     (write, true)
 }
 
-/// 平移手柄的叠加层：三段轴线与三个箭头；正在拖动的轴提亮。
-fn handle_overlays(handles: Option<Handles>, dragging: Option<&Dragging>) -> Vec<DrawObject> {
+/// 一条世界空间的线框叠加对象。
+fn wire(id: &str, lines: Vec<[f32; 3]>, color: [f32; 3]) -> DrawObject {
+    DrawObject { id: id.to_owned(), name: String::new(), kind: String::new(), world: Mat4::IDENTITY, shape: Shape::Wire { lines }, color, pickable: false }
+}
+
+/// 指针悬停在哪个手柄轴上（没有手势时），用来强调当前轴。
+fn hovered_axis(input: &ViewportInput, inverse: &Mat4, rect: egui::Rect, handles: Option<Handles>, per_pixel: Option<f32>, tolerance: f32, dragging: bool) -> Option<Axis> {
+    if dragging {
+        return None;
+    }
+    let (Some(pointer), Some(handles), Some(per_pixel)) = (input.pointer, handles, per_pixel) else { return None };
+    if !rect.contains(pointer) {
+        return None;
+    }
+    let ndc = [
+        (pointer.x - rect.left()) / rect.width().max(1.) * 2. - 1.,
+        1. - (pointer.y - rect.top()) / rect.height().max(1.) * 2.,
+    ];
+    let ray = math::unproject(inverse, ndc)?;
+    gesture::hit_handle(&ray, &handles, per_pixel, tolerance).map(|(axis, _, _)| axis)
+}
+
+/// 按下落在某条轴上、但射线与它近乎平行：不开始拖动，返回该轴供页面提示。
+fn unstable_axis(input: &ViewportInput, frame: &GestureFrame<'_>) -> Option<Axis> {
+    let (Some(press), Some(handles), Some(per_pixel)) = (input.press, frame.handles, frame.per_pixel) else { return None };
+    if !frame.rect.contains(press) {
+        return None;
+    }
+    let ray = screen_ray(frame, press)?;
+    let (axis, _, _) = gesture::hit_handle(&ray, &handles, per_pixel, frame.tolerance)?;
+    (!gesture::axis_stable(&ray, handles.directions[axis.index()])).then_some(axis)
+}
+
+/// 手柄末端的屏幕位置与轴名，供页面画标注。
+fn handle_labels(handles: Option<Handles>, view_projection: &Mat4, rect: egui::Rect) -> Vec<(egui::Pos2, &'static str)> {
     let Some(handles) = handles else { return Vec::new() };
+    let mut labels = Vec::with_capacity(3);
+    for (index, direction) in handles.directions.iter().enumerate() {
+        let tip = [
+            handles.origin[0] + direction[0] * (handles.length + handles.tip_length),
+            handles.origin[1] + direction[1] * (handles.length + handles.tip_length),
+            handles.origin[2] + direction[2] * (handles.length + handles.tip_length),
+        ];
+        if let Some(ndc) = math::project(view_projection, tip) {
+            labels.push((egui::pos2(rect.left() + (ndc[0] + 1.) / 2. * rect.width(), rect.top() + (1. - ndc[1]) / 2. * rect.height()), ["X", "Y", "Z"][index]));
+        }
+    }
+    labels
+}
+
+/// 手柄叠加层（轴线用粗线、箭头用圆锥）；悬停或拖动中的轴提亮。选区轮廓由调用方另行加入。
+fn handle_overlays(handles: Option<Handles>, active: Option<Axis>) -> (Vec<DrawObject>, Vec<DrawObject>, Vec<DrawObject>) {
     let mut out = Vec::with_capacity(6);
+    let Some(handles) = handles else { return (Vec::new(), Vec::new(), out) };
     for (index, axis) in [Axis::X, Axis::Y, Axis::Z].iter().enumerate() {
         let direction = handles.directions[index];
         let end = [
@@ -406,18 +485,10 @@ fn handle_overlays(handles: Option<Handles>, dragging: Option<&Dragging>) -> Vec
             handles.origin[2] + direction[2] * handles.length,
         ];
         let mut color = scene::HANDLE_COLORS[index];
-        if dragging.is_some_and(|drag| drag.axis == *axis) {
-            color = [color[0] + 0.35, color[1] + 0.35, color[2] + 0.35];
+        if active == Some(*axis) {
+            color = [color[0] + (1. - color[0]) * 0.35, color[1] + (1. - color[1]) * 0.35, color[2] + (1. - color[2]) * 0.35];
         }
-        out.push(DrawObject {
-            id: format!("__handle_{index}"),
-            name: String::new(),
-            kind: String::new(),
-            world: Mat4::IDENTITY,
-            shape: Shape::Wire { lines: vec![handles.origin, end] },
-            color,
-            pickable: false,
-        });
+        out.push(wire(&format!("__handle_{index}"), vec![handles.origin, end], color));
         // 箭头：单位圆锥（沿 +Y）转到该轴方向，再按屏幕尺寸换算的半径与长度缩放。
         let rotation = math::Quat::between([0., 1., 0.], direction);
         let world = Mat4::translation(end) * rotation.to_mat4() * Mat4::scaling([handles.tip_radius, handles.tip_length, handles.tip_radius]);
@@ -431,7 +502,22 @@ fn handle_overlays(handles: Option<Handles>, dragging: Option<&Dragging>) -> Vec
             pickable: false,
         });
     }
-    out
+    (Vec::new(), Vec::new(), out)
+}
+
+impl Viewport {
+    /// 世界轴在当前相机下的屏幕方向：三轴示意随轨道相机旋转，缩放与平移不改变它。
+    pub(crate) fn axis_gizmo(&self) -> Option<AxisGizmo> {
+        let (right, up) = self.camera.basis()?;
+        let forward = math::normalize(math::sub(self.camera.target, self.camera.eye()))?;
+        let mut directions = [[0.; 2]; 3];
+        let mut depth = [0.; 3];
+        for (index, axis) in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].iter().enumerate() {
+            directions[index] = [math::dot(*axis, right), -math::dot(*axis, up)];
+            depth[index] = math::dot(*axis, forward);
+        }
+        Some(AxisGizmo { directions, depth })
+    }
 }
 
 /// 设备原因的抬头：错误码、适配器名称与后端。
@@ -504,6 +590,7 @@ mod tests {
             placement,
             per_pixel,
             selected,
+            tolerance: gesture::hit_tolerance(false),
         }
     }
 
@@ -525,20 +612,20 @@ mod tests {
         let mut input = ViewportInput { press: Some(press), pointer: Some(press), ..Default::default() };
         assert_eq!(step_gesture(&mut dragging, &input, &frame), (None, true));
         assert_eq!(dragging.as_ref().map(|drag| drag.axis), Some(Axis::X));
-        // 按下的瞬间对象不跳动：抓取点在 0.93 米，当前位置仍是原点。
+        // 按下的瞬间对象不跳动：抓取点在手柄中点（72 px × 每像素 0.0207 ≈ 0.75 米的一半），当前位置仍是原点。
         assert_eq!(dragging.as_ref().unwrap().current, [0.; 3]);
-        // 拖到更右边：指针射线与 X 轴交于约 2.07 米处，对象沿轴移动 2.07 − 0.93 ≈ 1.14 米。
+        // 拖到更右边：指针射线与 X 轴交于约 2.07 米处，对象沿轴移动 2.07 − 0.75 ≈ 1.33 米。
         let pointer = egui::pos2(300., 200.);
         input = ViewportInput { pointer: Some(pointer), ..Default::default() };
         assert_eq!(step_gesture(&mut dragging, &input, &frame), (None, true));
-        assert!((dragging.as_ref().unwrap().current[0] - 1.139).abs() < 1e-2, "{:?}", dragging.as_ref().unwrap().current);
+        assert!((dragging.as_ref().unwrap().current[0] - 1.325).abs() < 1e-2, "{:?}", dragging.as_ref().unwrap().current);
         // 抬手：写入对象在文档里的数组下标与局部平移，手势结束。
         input.released = true;
         let (write, _) = step_gesture(&mut dragging, &input, &frame);
         let write = write.expect("release writes");
         assert_eq!(write.object_id, "hero");
         assert_eq!(write.index, 3);
-        assert!((write.local[0] - 1.139).abs() < 1e-2 && write.local[1] == 0. && write.local[2] == 0., "{:?}", write.local);
+        assert!((write.local[0] - 1.325).abs() < 1e-2 && write.local[1] == 0. && write.local[2] == 0., "{:?}", write.local);
         assert!(dragging.is_none());
         // 原地按下再抬手：位移小于阈值，不产生写入。
         input = ViewportInput { press: Some(press), pointer: Some(press), ..Default::default() };
@@ -583,20 +670,19 @@ mod tests {
             let identity = math::Quat { x: 0., y: 0., z: 0., w: 1. };
         let placement = Placement { index: 0, world_translation: [1., 2., 3.], world_rotation: identity, parent: None };
         let handles = gesture::handles(&placement, true, 0.01).unwrap();
-        let overlays = handle_overlays(Some(handles), None);
+        let (_, _, overlays) = handle_overlays(Some(handles), None);
         assert_eq!(overlays.len(), 6);
         assert_eq!(overlays.iter().filter(|object| matches!(object.shape, Shape::Wire { .. })).count(), 3);
         assert!(overlays.iter().all(|object| !object.pickable));
         let Shape::Wire { lines } = &overlays[0].shape else { panic!("axis line") };
-        assert_eq!(lines, &[[1., 2., 3.], [1.9, 2., 3.]]);
+        assert_eq!(lines, &[[1., 2., 3.], [1.72, 2., 3.]]);
         let Shape::Solid { mesh } = &overlays[1].shape else { panic!("tip cone") };
         assert!(mesh.is_valid());
         // 箭头的顶点落在轴线末端再沿轴伸出 tip_length。
         let tip = overlays[1].world.transform_point([0., 1., 0.]);
-        assert!((tip[0] - 1.9 - 0.14).abs() < 1e-5 && (tip[1] - 2.).abs() < 1e-5 && (tip[2] - 3.).abs() < 1e-5);
-        let drag = Dragging { object_id: "a".to_owned(), placement, handles, axis: Axis::Y, grab: 0., current: placement.world_translation };
-        let active = handle_overlays(Some(handles), Some(&drag));
+        assert!((tip[0] - 1.72 - 0.09).abs() < 1e-5 && (tip[1] - 2.).abs() < 1e-5 && (tip[2] - 3.).abs() < 1e-5);
+        let (_, _, active) = handle_overlays(Some(handles), Some(Axis::Y));
         assert!(active[2].color[1] > overlays[2].color[1], "拖动中的 Y 轴提亮");
-        assert!(handle_overlays(None, None).is_empty());
+        assert!(handle_overlays(None, None).2.is_empty());
     }
 }

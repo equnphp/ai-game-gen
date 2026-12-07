@@ -453,15 +453,14 @@ pub(crate) fn workspace_bar<R>(
     bar(ui, path, title, false, actions)
 }
 
-/// 状态画板的抬头（修订稿状态画板）：24 px 画板标题在上，
-/// 12 px「原有工程与业务语义保留」在下，不显示路径行。
+/// 状态画板的抬头：只显示 24 px 画板标题，不显示路径行；画板状态写在页面自己的状态区。
+/// 「原有工程与业务语义保留」是设计评审注释，不进入正式界面。
 pub(crate) fn workspace_bar_board<R>(
     ui: &mut egui::Ui,
     title: &str,
-    note: &str,
     actions: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    bar(ui, note, title, true, actions)
+    bar(ui, "", title, true, actions)
 }
 
 fn bar<R>(
@@ -502,9 +501,6 @@ fn bar<R>(
                 .strong()
                 .color(INK),
         );
-        if note_below {
-            ui.label(RichText::new(small).size(12.).color(Color32::from_rgb(106, 123, 147)));
-        }
     });
     let width = bar.available_width();
     let result = bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

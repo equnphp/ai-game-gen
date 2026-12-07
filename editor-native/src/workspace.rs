@@ -126,7 +126,7 @@ impl Editor {
                     }
                 };
                 if let Some(heading) = board {
-                    design::workspace_bar_board(ui, &heading, copy.t("states.shared.workspace_note"), actions);
+                    design::workspace_bar_board(ui, &heading, actions);
                 } else {
                     design::workspace_bar(ui, &path, &title, actions);
                 }
@@ -292,9 +292,16 @@ impl Editor {
             viewport_available,
             viewport_image: self.viewport.image(),
             device_reason: self.viewport.reason(),
+            axis_gizmo: self.viewport.axis_gizmo(),
         };
         let intent = self.scene.show(ui, self.map_copy, facts);
-        self.present_viewport(ui, document, viewport_available);
+        let outcome = self.present_viewport(ui, document, viewport_available);
+        // 手柄末端的 X / Y / Z 标注画在视口上层；按下落在近乎平行的轴上时提示切换视角（文案键待设计补）。
+        if viewport_available {
+            for (position, text) in &outcome.labels {
+                ui.painter().text(*position + egui::vec2(5., 0.), egui::Align2::LEFT_CENTER, *text, egui::FontId::proportional(13.), egui::Color32::from_rgb(229, 238, 249));
+            }
+        }
         let project = self.view.project_id.clone().unwrap_or_default();
         match intent {
             Some(SceneIntent::Write { document, operations }) => self.send(Action::WriteDocument {
@@ -321,12 +328,13 @@ impl Editor {
     }
 
     /// 把本帧的视口输入交给原生视口：调整相机、渲染离屏帧，并用同一帧的投影处理拾取。
-    fn present_viewport(&mut self, ui: &mut egui::Ui, document: Option<&serde_json::Value>, available: bool) {
+    fn present_viewport(&mut self, ui: &mut egui::Ui, document: Option<&serde_json::Value>, available: bool) -> crate::viewport::PresentOutcome {
+        let mut outcome = crate::viewport::PresentOutcome::default();
         if !available {
-            return;
+            return outcome;
         }
         let Some((rect, pixels_per_point, input)) = self.scene.take_viewport_input() else {
-            return;
+            return outcome;
         };
         let selected = self.scene.selected_object().map(str::to_owned);
         // 取景只随文档和对象数量变化；几何缓存随版本、内容摘要和选中对象变化。
@@ -372,6 +380,7 @@ impl Editor {
         if outcome.repaint || picked.is_some() || write.is_some() || self.viewport.image().is_none() {
             ui.ctx().request_repaint();
         }
+        outcome
     }
 
     /// 3D 画板共用：保证 kind 为 scene3d 的文档已发起读取；文档在本帧内可能被发送动作替换。

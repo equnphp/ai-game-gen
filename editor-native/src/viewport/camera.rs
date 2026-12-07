@@ -40,8 +40,8 @@ impl Camera {
         add(self.target, [self.distance * cos_pitch * sin_yaw, self.distance * sin_pitch, self.distance * cos_pitch * cos_yaw])
     }
 
-    /// 视线的右、上方向，用于平移。
-    fn basis(&self) -> Option<([f32; 3], [f32; 3])> {
+    /// 视线的右、上方向，用于平移与右上角三轴示意。
+    pub(crate) fn basis(&self) -> Option<([f32; 3], [f32; 3])> {
         let forward = normalize(sub(self.target, self.eye()))?;
         let right = normalize(cross(forward, [0., 1., 0.]))?;
         Some((right, cross(right, forward)))

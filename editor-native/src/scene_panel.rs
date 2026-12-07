@@ -110,6 +110,8 @@ pub(crate) struct SceneFacts<'a> {
     pub viewport_image: Option<crate::viewport::ViewportImage>,
     /// 设备未能启用原生视口的原因（「查看设备原因」显示）。
     pub device_reason: Option<&'a str>,
+    /// 右上角三轴示意的世界轴方向；设备可用时随轨道相机旋转，没有时按固定示意画。
+    pub axis_gizmo: Option<crate::viewport::AxisGizmo>,
 }
 
 /// 场景页在一帧里交给原生视口的输入：点击拾取、按下与拖动、旋转、平移和缩放。
@@ -132,6 +134,8 @@ pub(crate) struct ViewportInput {
     pub pan: egui::Vec2,
     /// 滚轮或双指缩放量，正值拉近。
     pub zoom: f32,
+    /// 当前按触控输入处理（触控命中区不小于 44 × 44）。
+    pub touch: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -420,7 +424,7 @@ mod tests {
     }
 
     fn render(size: egui::Vec2, panel: &mut ScenePanel, document: Option<&serde_json::Value>, notice: Option<&str>, viewport: bool) -> Vec<(String, egui::Rect)> {
-        let facts = SceneFacts { document, notice, busy: false, writable: true, viewport_available: viewport, viewport_image: None, device_reason: None };
+        let facts = SceneFacts { document, notice, busy: false, writable: true, viewport_available: viewport, viewport_image: None, device_reason: None, axis_gizmo: None };
         render_facts(size, panel, facts)
     }
 
@@ -444,7 +448,7 @@ mod tests {
     }
 
     fn make_facts<'a>(document: Option<&'a serde_json::Value>, notice: Option<&'a str>) -> SceneFacts<'a> {
-        SceneFacts { document, notice, busy: false, writable: true, viewport_available: true, viewport_image: None, device_reason: None }
+        SceneFacts { document, notice, busy: false, writable: true, viewport_available: true, viewport_image: None, device_reason: None, axis_gizmo: None }
     }
 
     #[test]
@@ -1082,6 +1086,7 @@ impl ScenePanel {
                     input.pan = response.drag_delta();
                 }
                 input.cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                input.touch = cfg!(target_os = "android") || ui.input(|i| i.raw.events.iter().any(|event| matches!(event, egui::Event::Touch { .. })));
                 if response.hovered() {
                     input.zoom = ui.input(|i| i.smooth_scroll_delta.y);
                     if input.zoom != 0. {
@@ -1115,7 +1120,7 @@ impl ScenePanel {
                 let camera = if self.perspective { index.tool + 4 } else { index.orthographic };
                 let tag = copy.t(&format!("scene.{state}.button.{camera}"));
                 tag_box(&painter, "scene.viewtag", viewport.min + egui::vec2(9., 9.), tag, TAG_FILL, TAG_INK);
-                gizmo(&painter, egui::Rect::from_min_size(egui::pos2(viewport.right() - 54., viewport.top() + 12.), egui::vec2(42., 41.)));
+                gizmo(&painter, egui::Rect::from_min_size(egui::pos2(viewport.right() - 54., viewport.top() + 12.), egui::vec2(42., 41.)), facts.axis_gizmo.as_ref());
                 let name = self.draft.as_ref().map(|draft| draft.name.clone()).unwrap_or_default();
                 let tool = match self.tool { Tool::Move => index.tool, Tool::Rotate => index.tool + 1, Tool::Scale => index.tool + 2 };
                 let key = format!("{name} · {}", copy.t(&format!("scene.{state}.button.{tool}")));
@@ -1626,17 +1631,40 @@ fn tag_box(painter: &egui::Painter, name: &str, origin: egui::Pos2, text: &str, 
 }
 
 /// 右上角三轴示意：Y 向上绿、X 向右下红、Z 向左下蓝，中心白点。
-fn gizmo(painter: &egui::Painter, rect: egui::Rect) {
+/// 右上角三轴示意：有相机方向时显示世界轴在当前相机下的朝向（远的轴先画，指向相机的轴画成点），
+/// 没有原生视口时沿原稿的固定示意。
+fn gizmo(painter: &egui::Painter, rect: egui::Rect, axes: Option<&crate::viewport::AxisGizmo>) {
     let map = |x: f32, y: f32| rect.min + egui::vec2(x, y) * 0.92;
     let center = map(20., 26.);
-    for (end, color) in [((20., 6.), Color32::from_rgb(127, 219, 168)), ((38., 30.), Color32::from_rgb(255, 141, 153)),
-        ((5., 38.), Color32::from_rgb(131, 189, 255))] {
-        painter.line_segment([center, map(end.0, end.1)], Stroke::new(1.5, color));
-    }
-    painter.circle_filled(center, 2.5, design::PAPER);
-    for (text, at, color) in [("Y", (23., 3.), Color32::from_rgb(166, 237, 197)), ("X", (32., 17.), Color32::from_rgb(255, 172, 180)),
-        ("Z", (-1., 23.), Color32::from_rgb(179, 217, 255))] {
-        painter.text(map(at.0, at.1), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(10.), color);
+    let colors = [Color32::from_rgb(255, 141, 153), Color32::from_rgb(127, 219, 168), Color32::from_rgb(131, 189, 255)];
+    let names = ["X", "Y", "Z"];
+    match axes {
+        Some(axes) => {
+            let mut order = [0usize, 1, 2];
+            order.sort_by(|a, b| axes.depth[*a].partial_cmp(&axes.depth[*b]).unwrap_or(std::cmp::Ordering::Equal));
+            for index in order {
+                let direction = egui::vec2(axes.directions[index][0], axes.directions[index][1]);
+                let end = center + direction * 17.;
+                if axes.depth[index] > 0.92 {
+                    // 指向相机的轴在屏幕上几乎没有长度，用轴色的小点表示。
+                    painter.circle_filled(center, 3., colors[index]);
+                } else {
+                    painter.line_segment([center, end], Stroke::new(1.5, colors[index]));
+                    painter.text(end + direction * 4., egui::Align2::CENTER_CENTER, names[index], egui::FontId::proportional(10.), colors[index]);
+                }
+            }
+            painter.circle_filled(center, 2., design::PAPER);
+        }
+        None => {
+            for (end, color) in [((20., 6.), colors[1]), ((38., 30.), colors[0]), ((5., 38.), colors[2])] {
+                painter.line_segment([center, map(end.0, end.1)], Stroke::new(1.5, color));
+            }
+            painter.circle_filled(center, 2.5, design::PAPER);
+            for (text, at, color) in [("Y", (23., 3.), Color32::from_rgb(166, 237, 197)), ("X", (32., 17.), Color32::from_rgb(255, 172, 180)),
+                ("Z", (-1., 23.), Color32::from_rgb(179, 217, 255))] {
+                painter.text(map(at.0, at.1), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(10.), color);
+            }
+        }
     }
     record("scene.gizmo", rect);
 }
