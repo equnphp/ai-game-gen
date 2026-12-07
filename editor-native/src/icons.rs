@@ -38,6 +38,14 @@ pub(crate) const ICONS: &[Icon] = &[
     Icon { name: "组件包", body: r#"<path d="M3 7h18v14H3zm0 0 3-4h12l3 4M9 12h6"/>"# },
     Icon { name: "警告", body: r#"<path d="M12 3 2.5 20h19L12 3zm0 6v5m0 3v.25"/>"# },
     Icon { name: "对勾", body: r#"<path d="m4 12 5 5L20 6"/>"# },
+    // 场景树按对象类型的图标，来自 authoring-ui-clarifications-20261207-draft.2/icons。
+    Icon { name: "角色", body: r#"<circle cx="12" cy="6" r="3"/><path d="M6 21v-4a6 6 0 0 1 12 0v4M9 15v6m6-6v6"/>"# },
+    Icon { name: "钥匙", body: r#"<circle cx="8" cy="8" r="4"/><path d="m11 11 9 9m-4-4 3-3m-6 0 3-3"/>"# },
+    Icon { name: "门", body: r#"<path d="M4 21h16M6 21V3h12v18M15 12h.2"/>"# },
+    Icon { name: "检查点", body: r#"<path d="M5 22V3m0 0h13l-3 4 3 4H5"/><path d="m8 7 2 2 3-4"/>"# },
+    Icon { name: "坡道", body: r#"<path d="M3 20h18V5L3 20Zm4-3h4m0-3h4m0-3h4"/>"# },
+    Icon { name: "触发区", body: r#"<rect x="4" y="4" width="16" height="16" rx="3" stroke-dasharray="2 3"/><path d="M8 12h8m-4-4v8"/>"# },
+    Icon { name: "出口", body: r#"<path d="M10 3H4v18h6m2-9h9m-4-4 4 4-4 4"/>"# },
     Icon { name: "信息", body: r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.3"/>"# },
     Icon { name: "箭头", body: r#"<path d="M5 12h14m-6-6 6 6-6 6"/>"# },
     Icon { name: "旋转", body: r#"<path d="M20 11a8 8 0 1 1-3-6m3-2v6h-6"/>"# },
@@ -77,6 +85,8 @@ struct Circle {
 struct Geometry {
     paths: Vec<StrokePath>,
     circles: Vec<Circle>,
+    /// 带 stroke-dasharray 的虚线轮廓，附带原稿的实线段与间隔长度（24 网格单位）。
+    dashed: Vec<(StrokePath, (f32, f32))>,
 }
 
 /// 曲线按固定段数展平；24 网格下足以保持圆头与弧线轮廓。
@@ -117,7 +127,20 @@ fn parse_body(body: &str, out: &mut Geometry) {
                     out.paths.extend(parse_path(data));
                 }
             }
-            "rect" => out.paths.push(rectangle(&attributes)),
+            "rect" => {
+                let path = rectangle(&attributes);
+                let dashes = attributes.get("stroke-dasharray").and_then(|value| {
+                    let mut numbers = value.split_whitespace().map(|item| item.parse::<f32>().ok());
+                    match (numbers.next(), numbers.next()) {
+                        (Some(Some(on)), Some(Some(off))) => Some((on, off)),
+                        _ => None,
+                    }
+                });
+                match dashes {
+                    Some(dash) => out.dashed.push((path, dash)),
+                    None => out.paths.push(path),
+                }
+            }
             "circle" => out.circles.push(Circle {
                 center: Pos2::new(number(&attributes, "cx", 0.), number(&attributes, "cy", 0.)),
                 radius: number(&attributes, "r", 0.),
@@ -595,7 +618,51 @@ pub(crate) fn paint(painter: &egui::Painter, rect: Rect, name: &str, color: Colo
     for circle in &parsed.circles {
         painter.circle_stroke(map(&circle.center), circle.radius * scale, stroke);
     }
+    for (path, (on, off)) in &parsed.dashed {
+        paint_dashes(painter, path, *on * scale, *off * scale, &map, stroke, width, color);
+    }
     true
+}
+
+/// 沿轮廓按「实线段、间隔」交替描边；闭合轮廓补上回到起点的最后一段。
+fn paint_dashes(
+    painter: &egui::Painter,
+    path: &StrokePath,
+    on: f32,
+    off: f32,
+    map: &impl Fn(&Pos2) -> Pos2,
+    stroke: Stroke,
+    width: f32,
+    color: Color32,
+) {
+    let Some(first) = path.points.first().map(map) else { return };
+    let mut points = path.points.iter().map(map).collect::<Vec<_>>();
+    if path.closed && points.last() != Some(&first) {
+        points.push(first);
+    }
+    let (mut drawing, mut remaining) = (true, on);
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        let span = end - start;
+        let length = span.length();
+        let mut at = 0.;
+        while at < length {
+            let take = remaining.min(length - at);
+            if drawing {
+                let from = start + span * (at / length);
+                let to = start + span * ((at + take) / length);
+                painter.add(Shape::line(vec![from, to], stroke));
+                painter.circle_filled(from, width / 2., color);
+                painter.circle_filled(to, width / 2., color);
+            }
+            at += take;
+            remaining -= take;
+            if remaining <= 1e-3 {
+                drawing = !drawing;
+                remaining = if drawing { on } else { off };
+            }
+        }
+    }
 }
 
 /// 占位并绘制一个图标，尺寸是逻辑像素，对应样式表里的 .ico 宽高。
@@ -603,4 +670,27 @@ pub(crate) fn show(ui: &mut egui::Ui, size: f32, name: &str, color: Color32) -> 
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     paint(ui.painter(), rect, name, color);
     response
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_tree_kind_icons_all_paint() {
+        // 场景树的十个类型图标都要能被绘制器识别；触发区带虚线矩形，走虚线描边路径。
+        let ctx = egui::Context::default();
+        let mut painted = Vec::new();
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            ctx.root_ui(|ui| {
+                for name in ["立方体", "角色", "钥匙", "门", "检查点", "相机", "组件包", "坡道", "触发区", "出口"] {
+                    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(13., 13.));
+                    if paint(ui.painter(), rect, name, Color32::WHITE) {
+                        painted.push(name);
+                    }
+                }
+            })
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(painted.len(), 10, "未识别的图标：{painted:?}");
+    }
 }

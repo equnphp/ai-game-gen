@@ -30,6 +30,7 @@ mod png;
 mod project;
 mod scene_panel;
 mod shell;
+mod state_panel;
 mod templates_panel;
 mod text_map;
 mod tuning_panel;

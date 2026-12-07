@@ -620,15 +620,19 @@ fn object_depth(objects: &[serde_json::Value], object: &serde_json::Value) -> u3
     depth
 }
 
+/// 场景树的类型图标按对象 kind 映射；锁定与隐藏是独立状态，不借用类型图标。
 fn kind_icon(kind: &str) -> &'static str {
     match kind {
-        "ramp" => "移动",
-        "key" | "door" => "锁",
-        "checkpoint" | "exit" => "地图",
+        "character" => "角色",
+        "key" => "钥匙",
+        "door" => "门",
+        "checkpoint" => "检查点",
         "camera" => "相机",
         "model" => "组件包",
-        "trigger" => "信息",
-        "character" => "节点",
+        "ramp" => "坡道",
+        "trigger" => "触发区",
+        "exit" => "出口",
+        // 静态物体和未登记的类型都用立方体；未登记类型不因此获得可编辑能力的暗示。
         _ => "立方体",
     }
 }
@@ -977,8 +981,9 @@ impl ScenePanel {
     ) -> Option<SceneIntent> {
         let index = indexes(self.state);
         let state = self.state.id();
-        let locked = matches!(self.state, SceneState::Loading | SceneState::Component | SceneState::Unsupported
-            | SceneState::Recover | SceneState::Conflict) || !facts.writable || facts.busy;
+        // 视口不可用不等同于工程不能编辑：原生视口启动失败时，场景树和已登记的可写属性照常可用。
+        let locked = matches!(self.state, SceneState::Loading | SceneState::Component | SceneState::Recover
+            | SceneState::Conflict) || !facts.writable || facts.busy;
         let field = match self.tool { Tool::Move => Field::Position, Tool::Rotate => Field::Rotation, Tool::Scale => Field::Scale };
         let mut finished = None;
         let mut found = None;
@@ -1216,15 +1221,16 @@ fn gizmo(painter: &egui::Painter, rect: egui::Rect) {
         assert_eq!(object_depth(&cycle, &cycle[0]), 2);
 
         // 每种对象类型对应设计稿中的一个固定图标，未知类型回退到立方体。
-        assert_eq!(kind_icon("ramp"), "移动");
-        assert_eq!(kind_icon("key"), "锁");
-        assert_eq!(kind_icon("door"), "锁");
-        assert_eq!(kind_icon("checkpoint"), "地图");
-        assert_eq!(kind_icon("exit"), "地图");
+        assert_eq!(kind_icon("ramp"), "坡道");
+        assert_eq!(kind_icon("key"), "钥匙");
+        assert_eq!(kind_icon("door"), "门");
+        assert_eq!(kind_icon("checkpoint"), "检查点");
+        assert_eq!(kind_icon("exit"), "出口");
         assert_eq!(kind_icon("camera"), "相机");
         assert_eq!(kind_icon("model"), "组件包");
-        assert_eq!(kind_icon("trigger"), "信息");
-        assert_eq!(kind_icon("character"), "节点");
+        assert_eq!(kind_icon("trigger"), "触发区");
+        assert_eq!(kind_icon("character"), "角色");
+        assert_eq!(kind_icon("static"), "立方体");
         assert_eq!(kind_icon("other"), "立方体");
 
         // 只有三个冲突码会被界面提升为冲突。

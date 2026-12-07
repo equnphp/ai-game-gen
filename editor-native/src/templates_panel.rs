@@ -3,7 +3,8 @@
 use crate::{
     clip_panel::preview,
     design::{self, ButtonKind, Tone},
-    map_copy, workflow_panel::{entries, head},
+    map_copy, state_panel::{self, Content, Picked, Status},
+    workflow_panel::{entries, head},
 };
 use eframe::egui::{self, RichText};
 
@@ -66,15 +67,28 @@ impl TemplatesPanel {
         };
         record_text("templates.state", state);
         let Some(template) = facts.template else {
-            // 空态：只有提示条和新建空白工程入口，不画示例模板。
-            design::banner(ui, Tone::Info, copy.t("templates.ui.empty.banner.1"), copy.t("templates.ui.empty.note.1"), |ui| {
-                let response = ui.add(design::button(copy.t("templates.ui.empty.action.1"), Some("箭头"), ButtonKind::Primary));
-                record("templates.blank", response.rect);
-                if response.clicked() {
-                    intent = Some(TemplatesIntent::StartBlank);
-                }
-            });
-            return intent;
+            // 空态按状态补稿：左栏说明没有随附模板并提供新建入口，右栏逐条写明哪些能力当前版本尚未提供。
+            let content = Content {
+                heading: copy.t("states.shared.content"),
+                icon: "检查点",
+                title: copy.t("templates.ui.empty.banner.1").to_owned(),
+                note: copy.t("templates.ui.empty.note.1").to_owned(),
+                footnote: copy.t("states.templates-empty.footnote").to_owned(),
+                action: (copy.t("templates.ui.empty.action.1"), true),
+            };
+            let rows = (1..=4).map(|index| copy.t(&format!("states.templates-empty.row.{index}")).to_owned()).collect();
+            let status = Status {
+                heading: copy.t("states.shared.status"),
+                pill: (copy.t("states.shared.unavailable"), Tone::Warn),
+                rows,
+                // 试玩组件接入前「先试玩」不可用；原因已写在右栏各行里。
+                button: (copy.t("templates.shared.button.1"), false),
+                notes: [copy.t("states.shared.reason.1"), copy.t("states.shared.reason.2")],
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(TemplatesIntent::StartBlank),
+                _ => None,
+            };
         };
         let width = ui.available_width();
         if width >= 525. {
@@ -326,9 +340,14 @@ mod tests {
         let facts = facts(None, false, false);
         let (probes, texts) = settle(&ctx, SIZE, &mut panel, facts);
         assert_eq!(text(&texts, "templates.state"), "empty");
-        assert!(probes.iter().any(|(key, _)| key == "templates.blank"));
+        // 空态用状态补稿：左栏说明与新建入口，右栏四行原因和一个禁用的「先试玩」。
         assert!(probes.iter().all(|(key, _)| !key.starts_with("templates.card") && !key.starts_with("templates.mechanics")), "没有模板时不画模板卡");
-        click(&ctx, SIZE, &mut panel, facts, rect(&probes, "templates.blank").center());
+        // 状态画板自己的探针与文本在 state_panel 里，这里读出来核对。
+        let (state, state_texts) = state_panel::take_probes();
+        assert_eq!(text(&state_texts, "state.row.1"), "Create from template: not provided in this version");
+        assert_eq!(text(&state_texts, "state.button.enabled"), "false", "试玩组件接入前「先试玩」不可用");
+        let action = rect(&state, "state.action");
+        click(&ctx, SIZE, &mut panel, facts, action.center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(TemplatesIntent::StartBlank));
     }
 
