@@ -298,6 +298,7 @@ impl Editor {
             Some(SceneIntent::ViewComponents) => self.components = Some(Default::default()),
             Some(SceneIntent::ImportModel) => self.go(Place::Imports, ui.ctx()),
             Some(SceneIntent::FindWorkflow) => self.go(Place::Workflow, ui.ctx()),
+            Some(SceneIntent::ViewResources) => self.go(Place::Imports, ui.ctx()),
             Some(SceneIntent::Leave) => self.send(Action::Close),
             // 视口重建与布局提案要等原生视口组件和提案数据接通后才有实际动作。
             Some(SceneIntent::Reconnect | SceneIntent::AdoptLayout | SceneIntent::KeepDraft) => {}
@@ -338,6 +339,7 @@ impl Editor {
         match self.workflow.show(ui, self.map_copy, facts) {
             Some(WorkflowIntent::LocateObject) => self.go(Place::Scene, ui.ctx()),
             Some(WorkflowIntent::SeeFailedStep) => self.go(Place::Evidence, ui.ctx()),
+            Some(WorkflowIntent::BackToScene) => self.go(Place::Scene, ui.ctx()),
             None => {}
         }
     }
@@ -357,6 +359,7 @@ impl Editor {
         match self.publish.show(ui, self.map_copy, facts) {
             Some(PublishIntent::LocateWorkflow) => self.go(Place::Workflow, ui.ctx()),
             Some(PublishIntent::PromotionalMedia) => self.go(Place::Capture, ui.ctx()),
+            Some(PublishIntent::ViewComponents) => self.components = Some(Default::default()),
             // 3D 目标检查、出包与平台上传的回执接入前按钮保持禁用，不会走到这里。
             Some(PublishIntent::Check | PublishIntent::Build | PublishIntent::CheckUpload | PublishIntent::UploadAgain) => {}
             Some(PublishIntent::PreviewQuality) | None => {}

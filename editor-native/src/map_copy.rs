@@ -35,7 +35,7 @@ static IMPORTS: OnceLock<Strings> = OnceLock::new();
 static EVIDENCE: OnceLock<Strings> = OnceLock::new();
 static TEMPLATES: OnceLock<Strings> = OnceLock::new();
 static TEMPLATES_UI: OnceLock<Strings> = OnceLock::new();
-static STATES_UI: OnceLock<Strings> = OnceLock::new();
+static STATES: OnceLock<Strings> = OnceLock::new();
 pub const LANGUAGES: [&str; 7] = [
     "English",
     "简体中文",
@@ -194,9 +194,9 @@ impl Copy {
                     .get(key)
             })
             .or_else(|| {
-                STATES_UI
+                STATES
                     .get_or_init(|| {
-                        serde_json::from_str(include_str!("map_locales/states_ui.json"))
+                        serde_json::from_str(include_str!("map_locales/states.json"))
                             .expect("embedded state board copy")
                     })
                     .get(key)

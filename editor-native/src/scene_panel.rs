@@ -6,6 +6,7 @@ use crate::{
     icons,
     map_copy,
     shell::{line, paint_line},
+    state_panel::{self, Content, Picked, Status},
 };
 use eframe::egui::{self, Color32, RichText, Stroke};
 
@@ -88,6 +89,8 @@ pub(crate) enum SceneIntent {
     Leave,
     /// 定位所选对象的工作流。
     FindWorkflow,
+    /// 场景里没有对象时去资源页查看工程资源。
+    ViewResources,
     /// 采用或保留布局提案。
     AdoptLayout,
     KeepDraft,
@@ -1068,6 +1071,28 @@ impl ScenePanel {
             self.reset();
         }
         self.ensure_selection(objects);
+        // 场景里还没有对象：按状态补稿说明属性、新增对象、图层与吸附的当前状态。
+        if facts.document.is_some() && objects.is_empty() {
+            let rows = vec![
+                copy.t("scene.ui.inspector.empty").to_owned(),
+                copy.t("scene.ui.add.unavailable").to_owned(),
+                copy.t("scene.ui.layers.unavailable").to_owned(),
+                copy.t("scene.ui.snap.unavailable").to_owned(),
+            ];
+            let content = Content {
+                heading: copy.t("states.scene-empty.content"), icon: "立方体", title: copy.t("scene.ui.tree.empty").to_owned(),
+                note: None, footnote: None, dark: true,
+                action: (copy.t("states.scene-empty.action"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
+                button: (copy.t("states.scene-empty.button"), false), notes: Vec::new(),
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(SceneIntent::ViewResources),
+                _ => None,
+            };
+        }
         // 文档版本变化时按已保存值重建草稿；冲突期间保留用户手里的草稿。
         let identity = facts.document.map(identity).unwrap_or_default();
         let keep = self.state == SceneState::Conflict && self.draft.is_some();

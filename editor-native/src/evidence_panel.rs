@@ -3,6 +3,7 @@
 use crate::{
     design::{self, ButtonKind, Tone},
     map_copy, shell::{line, paint_line},
+    state_panel::{self, Content, Picked, Status},
     workflow_panel::{access, entries, head},
 };
 use eframe::egui::{self, RichText, Stroke};
@@ -114,6 +115,29 @@ impl EvidencePanel {
             ),
         };
         record_text("evidence.state", state);
+        if facts.run.is_none() {
+            // 尚无运行记录：按状态补稿说明原运行、输入与种子都未记录，隔离复验当前版本尚未提供。
+            let none = copy.t("evidence.ui.none");
+            let rows = vec![
+                copy.t("states.evidence-empty.row.1").replace("{0}", none),
+                copy.t("states.evidence-empty.row.2").replace("{0}", none),
+                copy.t("evidence.ui.replay.unavailable").to_owned(),
+                copy.t("states.evidence-empty.row.4").to_owned(),
+            ];
+            let content = Content {
+                heading: copy.t("states.shared.content"), icon: "历史", title: copy.t("evidence.ui.empty.banner.1").to_owned(),
+                note: Some(copy.t("states.evidence-empty.note").to_owned()), footnote: None, dark: false,
+                action: (copy.t("evidence.ui.empty.action.1"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
+                button: (copy.t("evidence.stale.action.1"), false), notes: Vec::new(),
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(EvidenceIntent::Tune),
+                _ => None,
+            };
+        }
         let mut prepared = false;
         design::banner(ui, tone, &title, &note, |ui| {
             let Some((label, kind)) = action else { return };
@@ -391,25 +415,20 @@ mod tests {
 
     #[test]
     fn empty_state_offers_tuning_and_target_check() {
-        // 没有运行记录：提示去试玩调参，不画示例路线，复验与选帧不可用。
+        // 没有运行记录：按状态补稿写明原运行与输入未记录、隔离复验尚未提供，左栏入口去试玩调参。
         let ctx = egui::Context::default();
         style(&ctx);
         let mut panel = EvidencePanel::default();
         let facts = EvidenceFacts::default();
         let (probes, texts) = settle(&ctx, SIZE, &mut panel, facts);
         assert_eq!(text(&texts, "evidence.state"), "empty");
-        assert!(probes.iter().any(|(key, _)| key == "evidence.empty"), "显示空态说明");
         assert!(probes.iter().all(|(key, _)| !key.starts_with("evidence.step.")), "没有记录时不画示例路线");
-        assert_eq!(text(&texts, "evidence.replay.enabled"), "false");
-        assert_eq!(text(&texts, "evidence.capture.enabled"), "false");
-        assert_eq!(text(&texts, "evidence.band.action.enabled"), "true");
-        near(rect(&probes, "evidence.source").left() - rect(&probes, "evidence.timeline").right(), 14., "栏间");
-        click(&ctx, SIZE, &mut panel, facts, rect(&probes, "evidence.band.action").center());
+        let (state, state_texts) = state_panel::take_probes();
+        assert!(state_texts.iter().any(|(key, value)| key == "state.row.0" && value.contains("Not recorded")), "原运行一行如实显示未记录");
+        assert_eq!(text(&state_texts, "state.button.enabled"), "false", "没有记录时复验不可用");
+        click(&ctx, SIZE, &mut panel, facts, rect(&state, "state.action").center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(EvidenceIntent::Tune));
-        click(&ctx, SIZE, &mut panel, facts, rect(&probes, "evidence.target").center());
-        assert_eq!(INTENT.with_borrow(|slot| *slot), Some(EvidenceIntent::InspectTarget));
     }
-
     #[test]
     fn failed_run_marks_the_first_mismatch() {
         let run = run(true);

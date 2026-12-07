@@ -72,18 +72,26 @@ impl TemplatesPanel {
                 heading: copy.t("states.shared.content"),
                 icon: "检查点",
                 title: copy.t("templates.ui.empty.banner.1").to_owned(),
-                note: copy.t("templates.ui.empty.note.1").to_owned(),
-                footnote: copy.t("states.templates-empty.footnote").to_owned(),
+                note: Some(copy.t("templates.ui.empty.note.1").to_owned()),
+                // 这张稿的脚注属于设计评审说明，生产页面不显示。
+                footnote: None,
+                dark: false,
                 action: (copy.t("templates.ui.empty.action.1"), true),
             };
-            let rows = (1..=4).map(|index| copy.t(&format!("states.templates-empty.row.{index}")).to_owned()).collect();
+            // 原因行按设计方键位映射：试玩、从模板创建、换皮采用三条复用现有文案，第四条是评审说明不显示。
+            let rows = vec![
+                copy.t("templates.ui.play.unavailable").to_owned(),
+                copy.t("templates.ui.create.unavailable").to_owned(),
+                copy.t("templates.ui.adopt.unavailable").to_owned(),
+            ];
             let status = Status {
                 heading: copy.t("states.shared.status"),
                 pill: (copy.t("states.shared.unavailable"), Tone::Warn),
                 rows,
                 // 试玩组件接入前「先试玩」不可用；原因已写在右栏各行里。
                 button: (copy.t("templates.shared.button.1"), false),
-                notes: [copy.t("states.shared.reason.1"), copy.t("states.shared.reason.2")],
+                // 底部两行是评审规范，生产页面按实际状态显示原因行即可。
+                notes: Vec::new(),
             };
             return match state_panel::show(ui, content, status) {
                 Some(Picked::Action) => Some(TemplatesIntent::StartBlank),
@@ -344,7 +352,7 @@ mod tests {
         assert!(probes.iter().all(|(key, _)| !key.starts_with("templates.card") && !key.starts_with("templates.mechanics")), "没有模板时不画模板卡");
         // 状态画板自己的探针与文本在 state_panel 里，这里读出来核对。
         let (state, state_texts) = state_panel::take_probes();
-        assert_eq!(text(&state_texts, "state.row.1"), "Create from template: not provided in this version");
+        assert!(state_texts.iter().any(|(key, value)| key == "state.row.1" && value.contains("template")), "原因行写明从模板创建尚未提供");
         assert_eq!(text(&state_texts, "state.button.enabled"), "false", "试玩组件接入前「先试玩」不可用");
         let action = rect(&state, "state.action");
         click(&ctx, SIZE, &mut panel, facts, action.center());

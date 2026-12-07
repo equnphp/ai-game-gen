@@ -14,14 +14,22 @@ const DISABLED_INK: egui::Color32 = egui::Color32::from_rgb(140, 154, 172);
 const STATUS_INK: egui::Color32 = egui::Color32::from_rgb(106, 123, 147);
 const NOTE_INK: egui::Color32 = egui::Color32::from_rgb(97, 116, 141);
 const ICON_INK: egui::Color32 = egui::Color32::from_rgb(164, 180, 200);
+const DARK_BLOCK: egui::Color32 = egui::Color32::from_rgb(20, 43, 62);
+const DARK_ICON: egui::Color32 = egui::Color32::from_rgb(152, 175, 196);
+const DARK_TITLE: egui::Color32 = egui::Color32::from_rgb(226, 237, 246);
+const DARK_NOTE: egui::Color32 = egui::Color32::from_rgb(175, 196, 214);
 
 #[derive(Clone)]
 pub(crate) struct Content<'a> {
     pub heading: &'a str,
     pub icon: &'a str,
     pub title: String,
-    pub note: String,
-    pub footnote: String,
+    /// 插图块里的说明；设计评审专用的说明在生产页面不传。
+    pub note: Option<String>,
+    /// 插图块下方的说明；没有时不占高度。
+    pub footnote: Option<String>,
+    /// 插图块用深色视口底（场景空态）或浅色底。
+    pub dark: bool,
     /// 左栏主操作：文字与是否可用。
     pub action: (&'a str, bool),
 }
@@ -33,7 +41,8 @@ pub(crate) struct Status<'a> {
     pub rows: Vec<String>,
     /// 右栏整宽按钮：文字与是否可用。
     pub button: (&'a str, bool),
-    pub notes: [&'a str; 2],
+    /// 右栏底部说明；设计评审专用的两行规范在生产页面不传。
+    pub notes: Vec<String>,
 }
 
 /// 用户这次点了哪个按钮。
@@ -69,8 +78,18 @@ fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: egui::Color32, strong: b
 
 /// 左栏内容高度：插图块固定高，说明随折行增长。
 fn content_height(ui: &egui::Ui, content: &Content<'_>, width: f32) -> f32 {
-    let footnote = wrapped(ui, &content.footnote, 13., STATUS_INK, false, width - PAD * 2. - 40.);
-    BLOCK_TOP + BLOCK_HEIGHT + FOOTNOTE_GAP + footnote.size().y + ACTION_GAP + BUTTON_HEIGHT + BOTTOM
+    BLOCK_TOP + BLOCK_HEIGHT + action_offset(ui, content, width) + BUTTON_HEIGHT + BOTTOM
+}
+
+// 主按钮相对插图块底边的距离：有说明时按画板的两个间距，没有说明时留 48。
+fn action_offset(ui: &egui::Ui, content: &Content<'_>, width: f32) -> f32 {
+    match &content.footnote {
+        Some(footnote) => {
+            let galley = wrapped(ui, footnote, 13., STATUS_INK, false, width - PAD * 2. - 40.);
+            FOOTNOTE_GAP + galley.size().y + ACTION_GAP
+        }
+        None => 48.,
+    }
 }
 
 /// 右栏最小内容高度：原因行随折行增长，按钮与两行说明贴在底部。
@@ -80,7 +99,8 @@ fn status_height(ui: &egui::Ui, status: &Status<'_>, width: f32) -> f32 {
         let galley = wrapped(ui, text, 13., STATUS_INK, false, width - PAD * 2. - 32.);
         rows += ROW_HEIGHT.max(24. + galley.size().y) + ROW_GAP;
     }
-    ROWS_TOP + rows + 24. + BUTTON_HEIGHT + NOTES_GAP + NOTE_LINE * 2. + STATUS_BOTTOM
+    let notes = status.notes.iter().map(|_| NOTE_LINE).sum::<f32>();
+    ROWS_TOP + rows + 24. + BUTTON_HEIGHT + if notes > 0. { NOTES_GAP + notes } else { 0. } + STATUS_BOTTOM
 }
 
 /// 固定尺寸的主按钮：圆角 8、高 44，文字 13px 加粗、左内边距 16；禁用时用灰底灰字并保留点击区域。
@@ -110,21 +130,32 @@ fn content_panel(ui: &mut egui::Ui, content: &Content<'_>, height: f32) -> bool 
     paint_line(&painter, egui::Rect::from_min_size(inner.min, heading.size()), &heading);
     // 插图块：类型图标 40px 在上方居中，标题与说明左对齐缩进 40。
     let block = egui::Rect::from_min_size(egui::pos2(inner.left(), rect.top() + BLOCK_TOP), egui::vec2(inner.width(), BLOCK_HEIGHT));
-    painter.rect_filled(block, 10, ILLUSTRATION_FILL);
-    painter.rect_stroke(block, 10, Stroke::new(1., design::LINE), egui::StrokeKind::Inside);
-    icons::paint(&painter, egui::Rect::from_min_size(egui::pos2(block.center().x - 20., block.top() + 73.), egui::vec2(40., 40.)), content.icon, ICON_INK);
+    // 浅色块是普通空态；深色块表示场景视口里没有对象，文字换成浅色。
+    let (block_fill, block_border, title_ink, note_ink, icon_ink) = if content.dark {
+        (DARK_BLOCK, design::LINE, DARK_TITLE, DARK_NOTE, DARK_ICON)
+    } else {
+        (ILLUSTRATION_FILL, design::LINE, design::INK, NOTE_INK, ICON_INK)
+    };
+    painter.rect_filled(block, 10, block_fill);
+    if block_border != egui::Color32::TRANSPARENT {
+        painter.rect_stroke(block, 10, Stroke::new(1., block_border), egui::StrokeKind::Inside);
+    }
+    icons::paint(&painter, egui::Rect::from_min_size(egui::pos2(block.center().x - 20., block.top() + 73.), egui::vec2(40., 40.)), content.icon, icon_ink);
     let text_width = block.width() - 80.;
-    let title = wrapped(ui, &content.title, 21., design::INK, true, text_width);
+    let title = wrapped(ui, &content.title, 21., title_ink, true, text_width);
     paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 40., block.top() + 143.), title.size()), &title);
-    let note = wrapped(ui, &content.note, 14., NOTE_INK, false, text_width);
-    paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 40., block.top() + 184.), note.size()), &note);
+    if let Some(note) = &content.note {
+        let note = wrapped(ui, note, 14., note_ink, false, text_width);
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 40., block.top() + 184.), note.size()), &note);
+    }
     record("state.block", block);
     record_text("state.title", &content.title);
-    let footnote_top = block.bottom() + FOOTNOTE_GAP;
-    let footnote = wrapped(ui, &content.footnote, 13., STATUS_INK, false, inner.width() - 40.);
-    paint_line(&painter, egui::Rect::from_min_size(egui::pos2(inner.left() + 20., footnote_top), footnote.size()), &footnote);
+    if let Some(footnote) = &content.footnote {
+        let footnote = wrapped(ui, footnote, 13., STATUS_INK, false, inner.width() - 40.);
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(inner.left() + 20., block.bottom() + FOOTNOTE_GAP), footnote.size()), &footnote);
+    }
     let action = egui::Rect::from_min_size(
-        egui::pos2(inner.left() + 20., footnote_top + footnote.size().y + ACTION_GAP), egui::vec2(200., BUTTON_HEIGHT));
+        egui::pos2(inner.left() + 20., block.bottom() + action_offset(ui, content, width)), egui::vec2(200., BUTTON_HEIGHT));
     flat_button(ui, action, content.action.0, content.action.1, "state.action")
 }
 
@@ -153,13 +184,15 @@ fn status_panel(ui: &mut egui::Ui, status: &Status<'_>, height: f32) -> bool {
     }
     // 按钮与两行说明贴在底部：说明底边距 68，按钮在说明上方 21。
     let notes_bottom = rect.bottom() - STATUS_BOTTOM;
+    let count = status.notes.len();
+    let notes_height = NOTE_LINE * count as f32 + if count > 0 { NOTES_GAP } else { 0. };
     let style = |value: &str| RichText::new(value).size(12.).color(STATUS_INK);
     for (index, note) in status.notes.iter().enumerate() {
         let galley = line(ui, note, style, inner.width());
-        let note_top = notes_bottom - NOTE_LINE * (2. - index as f32);
+        let note_top = notes_bottom - NOTE_LINE * (count - index) as f32;
         paint_line(&painter, egui::Rect::from_min_size(egui::pos2(inner.left(), note_top), galley.size()), &galley);
     }
-    let button = egui::Rect::from_min_max(egui::pos2(inner.left(), notes_bottom - NOTE_LINE * 2. - NOTES_GAP - BUTTON_HEIGHT), egui::pos2(inner.right(), notes_bottom - NOTE_LINE * 2. - NOTES_GAP));
+    let button = egui::Rect::from_min_max(egui::pos2(inner.left(), notes_bottom - notes_height - BUTTON_HEIGHT), egui::pos2(inner.right(), notes_bottom - notes_height));
     flat_button(ui, button, status.button.0, status.button.1, "state.button")
 }
 
@@ -238,15 +271,16 @@ mod tests {
 
     fn content(action: bool) -> Content<'static> {
         Content { heading: "Current content", icon: "检查点", title: "This scene has no tunable parameter".to_owned(),
-            note: "No example guard or speed is prefilled.".to_owned(),
-            footnote: "Object, saved value, range and unit come from the actual scene.".to_owned(),
+            note: Some("No example guard or speed is prefilled.".to_owned()),
+            footnote: Some("Object, saved value, range and unit come from the actual scene.".to_owned()),
+            dark: false,
             action: ("Back to scene", action) }
     }
 
     fn status(rows: &[&str], button: bool) -> Status<'static> {
         Status { heading: "Status and next step", pill: ("Not yet available", Tone::Warn),
             rows: rows.iter().map(|row| (*row).to_owned()).collect(), button: ("Play with these values", button),
-            notes: ["Reasons are visible without hovering.", "Availability follows actual capability."] }
+            notes: vec!["Reasons are visible without hovering.".to_owned(), "Availability follows actual capability.".to_owned()] }
     }
 
     fn rect<'a>(probes: &'a [(String, egui::Rect)], name: &str) -> egui::Rect {

@@ -2,7 +2,8 @@
 //! 画面与帧列表来自真实试玩录像；没有合格画面时显示空态，不用示意图冒充录制结果。
 use crate::{
     design::{self, ButtonKind, Tone},
-    map_copy, shell::{line, paint_line}, workflow_panel::entries,
+    map_copy, shell::{line, paint_line}, state_panel::{self, Content, Picked, Status},
+    workflow_panel::entries,
 };
 use eframe::egui::{self, RichText, Stroke};
 
@@ -104,6 +105,29 @@ impl CapturePanel {
                 }
             }
         });
+        if state == CaptureState::Empty {
+            // 没有合格画面：按状态补稿写明来源、时间点与裁切设置都在等待媒体，已有封面不会被替换。
+            record_text("capture.state", id);
+            let rows = vec![
+                copy.t("capture.empty.value.1").to_owned(),
+                copy.t("states.capture-empty.row.2").replace("{0}", "\u{2014}"),
+                copy.t("states.capture-empty.row.3").to_owned(),
+                copy.t("states.capture-empty.row.4").to_owned(),
+            ];
+            let content = Content {
+                heading: copy.t("states.shared.content"), icon: "相机", title: copy.t("capture.empty.banner.1").to_owned(),
+                note: Some(copy.t("capture.empty.note.1").to_owned()), footnote: None, dark: false,
+                action: (copy.t("capture.empty.button.1"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
+                button: (copy.t("capture.shared.button.1"), false), notes: Vec::new(),
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(CaptureIntent::GoToRuns),
+                _ => None,
+            };
+        }
         record_text("capture.state", id);
         ui.add_space(6.);
         let footage = facts.footage;
@@ -461,28 +485,21 @@ mod tests {
 
     #[test]
     fn empty_state_has_no_media_and_disabled_review() {
-        // 没有合格画面：提示条带前往试玩记录，取景框与帧条不画，审阅按钮不可用。
+        // 没有合格画面：按状态补稿写明来源、时间点与裁切设置都在等待媒体；左栏入口去试玩记录。
         let ctx = egui::Context::default();
         style(&ctx);
         let size = egui::vec2(1440., 960.);
         let mut panel = CapturePanel::default();
-        let (probes, texts) = render(size, &mut panel, None, false);
+        settle(&ctx, size, &mut panel, None);
+        let (probes, texts) = take();
         assert_eq!(text(&texts, "capture.state"), "empty");
         assert!(probes.iter().all(|(key, _)| !key.starts_with("capture.media") && !key.starts_with("capture.frame")), "没有录像时不画取景框");
-        assert!(probes.iter().any(|(key, _)| key == "capture.notice.action"), "空态提示带前往试玩记录");
-        assert_eq!(text(&texts, "capture.source.run"), "No real run chosen");
-        assert_eq!(text(&texts, "capture.source.time"), "\u{2014}");
-        assert_eq!(text(&texts, "capture.primary.label"), "capture.shared.button.1");
-        click(&ctx, size, &mut panel, None, rect(&probes, "capture.primary").center());
-        assert_eq!(INTENT.with_borrow(|slot| *slot), None, "没有录像时审阅按钮不可用");
-        let (probes, _) = take();
-        settle(&ctx, size, &mut panel, None);
-        let (_, texts) = take();
-        assert_eq!(text(&texts, "capture.state"), "empty", "审阅没有进入采用状态");
-        click(&ctx, size, &mut panel, None, rect(&probes, "capture.notice.action").center());
+        let (state, state_texts) = state_panel::take_probes();
+        assert_eq!(text(&state_texts, "state.button.enabled"), "false", "没有录像时审阅按钮不可用");
+        assert!(state_texts.iter().any(|(key, _)| key == "state.row.1"), "时间点一行显示为空");
+        click(&ctx, size, &mut panel, None, rect(&state, "state.action").center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(CaptureIntent::GoToRuns));
     }
-
     #[test]
     fn footage_shows_media_frames_and_caption() {
         let footage = footage();
@@ -558,13 +575,15 @@ mod tests {
 
     #[test]
     fn trailer_button_opens_clip() {
+        let footage = footage();
         let ctx = egui::Context::default();
         style(&ctx);
         let size = egui::vec2(1440., 960.);
         let mut panel = CapturePanel::default();
-        draw(&ctx, size, &mut panel, None, false, Vec::new());
+        draw(&ctx, size, &mut panel, Some(&footage), false, Vec::new());
         let (probes, _) = take();
-        click(&ctx, size, &mut panel, None, rect(&probes, "capture.trailer").center());
+        click(&ctx, size, &mut panel, Some(&footage), rect(&probes, "capture.trailer").center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(CaptureIntent::EditTrailer));
     }
+
 }

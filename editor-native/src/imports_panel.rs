@@ -4,6 +4,7 @@ use crate::{
     clip_panel::preview,
     design::{self, ButtonKind, Tone},
     map_copy, project::Action,
+    state_panel::{self, Content, Picked, Status},
     workflow_panel::{access, entries},
 };
 use eframe::egui::{self, RichText};
@@ -63,6 +64,47 @@ impl ImportsPanel {
     /// 当前导入请求的 id，工作区用它核对回执。
     pub(crate) fn request(&self) -> Option<Uuid> {
         self.request
+    }
+
+    /// 路径输入：桌面端粘贴或拖入绝对路径，每行一个；移动端由系统选择器填入授权槽路径。
+    fn path_input(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy) {
+        const INPUT_BORDER: egui::Color32 = egui::Color32::from_rgb(212, 224, 238);
+        let Some(paths) = self.paths.as_mut() else { return };
+        let response = egui::Frame::new()
+            .fill(design::PAPER)
+            .stroke(egui::Stroke::new(1., INPUT_BORDER))
+            .corner_radius(7)
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let edit = egui::TextEdit::multiline(paths)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(copy.t("imports.ui.paths"));
+                ui.add(crate::editor_text::field(edit, true))
+            })
+            .response;
+        record("imports.paths", response.rect);
+    }
+
+    /// 开始选择来源：桌面端显示路径输入，移动端打开系统文件选择。
+    fn choose(&mut self, ui: &egui::Ui) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.paths = Some(self.paths.clone().unwrap_or_default());
+            let _ = ui;
+        }
+        #[cfg(target_os = "android")]
+        match crate::asset_panel::MobilePick::begin() {
+            Ok(pick) => {
+                self.pick = Some(pick);
+                ui.ctx().request_repaint();
+            }
+            Err(code) => {
+                self.notice = Some(code);
+                self.paths = Some(String::new());
+            }
+        }
     }
 
     /// 导入回执已到：清掉路径输入，等待资产列表刷新。
@@ -129,6 +171,32 @@ impl ImportsPanel {
             _ => (Tone::Info, copy.t("imports.state.inspect.title").to_owned(), copy.t("imports.ui.choose").to_owned()),
         };
         record_text("imports.state", state);
+        if state == "empty" {
+            // 还没有选择来源：按状态补稿写明来源、依赖与预检都未开始，导入按钮不可用。
+            let rows = vec![
+                copy.t("states.imports-ready.row.1").to_owned(),
+                copy.t("states.imports-ready.row.2").to_owned(),
+                copy.t("states.imports-ready.row.3").replace("{0}", copy.t("imports.ui.pending")),
+            ];
+            let content = Content {
+                heading: copy.t("states.shared.content"), icon: "组件包", title: copy.t("imports.ui.choose").to_owned(),
+                note: Some(copy.t("states.imports-ready.note").to_owned()), footnote: None, dark: false,
+                action: (copy.t("states.imports-ready.action"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
+                button: (copy.t("imports.shared.button.2"), false), notes: Vec::new(),
+            };
+            if state_panel::show(ui, content, status) == Some(Picked::Action) {
+                self.choose(ui);
+            }
+            // 桌面端在状态画板下方显示路径输入；选定来源后才切回完整的导入画板。
+            if self.paths.is_some() {
+                ui.add_space(18.);
+                self.path_input(ui, copy);
+            }
+            return None;
+        }
         design::banner(ui, tone, &title, &note, |_ui| {});
         ui.add_space(6.);
         let mut action = None;
@@ -192,24 +260,7 @@ impl ImportsPanel {
                 let note = ui.label(RichText::new(copy.t("imports.ui.choose")).size(13.).color(design::MUTED));
                 record("imports.choose", note.rect);
             }
-            if let Some(paths) = self.paths.as_mut() {
-                // 路径输入：桌面端粘贴或拖入绝对路径，每行一个；移动端由系统选择器填入授权槽路径。
-                let response = egui::Frame::new()
-                    .fill(design::PAPER)
-                    .stroke(egui::Stroke::new(1., INPUT_BORDER))
-                    .corner_radius(7)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let edit = egui::TextEdit::multiline(paths)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(copy.t("imports.ui.paths"));
-                        ui.add(crate::editor_text::field(edit, true))
-                    })
-                    .response;
-                record("imports.paths", response.rect);
-            }
+            self.path_input(ui, copy);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 let response = ui.add_enabled(!facts.busy, design::button(copy.t("imports.shared.button.1"), Some("上传"), ButtonKind::Default));
@@ -431,7 +482,7 @@ mod tests {
 
     #[test]
     fn empty_state_waits_for_a_file() {
-        // 没有候选文件：提示选择本地 GLB，不画预检行，导入不可用；选择按钮打开路径输入。
+        // 没有候选文件：按状态补稿说明来源、依赖与预检都未开始，导入不可用；左栏入口打开路径输入。
         let ctx = egui::Context::default();
         style(&ctx);
         let mut panel = ImportsPanel::default();
@@ -439,17 +490,15 @@ mod tests {
         let assets = assets();
         let (probes, texts) = settle(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None));
         assert_eq!(text(&texts, "imports.state"), "empty");
-        assert!(probes.iter().any(|(key, _)| key == "imports.choose"), "显示选择文件说明");
-        assert!(probes.iter().all(|(key, _)| !key.starts_with("imports.row.") && key != "imports.paths"), "没有候选时不画预检行和路径输入");
-        assert_eq!(text(&texts, "imports.import.enabled"), "false");
-        assert_eq!(text(&texts, "imports.bound"), "81100000-0000-4000-8000-0000000000f3 @ v3", "当前绑定取场景文档里的资源与版本");
-        assert!(probes.iter().any(|(key, _)| key == "imports.asset.1"), "已导入资源按真实列表显示");
-        near(rect(&probes, "imports.impact").left() - rect(&probes, "imports.import").right(), 14., "栏间");
-        click(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None), rect(&probes, "imports.choose_button").center());
+        assert!(probes.iter().all(|(key, _)| !key.starts_with("imports.row.") && key != "imports.paths"), "没有来源时不画预检行和路径输入");
+        let (state, state_texts) = state_panel::take_probes();
+        assert_eq!(text(&state_texts, "state.button.enabled"), "false", "没有来源时导入不可用");
+        assert!(state_texts.iter().any(|(key, value)| key == "state.row.2" && value.contains("Not checked yet")), "预检行如实显示待预检");
+        let action = rect(&state, "state.action");
+        click(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None), action.center());
         let (probes, _) = settle(&ctx, SIZE, &mut panel, facts(Some(&assets), Some(&scene), None));
         assert!(probes.iter().any(|(key, _)| key == "imports.paths"), "选择文件后出现路径输入");
     }
-
     #[test]
     fn candidate_is_pending_until_core_preflights() {
         // 选了文件但未导入：三项如实显示待预检；导入按钮可用并发起 ImportAssets。
@@ -504,15 +553,16 @@ mod tests {
 
     #[test]
     fn phone_stacks_impact_below_import() {
+        // 窄屏下状态画板上下堆叠，原因栏排在内容栏之后。
         let scene = scene();
         let mut panel = ImportsPanel::default();
-        let (probes, _) = settle(&egui::Context::default(), egui::vec2(390., 844.), &mut panel, facts(None, Some(&scene), None));
-        let left = rect(&probes, "imports.import");
-        let right = rect(&probes, "imports.impact");
-        near(left.width(), 390., "导入面板整行宽");
-        assert!(right.top() >= left.bottom() + 11., "影响面板排在导入之后");
+        settle(&egui::Context::default(), egui::vec2(390., 844.), &mut panel, facts(None, Some(&scene), None));
+        let (state, _) = state_panel::take_probes();
+        let content = rect(&state, "state.content");
+        let status = rect(&state, "state.status");
+        near(content.width(), 390., "内容栏整行宽");
+        assert!(status.top() >= content.bottom() + 17., "原因栏排在内容栏之后");
     }
-}
     #[test]
     fn files_and_file_name_keep_each_selected_path() {
         // 空串没有路径；空行和前后空白行都会被过滤。
@@ -550,3 +600,4 @@ mod tests {
         assert_eq!(binding(Some(&no_model), Some("gate")), None);
     }
 
+}

@@ -3,6 +3,7 @@
 use crate::{
     design::{self, Tone},
     map_copy, scene_panel::objects, shell::{line, paint_line},
+    state_panel::{self, Content, Picked, Status},
 };
 use eframe::egui::{self, RichText, Stroke};
 
@@ -48,6 +49,8 @@ pub(crate) enum WorkflowIntent {
     LocateObject,
     /// 去试玩与复验页查看失败步骤。
     SeeFailedStep,
+    /// 没有选中对象时回场景页选择。
+    BackToScene,
 }
 
 
@@ -66,6 +69,22 @@ impl WorkflowPanel {
         }
         if self.node >= parts.len() {
             self.node = 0;
+        }
+        // 没有选中对象：按状态补稿说明当前不显示示例节点，采用节点修改不可用。
+        if object.is_none() {
+            let content = Content {
+                heading: copy.t("states.shared.content"), icon: "节点", title: copy.t("workflow.ui.empty").to_owned(),
+                note: None, footnote: None, dark: false,
+                action: (copy.t("states.workflow-empty.action"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn),
+                rows: Vec::new(), button: (copy.t("states.workflow-empty.button"), false), notes: Vec::new(),
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(WorkflowIntent::BackToScene),
+                _ => None,
+            };
         }
         let mut intent = None;
         let width = ui.available_width();
@@ -481,14 +500,26 @@ mod tests {
 
     #[test]
     fn empty_state_has_no_example_nodes() {
-        let document = document();
+        // 没有选中对象：按状态补稿说明，不画示例节点；左栏入口回场景页选择对象。
+        let ctx = egui::Context::default();
+        style(&ctx);
         let mut panel = WorkflowPanel::default();
-        let (probes, _) = render(egui::vec2(1440., 960.), &mut panel, Some(&document), None);
+        let (probes, _) = render(egui::vec2(1440., 960.), &mut panel, Some(&document()), None);
         assert!(probes.iter().all(|(key, _)| !key.starts_with("workflow.node.")), "没有选中对象时不画节点");
-        near(rect(&probes, "workflow.flow").height(), 210., "空流程高度");
-        let mut panel = WorkflowPanel::default();
-        let (probes, _) = render(egui::vec2(1440., 960.), &mut panel, None, Some(DOOR));
-        assert!(probes.iter().all(|(key, _)| !key.starts_with("workflow.node.")), "文档未加载时不画节点");
+        let (state, state_texts) = state_panel::take_probes();
+        let enabled = state_texts.iter().rev().find(|(key, _)| key == "state.button.enabled").map(|(_, value)| value.as_str());
+        assert_eq!(enabled, Some("false"), "采用节点修改不可用");
+        let size = egui::vec2(1440., 960.);
+        let target = rect(&state, "state.action").center();
+        // 空态点击不带选中对象，按悬停、按下、松开各画一帧。
+        draw(&ctx, size, &mut panel, Some(&document()), None, vec![egui::Event::PointerMoved(target)]);
+        draw(&ctx, size, &mut panel, Some(&document()), None, vec![
+            egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ]);
+        draw(&ctx, size, &mut panel, Some(&document()), None, vec![
+            egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        assert_eq!(INTENT.with_borrow(|slot| *slot), Some(WorkflowIntent::BackToScene));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use crate::{
     capture_panel::check,
     design::{self, ButtonKind, Tone},
     icons, map_copy, shell::{line, paint_line},
+    state_panel::{self, Content, Picked, Status},
     workflow_panel::{access, entries, head},
 };
 use eframe::egui::{self, RichText, Stroke};
@@ -84,6 +85,8 @@ pub(crate) enum PublishIntent {
     UploadAgain,
     /// 去封面与截图页准备宣传素材。
     PromotionalMedia,
+    /// 查看所选目标的组件要求。
+    ViewComponents,
 }
 
 #[derive(Default)]
@@ -150,6 +153,30 @@ impl PublishPanel {
         });
         record_text("publish.state", state);
         record_text("publish.target", target.id());
+        // 当前版本既不出包也不上传时，按状态补稿逐条写明目标检查、生成成品与平台上传都尚未提供。
+        let unavailable = !facts.build_available && !facts.upload_available && facts.build == Build::NotRun;
+        record_text("publish.unavailable", if unavailable { "true" } else { "false" });
+        if unavailable {
+            let rows = vec![
+                copy.t("publish.ui.build.not_run").to_owned(),
+                copy.t("publish.ui.unavailable.check").to_owned(),
+                copy.t("publish.ui.unavailable.build").to_owned(),
+                copy.t("publish.ui.unavailable.upload").to_owned(),
+            ];
+            let content = Content {
+                heading: copy.t("states.publish-unavailable.content"), icon: "地球", title: copy.t("publish.ui.unavailable.build").to_owned(),
+                note: None, footnote: None, dark: false,
+                action: (copy.t("states.publish-unavailable.action"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
+                button: (copy.t("publish.writer.action.2"), false), notes: Vec::new(),
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(PublishIntent::ViewComponents),
+                _ => None,
+            };
+        }
         ui.add_space(6.);
         let width = ui.available_width();
         if width >= 525. {
@@ -615,18 +642,24 @@ mod tests {
 
     #[test]
     fn unavailable_actions_stay_disabled() {
+        // 当前版本既不出包也不上传：按状态补稿逐条写明，生成成品禁用，左栏入口查看目标要求。
         let ctx = egui::Context::default();
         style(&ctx);
         let size = egui::vec2(1440., 960.);
         let mut panel = PublishPanel::default();
         let unavailable = PublishFacts { build_available: false, upload_available: false, ..facts(Build::NotRun) };
         let (probes, texts) = render(size, &mut panel, unavailable);
-        assert_eq!(text(&texts, "publish.action.1.enabled"), "false");
-        assert_eq!(text(&texts, "publish.action.2.enabled"), "true", "画质建议是本地预览，保持可用");
-        click(&ctx, size, &mut panel, unavailable, rect(&probes, "publish.action.1").center());
-        assert_eq!(INTENT.with_borrow(|slot| *slot), None, "未提供的检查不会发出意图");
+        assert_eq!(text(&texts, "publish.unavailable"), "true");
+        assert!(probes.iter().all(|(key, _)| !key.starts_with("publish.entry")), "能力未提供时不画目标列表");
+        let (state, state_texts) = state_panel::take_probes();
+        assert_eq!(text(&state_texts, "state.button.enabled"), "false", "生成成品不可用");
+        assert!(state_texts.iter().any(|(key, value)| key == "state.row.2" && value.ends_with("yet.")), "原因行写明出包尚未提供");
+        let button = rect(&state, "state.button");
+        click(&ctx, size, &mut panel, unavailable, button.center());
+        assert_eq!(INTENT.with_borrow(|slot| *slot), None, "未提供的出包不会发出意图");
+        click(&ctx, size, &mut panel, unavailable, rect(&state, "state.action").center());
+        assert_eq!(INTENT.with_borrow(|slot| *slot), Some(PublishIntent::ViewComponents));
     }
-
     #[test]
     fn quality_preview_switches_state_and_resets_on_target() {
         let ctx = egui::Context::default();

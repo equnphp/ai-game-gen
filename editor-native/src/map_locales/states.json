@@ -1,0 +1,956 @@
+{
+  "states.shared.content": [
+    "Current content",
+    "当前内容",
+    "目前內容",
+    "現在の内容",
+    "현재 내용",
+    "Contenido actual",
+    "Contenu actuel"
+  ],
+  "states.shared.status": [
+    "Status and next steps",
+    "状态与下一步",
+    "狀態與下一步",
+    "状態と次の操作",
+    "상태 및 다음 단계",
+    "Estado y próximos pasos",
+    "État et prochaines étapes"
+  ],
+  "states.shared.unavailable": [
+    "Unavailable",
+    "尚不可用",
+    "尚無法使用",
+    "利用できません",
+    "사용할 수 없음",
+    "No disponible",
+    "Indisponible"
+  ],
+  "states.shared.reason.1": [
+    "Show the reason without requiring hover. Enable the action when the required capability becomes available.",
+    "原因直接可见，不依赖鼠标悬停。按实际能力恢复可用，",
+    "原因直接顯示，不需滑鼠停留。功能具備所需能力後即可啟用。",
+    "理由はホバーせずに確認できます。必要な機能が利用可能になった時点で操作を有効にします。",
+    "마우스를 올리지 않아도 이유가 보입니다. 필요한 기능이 준비되면 동작을 활성화합니다.",
+    "Muestra el motivo sin pasar el puntero. Habilita la acción cuando esté disponible la capacidad necesaria.",
+    "Affichez le motif sans survol. Activez l’action lorsque la fonctionnalité requise est disponible."
+  ],
+  "states.shared.reason.2": [
+    "Use the actual state to enable the action; a review switch cannot change it.",
+    "不由示例状态开关触发。",
+    "由實際狀態決定是否啟用，評審切換鈕不改變狀態。",
+    "操作の有効化は実際の状態に基づき、レビュー用の切り替えでは行いません。",
+    "동작 활성화는 실제 상태에 따르며 검토용 전환으로 바뀌지 않습니다.",
+    "Habilita la acción según el estado real; el conmutador de revisión no lo cambia.",
+    "L’activation dépend de l’état réel ; le sélecteur de révision ne le modifie pas."
+  ],
+  "states.shared.workspace_note": [
+    "The existing project and its rules are preserved.",
+    "原有工程与业务语义保留",
+    "既有專案及其規則會保留",
+    "既存のプロジェクトとルールを保持します",
+    "기존 프로젝트와 규칙을 유지합니다",
+    "Se conservan el proyecto existente y sus reglas.",
+    "Le projet existant et ses règles sont conservés."
+  ],
+  "states.native-device.page": [
+    "Native 3D viewport unavailable",
+    "原生 3D 视口不可用",
+    "原生 3D 視口無法使用",
+    "ネイティブ 3D ビューポートを利用できません",
+    "네이티브 3D 뷰포트를 사용할 수 없음",
+    "Vista 3D nativa no disponible",
+    "Vue 3D native indisponible"
+  ],
+  "states.native-device.content": [
+    "Native 3D viewport",
+    "原生 3D 视口",
+    "原生 3D 視口",
+    "ネイティブ 3D ビューポート",
+    "네이티브 3D 뷰포트",
+    "Vista 3D nativa",
+    "Vue 3D native"
+  ],
+  "states.native-device.status": [
+    "Editable properties",
+    "可用的属性编辑",
+    "可編輯的屬性",
+    "編集可能なプロパティ",
+    "편집할 수 있는 속성",
+    "Propiedades editables",
+    "Propriétés modifiables"
+  ],
+  "states.native-device.action": [
+    "View device details",
+    "查看设备原因",
+    "查看裝置原因",
+    "デバイスの詳細を確認",
+    "기기 오류 원인 보기",
+    "Ver detalles del dispositivo",
+    "Voir les détails de l’appareil"
+  ],
+  "states.native-device.button": [
+    "Edit by dragging",
+    "拖动编辑",
+    "拖曳編輯",
+    "ドラッグで編集",
+    "끌어서 편집",
+    "Editar arrastrando",
+    "Modifier par glisser-déplacer"
+  ],
+  "states.native-device.footnote": [
+    "The viewport will restart when the device recovers. Unconfirmed gestures will not replay automatically.",
+    "设备恢复后建立新视口，旧的未确认手势不自动重放。",
+    "裝置恢復後會重建視口，未確認的操作不會自動重播。",
+    "デバイスの復旧後にビューポートを再作成します。未確定の操作は自動で再実行されません。",
+    "기기가 복구되면 뷰포트를 다시 만듭니다. 확인되지 않은 동작은 자동으로 다시 실행되지 않습니다.",
+    "La vista se restablece cuando se recupera el dispositivo. Los gestos sin confirmar no se repiten automáticamente.",
+    "La vue est recréée après le rétablissement de l’appareil. Les gestes non confirmés ne sont pas rejoués automatiquement."
+  ],
+  "states.native-device.tree.note": [
+    "You can still select objects in the scene tree. The current selection is preserved.",
+    "场景树仍可选中对象，不以视口失败抹除原有选择。",
+    "仍可在場景樹中選取物件，目前的選取項目會保留。",
+    "シーンツリーでオブジェクトを引き続き選択できます。現在の選択は保持されます。",
+    "장면 트리에서 계속 객체를 선택할 수 있습니다. 현재 선택은 유지됩니다.",
+    "Aún puedes seleccionar objetos en el árbol de escena. Se conserva la selección actual.",
+    "Vous pouvez toujours sélectionner des objets dans l’arborescence. La sélection actuelle est conservée."
+  ],
+  "states.native-device.row.1": [
+    "Selected object: {0}",
+    "选中对象：{0}",
+    "已選取物件：{0}",
+    "選択中のオブジェクト：{0}",
+    "선택한 객체: {0}",
+    "Objeto seleccionado: {0}",
+    "Objet sélectionné : {0}"
+  ],
+  "states.native-device.row.2": [
+    "Original transforms and references",
+    "原工程变换与引用",
+    "原專案的變換與參照",
+    "元のプロジェクトの変換と参照",
+    "원본 프로젝트의 변환 및 참조",
+    "Transformaciones y referencias originales",
+    "Transformations et références d’origine"
+  ],
+  "states.native-device.row.3": [
+    "Properties use the saved revision. Only registered writable fields can be edited.",
+    "按已保存版本读取；仅开放已登记、可写的属性。",
+    "屬性讀自已儲存版本，僅可編輯已登錄且可寫入的欄位。",
+    "保存済みバージョンを読み込みます。登録済みで書き込み可能な項目だけ編集できます。",
+    "저장된 버전에서 속성을 불러옵니다. 등록되어 있고 쓰기 가능한 필드만 편집할 수 있습니다.",
+    "Las propiedades proceden de la versión guardada. Solo se pueden editar los campos registrados que admiten escritura.",
+    "Les propriétés proviennent de la version enregistrée. Seuls les champs enregistrés et modifiables sont accessibles en écriture."
+  ],
+  "states.native-device.row.4": [
+    "Read-only and unsupported fields show their own reasons. Other properties remain editable while the viewport is unavailable.",
+    "若对象只读或该字段尚未支持，显示其实际原因。视口故障不等同于整个工程不能编辑。",
+    "唯讀及不支援的欄位會顯示原因。視口無法使用時，其他可寫欄位仍可編輯。",
+    "読み取り専用または未対応の項目には理由を表示します。ビューポートの停止中も他の項目は編集できます。",
+    "읽기 전용이거나 지원되지 않는 필드는 이유가 표시됩니다. 뷰포트를 사용할 수 없어도 다른 속성을 편집할 수 있습니다.",
+    "Los campos de solo lectura o no compatibles muestran el motivo. Las demás propiedades se pueden editar aunque la vista no esté disponible.",
+    "Le motif est indiqué pour les champs en lecture seule ou non pris en charge. Les autres propriétés restent modifiables."
+  ],
+  "states.native-device.inspector.action": [
+    "View object properties",
+    "查看对象属性",
+    "查看物件屬性",
+    "オブジェクトのプロパティを見る",
+    "객체 속성 보기",
+    "Ver propiedades del objeto",
+    "Voir les propriétés de l’objet"
+  ],
+  "states.scene-empty.page": [
+    "Empty scene and capabilities",
+    "场景空态与能力说明",
+    "空場景與功能說明",
+    "空のシーンと利用できる機能",
+    "빈 장면 및 기능",
+    "Escena vacía y funciones disponibles",
+    "Scène vide et fonctionnalités"
+  ],
+  "states.scene-empty.content": [
+    "Scene workspace",
+    "场景工作区",
+    "場景工作區",
+    "シーン作業領域",
+    "장면 작업 공간",
+    "Área de trabajo de la escena",
+    "Espace de travail de la scène"
+  ],
+  "states.scene-empty.note": [
+    "Start by viewing the project and assets. If this build cannot add objects, disable the action and show the specific reason.",
+    "先查看工程和资源。当前构建未提供新增对象时，显示具体原因并禁用对应操作。",
+    "先查看專案與資源。若目前版本無法新增物件，請停用操作並顯示具體原因。",
+    "プロジェクトとアセットを確認します。オブジェクトを追加できないビルドでは、操作を無効にして理由を表示します。",
+    "프로젝트와 리소스를 먼저 확인합니다. 이 빌드에서 객체를 추가할 수 없으면 동작을 비활성화하고 이유를 표시합니다.",
+    "Consulta primero el proyecto y los recursos. Si esta versión no permite añadir objetos, deshabilita la acción y muestra el motivo.",
+    "Consultez d’abord le projet et les ressources. Si cette version ne permet pas d’ajouter des objets, désactivez l’action et affichez le motif."
+  ],
+  "states.scene-empty.footnote": [
+    "An empty scene is distinct from a viewport error. The existing project files remain available.",
+    "空场景 ≠ 视口故障；已有工程文件保持可用。",
+    "空場景與視口故障是不同狀態。既有專案檔案仍可使用。",
+    "空のシーンとビューポートのエラーは別の状態です。既存のプロジェクトファイルは引き続き使用できます。",
+    "빈 장면은 뷰포트 오류와 구분됩니다. 기존 프로젝트 파일은 계속 사용할 수 있습니다.",
+    "Una escena vacía y un fallo de la vista son estados distintos. Los archivos del proyecto siguen disponibles.",
+    "Une scène vide et une erreur de la vue sont deux états distincts. Les fichiers du projet restent disponibles."
+  ],
+  "states.scene-empty.action": [
+    "View project assets",
+    "查看工程资源",
+    "查看專案資源",
+    "プロジェクトのアセットを表示",
+    "프로젝트 리소스 보기",
+    "Ver recursos del proyecto",
+    "Voir les ressources du projet"
+  ],
+  "states.scene-empty.button": [
+    "Add object",
+    "新增对象",
+    "新增物件",
+    "オブジェクトを追加",
+    "객체 추가",
+    "Añadir objeto",
+    "Ajouter un objet"
+  ],
+  "states.workflow-empty.page": [
+    "No object selected for the workflow",
+    "工作流未选择对象",
+    "工作流程尚未選取物件",
+    "ワークフローのオブジェクトが未選択です",
+    "워크플로에서 선택한 객체가 없음",
+    "No se ha seleccionado un objeto para el flujo",
+    "Aucun objet sélectionné pour le flux"
+  ],
+  "states.workflow-empty.note": [
+    "When no object is selected, do not show sample nodes or connections.",
+    "当前没有已选对象，不显示示例节点或连线。",
+    "沒有選取物件時，不顯示範例節點或連線。",
+    "オブジェクトが未選択の場合、サンプルのノードや接続は表示しません。",
+    "선택한 객체가 없으면 예시 노드나 연결을 표시하지 않습니다.",
+    "Si no se ha seleccionado un objeto, no muestres nodos ni conexiones de ejemplo.",
+    "Si aucun objet n’est sélectionné, n’affichez pas de nœuds ni de connexions d’exemple."
+  ],
+  "states.workflow-empty.footnote": [
+    "Select an available object in the scene tree. Node types and units depend on the capabilities in use.",
+    "从场景树选择可用对象；节点类型和单位由实际能力提供。",
+    "從場景樹選取可用物件。節點類型與單位依實際功能而定。",
+    "シーンツリーで利用可能なオブジェクトを選択します。ノードの種類と単位は利用できる機能に従います。",
+    "장면 트리에서 사용 가능한 객체를 선택합니다. 노드 유형과 단위는 실제 지원 기능에 따릅니다.",
+    "Selecciona un objeto disponible en el árbol de escena. Los tipos de nodo y las unidades dependen de las funciones disponibles.",
+    "Sélectionnez un objet disponible dans l’arborescence. Les types de nœuds et les unités dépendent des fonctionnalités disponibles."
+  ],
+  "states.workflow-empty.action": [
+    "Select an object in the scene",
+    "前往场景选择对象",
+    "前往場景選取物件",
+    "シーンでオブジェクトを選択",
+    "장면에서 객체 선택",
+    "Seleccionar un objeto en la escena",
+    "Sélectionner un objet dans la scène"
+  ],
+  "states.workflow-empty.button": [
+    "Apply node changes",
+    "采用节点修改",
+    "套用節點變更",
+    "ノードの変更を適用",
+    "노드 변경 적용",
+    "Aplicar cambios a los nodos",
+    "Appliquer les modifications de nœuds"
+  ],
+  "states.workflow-empty.row.1": [
+    "Leave example rules blank.",
+    "不预填示例规则",
+    "不預填範例規則",
+    "サンプルルールをあらかじめ入力しません",
+    "예시 규칙을 미리 채우지 않습니다",
+    "Deja en blanco las reglas de ejemplo.",
+    "Ne préremplissez pas de règles d’exemple."
+  ],
+  "states.workflow-empty.row.2": [
+    "Keep manually created nodes and the original revision.",
+    "保持手工节点与原版本",
+    "保留手動建立的節點與原版本",
+    "手動作成したノードと元のバージョンを保持します",
+    "수동으로 만든 노드와 원본 버전을 유지합니다",
+    "Conserva los nodos manuales y la versión original.",
+    "Conservez les nœuds créés manuellement et la version d’origine."
+  ],
+  "states.workflow-empty.row.3": [
+    "Treat an empty selection separately from a node loading failure.",
+    "不把无选中项当成节点加载失败",
+    "將未選取物件與節點載入失敗分開處理",
+    "未選択とノードの読み込み失敗を区別します",
+    "선택 없음과 노드 로딩 실패를 구분합니다",
+    "Distingue la ausencia de selección de un fallo al cargar los nodos.",
+    "Distinguez l’absence de sélection d’un échec de chargement des nœuds."
+  ],
+  "states.publish-unavailable.page": [
+    "3D target features unavailable",
+    "3D 目标能力尚未提供",
+    "3D 目標功能尚未提供",
+    "3D ターゲットの機能はまだ利用できません",
+    "3D 대상 기능을 아직 사용할 수 없음",
+    "Funciones de destino 3D no disponibles",
+    "Fonctionnalités de la cible 3D indisponibles"
+  ],
+  "states.publish-unavailable.content": [
+    "Current target",
+    "当前目标",
+    "目前目標",
+    "現在のターゲット",
+    "현재 대상",
+    "Destino actual",
+    "Cible actuelle"
+  ],
+  "states.publish-unavailable.note": [
+    "Selected target: H5. No build yet. Show the target check and completed artifact status separately.",
+    "所选目标：H5。尚未出包；目标检查与完整产物状态分别显示。",
+    "所選目標：H5。尚未產生套件。請分開顯示目標檢查和完整產物狀態。",
+    "選択したターゲット：H5。未ビルドです。ターゲットの確認と完成した成果物の状態を分けて表示します。",
+    "선택한 대상: H5. 아직 빌드되지 않았습니다. 대상 검사와 완료된 결과물 상태를 따로 표시합니다.",
+    "Destino seleccionado: H5. Aún no hay una compilación. Muestra por separado la comprobación del destino y el estado del paquete final.",
+    "Cible sélectionnée : H5. Aucun paquet généré. Affichez séparément la vérification de la cible et l’état du livrable final."
+  ],
+  "states.publish-unavailable.footnote": [
+    "The target remains in scope. This build does not provide the required capability yet.",
+    "这是当前构建的能力缺口，不表示从产品范围删除该目标。",
+    "此目標仍在產品範圍內，目前版本尚未提供所需功能。",
+    "このターゲットは対象に含まれます。現在のビルドでは必要な機能がまだ利用できません。",
+    "이 대상은 제품 범위에 포함되며, 현재 빌드에는 필요한 기능이 아직 없습니다.",
+    "El destino sigue incluido. Esta versión aún no ofrece la función necesaria.",
+    "La cible reste prévue. Cette version ne fournit pas encore la fonctionnalité requise."
+  ],
+  "states.publish-unavailable.action": [
+    "View target requirements",
+    "查看目标要求",
+    "查看目標要求",
+    "ターゲットの要件を表示",
+    "대상 요구 사항 보기",
+    "Ver requisitos del destino",
+    "Voir les exigences de la cible"
+  ],
+  "states.clip-empty.page": [
+    "No clips and encoder unavailable",
+    "无片段与缺少编码器",
+    "沒有片段且缺少編碼器",
+    "クリップがなく、エンコーダーも利用できません",
+    "클립 없음 및 인코더 사용 불가",
+    "Sin clips y sin codificador disponible",
+    "Aucun extrait et encodeur indisponible"
+  ],
+  "states.clip-empty.title": [
+    "No clips yet",
+    "尚无片段",
+    "尚無片段",
+    "クリップがまだありません",
+    "아직 클립이 없음",
+    "Aún no hay clips",
+    "Aucun extrait pour l’instant"
+  ],
+  "states.clip-empty.footnote": [
+    "With no footage, leave the timeline and output empty.",
+    "不显示示意片段、示例时间轴或虚构成片。",
+    "沒有素材時，時間軸和輸出維持空白。",
+    "素材がない場合、タイムラインと出力は空のままにします。",
+    "영상이 없으면 타임라인과 출력 결과를 비워 둡니다.",
+    "Sin material, deja vacías la línea de tiempo y la salida.",
+    "Sans média, laissez la timeline et la sortie vides."
+  ],
+  "states.clip-empty.action": [
+    "Go to covers and screenshots",
+    "前往封面与截图",
+    "前往封面與截圖",
+    "カバーとスクリーンショットへ",
+    "표지 및 스크린샷으로 이동",
+    "Ir a portadas y capturas",
+    "Accéder aux couvertures et captures"
+  ],
+  "states.clip-empty.row.1": [
+    "Media source: none selected",
+    "媒体来源：未选择",
+    "媒體來源：未選取",
+    "メディアのソース：未選択",
+    "미디어 소스: 선택 안 함",
+    "Fuente multimedia: sin seleccionar",
+    "Source du média : non sélectionnée"
+  ],
+  "states.clip-empty.row.3": [
+    "Local MP4 export: unavailable",
+    "导出本机 MP4：不可用",
+    "本機 MP4 匯出：無法使用",
+    "ローカル MP4 書き出し：利用不可",
+    "로컬 MP4 내보내기: 사용 불가",
+    "Exportación local a MP4: no disponible",
+    "Export MP4 local : indisponible"
+  ],
+  "states.clip-empty.row.4": [
+    "Existing covers and build outputs are preserved.",
+    "既有封面与出包结果保持",
+    "既有封面與套件產物會保留",
+    "既存のカバーとビルド成果物は保持されます",
+    "기존 표지와 빌드 결과물은 유지됩니다",
+    "Se conservan las portadas y los paquetes existentes.",
+    "Les couvertures et les paquets existants sont conservés."
+  ],
+  "states.evidence-empty.note": [
+    "Run records come from playtests and replays. Open Playtest Tuning to see what you can run.",
+    "记录来自真实试玩与回放。可前往调参查看当前试玩能力。",
+    "紀錄來自實際試玩與重播。請到試玩調整查看可執行的項目。",
+    "実行記録は実際のプレイテストとリプレイから作成されます。試遊の調整で利用できる機能を確認できます。",
+    "실행 기록은 실제 플레이테스트와 리플레이에서 생성됩니다. 플레이테스트 조정에서 실행 가능 여부를 확인하세요.",
+    "Los registros proceden de pruebas y repeticiones. Abre Ajustes de prueba para ver qué puedes ejecutar.",
+    "Les journaux proviennent des tests et des relectures. Ouvrez les réglages de test pour voir les actions disponibles."
+  ],
+  "states.evidence-empty.footnote": [
+    "Without a recorded run, omit events, duration, and pass or fail results.",
+    "没有记录时不显示示例事件、时长、通过或失败。",
+    "沒有紀錄時，不顯示事件、時間長度或通過與失敗結果。",
+    "実行記録がない場合は、イベント、所要時間、合否を表示しません。",
+    "실행 기록이 없으면 이벤트, 소요 시간, 통과 여부를 표시하지 않습니다.",
+    "Si no hay un registro, omite los eventos, la duración y los resultados de aprobado o fallido.",
+    "Sans journal, n’affichez ni événements, ni durée, ni résultat de réussite ou d’échec."
+  ],
+  "states.evidence-empty.row.1": [
+    "Original run: {0}",
+    "原运行：{0}",
+    "原始執行：{0}",
+    "元の実行：{0}",
+    "원본 실행: {0}",
+    "Ejecución original: {0}",
+    "Exécution d’origine : {0}"
+  ],
+  "states.evidence-empty.row.2": [
+    "Inputs and seed: {0}",
+    "输入与种子：{0}",
+    "輸入與種子：{0}",
+    "入力とシード：{0}",
+    "입력과 시드: {0}",
+    "Entradas y semilla: {0}",
+    "Entrées et graine : {0}"
+  ],
+  "states.evidence-empty.row.4": [
+    "Events and manual audio/video observations are recorded separately.",
+    "事件与人工音画观察分别登记",
+    "事件與人工影音觀察分開記錄",
+    "イベントと手動での映像・音声の確認は別々に記録します",
+    "이벤트와 수동 영상·오디오 관찰은 별도로 기록됩니다.",
+    "Los eventos y las observaciones manuales de audio y vídeo se registran por separado.",
+    "Les événements et les observations manuelles de l’audio et de la vidéo sont consignés séparément."
+  ],
+  "states.tuning-empty.page": [
+    "No tunable parameters and playtesting unavailable",
+    "无可调参数与试玩不可用",
+    "没有可調參數且無法試玩",
+    "調整できるパラメーターがなく、試遊も利用できません",
+    "조정할 매개변수 없음 및 플레이테스트 사용 불가",
+    "Sin parámetros ajustables y sin prueba disponible",
+    "Aucun paramètre réglable et test indisponible"
+  ],
+  "states.tuning-empty.note": [
+    "Leave guard and speed fields blank. If in-editor 3D playtesting is unavailable in this version, show the reason separately.",
+    "不预填示例守卫或速度。当前版本未提供编辑器内 3D 试玩时，单独说明。",
+    "不預填範例守衛或速度。若目前版本尚未提供編輯器內 3D 試玩，請單獨說明。",
+    "サンプルの警備員や速度を事前入力しません。エディタ内の 3D 試遊が利用できない場合は、別途理由を表示します。",
+    "예시 경비원이나 속도를 미리 채우지 않습니다. 편집기 내 3D 플레이테스트를 사용할 수 없다면 이유를 별도로 표시합니다.",
+    "Deja en blanco el guardia y la velocidad de ejemplo. Si la prueba 3D integrada no está disponible, muestra el motivo por separado.",
+    "Ne préremplissez ni garde ni vitesse d’exemple. Si le test 3D intégré est indisponible, affichez le motif séparément."
+  ],
+  "states.tuning-empty.footnote": [
+    "The scene determines which objects can be tuned, their original values, ranges, and units.",
+    "可调对象、原值、范围和单位来自实际场景。",
+    "可調整物件、原值、範圍與單位由場景提供。",
+    "調整対象、元の値、範囲、単位はシーンから取得します。",
+    "조정 가능한 객체, 원래 값, 범위 및 단위는 장면에서 가져옵니다.",
+    "La escena determina los objetos ajustables, sus valores originales, rangos y unidades.",
+    "La scène détermine les objets réglables, leurs valeurs d’origine, leurs plages et leurs unités."
+  ],
+  "states.tuning-empty.action": [
+    "Back to scene",
+    "返回场景",
+    "返回場景",
+    "シーンに戻る",
+    "장면으로 돌아가기",
+    "Volver a la escena",
+    "Revenir à la scène"
+  ],
+  "states.tuning-empty.row.1": [
+    "Variants: {0} / {1}",
+    "方案：{0} / {1}",
+    "方案：{0}／{1}",
+    "バリエーション：{0}／{1}",
+    "안: {0} / {1}",
+    "Variantes: {0} / {1}",
+    "Variantes : {0} / {1}"
+  ],
+  "states.tuning-empty.row.3": [
+    "No parameters are available to apply.",
+    "采用选中参数：无可用参数",
+    "沒有可套用的參數。",
+    "適用できるパラメーターがありません。",
+    "적용할 수 있는 매개변수가 없습니다.",
+    "No hay parámetros disponibles para aplicar.",
+    "Aucun paramètre ne peut être appliqué."
+  ],
+  "states.imports-ready.page": [
+    "Before import preflight",
+    "选择文件之前的导入预检",
+    "選取檔案前的匯入預檢",
+    "ファイル選択前のインポート事前確認",
+    "파일 선택 전 가져오기 사전 점검",
+    "Antes de la comprobación previa de importación",
+    "Avant la vérification préalable à l’importation"
+  ],
+  "states.imports-ready.note": [
+    "No source selected. Meshes, textures, and animations will be checked during preflight.",
+    "尚未选择来源。没有预检结果，不标记网格、纹理或动画已通过。",
+    "尚未選取來源。網格、紋理與動畫會在預檢時檢查。",
+    "ソースが選択されていません。メッシュ、テクスチャ、アニメーションは事前確認で検査します。",
+    "소스를 선택하지 않았습니다. 메시, 텍스처, 애니메이션은 사전 점검에서 검사합니다.",
+    "Aún no se ha seleccionado una fuente. La comprobación previa revisará mallas, texturas y animaciones.",
+    "Aucune source sélectionnée. La vérification préalable contrôlera les maillages, textures et animations."
+  ],
+  "states.imports-ready.footnote": [
+    "Show “Ready for import preflight” after the file is selected and authorized. Show the actual result after the check completes.",
+    "选定并授权后才显示“可以开始导入预检”；实际检查完成后才显示结果。",
+    "選取檔案並授權後顯示「可以開始匯入預檢」，檢查完成後才顯示實際結果。",
+    "ファイルの選択とアクセス許可の後に事前確認の準備完了を表示し、確認が終わってから実際の結果を表示します。",
+    "파일을 선택하고 접근을 허용한 뒤 사전 점검 준비 완료를 표시합니다. 점검이 끝나면 실제 결과를 표시합니다.",
+    "Muestra «Listo para la comprobación previa» después de seleccionar y autorizar el archivo. Muestra el resultado cuando termine la comprobación.",
+    "Affichez « Prêt pour le précontrôle » après la sélection et l’autorisation du fichier. Affichez le résultat une fois la vérification terminée."
+  ],
+  "states.imports-ready.action": [
+    "Choose local file",
+    "选择本地文件",
+    "選取本機檔案",
+    "ローカルファイルを選択",
+    "로컬 파일 선택",
+    "Elegir archivo local",
+    "Choisir un fichier local"
+  ],
+  "states.imports-ready.row.1": [
+    "Source: none selected",
+    "来源：未选择",
+    "來源：未選取",
+    "ソース：未選択",
+    "소스: 선택 안 함",
+    "Fuente: sin seleccionar",
+    "Source : non sélectionnée"
+  ],
+  "states.imports-ready.row.2": [
+    "Dependencies and license: pending read",
+    "依赖与许可：待读取",
+    "相依項目與授權：等待读取",
+    "依存関係とライセンス：読み込み待ち",
+    "종속성 및 라이선스: 읽기 대기",
+    "Dependencias y licencia: pendientes de lectura",
+    "Dépendances et licence : en attente de lecture"
+  ],
+  "states.imports-ready.row.3": [
+    "Meshes, materials, and animations: {0}",
+    "网格、材质与动画：{0}",
+    "網格、材質與動畫：{0}",
+    "メッシュ、マテリアル、アニメーション：{0}",
+    "메시, 머티리얼 및 애니메이션: {0}",
+    "Mallas, materiales y animaciones: {0}",
+    "Maillages, matériaux et animations : {0}"
+  ],
+  "states.imports-ready.row.4": [
+    "Advanced input includes manual file path entry.",
+    "高级输入：保留手工路径入口",
+    "進階輸入保留手動輸入檔案路徑。",
+    "詳細入力ではファイルパスを手動で入力できます。",
+    "고급 입력에는 파일 경로 수동 입력이 포함됩니다.",
+    "La entrada avanzada admite rutas de archivo manuales.",
+    "La saisie avancée permet de saisir manuellement un chemin de fichier."
+  ],
+  "states.templates-empty.page": [
+    "No bundled templates",
+    "模板库空态",
+    "範本庫尚無範本",
+    "テンプレートがありません",
+    "템플릿 없음",
+    "No hay plantillas incluidas",
+    "Aucun modèle fourni"
+  ],
+  "states.templates-empty.footnote": [
+    "Do not display sample cards as playable templates.",
+    "不展示看似可试玩的示例卡片。",
+    "不要將範例卡片顯示為可試玩的範本。",
+    "サンプルカードを試遊可能なテンプレートとして表示しません。",
+    "예시 카드를 시험 플레이할 수 있는 템플릿으로 표시하지 않습니다.",
+    "No muestres tarjetas de ejemplo como plantillas jugables.",
+    "N’affichez pas les cartes d’exemple comme des modèles jouables."
+  ],
+  "states.templates-empty.row.4": [
+    "Use each template’s actual capabilities to determine availability.",
+    "可用状态按真实模板能力登记",
+    "依範本的實際功能判定可用狀態",
+    "各テンプレートの実際の機能に基づいて利用可否を判断します",
+    "템플릿의 실제 기능에 따라 사용 가능 여부를 결정합니다",
+    "Determina la disponibilidad según las funciones de cada plantilla.",
+    "Déterminez la disponibilité selon les fonctionnalités de chaque modèle."
+  ],
+  "states.capture-empty.page": [
+    "No footage suitable for a cover",
+    "没有合格画面的封面页",
+    "尚無適用畫面的封面頁",
+    "カバーに使える映像がありません",
+    "표지에 사용할 수 있는 영상 없음",
+    "Sin material apto para la portada",
+    "Aucune image adaptée à la couverture"
+  ],
+  "states.capture-empty.footnote": [
+    "Leave the preview empty when there is no eligible recording.",
+    "无真实录像时保持空白，不用示意图填充。",
+    "沒有符合條件的錄影時，保持預覽空白。",
+    "対象となる録画がないときは、プレビューを空のままにします。",
+    "적합한 녹화가 없으면 미리보기를 비워 둡니다.",
+    "Deja la vista previa vacía si no hay una grabación apta.",
+    "Laissez l’aperçu vide en l’absence d’un enregistrement admissible."
+  ],
+  "states.capture-empty.row.2": [
+    "Timecode: {0}",
+    "时间点：{0}",
+    "時間碼：{0}",
+    "タイムコード：{0}",
+    "타임코드: {0}",
+    "Código de tiempo: {0}",
+    "Code temporel : {0}"
+  ],
+  "states.capture-empty.row.3": [
+    "Crop and HUD settings: awaiting footage",
+    "裁切与 HUD 设置：等待媒体",
+    "裁切與 HUD 設定：等待媒體",
+    "切り抜きと HUD 設定：素材待ち",
+    "자르기 및 HUD 설정: 미디어 대기",
+    "Ajustes de recorte y HUD: a la espera de material",
+    "Paramètres de recadrage et de HUD : en attente d’un média"
+  ],
+  "states.capture-empty.row.4": [
+    "The existing cover will stay in use until you replace it.",
+    "已有封面：不会被自动替换",
+    "既有封面會保留，直到你將它替換。",
+    "既存のカバーは、置き換えるまで使用されます。",
+    "기존 표지는 직접 교체할 때까지 유지됩니다.",
+    "La portada actual se seguirá usando hasta que la sustituyas.",
+    "La couverture actuelle reste utilisée jusqu’à son remplacement."
+  ],
+  "states.evidence-observed.page": [
+    "Complete route observed in a real run",
+    "完整路线事件已被真实运行观察",
+    "已在實際執行中觀察完整路線",
+    "実際の実行でルート全体を確認しました",
+    "실제 실행에서 전체 경로를 관찰함",
+    "Ruta completa observada en una ejecución real",
+    "Parcours complet observé lors d’une exécution réelle"
+  ],
+  "states.evidence-observed.content": [
+    "Route events",
+    "路线事件",
+    "路線事件",
+    "ルートのイベント",
+    "경로 이벤트",
+    "Eventos de la ruta",
+    "Événements du parcours"
+  ],
+  "states.evidence-observed.row.1": [
+    "Evidence: route events",
+    "证据：路线事件",
+    "證據：路線事件",
+    "証拠：ルートのイベント",
+    "증거: 경로 이벤트",
+    "Evidencia: eventos de la ruta",
+    "Preuve : événements du parcours"
+  ],
+  "states.evidence-observed.row.2": [
+    "Show the complete route status only when one run records every required event in order.",
+    "完整路线状态只在同一运行中，必需事件及其先后关系均有实际记录时出现。",
+    "同一次執行依序記錄所有必要事件時，才顯示完整路線狀態。",
+    "同一の実行で必須イベントのすべてが順番どおり記録された場合に限り、ルート完了の状態を表示します。",
+    "같은 실행에서 필수 이벤트 전체가 순서대로 기록된 경우에만 전체 경로 상태를 표시합니다.",
+    "Muestra el estado de ruta completa solo si una misma ejecución registra todos los eventos obligatorios en orden.",
+    "Affichez l’état du parcours complet uniquement si une même exécution enregistre tous les événements requis dans l’ordre."
+  ],
+  "states.evidence-observed.row.3": [
+    "Bind the snapshot, rule version, inputs, and seed to the original record. Use the complete route heading only when all required conditions are recorded.",
+    "快照、规则版本、输入与种子绑定原记录；任一必要条件未记录时，不能使用此标题。",
+    "將快照、規則版本、輸入與種子綁定原始紀錄。記錄所有必要條件後才使用完整路線標題。",
+    "スナップショット、ルールのバージョン、入力、シードを元の記録に関連付けます。必要な条件がすべて記録されている場合のみ、ルート完了の見出しを使います。",
+    "스냅샷, 규칙 버전, 입력 및 시드를 원본 기록에 연결합니다. 필수 조건을 모두 기록했을 때만 전체 경로 제목을 사용합니다.",
+    "Vincula la instantánea, la versión de las reglas, las entradas y la semilla al registro original. Usa el título de ruta completa solo si constan todos los requisitos.",
+    "Associez l’instantané, la version des règles, les entrées et la graine au journal d’origine. Utilisez le titre de parcours complet uniquement si toutes les conditions requises sont consignées."
+  ],
+  "states.evidence-observed.row.4": [
+    "Keep the original record when evidence expires. Audio, video, and target-device observations have their own status.",
+    "过期证据保留原记录。真实音画和目标设备观察有自己的状态，不继承路线事件结论。",
+    "證據過期時保留原始紀錄。真實影音與目標裝置觀察各有自己的狀態。",
+    "証拠が期限切れになっても元の記録は保持します。映像・音声と対象デバイスでの確認は、それぞれの状態を持ちます。",
+    "증거가 만료되어도 원본 기록을 유지합니다. 영상·오디오와 대상 기기 관찰에는 각각 별도의 상태가 있습니다.",
+    "Conserva el registro original aunque caduque la evidencia. El audio, el vídeo y las observaciones en el dispositivo de destino tienen su propio estado.",
+    "Conservez le journal original si la preuve expire. L’audio, la vidéo et les observations sur l’appareil cible ont un état distinct."
+  ],
+  "states.evidence-observed.action": [
+    "View original run record",
+    "查看原运行记录",
+    "查看原始執行紀錄",
+    "元の実行記録を見る",
+    "원본 실행 기록 보기",
+    "Ver el registro de la ejecución original",
+    "Voir le journal d’exécution d’origine"
+  ],
+  "states.evidence-observed.event.note": [
+    "Display events in their recorded order for this run.",
+    "按该次运行的实际事件与顺序显示",
+    "依該次執行記錄的實際事件順序顯示",
+    "その実行で記録されたイベントを順番どおりに表示します",
+    "해당 실행에서 기록된 이벤트를 순서대로 표시합니다",
+    "Muestra los eventos en el orden registrado en esta ejecución.",
+    "Affichez les événements dans l’ordre consigné pour cette exécution."
+  ],
+  "states.shared.template_cover": [
+    "Cover",
+    "封面",
+    "封面",
+    "カバー",
+    "표지",
+    "Portada",
+    "Couverture"
+  ],
+  "states.shared.template_cover_full": [
+    "Template cover",
+    "模板封面",
+    "範本封面",
+    "テンプレートのカバー",
+    "템플릿 표지",
+    "Portada de la plantilla",
+    "Couverture du modèle"
+  ],
+  "states.shared.template_cover_sample": [
+    "Sample cover",
+    "封面示例",
+    "封面範例",
+    "カバーのサンプル",
+    "표지 예시",
+    "Ejemplo de portada",
+    "Exemple de couverture"
+  ],
+  "states.shared.template_detail_intro": [
+    "View gameplay, dependencies, and licenses in the details.",
+    "从详情查看玩法、依赖与许可",
+    "在詳細資料中查看玩法、相依項目與授權。",
+    "詳細でゲームプレイ、依存関係、ライセンスを確認できます。",
+    "상세 정보에서 게임 방식, 종속성 및 라이선스를 확인하세요.",
+    "Consulta la jugabilidad, las dependencias y las licencias en los detalles.",
+    "Consultez le déroulement du jeu, les dépendances et les licences dans les détails."
+  ],
+  "states.shared.template_dependency": [
+    "Dependencies",
+    "依赖",
+    "相依項目",
+    "依存関係",
+    "종속성",
+    "Dependencias",
+    "Dépendances"
+  ],
+  "states.shared.template_native_dependency": [
+    "Native 3D viewport and local playtest component",
+    "原生 3D 视口、本机试玩组件",
+    "原生 3D 視口與本機試玩元件",
+    "ネイティブ 3D ビューポートとローカル試遊コンポーネント",
+    "네이티브 3D 뷰포트 및 로컬 플레이테스트 구성 요소",
+    "Vista 3D nativa y componente local de prueba",
+    "Vue 3D native et composant de test local"
+  ],
+  "states.shared.template_asset_rights": [
+    "Check each asset’s source and permitted uses.",
+    "逐项查看实际来源与用途",
+    "逐項查看實際來源與允許用途",
+    "アセットごとに出典と許可された利用方法を確認できます。",
+    "각 리소스의 출처와 허용 용도를 확인하세요.",
+    "Consulta la procedencia y los usos permitidos de cada recurso.",
+    "Consultez la provenance et les usages autorisés de chaque ressource."
+  ],
+  "states.shared.template_requirements_note": [
+    "Dependencies and the ability to create a copy are listed separately.",
+    "实际依赖与创建能力分别列出。",
+    "實際相依項目與建立副本的能力分開列出。",
+    "依存関係とコピーを作成できるかどうかは別に表示します。",
+    "실제 종속성과 사본 생성 가능 여부는 별도로 표시됩니다.",
+    "Las dependencias y la posibilidad de crear una copia se indican por separado.",
+    "Les dépendances et la possibilité de créer une copie sont indiquées séparément."
+  ],
+  "states.shared.template_copy_edit": [
+    "Editing a copy",
+    "副本编辑",
+    "編輯副本",
+    "コピーを編集中",
+    "사본 편집 중",
+    "Editando una copia",
+    "Modification d’une copie"
+  ],
+  "states.shared.template_back": [
+    "Back to template details",
+    "返回模板详情",
+    "返回範本詳細資料",
+    "テンプレートの詳細に戻る",
+    "템플릿 상세 정보로 돌아가기",
+    "Volver a los detalles de la plantilla",
+    "Revenir aux détails du modèle"
+  ],
+  "states.templates-columns.page": [
+    "Templates · Details",
+    "模板库 · 模板详情",
+    "範本庫 · 範本詳細資料",
+    "テンプレート・詳細",
+    "템플릿 · 상세 정보",
+    "Plantillas · Detalles",
+    "Modèles · Détails"
+  ],
+  "states.templates-columns.tag": [
+    "Playable",
+    "可试玩",
+    "可試玩",
+    "試遊できます",
+    "시험 플레이 가능",
+    "Disponible para probar",
+    "Disponible à l’essai"
+  ],
+  "states.templates-columns.note": [
+    "Playtesting uses a separate save slot. Create a copy to edit the template.",
+    "使用独立试玩存档。创建副本后才进入编辑。",
+    "試玩使用獨立存檔。建立副本後才能編輯範本。",
+    "試遊には独立したセーブ枠を使用します。編集するにはコピーを作成してください。",
+    "플레이테스트는 별도 저장 슬롯을 사용합니다. 템플릿을 편집하려면 사본을 만드세요.",
+    "La prueba usa una partida guardada independiente. Crea una copia para editar la plantilla.",
+    "Le test utilise une sauvegarde distincte. Créez une copie pour modifier le modèle."
+  ],
+  "states.templates-playing.page": [
+    "Templates · Playtest in progress",
+    "模板库 · 正在试玩",
+    "範本庫 · 正在試玩",
+    "テンプレート・試遊中",
+    "템플릿 · 시험 플레이 중",
+    "Plantillas · Prueba en curso",
+    "Modèles · Test en cours"
+  ],
+  "states.templates-playing.content": [
+    "Playtest view",
+    "试玩画面",
+    "試玩畫面",
+    "試遊画面",
+    "시험 플레이 화면",
+    "Vista de la prueba",
+    "Vue du test"
+  ],
+  "states.templates-playing.cover.caption": [
+    "Sample playtest view",
+    "试玩画面示例",
+    "試玩畫面範例",
+    "試遊画面のサンプル",
+    "시험 플레이 화면 예시",
+    "Ejemplo de vista de la prueba",
+    "Exemple de vue du test"
+  ],
+  "states.templates-playing.tag": [
+    "Isolated playtest in progress",
+    "独立试玩中",
+    "獨立試玩中",
+    "独立した試遊を実行中",
+    "격리된 시험 플레이 진행 중",
+    "Prueba aislada en curso",
+    "Test isolé en cours"
+  ],
+  "states.templates-playing.footnote": [
+    "Progress is saved only in this playtest’s separate save slot.",
+    "试玩进度只保存在本次隔离存档。",
+    "試玩進度只儲存在本次使用的獨立存檔。",
+    "進行状況は今回の試遊専用のセーブ枠にのみ保存されます。",
+    "진행 상황은 이 시험 플레이의 별도 저장 슬롯에만 저장됩니다.",
+    "El progreso se guarda solo en la partida independiente de esta prueba.",
+    "La progression est enregistrée uniquement dans la sauvegarde propre à ce test."
+  ],
+  "states.templates-missing.page": [
+    "Templates · Local component missing",
+    "模板库 · 缺少本机组件",
+    "範本庫 · 缺少本機元件",
+    "テンプレート・ローカルコンポーネントがありません",
+    "템플릿 · 로컬 구성 요소 없음",
+    "Plantillas · Falta un componente local",
+    "Modèles · Composant local manquant"
+  ],
+  "states.templates-missing.row.5": [
+    "You can still view template details while the component is missing.",
+    "组件缺失时依然可以查看模板资料。",
+    "缺少元件時仍可查看範本資料。",
+    "コンポーネントがなくても、テンプレートの詳細は確認できます。",
+    "구성 요소가 없어도 템플릿 세부 정보를 볼 수 있습니다.",
+    "Puedes consultar los detalles de la plantilla aunque falte el componente.",
+    "Vous pouvez consulter les détails du modèle même si le composant est absent."
+  ],
+  "states.templates-reskin.page": [
+    "Templates · Reskin a copy",
+    "模板库 · 副本换皮",
+    "範本庫 · 更換副本外觀",
+    "テンプレート・コピーの外観を変更",
+    "템플릿 · 사본 외형 변경",
+    "Plantillas · Cambiar el aspecto de una copia",
+    "Modèles · Modifier l’apparence d’une copie"
+  ],
+  "states.templates-reskin.note": [
+    "Compare the candidate with the original binding. Your confirmation updates only this copy.",
+    "对照候选与原绑定，确认后只更新这个副本。",
+    "比較候選資源與原有綁定，確認後只更新此副本。",
+    "候補と元の割り当てを比較してください。確認後はこのコピーのみが更新されます。",
+    "후보와 기존 연결을 비교하세요. 확인하면 이 사본만 업데이트됩니다.",
+    "Compara el recurso candidato con la asociación original. Al confirmar, solo se actualizará esta copia.",
+    "Comparez la ressource proposée à l’association d’origine. La confirmation met à jour uniquement cette copie."
+  ],
+  "states.templates-reskin.reskin.tag": [
+    "Compatibility check passed",
+    "兼容检查通过",
+    "相容性檢查通過",
+    "互換性チェックに合格",
+    "호환성 검사 통과",
+    "Comprobación de compatibilidad superada",
+    "Vérification de compatibilité réussie"
+  ],
+  "states.templates-reskin.row.8": [
+    "Change scope: character appearance",
+    "变更范围：角色外观。",
+    "變更範圍：角色外觀。",
+    "変更範囲：キャラクターの外観",
+    "변경 범위: 캐릭터 외형",
+    "Alcance del cambio: aspecto del personaje",
+    "Périmètre de la modification : apparence du personnage"
+  ],
+  "states.templates-mismatch.page": [
+    "Templates · Incompatible reskin",
+    "模板库 · 换皮不兼容",
+    "範本庫 · 外觀不相容",
+    "テンプレート・外観の交換に互換性がありません",
+    "템플릿 · 호환되지 않는 외형",
+    "Plantillas · Cambio de aspecto incompatible",
+    "Modèles · Apparence incompatible"
+  ],
+  "states.templates-mismatch.row.8": [
+    "Choose an asset with a walk animation.",
+    "请选择有行走动画的资源。",
+    "請選擇有行走動畫的資源。",
+    "歩行アニメーションがあるアセットを選択してください。",
+    "걷기 애니메이션이 있는 리소스를 선택하세요.",
+    "Elige un recurso con animación de caminar.",
+    "Choisissez une ressource dotée d’une animation de marche."
+  ],
+  "states.templates-mismatch.reskin.action": [
+    "Choose another asset",
+    "选择其他资源",
+    "選擇其他資源",
+    "別のアセットを選ぶ",
+    "다른 리소스 선택",
+    "Elegir otro recurso",
+    "Choisir une autre ressource"
+  ]
+}

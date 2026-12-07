@@ -72,13 +72,13 @@
     "Aucune séquence admissible"
   ],
   "capture.empty.note.1": [
-    "Choose a recorded playtest or fixed replay. The design illustration is not game output.",
-    "选择已保存的真实试玩或固定回放；本稿中的画面不能作为游戏输出。",
-    "選擇已儲存的真實試玩或固定回放；本稿中的畫面不能作為遊戲輸出。",
-    "保存済みの実際の試遊または固定リプレイを選択してください。このデザインイラストはゲーム出力ではありません。",
-    "저장된 실제 플레이테스트나 고정 리플레이를 선택하세요. 이 디자인 일러스트는 게임 출력이 아닙니다.",
-    "Elige una prueba guardada real o repetición fija. La ilustración de diseño no es salida del juego.",
-    "Choisis un essai réel enregistré ou une relecture fixe. L’illustration de conception n’est pas une sortie du jeu."
+    "Choose a saved playtest or a fixed replay before selecting and cropping a frame.",
+    "选择已保存的真实试玩或固定回放后，再选帧和裁切。",
+    "選擇已儲存的真實試玩或固定重播後，再選幀及裁切。",
+    "保存済みのプレイテストまたは固定リプレイを選択してから、フレームを選んで切り抜いてください。",
+    "저장된 실제 플레이테스트나 고정 리플레이를 선택한 후 프레임을 선택하고 자르세요.",
+    "Elige una prueba guardada o una repetición fija antes de seleccionar y recortar un fotograma.",
+    "Choisissez une session de test enregistrée ou une lecture fixe avant de sélectionner et recadrer une image."
   ],
   "capture.empty.button.1": [
     "Go to run history",

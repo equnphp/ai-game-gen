@@ -45,13 +45,13 @@
     "La valeur enregistrée a changé. Conservez votre brouillon de transformation et comparez les deux versions avant de valider."
   ],
   "scene.ui.unsupported.note": [
-    "No editable viewport or playability claim. Keep the project and check supported hosts.",
-    "不显示可编辑视口或可玩成功；保留原工程，查看可用宿主。",
-    "不顯示可編輯視口或可玩成功；保留原工程，查看可用宿主。",
-    "編集可能なビューポートやプレイ可能な表示はありません。プロジェクトを保持し、対応するホストを確認してください。",
-    "편집 가능한 뷰포트나 플레이 가능 성공을 표시하지 않습니다. 프로젝트를 유지하고 지원되는 호스트를 확인하세요.",
-    "No se muestra un viewport editable ni se afirma que es jugable. Conserva el proyecto y revisa los hosts compatibles.",
-    "Aucun viewport éditable ni succès de jeu affiché. Conservez le projet et vérifiez les hôtes pris en charge."
+    "The project is preserved. Check the device details; available tree and property editing remain accessible.",
+    "工程已保留。查看设备原因；仍可使用可用的场景树和属性编辑。",
+    "工程已保留。查看裝置原因；仍可使用可用的場景樹及屬性編輯。",
+    "プロジェクトは保持されています。デバイスの詳細を確認してください。利用可能なツリーとプロパティ編集は引き続き使えます。",
+    "프로젝트가 유지됩니다. 기기 세부 정보를 확인하세요. 사용 가능한 장면 트리와 속성 편집은 계속 이용할 수 있습니다.",
+    "El proyecto se conserva. Revisa los detalles del dispositivo; el árbol y la edición de propiedades disponibles siguen accesibles.",
+    "Le projet est conservé. Consultez les détails de l’appareil ; l’arborescence et les propriétés disponibles restent accessibles."
   ],
   "scene.ui.heading.rotate": [
     "Rotation (°)",

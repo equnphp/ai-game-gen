@@ -45,13 +45,13 @@
     "Composant de vue manquant"
   ],
   "scene.state.unsupported": [
-    "WebGL 2 could not start",
-    "设备未能启用 WebGL 2",
-    "裝置無法啟用 WebGL 2",
-    "WebGL 2 を起動できませんでした",
-    "WebGL 2를 시작할 수 없습니다",
-    "No se pudo iniciar WebGL 2",
-    "Impossible de démarrer WebGL 2"
+    "The native 3D viewport could not start",
+    "设备未能启用原生 3D 视口",
+    "裝置無法啟用原生 3D 視口",
+    "ネイティブ 3D ビューポートを起動できませんでした",
+    "네이티브 3D 뷰포트를 시작할 수 없습니다",
+    "No se pudo iniciar la vista 3D nativa",
+    "Impossible de démarrer la vue 3D native"
   ],
   "scene.state.conflict": [
     "Object revision conflict",
@@ -1305,13 +1305,13 @@
     "Orthographique"
   ],
   "scene.unsupported.button.1": [
-    "WebGL 2 could not start",
-    "设备未能启用 WebGL 2",
-    "裝置無法啟用 WebGL 2",
-    "WebGL 2 を起動できませんでした",
-    "WebGL 2를 시작할 수 없습니다",
-    "No se pudo iniciar WebGL 2",
-    "Impossible de démarrer WebGL 2"
+    "The native 3D viewport could not start",
+    "设备未能启用原生 3D 视口",
+    "裝置無法啟用原生 3D 視口",
+    "ネイティブ 3D ビューポートを起動できませんでした",
+    "네이티브 3D 뷰포트를 시작할 수 없습니다",
+    "No se pudo iniciar la vista 3D nativa",
+    "Impossible de démarrer la vue 3D native"
   ],
   "scene.unsupported.heading.1": [
     "Scene tree",

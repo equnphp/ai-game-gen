@@ -4,7 +4,8 @@ use crate::{
     capture_panel::{check, segmented},
     clip_panel::preview,
     design::{self, ButtonKind, Tone},
-    map_copy, shell::{line, paint_line}, workflow_panel::entries,
+    map_copy, shell::{line, paint_line}, state_panel::{self, Content, Picked, Status},
+    workflow_panel::entries,
 };
 use eframe::egui::{self, RichText, Stroke};
 
@@ -119,15 +120,37 @@ impl TuningPanel {
             .or_else(|| Some(copy.t("tuning.ui.scene").to_owned()))
         });
         let (Some(saved), Some(subject)) = (saved, subject) else {
-            // 场景没有可调参数或文档未加载：只显示说明，不画参数控件。
-            let top = ui.cursor().min;
-            design::panel(ui, |ui| {
-                design::panel_heading(ui, copy.t("tuning.title"));
-                design::section_note(ui, copy.t("tuning.ui.no_parameter"));
-            });
-            record_panel(ui, top, "tuning.parameters");
+            // 文档未加载时只给说明；场景没有可调参数时按状态补稿逐条写明原因。
             record_text("tuning.state", "none");
-            return None;
+            if facts.document.is_none() {
+                let top = ui.cursor().min;
+                design::panel(ui, |ui| {
+                    design::panel_heading(ui, copy.t("tuning.title"));
+                    design::section_note(ui, copy.t("tuning.ui.no_parameter"));
+                });
+                record_panel(ui, top, "tuning.parameters");
+                return None;
+            }
+            let rows = vec![
+                copy.t("states.tuning-empty.row.1").replace("{0}", copy.t("tuning.compare.label.4"))
+                    .replace("{1}", copy.t("tuning.compare.label.5")),
+                copy.t("tuning.ui.play.unavailable").to_owned(),
+                copy.t("states.tuning-empty.row.3").to_owned(),
+                copy.t("tuning.leave.note.1").to_owned(),
+            ];
+            let content = Content {
+                heading: copy.t("states.shared.content"), icon: "检查点", title: copy.t("tuning.ui.no_parameter").to_owned(),
+                note: None, footnote: Some(copy.t("states.tuning-empty.footnote").to_owned()), dark: false,
+                action: (copy.t("states.tuning-empty.action"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
+                button: (copy.t("tuning.shared.button.1"), false), notes: Vec::new(),
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(TuningIntent::Leave),
+                _ => None,
+            };
         };
         // 草稿基准：文档版本前进但保存值没变时跟随新版本；保存值变了就是冲突。
         match &self.base {
@@ -229,20 +252,21 @@ impl TuningPanel {
             design::panel_heading(ui, copy.t("tuning.shared.heading.1"));
             ui.spacing_mut().item_spacing.y = 12.;
             preview(ui, &caption, None);
+            // 编辑器内 3D 试玩接入前不可用；数值无效时同样不可用，原因在按钮行下方直接可见。
+            let playable = view.playtest_available && view.valid && !view.busy;
+            let reason_text = if view.valid {
+                copy.t("tuning.ui.play.unavailable").to_owned()
+            } else {
+                copy.t("tuning.shared.error.1").replace("{0}", &number(MIN)).replace("{1}", &number(MAX))
+            };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
-                // 编辑器内 3D 试玩接入前不可用；数值无效时同样不可用，悬停说明原因。
-                let playable = view.playtest_available && view.valid && !view.busy;
                 let response = ui.add_enabled(playable, design::button(copy.t("tuning.shared.button.1"), Some("播放"), ButtonKind::Primary));
                 record("tuning.play", response.rect);
                 record_text("tuning.play.enabled", if playable { "true" } else { "false" });
                 if !playable {
-                    let reason = if view.valid {
-                        copy.t("tuning.ui.play.unavailable").to_owned()
-                    } else {
-                        copy.t("tuning.shared.error.1").replace("{0}", &number(MIN)).replace("{1}", &number(MAX))
-                    };
-                    let _ = response.clone().on_disabled_hover_ui(|ui| { ui.label(RichText::new(reason).size(12.)); });
+                    let hover = reason_text.clone();
+                    let _ = response.clone().on_disabled_hover_ui(move |ui| { ui.label(RichText::new(hover).size(12.)); });
                 }
                 let response = ui.add(design::button(copy.t("tuning.shared.button.2"), Some("旋转"), ButtonKind::Default));
                 record("tuning.reset", response.rect);
@@ -258,6 +282,13 @@ impl TuningPanel {
                     self.stage = Stage::Leave;
                 }
             });
+            // 禁用原因直接显示在按钮行下方（12px、间距 6），不只放在悬停提示里。
+            if !playable {
+                ui.add_space(6.);
+                let reason = ui.label(RichText::new(reason_text.as_str()).size(12.).color(design::MUTED));
+                record("tuning.play.reason", reason.rect);
+                record_text("tuning.play.reason", &reason_text);
+            }
         });
         record_panel(ui, top, "tuning.playtest");
         design::pill(ui, copy.t("tuning.shared.pill.1"), Tone::Info);
@@ -528,13 +559,13 @@ mod tests {
             .unwrap_or_else(|| panic!("缺少布局探针 {name}；已有 {:?}", probes.iter().map(|(key, _)| key).collect::<Vec<_>>())).1
     }
 
+    fn near(actual: f32, expected: f32, what: &str) {
+        assert!((actual - expected).abs() < 0.6, "{what}: {actual} ≠ {expected}");
+    }
+
     fn text<'a>(texts: &'a [(String, String)], name: &str) -> &'a str {
         texts.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
             .unwrap_or_else(|| panic!("缺少文本探针 {name}"))
-    }
-
-    fn near(actual: f32, expected: f32, what: &str) {
-        assert!((actual - expected).abs() < 0.6, "{what}: {actual} ≠ {expected}");
     }
 
     fn style(ctx: &egui::Context) {
@@ -594,6 +625,10 @@ mod tests {
         assert_eq!(text(&texts, "tuning.parameters.title"), "Gate Guard / Parameters");
         assert_eq!(text(&texts, "tuning.change"), "3.2 → 3.2 m/s");
         assert_eq!(text(&texts, "tuning.play.enabled"), "false");
+        // 禁用原因直接画在按钮行下方，文字与悬停提示一致。
+        let reason = rect(&probes, "tuning.play.reason");
+        assert!(reason.top() >= rect(&probes, "tuning.play").bottom() + 5., "原因紧贴在按钮行下方");
+        assert_eq!(text(&texts, "tuning.play.reason"), map_copy::Copy::for_test(0).t("tuning.ui.play.unavailable"));
         assert_eq!(text(&texts, "tuning.error.shown"), "false");
         assert!(probes.iter().any(|(key, _)| key == "tuning.slider"), "有移动速度滑杆");
         assert!(probes.iter().any(|(key, _)| key == "tuning.number"), "有数字输入");

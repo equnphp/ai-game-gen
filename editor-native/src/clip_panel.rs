@@ -3,6 +3,7 @@
 use crate::{
     design::{self, ButtonKind, Tone},
     map_copy, shell::{line, paint_line},
+    state_panel::{self, Content, Picked, Status},
     workflow_panel::entries,
 };
 use eframe::egui::{self, RichText, Stroke};
@@ -82,6 +83,28 @@ impl ClipPanel {
         };
         design::banner(ui, tone, copy.t(title), copy.t(note), |_ui| {});
         record_text("clip.state", state);
+        if facts.clips.is_empty() && !facts.encoder_available {
+            // 既没有片段也没有编码组件：按状态补稿写明媒体来源、编码能力与导出都不可用。
+            let rows = vec![
+                copy.t("states.clip-empty.row.1").to_owned(),
+                copy.t("clip.ui.encoder").to_owned(),
+                copy.t("states.clip-empty.row.3").to_owned(),
+                copy.t("states.clip-empty.row.4").to_owned(),
+            ];
+            let content = Content {
+                heading: copy.t("states.shared.content"), icon: "影片", title: copy.t("states.clip-empty.title").to_owned(),
+                note: Some(copy.t("clip.ui.empty").to_owned()), footnote: None, dark: false,
+                action: (copy.t("states.clip-empty.action"), true),
+            };
+            let status = Status {
+                heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
+                button: (copy.t("clip.shared.button.5"), false), notes: Vec::new(),
+            };
+            return match state_panel::show(ui, content, status) {
+                Some(Picked::Action) => Some(ClipIntent::BackToCapture),
+                _ => None,
+            };
+        }
         ui.add_space(6.);
         // 片段数量变化时按来源顺序重排；播放头不超出时间轴。
         if self.order.len() != facts.clips.len() {
@@ -423,26 +446,21 @@ mod tests {
 
     #[test]
     fn missing_encoder_disables_export() {
-        // 没有编码组件：缺组件状态，导出不可用；查看组件与返回封面是真实入口。
+        // 没有片段也没有编码组件：按状态补稿写明媒体来源、编码能力与导出都不可用；左栏入口去封面与截图。
         let ctx = egui::Context::default();
         style(&ctx);
-        let size = egui::vec2(1440., 960.);
+        let size = egui::Vec2 { x: 1440., y: 960. };
         let mut panel = ClipPanel::default();
         let facts = facts(&[], false, Encode::Idle);
         let (probes, texts) = settle(&ctx, size, &mut panel, facts);
         assert_eq!(text(&texts, "clip.state"), "missing");
-        assert_eq!(text(&texts, "clip.primary.label"), "clip.shared.button.5");
-        assert_eq!(text(&texts, "clip.primary.enabled"), "false");
-        assert!(probes.iter().any(|(key, _)| key == "clip.empty"), "没有片段时显示空态说明");
         assert!(probes.iter().all(|(key, _)| !key.starts_with("clip.row.")), "没有片段时不画示例片段");
-        click(&ctx, size, &mut panel, facts, rect(&probes, "clip.primary").center());
-        assert_eq!(INTENT.with_borrow(|slot| *slot), None, "缺组件时导出不发出意图");
-        click(&ctx, size, &mut panel, facts, rect(&probes, "clip.encoder").center());
-        assert_eq!(INTENT.with_borrow(|slot| *slot), Some(ClipIntent::SeeEncoder));
-        click(&ctx, size, &mut panel, facts, rect(&probes, "clip.back").center());
+        let (state, state_texts) = state_panel::take_probes();
+        assert_eq!(text(&state_texts, "state.button.enabled"), "false", "导出本机 MP4 不可用");
+        assert!(state_texts.iter().any(|(key, value)| key == "state.row.1" && value.contains("encoder")), "原因行里写明编码组件不可用");
+        click(&ctx, size, &mut panel, facts, rect(&state, "state.action").center());
         assert_eq!(INTENT.with_borrow(|slot| *slot), Some(ClipIntent::BackToCapture));
     }
-
     #[test]
     fn edit_state_lists_clips_and_reorders() {
         let clips = clips();
