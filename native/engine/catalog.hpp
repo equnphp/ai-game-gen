@@ -13,7 +13,7 @@ const Json& sprite_host_schema();
 // ST01 的保留配置由当前编译目标决定，不能借用另一台宿主的预览身份。
 bool native_st01_profile(const std::string& profile);
 // 两种装载入口都先按已选运行配置限定包格式，再核该格式的图目录。
-enum class BundleProfile { graph1, mixed_st01, sprite_png, physics_dev, audio_dev, sprite_anim_dev };
+enum class BundleProfile { graph1, mixed_st01, sprite_png, physics_dev, audio_dev, sprite_anim_dev, webaudio_dev };
 std::string physics_profile_hash();
 // 私有音频开发组合的身份；未启用该开发选项时为空。
 std::string audio_profile_hash();

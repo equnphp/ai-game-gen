@@ -13,6 +13,7 @@ COMMIT = "e13ee988ce3d87a738dd8f3661d02223308c412a"
 MAX_SAFE_INTEGER = 9007199254740991
 TOOLS = ("emcc", "clang", "wasm_opt")
 PNG_PROFILE = "gg-wasm32-graph1-sprite-png-dev-1"
+WEBAUDIO_PROFILE = "gg-wasm32-graph1-webaudio-pcm-dev-1"
 PNG_SOURCE_INPUTS = (
     "artifact/h5/sprite-host.template", "artifact/h5/quad80-png.template",
     "artifact/image_cooker/Cargo.toml", "artifact/image_cooker/Cargo.lock",
@@ -23,6 +24,8 @@ PNG_SYSTEM_LIBRARIES = (
     "GL-getprocaddr", "al", "html5", "stubs-debug", "noexit", "c-debug", "emmalloc-debug",
     "clang_rt.builtins", "c++-debug", "c++abi-debug", "sockets",
 )
+# WebAudio PCM 开发档与 PNG 档共用同一冻结 SDK sysroot，因此系统库清单一致。
+WEBAUDIO_SYSTEM_LIBRARIES = PNG_SYSTEM_LIBRARIES
 
 
 def digest(data):
@@ -86,7 +89,7 @@ def locked_profile(profile_path, lock_path, reports_path):
     return profile
 
 
-def input_hashes(root, visible_png=False):
+def input_hashes(root, visible_png=False, audio_pcm=False):
     files = {
         "game/CMakeLists.txt", "game/abi.cpp", "game/identity.cpp", "game/identity.hpp",
         "game/game_runtime_v1_1.h", "game/host-library.js", "game/factory-wrapper.cjs",
@@ -98,6 +101,10 @@ def input_hashes(root, visible_png=False):
     for name in ("math2d", "input", "catalog", "ir", "vm", "world", "camera", "runner", "resource", "port",
                  "touch", "sprite_binding", "sprite_frame", "sprite_host"):
         files.update((f"engine/{name}.cpp", f"engine/{name}.hpp"))
+    # 整段 PCM 开发档的音频链路（loader/port/AUDIO_PLAY/音源）编入 WASM，一并进入预像。
+    if audio_pcm:
+        for name in ("audio_pcm", "audio_voices", "audio_wav"):
+            files.update((f"engine/{name}.cpp", f"engine/{name}.hpp"))
     for name in (
         "node-runtime-projection.json", "ir1.3.schema.json", "runtime-bundle-1.1.schema.json", "runtime-bundle-1.2.schema.json",
         "node-catalog.json", "ir1_2.schema.json", "runtime_bundle.schema.json", "runtime_resources.schema.json",
@@ -158,6 +165,52 @@ def png_build_inputs(args, profile):
     }
 
 
+def webaudio_build_inputs(args, profile):
+    # 路径只定位本机真实输入，身份只写按角色登记的长度和摘要；预像不含自身或最终摘要。
+    roles = ("wav_cooker", "archives", "emcc", "emcxx", "archiver", "ranlib", "cmake", "ninja", "python", "node")
+    if args.variant != "development" or any(getattr(args, role) is None for role in roles):
+        raise ValueError("WebAudio development inputs missing")
+    archives = profile["emscripten"]["archiveHashes"]
+    for filename, record in archives.items():
+        if Path(filename).name != filename or file_identity(args.archives / filename) != record:
+            raise ValueError(f"SDK archive identity mismatch: {filename}")
+    emscripten = args.emcc.parent
+    sdk_bin = emscripten.parent / "bin"
+    sdk_root = emscripten.parent.parent
+    suffix = args.emcc.suffix
+    config = sdk_root / ".emscripten"
+    selected_config = os.environ.get("EM_CONFIG")
+    if (not selected_config or Path(selected_config).resolve() != config.resolve()
+            or os.environ.get("EM_FROZEN_CACHE") != "1"
+            or any(os.environ.get(var) for var in ("EM_CACHE", "EMCC_CFLAGS", "EM_COMPILER_WRAPPER", "EM_LLVM_ROOT"))):
+        raise ValueError("WebAudio build requires the SDK configuration and unmodified frozen cache")
+    files = {role: getattr(args, role) for role in roles if role not in {"archives", "wav_cooker"}}
+    files.update({
+        "clang": sdk_bin / f"clang{suffix}", "wasmLd": sdk_bin / f"wasm-ld{suffix}",
+        "wasmOpt": sdk_bin / f"wasm-opt{suffix}",
+        "emscriptenDriver": emscripten / "emcc.py", "emscriptenLinker": emscripten / "tools/link.py",
+        "emscriptenConfig": config,
+        "llvmAr": sdk_bin / f"llvm-ar{suffix}", "llvmRanlib": sdk_bin / f"llvm-ranlib{suffix}",
+        "llvmObjcopy": sdk_bin / f"llvm-objcopy{suffix}", "clangScanDeps": sdk_bin / f"clang-scan-deps{suffix}",
+        "wasmFinalize": sdk_bin / f"wasm-emscripten-finalize{suffix}",
+    })
+    syslib = emscripten / "cache/sysroot/lib/wasm32-emscripten"
+    host_inputs = {}
+    for entry in args.host_input or ():
+        name, separator, path = entry.partition("=")
+        if not separator or not name or not path:
+            raise ValueError("WebAudio host inputs must be passed as --host-input name=path")
+        host_inputs[name] = file_identity(Path(path))
+    return {
+        "wavCooker": file_identity(args.wav_cooker),
+        "toolFiles": {role: file_identity(path) for role, path in files.items()},
+        "systemLibraries": [{"name": name, **file_identity(syslib / name)} for name in WEBAUDIO_SYSTEM_LIBRARIES],
+        "hostInputs": host_inputs,
+        "buildConfiguration": {"generator": "Ninja", "cMakeBuildType": "",
+            "profileDefine": "GG_GAME_WEBAUDIO_PCM=1", "toolchain": "pinned wasm32 single-threaded"},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("native_root", type=Path)
@@ -165,19 +218,24 @@ def main():
     parser.add_argument("lock", type=Path)
     parser.add_argument("variant", choices=("development", "release"))
     parser.add_argument("output", type=Path)
-    for role in ("png-cooker", "archives", "emcc", "emcxx", "archiver", "ranlib", "cmake", "ninja", "python", "node"):
+    for role in ("png-cooker", "wav-cooker", "archives", "emcc", "emcxx", "archiver", "ranlib", "cmake", "ninja", "python", "node"):
         parser.add_argument(f"--{role}", type=Path)
+    parser.add_argument("--host-input", action="append", default=[],
+                        help="WebAudio host-side input registered as name=path")
     args = parser.parse_args()
     profile = locked_profile(args.profile, args.lock, args.output.parent)
     visible_png = profile["profileId"] == PNG_PROFILE
+    audio_pcm = profile["profileId"] == WEBAUDIO_PROFILE
     source_identity = {
         "schema": "gg-runtime-build-inputs-1",
         "profile": profile,
         "variant": args.variant,
-        "inputs": input_hashes(args.native_root, visible_png),
+        "inputs": input_hashes(args.native_root, visible_png, audio_pcm),
     }
     if visible_png:
         source_identity["pngDevelopmentInputs"] = png_build_inputs(args, profile)
+    if audio_pcm:
+        source_identity["audioDevelopmentInputs"] = webaudio_build_inputs(args, profile)
     identity = canonical(source_identity)
     profile_hash = digest(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     inventory = {

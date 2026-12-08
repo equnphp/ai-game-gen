@@ -5,11 +5,14 @@
 #include "engine/catalog.hpp"
 #include "engine/sprite_host.hpp"
 #include "game-build.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <cmath>
+#include <iterator>
 #include <set>
+#include <string_view>
 namespace {
 using gg::Json;
 struct Packet {std::string id,bytes;};
@@ -43,6 +46,41 @@ gg::runtime::RuntimePort& runtime(State& value) {
         value.runtime=std::make_unique<gg::runtime::RuntimePort>(std::move(config));
     }
     return *value.runtime;
+}
+// GG_GAME_WEBAUDIO_PCM 新档的 Host IO 音频方法集与事件集；资源 reply 仍是 1.0 原通道，不在此核验。
+constexpr std::string_view audio_methods[]={"host.describe","audio.buffer.load","audio.buffer.release",
+    "audio.voice.start","audio.voice.pause","audio.voice.resume","audio.voice.stop","host.runtime.release"};
+constexpr std::string_view audio_events[]={"audio.unlocked","audio.voice_observed"};
+bool audio_method_known(const std::string& method) {
+    return std::find(std::begin(audio_methods),std::end(audio_methods),std::string_view(method))!=std::end(audio_methods);
+}
+bool audio_event_known(const std::string& event) {
+    return std::find(std::begin(audio_events),std::end(audio_events),std::string_view(event))!=std::end(audio_events);
+}
+// 音频 dispatcher 的信封核验：回执按方法集，事件按已登记事件集；活动匹配由端口在排队时完成。
+void validate_audio_envelope(const Json& packet) {
+    gg::require(packet.value("protocolVersion","")=="1.1","HOST_METHOD_UNSUPPORTED");
+    gg::require(gg::uuid(gg::text(packet.at("epoch"))) && gg::uuid(gg::text(packet.at("runtimeId"))),"HOST_METHOD_UNSUPPORTED");
+    if(packet.contains("event")) {
+        gg::require(packet.at("event").is_string() && audio_event_known(gg::text(packet.at("event"))),"HOST_METHOD_UNSUPPORTED");
+        gg::require(packet.contains("eventSeq") && packet.at("eventSeq").is_string(),"HOST_METHOD_UNSUPPORTED");
+        gg::require(packet.contains("data"),"HOST_METHOD_UNSUPPORTED");
+        return;
+    }
+    gg::require(packet.contains("requestId") && gg::uuid(gg::text(packet.at("requestId"))),"HOST_METHOD_UNSUPPORTED");
+    gg::require(packet.contains("method") && audio_method_known(gg::text(packet.at("method"))),"HOST_METHOD_UNSUPPORTED");
+    gg::require(packet.contains("ok"),"HOST_METHOD_UNSUPPORTED");
+    gg::require(packet.at("ok").get<bool>()?packet.contains("data"):
+        (packet.contains("error") && packet.at("error").is_object()),"HOST_METHOD_UNSUPPORTED");
+}
+// 冻结 Host IO Schema 已有对应分支时按分支核验；audio.* 分支由合同任务扩展后自动全量生效。
+void validate_audio_schema(const Json& packet) {
+    const auto& schema=gg::contracts::sprite_host_schema();
+    const bool event=packet.contains("event");
+    const auto& group=schema.at("$defs").at(event?"events":"replies");
+    const std::string kind=gg::text(event?packet.at("event"):packet.at("method"));
+    if(group.contains(kind))gg::schema_check_definition(packet,schema,
+        std::string("/$defs/")+(event?"events":"replies")+"/"+kind);
 }
 }
 uint32_t gg_game_abi_version(){return 0x00010001;}
@@ -82,8 +120,13 @@ int32_t gg_game_complete(const void* utf8,uint32_t size) {
     try {
         const std::string bytes(static_cast<const char*>(utf8),size);const auto packet=gg::parse(bytes);
         if(packet.value("protocolVersion","")=="1.1"){
-            gg::require(gg::game::profile_id==std::string_view("gg-wasm32-graph1-sprite-png-dev-1"),"HOST_METHOD_UNSUPPORTED");
-            gg::runtime::SpriteHost::validate_packet(packet);
+            if(gg::game::webaudio_pcm()) {
+                // 新档：实际音频 dispatcher，reply/event 按冻结 Host IO 分支核验；PNG 档维持 SpriteHost 校验器。
+                validate_audio_envelope(packet);validate_audio_schema(packet);
+            }else{
+                gg::require(gg::game::profile_id==std::string_view("gg-wasm32-graph1-sprite-png-dev-1"),"HOST_METHOD_UNSUPPORTED");
+                gg::runtime::SpriteHost::validate_packet(packet);
+            }
         }else gg::schema_check_definition(packet,gg::contracts::runtime_resources(),"/$defs/result");
         if(!value.runtime || !value.runtime->accepts_completion(packet))return -1;
         // 事件序号属于单个 runtime，独立于请求 UUID；两者都只允许一次在途。

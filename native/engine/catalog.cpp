@@ -67,7 +67,9 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
     const bool physics=profile=="gg-native-physics-box2d-dev-1";
     const bool audible=profile=="gg-native-audio-pcm-dev-1";
     const bool animated=profile=="gg-native-sprite-anim-dev-1";
-    if(physics || sprites || audible || animated) {
+    // H5 整段 PCM 开发档：WASM 侧 WebAudio 路线，宿主 IO 音频 dispatcher 使用的包校验。
+    const bool webaudio=profile=="gg-wasm32-graph1-webaudio-pcm-dev-1";
+    if(physics || sprites || audible || animated || webaudio) {
         require(bundle.at("bundleFormat")=="gg-runtime-bundle-1.2","BUNDLE_PROFILE_MISMATCH");
         static const auto schema=parse(bundle_12_json,1048576);
         schema_check(bundle,schema);
@@ -100,19 +102,43 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
             supported={"audio.io.v1"};
             if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
             supported.insert("audio.source.play.v1");
+        }else if(webaudio) {
+            // H5 整段 PCM 开发档：公开 E/H1 registry；能力精确等于 IR 派生并集 ∪ {audio.io.v1, host.io.1.1}。
+            // manifest 只能推导「有无图」；AUDIO_PLAY 的 audio.source.play.v1 与实际指令的对应仍由
+            // 世界装载的逐块 IR 校验兜底（runner 的 audible 门控接入前先在此收紧声明形状）。
+            supported={"audio.io.v1","host.io.1.1"};
+            if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
+            const auto declared=bundle.at("requiredCapabilities").get<std::set<std::string>>();
+            if(declared.contains("audio.source.play.v1")) {
+                require(!bundle.at("graphs").empty(),"BUNDLE_CAPABILITY_MISMATCH");
+                supported.insert("audio.source.play.v1");
+            }
+            // 音频：单一 master、无自定义总线、非流式 F32；render 保持 Schema 合法空值形状。
+            const auto& audio=bundle.at("audio");
+            require(audio.at("profileId")=="gg-audio-io-1" && audio.at("masterBusId")=="master" &&
+                audio.at("buses").empty() && audio.at("listenerEntityId").is_null(),"BUNDLE_CAPABILITY_MISMATCH");
+            for(const auto& row:audio.at("buffers")) {
+                const auto& descriptor=row.at("descriptor");
+                require(descriptor.at("descriptorVersion")=="gg-audio-pcm-1" &&
+                    descriptor.at("format")=="f32le_interleaved" && descriptor.at("stream")==false,
+                    "BUNDLE_CAPABILITY_MISMATCH");
+            }
+            require(bundle.at("render").at("textures").empty() && bundle.at("render").at("bindings").empty(),
+                "BUNDLE_CAPABILITY_MISMATCH");
+            require(declared==supported,"BUNDLE_CAPABILITY_MISMATCH");
         }else supported={"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"};
         if(audible) {
             // 声明的能力只能是实际内容对应的子集，且必须包含音频 IO。
             const auto declared=bundle.at("requiredCapabilities").get<std::set<std::string>>();
             require(declared.contains("audio.io.v1") && std::ranges::includes(supported,declared),"BUNDLE_CAPABILITY_MISMATCH");
-        } else require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==supported &&
+        } else if(!webaudio) require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==supported &&
             bundle.at("audio").at("buffers").empty() && bundle.at("audio").at("sources").empty() &&
             bundle.at("audio").at("listenerEntityId").is_null(),"BUNDLE_CAPABILITY_MISMATCH");
         for(const auto& block:bundle.at("blocks")) {
             const auto& purpose=block.at("purpose");
             if(physics)require(purpose=="graph_ir","BUNDLE_CAPABILITY_MISMATCH");
             require(purpose=="asset" || purpose=="texture_pixels" || purpose=="graph_ir" ||
-                (audible && purpose=="audio_pcm"),"BUNDLE_CAPABILITY_MISMATCH");
+                (audible && purpose=="audio_pcm") || (webaudio && purpose=="audio_pcm"),"BUNDLE_CAPABILITY_MISMATCH");
         }
     } else {
         require(bundle.at("bundleFormat")==(mixed?"gg-runtime-bundle-1.1":"gg-runtime-bundle-1"),"BUNDLE_PROFILE_MISMATCH");
@@ -124,6 +150,7 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
     if(physics)return BundleProfile::physics_dev;
     if(audible)return BundleProfile::audio_dev;
     if(animated)return BundleProfile::sprite_anim_dev;
+    if(webaudio)return BundleProfile::webaudio_dev;
     if(sprites)return BundleProfile::sprite_png;
     return mixed?BundleProfile::mixed_st01:BundleProfile::graph1;
 }

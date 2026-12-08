@@ -8,6 +8,8 @@
 #include <cmath>
 #include <deque>
 #include <list>
+#include <set>
+#include <vector>
 namespace gg::runtime {
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -33,6 +35,12 @@ public:
         std::unique_ptr<SpriteHost> graphics;
         // 整段 WAV 首变体的逻辑音源；回执与事件只对同一 generation 生效。
         std::unique_ptr<AudioVoices> audio;
+        // WebAudio PCM 开发档的会话状态：在途会话请求、待装载缓冲元组、已装载缓冲与事件序号。
+        std::map<std::string,std::string> audio_requests;
+        std::vector<Json> audio_plan;
+        std::set<std::string> audio_buffers;
+        std::uint64_t audio_event_seq=0;
+        bool audio_described=false;
         std::uint64_t generation=0;
         std::deque<Json> events;
         std::optional<Operation> operation;
@@ -58,10 +66,23 @@ public:
             config.profile_hash==contracts::physics_profile_hash(),"INVALID_PORT_CONFIG");
         if(audio_profile())require(config.adapter=="native" && config.development &&
             config.profile_hash==contracts::audio_profile_hash(),"INVALID_PORT_CONFIG");
+        if(webaudio_profile())require(config.adapter=="wasm" && config.development,"INVALID_PORT_CONFIG");
     }
     bool sprite_profile()const{return config.profile_id=="gg-wasm32-graph1-sprite-png-dev-1";}
     bool physics_profile()const{return config.profile_id=="gg-native-physics-box2d-dev-1";}
     bool audio_profile()const{return config.profile_id=="gg-native-audio-pcm-dev-1";}
+    bool webaudio_profile()const{return config.profile_id=="gg-wasm32-graph1-webaudio-pcm-dev-1";}
+    // Host IO 1.1 音频方法集里的音源回执；与 abi.cpp 的 dispatcher 共用同一方法集语义。
+    static bool audio_voice_method(const std::string& method) {
+        return method=="audio.voice.start" || method=="audio.voice.pause" ||
+            method=="audio.voice.resume" || method=="audio.voice.stop";
+    }
+    // 会话级请求（describe/buffer.load/buffer.release/host.runtime.release）只登记并送出。
+    void audio_session_call(Instance& instance,const std::string& method,Json params) {
+        const auto id=config.new_id();require(uuid(id) && instance.audio_requests.emplace(id,method).second,"RNG_UNAVAILABLE");
+        audio_send({{"protocolVersion","1.1"},{"epoch",config.epoch},{"runtimeId",instance.id},
+            {"requestId",id},{"method",method},{"params",std::move(params)}});
+    }
     static std::string audio_entity(const Json& reference) {
         if(reference.is_string())return reference.get<std::string>();
         return text(reference.contains("entityId")?reference.at("entityId"):reference.at("id"));
@@ -96,6 +117,79 @@ public:
         ++instance.generation;
         instance.audio=std::make_unique<AudioVoices>(instance.loader->bundle(),std::move(pcm),config.epoch,
             instance.id,instance.generation,config.new_id);
+        if(webaudio_profile()) {
+            // WebAudio 会话首步 host.describe；缓冲元组逐字投影包声明，字节由宿主经块清单提供，
+            // 不把 PCM 塞进 JSON 消息。冻结 Schema 的 audio.* 分支落库后这些形状随分支收紧。
+            for(const auto& row:instance.loader->bundle().at("audio").at("buffers")) {
+                const auto& descriptor=row.at("descriptor");Json chunks=Json::array();
+                for(const auto* part:{"once","intro","loop"})
+                    if(!descriptor.at(part).is_null())
+                        for(const auto& chunk:descriptor.at(part).at("chunks"))
+                            chunks.push_back({{"blockHash",chunk.at("block").at("hash")},
+                                {"firstFrame",chunk.at("firstFrame")},{"frameCount",chunk.at("frameCount")}});
+                instance.audio_plan.push_back({{"bufferKey",row.at("bufferKey")},{"format",descriptor.at("format")},
+                    {"sampleRateHz",descriptor.at("sampleRateHz")},{"channels",descriptor.at("channels")},{"chunks",chunks}});
+            }
+            audio_session_call(instance,"host.describe",Json::object());
+        }
+    }
+    // WebAudio 会话与音源回执的统一 dispatcher：先会话请求，再音源待决，事件按序号登记。
+    void audio_dispatch(Instance& instance,const Json& packet) {
+        if(packet.contains("event")) {
+            const auto seq=runtime_u64(packet.at("eventSeq"));
+            // 事件序号随消费推进；迟到观察的取舍由 AudioVoices 按代内规则处理。
+            if(seq>instance.audio_event_seq)instance.audio_event_seq=seq;
+            if(instance.audio)(void)instance.audio->complete(instance.generation,packet);
+            return;
+        }
+        const auto id=text(packet.at("requestId")),method=text(packet.at("method"));
+        const auto session=instance.audio_requests.find(id);
+        if(session!=instance.audio_requests.end()) {
+            require(session->second==method,"HOST_REPLY_STALE");
+            instance.audio_requests.erase(session);
+            if(!packet.at("ok").get<bool>())throw Error(text(packet.at("error").at("code")));
+            if(method=="host.describe") {
+                // 描述达成后按包声明逐缓冲装载。
+                instance.audio_described=true;
+                for(const auto& row:instance.audio_plan)audio_session_call(instance,"audio.buffer.load",row);
+            } else if(method=="audio.buffer.load") {
+                require(instance.audio_buffers.insert(text(packet.at("data").at("bufferKey"))).second,"HOST_REPLY_STALE");
+            } else if(method=="audio.buffer.release") {
+                instance.audio_buffers.erase(text(packet.at("data").at("bufferKey")));
+            }
+            return;
+        }
+        if(instance.audio)(void)instance.audio->complete(instance.generation,packet);
+    }
+    // 排队前的活动匹配：回执按在途会话请求或音源方法集，事件按已登记事件序号。
+    bool audio_accepts(const Instance& instance,const Json& packet) {
+        if(packet.value("epoch","")!=config.epoch || packet.value("runtimeId","")!=instance.id)return false;
+        if(packet.contains("event")) {
+            const auto& kind=packet.at("event");
+            if(!kind.is_string())return false;
+            const auto name=text(kind);
+            if(name!="audio.unlocked" && name!="audio.voice_observed")return false;
+            const auto& seq=packet.at("eventSeq");
+            return seq.is_string() && runtime_u64(seq)>instance.audio_event_seq;
+        }
+        const auto& id=packet.at("requestId"),method=packet.at("method");
+        if(!id.is_string() || !method.is_string())return false;
+        const auto session=instance.audio_requests.find(text(id));
+        if(session!=instance.audio_requests.end())return session->second==text(method);
+        // 音源回执乐观受理：真正的待决核验由 AudioVoices 的 pending 表逐字完成。
+        return audio_voice_method(text(method));
+    }
+    // 释放与停止共用的音频清理：音源零淡出停止；WebAudio 档另发缓冲释放与 host.runtime.release。
+    void audio_teardown(Instance& instance) {
+        if(!instance.audio)return;
+        audio_send(instance.audio->release());
+        if(webaudio_profile()) {
+            for(const auto& key:instance.audio_buffers)
+                audio_session_call(instance,"audio.buffer.release",{{"bufferKey",key}});
+            audio_session_call(instance,"host.runtime.release",Json::object());
+            instance.audio_requests.clear();instance.audio_buffers.clear();
+        }
+        instance.audio.reset();
     }
     WorldRunner& touch_world(const std::string& runtime,const std::string& world) {
         auto it=instances.find(runtime);
@@ -116,7 +210,7 @@ public:
         if(instance.state==target)return;event(instance,"state_changed",{{"from",instance.state},{"to",target},{"reasonCode",reason}});instance.state=target;
     }
     void fail(Instance& instance,const std::string& code) {
-        if(instance.audio){audio_send(instance.audio->release());instance.audio.reset();}
+        audio_teardown(instance);
         if(instance.graphics)instance.graphics->release();
         if(instance.loader)instance.loader->cancel();
         if(instance.diagnostics.size()==256)instance.diagnostics.erase(instance.diagnostics.begin());
@@ -133,7 +227,7 @@ public:
     void stop(Instance& instance) {
         if(instance.state=="STOPPED")return;finish_operation(instance,"stopped");
         // 先使本代失效并释放全部音源，再通知宿主清理；迟到回执按代次丢弃。
-        if(instance.audio){audio_send(instance.audio->release());instance.audio.reset();}
+        audio_teardown(instance);
         if(instance.graphics)instance.graphics->release();
         if(instance.loader){instance.loader->cancel();instance.loader.reset();}
         InputResetReceipt reset;
@@ -189,7 +283,8 @@ public:
                 {"capabilities",st01?Json{"graph1.base.v1","graph2.events.v1","scene.transform.v1"}:
                     sprite_profile()?Json{"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"}:
                     physics_profile()?Json{"graph1.base.v1","physics.box2d.core.v1"}:
-                    audio_profile()?Json{"graph1.base.v1","audio.io.v1"}:Json{"scene2-graph1-first-path-1"}}};
+                    audio_profile()?Json{"graph1.base.v1","audio.io.v1"}:
+                    webaudio_profile()?Json{"graph1.base.v1","audio.io.v1","host.io.1.1"}:Json{"scene2-graph1-first-path-1"}}};
             Json methods={"runtime.describe","runtime.create","runtime.start","runtime.pause","runtime.resume","runtime.stop","runtime.dispose",
                 "runtime.input","runtime.read","runtime.events.read","runtime.request.lookup"};if(config.development)methods.push_back("runtime.step");
             return {{"apiVersion",version},{"epoch",config.epoch},{"adapterKind",config.adapter},{"runtimeBuild",config.build},
@@ -319,14 +414,23 @@ void RuntimePort::resource_complete(const Json& result) {
         } catch(const Error& error){impl_->fail(instance,error.code);}
         return;
     }
+    // WebAudio PCM 开发档：1.1 音频回执/事件进实际 dispatcher；native 音频档仍走 audio_complete。
+    if(result.value("protocolVersion","")=="1.1" && instance.audio) {
+        require(impl_->webaudio_profile(),"HOST_REPLY_STALE");
+        impl_->audio_dispatch(instance,result);
+        return;
+    }
     require(instance.state=="LOADING" && instance.loader,"RESOURCE_LOADER_INACTIVE");
     try{instance.loader->complete(result);}catch(const Error& error){if(instance.loader->failed())impl_->fail(instance,error.code);else throw;}
 }
 bool RuntimePort::accepts_completion(const Json& result)const {
     if(!result.is_object() || !result.contains("runtimeId") || !result.at("runtimeId").is_string())return false;
     const auto id=text(result.at("runtimeId"));const auto found=impl_->instances.find(id);
-    if(found!=impl_->instances.end() && result.value("protocolVersion","")=="1.1")
-        return found->second.graphics && found->second.graphics->accepts(result);
+    if(found!=impl_->instances.end() && result.value("protocolVersion","")=="1.1") {
+        if(found->second.graphics)return found->second.graphics->accepts(result);
+        if(found->second.audio && impl_->webaudio_profile())return impl_->audio_accepts(found->second,result);
+        return false;
+    }
     return found!=impl_->instances.end() && found->second.state=="LOADING" && found->second.loader && found->second.loader->accepts(result);
 }
 void RuntimePort::present_touch_frame(const std::string& runtime,TouchFrame frame) {
@@ -350,7 +454,7 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
                     instance.world=std::make_unique<WorldRunner>(impl_->config.new_id(),instance.loader->bundle(),instance.loader->ir_blocks(),impl_->config.profile_id,impl_->config.profile_hash);
                     if(impl_->sprite_profile())instance.graphics=std::make_unique<SpriteHost>(impl_->config.epoch,id,
                         text(instance.artifact.at("artifactId")),instance.loader->bundle(),impl_->config.new_id,impl_->config.host_request);
-                    if(impl_->audio_profile())impl_->audio_bind(instance);
+                    if(impl_->audio_profile() || impl_->webaudio_profile())impl_->audio_bind(instance);
                     instance.loader.reset();if(!instance.graphics)impl_->state(instance,"READY","RESOURCE_READY");
                 }
             }
@@ -395,7 +499,8 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
 }
 Json RuntimePort::audio_snapshot(const std::string& runtime)const {
     const auto it=impl_->instances.find(runtime);
-    require(impl_->audio_profile() && it!=impl_->instances.end() && it->second.audio,"RUNTIME_STATE_INVALID");
+    require((impl_->audio_profile() || impl_->webaudio_profile()) && it!=impl_->instances.end() &&
+        it->second.audio,"RUNTIME_STATE_INVALID");
     const auto& voices=*it->second.audio;Json rows=Json::array();
     static const char* names[]={"accepted","scheduled","playing","blocked","pause_requested","paused",
         "resume_requested","stop_requested","stopped","ended","failed"};
@@ -409,12 +514,14 @@ Json RuntimePort::audio_snapshot(const std::string& runtime)const {
 }
 std::uint64_t RuntimePort::audio_generation(const std::string& runtime)const {
     const auto it=impl_->instances.find(runtime);
-    require(impl_->audio_profile() && it!=impl_->instances.end() && it->second.audio,"RUNTIME_STATE_INVALID");
+    require((impl_->audio_profile() || impl_->webaudio_profile()) && it!=impl_->instances.end() &&
+        it->second.audio,"RUNTIME_STATE_INVALID");
     return it->second.generation;
 }
 bool RuntimePort::audio_complete(const std::string& runtime,std::uint64_t generation,const Json& message) {
     const auto it=impl_->instances.find(runtime);
-    require(impl_->audio_profile() && it!=impl_->instances.end(),"RUNTIME_STATE_INVALID");
+    require(impl_->audio_profile() || impl_->webaudio_profile(),"RUNTIME_STATE_INVALID");
+    require(it!=impl_->instances.end(),"RUNTIME_STATE_INVALID");
     auto& instance=it->second;if(!instance.audio)return false;
     try{return instance.audio->complete(generation,message);}
     catch(const Error& error){impl_->fail(instance,error.code);return false;}

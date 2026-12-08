@@ -1,11 +1,24 @@
 // 固定MbedTLS CTR_DRBG通过标准getentropy取得熵，宿主负责同步安全熵facade。
 #include "game/identity.hpp"
+#include "game-build.hpp"
 #include "core/schema/value.hpp"
 #include <mbedtls/ctr_drbg.h>
-#include <unistd.h>
 #include <array>
 #include <algorithm>
+#if defined(_WIN32)
+// Windows 原生回归没有 getentropy：用系统 CSPRNG 提供同样的同步熵源；Emscripten 仍走 unistd 的 getentropy。
+#include <windows.h>
+#include <bcrypt.h>
+static int getentropy(unsigned char* output, std::size_t bytes) {
+    return BCryptGenRandom(nullptr, output, static_cast<ULONG>(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -1;
+}
+#else
+#include <unistd.h>
+#endif
 namespace gg::game {
+// 新档判别只看编入的 profileId；hash/runtimeBuild 由同一预像在 configure 时算出，
+// 预像不含自身或输出摘要，因此这里没有可校验的循环依赖。
+bool webaudio_pcm() {return std::string_view(profile_id)=="gg-wasm32-graph1-webaudio-pcm-dev-1";}
 namespace {
 int entropy(void*,unsigned char* output,std::size_t bytes) {
     while(bytes) {const auto count=std::min<std::size_t>(bytes,256);if(getentropy(output,count)!=0)return MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED;output+=count;bytes-=count;}
