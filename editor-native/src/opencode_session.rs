@@ -13,6 +13,12 @@ pub use durable::{ServiceStoreBinding, SessionJournal, StoredSession};
 #[path = "opencode_session/read_only.rs"]
 mod read_only;
 pub use read_only::{ReadOnlySessionClient, SessionLookup, VerifiedService};
+// Windows 端点核验只确认受管进程与 IPv4 TCP 四元组；隔离、安装代次和凭据由可信宿主负责。
+#[cfg(windows)]
+#[path = "opencode_session/windows_verified.rs"]
+mod windows_verified;
+#[cfg(windows)]
+pub use windows_verified::WindowsEndpoint;
 
 pub const OPENAPI_SHA256: &str =
     "sha256:05be7298de072704de1b1d1b7140dab4c42c51cc96be5493b97f576de82c677e";
