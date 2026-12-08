@@ -1,6 +1,7 @@
 // 编译器与运行时读取同一份不可变指令/节点合同，避免各自维护目录摘要。
 #pragma once
 #include "core/schema/value.hpp"
+#include <set>
 namespace gg::contracts {
 const Json& graph_nodes();
 const Json& graph_ir();
@@ -17,7 +18,11 @@ enum class BundleProfile { graph1, mixed_st01, sprite_png, physics_dev, audio_de
 std::string physics_profile_hash();
 // 私有音频开发组合的身份；未启用该开发选项时为空。
 std::string audio_profile_hash();
-BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash);
+// derived_ir_capabilities：逐块校验后的 IR 派生能力并集（世界装载层口径）。
+// WebAudio 开发档据此把包层声明精确强制为并集 ∪ {audio.io.v1, host.io.1.1}；
+// 空指针表示 IR 内容尚不可见（如 loader 只核 manifest 阶段），目录只收紧 manifest 可推导的声明形状。
+BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash,
+    const std::set<std::string>* derived_ir_capabilities=nullptr);
 // 编入运行库的精灵动画轨道注册的规范摘要，供装载时核对动画计划的 trackRegistryHash。
 std::string animation_track_registry_hash();
 // 精灵动画开发档的 profileHash；没有安装绑定时为空。

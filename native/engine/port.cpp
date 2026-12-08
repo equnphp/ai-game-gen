@@ -80,8 +80,10 @@ public:
     // 会话级请求（describe/buffer.load/buffer.release/host.runtime.release）只登记并送出。
     void audio_session_call(Instance& instance,const std::string& method,Json params) {
         const auto id=config.new_id();require(uuid(id) && instance.audio_requests.emplace(id,method).second,"RNG_UNAVAILABLE");
-        audio_send({{"protocolVersion","1.1"},{"epoch",config.epoch},{"runtimeId",instance.id},
-            {"requestId",id},{"method",method},{"params",std::move(params)}});
+        // audio_send 形参是 vector<Json>：裸花括号列表会按「每个键值对=一个元素」构造出六个数组，
+        // 必须先合成单个请求对象再入列，宿主替身与 abi dispatcher 只认对象信封。
+        audio_send({Json{{"protocolVersion","1.1"},{"epoch",config.epoch},{"runtimeId",instance.id},
+            {"requestId",id},{"method",method},{"params",std::move(params)}}});
     }
     static std::string audio_entity(const Json& reference) {
         if(reference.is_string())return reference.get<std::string>();

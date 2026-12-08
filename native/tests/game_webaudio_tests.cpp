@@ -2,10 +2,11 @@
 // PNG/WASM 两个 ABI 入口各自嵌入 game-build.hpp 的构建身份（由片段生成），通过真实
 // gg_game_* 入口驱动 RuntimePort；宿主替身按 h5 模板同款方式复制消息并把回执经
 // gg_game_complete 排队、由 gg_game_pump 消费，绝不绕开 ABI 队列。PORT 入口直接观察
-// 端口的音频会话状态。目录层能力矩阵只核 manifest，不构造世界。
+// 端口的音频会话状态。目录层能力矩阵按合同核 manifest 加逐块校验的 IR 派生能力，不构造世界。
 #include "sprite_world_fixture.hpp"
 
 #include "engine/catalog.hpp"
+#include "engine/ir.hpp"
 
 #include <deque>
 #include <functional>
@@ -205,20 +206,34 @@ Json unlocked_event(unsigned seq, const std::string& epoch, const std::string& r
 
 // 目录层能力矩阵：四种接受形状 + 故意错误声明/坏音频形状 + registry 绑定。
 void catalog_capabilities() {
-    auto verdict = [&](const Json& manifest) {
+    const auto profile_hash = hash("webaudio-pcm-test-profile-identity");
+    // 合同口径：声明精确等于已验证 IR 派生能力并集 ∪ {audio.io.v1, host.io.1.1}。
+    // 与世界装载同口径地对每个图块 verify_ir，把派生并集交给目录层精确核验；
+    // 无图包的并集为空，只要求基础两能力。
+    auto verdict = [&](const Json& manifest, const std::map<std::string, std::string>& blocks) {
         try {
-            (void)contracts::check_bundle_profile(manifest, profile, hash("webaudio-pcm-test-profile-identity"));
+            std::set<std::string> derived;
+            for (const auto& graph : manifest.at("graphs")) {
+                const auto program = runtime::verify_ir(parse(blocks.at(text(graph.at("graphIRHash"))), 1048576), profile);
+                derived.insert(program.required_capabilities().begin(), program.required_capabilities().end());
+            }
+            (void)contracts::check_bundle_profile(manifest, profile, profile_hash, &derived);
             return std::string();
         } catch (const Error& error) { return error.code; }
     };
+    // 夹具的能力声明随结果一起带回，失败信息里打印观察到的能力集合便于对照合同。
+    struct Verdict { std::string code; Json declared; };
     auto mutate = [&](const char* mode, const std::function<void(Json&)>& edit) {
         Fixture fixture(mode);
         if (edit) edit(fixture.manifest);
-        return verdict(fixture.manifest);
+        return Verdict{verdict(fixture.manifest, fixture.blocks), fixture.manifest.at("requiredCapabilities")};
     };
-    auto accepted = [&](const std::string& code, const char* what) { check(code.empty(), what); };
-    auto rejected = [&](const std::string& code, const char* expected, const char* what) {
-        check(code == expected, what + std::string(" (observed ") + code + ")");
+    auto accepted = [&](const Verdict& result, const char* what) {
+        check(result.code.empty(), what + std::string(" (observed ") + result.code + ")");
+    };
+    auto rejected = [&](const Verdict& result, const char* expected, const char* what) {
+        check(result.code == expected, what + std::string(" (observed ") + result.code +
+              ", declared capabilities " + result.declared.dump() + ")");
     };
     accepted(mutate("plain", {}), "no-graph bundle accepted");
     accepted(mutate("sources", {}), "playOnStart-only no-graph bundle accepted");
@@ -626,13 +641,100 @@ void port_session() {
               outbox.back().at("params") == Json::object(),
           "release notification sent");
 }
+// 端到端（C 首个声音验收的引擎侧半程）：仅 playOnStart 的无图包，真实 PCM 缓冲，
+// 握手 → 缓冲装载 → 成功提交的 tick 发出 audio.voice.start；未解锁时 start 的回执由宿主决定。
+void port_play() {
+    const Fixture fixture("sources");
+    const auto raw = fixture.manifest.dump();
+    const auto manifest_key = hash(raw);
+    std::uint64_t total = raw.size();
+    for (const auto& [key, bytes] : fixture.blocks) total += bytes.size();
+    const Json artifact = {{"artifactId", fid(4600)}, {"kind", "runtime_bundle"},
+        {"manifestHash", manifest_key}, {"contentHash", manifest_key}, {"bytes", std::to_string(total)}};
+    const auto epoch = new_id();
+    std::vector<Json> outbox;
+    RuntimePort port({epoch, profile, fixture.profile_hash, "webaudio-port-play", "wasm", true,
+                      [] { return new_id(); }, [&](const Json& message) { outbox.push_back(message); }});
+    const auto created = parse(port.submit(Json{{"protocolVersion", "1.1"}, {"requestId", new_id()},
+        {"method", "runtime.create"},
+        {"params", {{"bundle", artifact}, {"seed", "1"}, {"profileId", profile}}}}.dump()));
+    check(created.at("ok") == true, "play runtime.create accepted");
+    const auto runtime = text(created.at("data").at("runtimeId"));
+    unsigned loads = 0, starts = 0;
+    // 先推进装载与音频握手（资源、describe、缓冲装载），READY 后再开始运行。
+    for (unsigned round = 0; round < 48; ++round) {
+        (void)port.advance(16.0, 5);
+        for (const auto& message : std::exchange(outbox, {})) {
+            const auto method = text(message.at("method"));
+            Json reply;
+            if (method == "resource.read") {
+                const auto key = text(message.at("params").at("hash"));
+                reply = resource_reply(message, key == manifest_key ? raw : fixture.blocks.at(key));
+            } else if (method == "host.describe") reply = envelope(message, describe_data("webaudio-port-play"));
+            else if (method == "audio.buffer.load") {
+                const auto key = text(message.at("params").at("bufferKey"));
+                ++loads;
+                reply = envelope(message, {{"bufferKey", key}, {"state", "ready"}, {"backend", "webaudio_f32"},
+                    {"timingClass", "sample_scheduled"}});
+            } else throw std::runtime_error("unexpected request while loading: " + method);
+            check(port.accepts_completion(reply), "load reply accepted: " + method);
+            port.resource_complete(reply);
+        }
+        const auto read = parse(port.submit(Json{{"protocolVersion", "1.1"}, {"requestId", new_id()},
+            {"method", "runtime.read"}, {"params", {{"runtimeId", runtime}, {"afterEntityId", nullptr},
+            {"readSnapshotTick", nullptr}, {"limit", 100}, {"readFrameId", nullptr}}}}.dump()));
+        if (read.at("data").at("state") == "READY") break;
+        if (round == 47) throw std::runtime_error("play runtime never READY: " + read.dump());
+    }
+    const auto started = parse(port.submit(Json{{"protocolVersion", "1.1"}, {"requestId", new_id()},
+        {"method", "runtime.start"}, {"params", {{"runtimeId", runtime}}}}.dump()));
+    check(started.at("ok") == true, "play runtime.start accepted: " + started.dump());
+    for (unsigned round = 0; round < 48 && starts == 0; ++round) {
+        (void)port.advance(16.0, 5);
+        for (const auto& message : std::exchange(outbox, {})) {
+            const auto method = text(message.at("method"));
+            Json reply;
+            if (method == "resource.read") {
+                const auto key = text(message.at("params").at("hash"));
+                reply = resource_reply(message, key == manifest_key ? raw : fixture.blocks.at(key));
+            } else if (method == "host.describe") reply = envelope(message, describe_data("webaudio-port-play"));
+            else if (method == "audio.buffer.load") {
+                const auto key = text(message.at("params").at("bufferKey"));
+                ++loads;
+                reply = envelope(message, {{"bufferKey", key}, {"state", "ready"}, {"backend", "webaudio_f32"},
+                    {"timingClass", "sample_scheduled"}});
+            } else if (method == "audio.voice.start") {
+                ++starts;
+                reply = envelope(message, {{"voiceId", text(message.at("params").at("voiceId"))},
+                    {"state", "scheduled"}, {"evidence", "web_audio_scheduled"}, {"backend", "webaudio_f32"},
+                    {"when", 0.0}, {"contextTime", 0.0}});
+            } else if (method == "audio.voice.pause" || method == "audio.voice.resume" || method == "audio.voice.stop") {
+                reply = envelope(message, Json::object());
+            } else if (method == "audio.buffer.load") {
+                reply = envelope(message, {{"bufferKey", text(message.at("params").at("bufferKey"))},
+                    {"state", "already_ready"}, {"backend", "webaudio_f32"}, {"timingClass", "sample_scheduled"}});
+            } else throw std::runtime_error("unexpected host request: " + method);
+            check(port.accepts_completion(reply), "play reply accepted: " + method);
+            port.resource_complete(reply);
+        }
+    }
+    check(loads >= 1, "at least one audio.buffer.load for the single declared buffer");
+    check(starts == 1, "successful ticks issue exactly one audio.voice.start for playOnStart");
+    const auto snapshot = port.audio_snapshot(runtime);
+    check(snapshot.at("voices").size() == 1, "one active voice after scheduled start");
+}
 } // namespace webaudio_test
 
-int main() {
+// 与 CTest 登记一致：按名选向量运行，失败只归属对应的测试项。
+int main(int argc, char** argv) {
     try {
-        webaudio_test::catalog_capabilities();
-        webaudio_test::port_session();
-        std::cout << "game webaudio port cases passed" << std::endl;
+        sprite_world_test::check(argc == 2, "pass one named game webaudio vector");
+        const std::string test = argv[1];
+        if (test == "catalog_capabilities") webaudio_test::catalog_capabilities();
+        else if (test == "port_session") webaudio_test::port_session();
+        else if (test == "port_play") webaudio_test::port_play();
+        else throw std::runtime_error("unknown port vector");
+        std::cout << test << " PASS" << std::endl;
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << std::endl;

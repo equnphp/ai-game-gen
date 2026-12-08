@@ -60,7 +60,8 @@ std::string sprite_anim_profile_hash() {
     return {};
 #endif
 }
-BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash) {
+BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile,const std::string& profile_hash,
+    const std::set<std::string>* derived_ir_capabilities) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
     const bool mixed=native_st01_profile(profile);
     const bool sprites=profile=="gg-wasm32-graph1-sprite-png-dev-1";
@@ -103,15 +104,24 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
             if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
             supported.insert("audio.source.play.v1");
         }else if(webaudio) {
-            // H5 整段 PCM 开发档：公开 E/H1 registry；能力精确等于 IR 派生并集 ∪ {audio.io.v1, host.io.1.1}。
-            // manifest 只能推导「有无图」；AUDIO_PLAY 的 audio.source.play.v1 与实际指令的对应仍由
-            // 世界装载的逐块 IR 校验兜底（runner 的 audible 门控接入前先在此收紧声明形状）。
+            // H5 整段 PCM 开发档：公开 E/H1 registry；能力精确等于已验证 IR 派生能力并集 ∪ {audio.io.v1, host.io.1.1}。
             supported={"audio.io.v1","host.io.1.1"};
             if(!bundle.at("graphs").empty())supported.insert("graph1.base.v1");
             const auto declared=bundle.at("requiredCapabilities").get<std::set<std::string>>();
-            if(declared.contains("audio.source.play.v1")) {
-                require(!bundle.at("graphs").empty(),"BUNDLE_CAPABILITY_MISMATCH");
-                supported.insert("audio.source.play.v1");
+            if(derived_ir_capabilities) {
+                // 装载层已逐块校验 IR：普通 Graph1 派生 graph1.base.v1，AUDIO_PLAY 指令派生
+                // audio.source.play.v1，包层声明必须与并集加基础能力精确一致（不靠声明自证）。
+                auto expected=*derived_ir_capabilities;
+                expected.insert("audio.io.v1");expected.insert("host.io.1.1");
+                require(declared==expected,"BUNDLE_CAPABILITY_MISMATCH");
+            }else{
+                // manifest 只能推导「有无图」：先收紧声明形状，play.v1 只允许有图包声明；
+                // 与实际 AUDIO_PLAY 指令的对应由世界装载的逐块 IR 校验兜底（传入派生并集后精确强制）。
+                if(declared.contains("audio.source.play.v1")) {
+                    require(!bundle.at("graphs").empty(),"BUNDLE_CAPABILITY_MISMATCH");
+                    supported.insert("audio.source.play.v1");
+                }
+                require(declared==supported,"BUNDLE_CAPABILITY_MISMATCH");
             }
             // 音频：单一 master、无自定义总线、非流式 F32；render 保持 Schema 合法空值形状。
             const auto& audio=bundle.at("audio");
@@ -125,7 +135,6 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
             }
             require(bundle.at("render").at("textures").empty() && bundle.at("render").at("bindings").empty(),
                 "BUNDLE_CAPABILITY_MISMATCH");
-            require(declared==supported,"BUNDLE_CAPABILITY_MISMATCH");
         }else supported={"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"};
         if(audible) {
             // 声明的能力只能是实际内容对应的子集，且必须包含音频 IO。
