@@ -94,7 +94,8 @@
   test('T11','模块失败后停止派发',()=>{
     const f=fixture(name=>name==='pointers' ? -3 : 0);
     target(f);pointer(f,'down',1);f.host.flush();
-    assert(f.statuses.includes(-3) && f.calls.some(c=>c.name==='cancel'),'应通知 -3 并取消');
+    // 模块已失败后连 cancel 也不能再调用；只清理宿主本地状态。
+    assert(f.statuses.includes(-3) && !f.calls.some(c=>c.name==='cancel'),'应通知 -3 且不得再调用 cancel');
     f.calls.length=0;pointer(f,'down',2,44);f.host.flush();f.host.reset();
     assert(f.calls.length===0,'-3 之后不得再触碰运行时');
   });

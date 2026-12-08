@@ -39,6 +39,13 @@
     let targetFrame = '', lastTransform = null, lastTarget = null;
     const held = new Set();
 
+    // 先移除跟踪再释放捕获，避免同步 lostpointercapture 向旧代补发事件。
+    function releaseHeld() {
+      const ids = Array.from(held);
+      held.clear();
+      for (const id of ids) { try { canvas.releasePointerCapture(id); } catch (_) { /* 捕获已释放 */ } }
+    }
+
     function listen(target, type, handler, flags) {
       target.addEventListener(type, handler, flags);
       listeners.push([target, type, handler, flags]);
@@ -80,6 +87,7 @@
       const next = transform();
       if (!fresh && lastTransform && !sameAs(lastTransform, next) && frameId === targetFrame) fresh = true;
       if (fresh) {
+        releaseHeld();
         core.reset();
         if (generation === maxU64) { options.onStatus(-1); return false; }
         generation += 1n;
@@ -96,8 +104,7 @@
 
     // 失焦、隐藏、进入后台或表面替换：释放捕获并丢弃旧队列；恢复后要等新的已绘制帧才重新接受按下。
     function suspend() {
-      for (const id of held) { try { canvas.releasePointerCapture(id); } catch (_) { /* 已随表面释放 */ } }
-      held.clear();
+      releaseHeld();
       core.reset();
       ready = false;
     }

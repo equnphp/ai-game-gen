@@ -57,6 +57,8 @@
       }
       if (!Number.isInteger(status)) status = null;
       summary.calls.push({ name, status });
+      // 致命状态一旦出现，后续所有入口均不能再次调用桥。
+      if (status === -3 || status === -4) dead = true;
       return status;
     }
 
@@ -79,9 +81,13 @@
     }
 
     function fail(status, summary) {
-      cancel(summary);
+      // 模块已失败时只清理本地输入，不能再向失效实例发送 cancel。
+      if (dead) { queue = []; active.clear(); }
+      else {
+        const cancelStatus = cancel(summary);
+        if (cancelStatus === -3 || cancelStatus === -4) status = cancelStatus;
+      }
       // 同代取消不会重置原生 last_down，因此 downSerial 必须继续递增。
-      if (status === -3 || status === -4) dead = true;
       notify(status);
     }
 
