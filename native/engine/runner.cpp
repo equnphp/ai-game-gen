@@ -144,7 +144,9 @@ public:
         animated_only=animated;
         const bool sprites=selected==contracts::BundleProfile::sprite_png || animated;
         const bool physical=selected==contracts::BundleProfile::physics_dev;
-        audible=selected==contracts::BundleProfile::audio_dev;
+        // WebAudio 开发档与 native 音频档共用音源与 AUDIO_PLAY 的准入，能力等式按各自档位补全。
+        const bool webaudio=selected==contracts::BundleProfile::webaudio_dev;
+        audible=selected==contracts::BundleProfile::audio_dev || webaudio;
         if(sprites)sprite_layout=bind_sprite_scene(bundle);
         const auto scene_id=text(bundle.at("scene").at("documentId"));require(bundle.at("entrySceneId")==scene_id,"BUNDLE_SCENE_MISMATCH");
         std::set<std::string> identities{scene_id};
@@ -187,6 +189,7 @@ public:
         if(audible) {
             // 声明的能力必须等于 IR 推导的能力加音频 IO，不靠目录放宽。
             auto expected=required_caps;expected.insert("audio.io.v1");
+            if(webaudio)expected.insert("host.io.1.1");
             require(bundle.at("requiredCapabilities").get<std::set<std::string>>()==expected,"BUNDLE_CAPABILITY_MISMATCH");
         }
         if(mixed) {
