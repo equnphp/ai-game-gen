@@ -73,13 +73,12 @@ void validate_audio_envelope(const Json& packet) {
     gg::require(packet.at("ok").get<bool>()?packet.contains("data"):
         (packet.contains("error") && packet.at("error").is_object()),"HOST_METHOD_UNSUPPORTED");
 }
-// 冻结 Host IO Schema 已有对应分支时按分支核验；audio.* 分支由合同任务扩展后自动全量生效。
+// 按冻结 Host IO 的音频分支核验，PNG 渲染仍走 SpriteHost 的独立投影。
 void validate_audio_schema(const Json& packet) {
-    const auto& schema=gg::contracts::sprite_host_schema();
+    const auto& schema=gg::contracts::audio_host_schema();
     const bool event=packet.contains("event");
-    const auto& group=schema.at("$defs").at(event?"events":"replies");
     const std::string kind=gg::text(event?packet.at("event"):packet.at("method"));
-    if(group.contains(kind))gg::schema_check_definition(packet,schema,
+    gg::schema_check_definition(packet,schema,
         std::string("/$defs/")+(event?"events":"replies")+"/"+kind);
 }
 }

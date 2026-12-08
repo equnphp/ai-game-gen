@@ -558,7 +558,8 @@ void execute_success(GgaContext* context, const Fixture& fixture, const Json& pr
     check(state.error.empty(), "cook broker error: " + state.error);
     const auto execute_reply = submit(context, route_request("execute", {
         {"planId", prepared.at("planId")}, {"planHash", prepared.at("planHash")}}));
-    check(execute_reply.at("ok").get<bool>() == true, "execute failed");
+    check(execute_reply.at("ok").get<bool>() == true,
+          "execute failed: " + execute_reply.dump() + "; broker=" + state.error);
     const auto& data = execute_reply.at("data");
     check(has_exact_keys(data, {"artifact", "diagnostics", "sourceResultHash"}), "execute data exact fields");
     check(data.at("diagnostics").empty(), "successful execute has no diagnostics");
@@ -568,6 +569,8 @@ void execute_success(GgaContext* context, const Fixture& fixture, const Json& pr
 
     const fs::path artifact_dir = fs::path(fixture.artifact_root) / text(artifact.at("artifactId"));
     const auto manifest = read(artifact_dir / "manifest.json");
+    check(text(artifact.at("manifestHash")) == hash(manifest), "artifact manifest digest");
+    check(text(artifact.at("contentHash")) == hash(manifest), "artifact content digest");
     const auto ready_raw = read(artifact_dir / "ready.json");
     const auto source_result_raw = read(artifact_dir / "source-result.json");
     const auto ready = parse(ready_raw);
@@ -607,13 +610,24 @@ void execute_success(GgaContext* context, const Fixture& fixture, const Json& pr
     check(parsed_manifest.at("audio").at("buffers").size() == 1, "one audio buffer");
     check(parsed_manifest.at("audio").at("sources").size() == 1, "one audio source");
     std::set<std::string> declared_blocks;
+    std::uint64_t content_bytes = manifest.size();
     for (const auto& block : parsed_manifest.at("blocks")) {
         const auto purpose = text(block.at("purpose"));
         check(purpose == "asset" || purpose == "graph_ir" || purpose == "audio_pcm", "allowed block purpose");
         const auto key = text(block.at("hash"));
         check(declared_blocks.emplace(key).second, "manifest block is unique");
-        check(hash(read(artifact_dir / "blocks" / key.substr(7))) == key, "block bytes match digest");
+        const auto bytes = read(artifact_dir / "blocks" / key.substr(7));
+        check(hash(bytes) == key && text(block.at("bytes")) == std::to_string(bytes.size()), "block bytes match digest and length");
+        content_bytes += bytes.size();
     }
+    check(text(artifact.at("bytes")) == std::to_string(content_bytes), "artifact total bytes");
+    std::string pcm;
+    for (const auto& chunk : parsed_manifest.at("audio").at("buffers").at(0).at("descriptor").at("once").at("chunks")) {
+        const auto key = text(chunk.at("block").at("hash"));
+        pcm += read(artifact_dir / "blocks" / key.substr(7));
+    }
+    check(text(cooked_row.at("pcmSha256")) == hash(pcm), "cooked PCM digest matches emitted bytes");
+    check(text(cooked_row.at("pcmBytes")) == std::to_string(pcm.size()), "cooked PCM byte count matches emitted bytes");
     std::cout << "[artifact] " << artifact_dir.string() << " profileHash=" << test_identity().profile_hash
               << " cookerBuild=" << test_identity().cooker_build << '\n';
 }

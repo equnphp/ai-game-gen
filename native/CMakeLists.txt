@@ -100,6 +100,8 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime-bundle-1.2.schema.json" GG
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/animation-plan.schema.json" GG_ANIMATION_PLAN)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/animation-track-registry.json" GG_ANIMATION_TRACKS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/sprite-host.schema.json" GG_SPRITE_HOST)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json" GG_AUDIO_HOST)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/sprite-host.schema.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime-bundle-1.2.schema.json")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/graph2-transform.compile.schema.json" GG_GRAPH2_COMPILE)

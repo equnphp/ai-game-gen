@@ -191,6 +191,15 @@ Json describe_data(const char* build) {
             {"limits", {{"maxPacketBytes", 2097152}, {"maxQuads", 8192}, {"maxVoices", 64}}}};
 }
 
+Json audio_describe_data(const char* build) {
+    auto data = describe_data(build);
+    data["renderer"] = {{"backend", "unavailable"}, {"fragmentHighp", false}, {"maxTextureSize", 0},
+                        {"maxBackbufferPixels", 0}, {"textureBudgetBytes", "0"}, {"contextGeneration", "0"}};
+    data["audio"]["backends"] = {"webaudio_f32"};
+    data["audio"]["timingClass"] = "sample_scheduled";
+    return data;
+}
+
 Json envelope(const Json& request, Json data) {
     return {{"protocolVersion", "1.1"}, {"epoch", request.at("epoch")}, {"runtimeId", request.at("runtimeId")},
             {"requestId", request.at("requestId")}, {"method", request.at("method")}, {"ok", true},
@@ -201,6 +210,7 @@ Json unlocked_event(unsigned seq, const std::string& epoch, const std::string& r
                     const char* backend, const char* evidence) {
     return {{"protocolVersion", "1.1"}, {"epoch", epoch}, {"runtimeId", runtime},
             {"eventSeq", std::to_string(seq)}, {"event", "audio.unlocked"},
+            {"observedAtMonotonicMs", 0},
             {"data", {{"backend", backend}, {"evidence", evidence}}}};
 }
 
@@ -344,7 +354,7 @@ Json artifact_for(const Fixture& fixture) {
 // 经 ABI 装载：资源 reply 全部走 1.0 原通道；装载完成后的首个会话请求留给调用方。
 // PNG 档在呈现首帧前保持 LOADING（expect_ready=false），新档无图形目标直接 READY。
 template<class Fixture>
-std::string load_runtime(const Fixture& fixture, const char* selected, const char* what, bool expect_ready) {
+std::string load_runtime(const Fixture& fixture, const char* selected, const char* what) {
     const auto raw = fixture.manifest.dump();
     const auto manifest_key = hash(raw);
     const auto created = submit(request("runtime.create", {{"bundle", artifact_for(fixture)},
@@ -367,11 +377,9 @@ std::string load_runtime(const Fixture& fixture, const char* selected, const cha
         }
         if (session) break;
     }
-    if (expect_ready) {
-        const auto read = submit(request("runtime.read", {{"runtimeId", runtime}, {"afterEntityId", nullptr},
-            {"readSnapshotTick", nullptr}, {"limit", 100}, {"readFrameId", nullptr}}));
-        check(read.at("data").at("state") == "READY", std::string(what) + ": runtime ready");
-    }
+    const auto read = submit(request("runtime.read", {{"runtimeId", runtime}, {"afterEntityId", nullptr},
+        {"readSnapshotTick", nullptr}, {"limit", 100}, {"readFrameId", nullptr}}));
+    check(read.at("data").at("state") == "LOADING", std::string(what) + ": waits for host");
     check(!host().requests.empty() && host().requests.back().at("method") == "host.describe" &&
               host().requests.back().at("params") == Json::object(),
           std::string(what) + ": session opens with empty host.describe");
@@ -383,7 +391,7 @@ std::string load_runtime(const Fixture& fixture, const char* selected, const cha
 // PNG 档基线：1.0 资源通道与 SpriteHost 握手全部照旧，完成包经同一 ABI 队列。
 std::string png_ready(bool start) {
     const sprite_world_test::Fixture fixture;
-    const auto runtime = load_runtime(fixture, sprite_world_test::profile, "png load", false);
+    const auto runtime = load_runtime(fixture, sprite_world_test::profile, "png load");
     // 装载完成后的首个在途请求是 host.describe；先回执它，再走 configure/texture/frame。
     const auto& describe = host().requests.back();
     check(complete(envelope(describe, describe_data("game-webaudio-png-test"))) == 0,
@@ -453,8 +461,8 @@ void png_rejects_audio() {
 // 新档基线：装载经 1.0 原通道，装载完成后音频会话首步 host.describe 并回执。
 std::string webaudio_ready() {
     const Fixture fixture;
-    const auto runtime = load_runtime(fixture, profile, "webaudio load", true);
-    check(complete(envelope(host().requests.back(), describe_data("game-webaudio-wasm-test"))) == 0,
+    const auto runtime = load_runtime(fixture, profile, "webaudio load");
+    check(complete(envelope(host().requests.back(), audio_describe_data("game-webaudio-wasm-test"))) == 0,
           "describe reply queued");
     run([](const Json&) -> Json { throw std::runtime_error("no further traffic expected"); },
         "webaudio describe");
@@ -499,11 +507,11 @@ void abi_dispatcher() {
         {"data", {{"voiceId", fid(4444)}, {"state", "scheduled"}, {"backend", "webaudio_f32"},
                   {"evidence", "web_audio_scheduled"}}}}) == 0, "unknown voice reply queued");
     run([](const Json&) -> Json { throw std::runtime_error("no traffic while consuming"); }, "consume voice reply");
-    // 证据核验在 AudioVoices：坏证据事件排队后使 pump 失败，证明 completes 到达了实际音源状态机。
-    check(complete(unlocked_event(2, epoch, runtime, "webaudio_f32", "gesture_required")) == 0,
-          "bad evidence queued");
-    check(pump() == -10, "bad evidence fails pump");
-    check((gg_game_pump_flags() & 4) != 0, "failure flag set");
+    // 无效证据在 ABI 队列前拒绝，合法的后续事件仍能进入活动代次。
+    check(complete(unlocked_event(2, epoch, runtime, "webaudio_f32", "gesture_required")) == -1,
+          "bad evidence rejected before enqueue");
+    check(complete(unlocked_event(2, epoch, runtime, "webaudio_f32", "audio_context_running")) == 0,
+          "valid receipt still accepted after failure");
 }
 
 // 限额：2 MiB 单包、8 MiB 队列字节、256 包与每次 pump 64 包/4 MiB 全部沿 ABI1.1 既有规则。
@@ -518,7 +526,10 @@ void abi_limits() {
     // 8 MiB 队列字节上限：32 个 256 KiB 事件正好填满，第 33 个被拒。
     auto make_event = [&](unsigned seq, std::size_t target) {
         Json item = unlocked_event(seq, epoch, runtime, "webaudio_f32", "audio_context_running");
-        item["data"]["reasonCode"] = "";
+        item["event"] = "audio.voice_observed";
+        item["data"] = {{"voiceId", fid(4445)}, {"sourceOrdinal", "0"}, {"state", "failed"},
+            {"reasonCode", ""}, {"evidence", "error"}, {"positionFrame", nullptr},
+            {"positionSource", "unavailable"}, {"part", nullptr}};
         auto wire = item.dump();
         if (wire.size() < target) item["data"]["reasonCode"] = std::string(target - wire.size(), 'x');
         wire = item.dump();
@@ -600,7 +611,7 @@ void port_session() {
         {"params", {{"bundle", artifact}, {"seed", "1"}, {"profileId", profile}}}}.dump()));
     check(created.at("ok") == true, "port runtime.create accepted");
     const auto runtime = text(created.at("data").at("runtimeId"));
-    // 推进装载；manifest-only 包在两轮调度内 READY，随后音频会话发出 host.describe。
+    // 推进装载，manifest-only 包也必须等待声卡能力回执才能进入 READY。
     Json describe = nullptr;
     for (unsigned round = 0; round < 32 && describe.is_null(); ++round) {
         (void)port.advance(16.0, 5);
@@ -617,9 +628,9 @@ void port_session() {
     const auto read = parse(port.submit(Json{{"protocolVersion", "1.1"}, {"requestId", new_id()},
         {"method", "runtime.read"}, {"params", {{"runtimeId", runtime}, {"afterEntityId", nullptr},
         {"readSnapshotTick", nullptr}, {"limit", 100}, {"readFrameId", nullptr}}}}.dump()));
-    check(read.at("data").at("state") == "READY", "port runtime ready");
+    check(read.at("data").at("state") == "LOADING", "port waits for describe");
     // describe 回执走与 ABI 相同的 completes 通道。
-    const Json describe_reply = envelope(describe, describe_data("webaudio-port-test"));
+    const Json describe_reply = envelope(describe, audio_describe_data("webaudio-port-test"));
     check(port.accepts_completion(describe_reply), "describe reply accepted");
     port.resource_complete(describe_reply);
     // audio.unlocked 事件改变 AudioVoices 状态：快照 unlocked 翻转，重放被拒。
@@ -670,9 +681,11 @@ void port_play() {
             if (method == "resource.read") {
                 const auto key = text(message.at("params").at("hash"));
                 reply = resource_reply(message, key == manifest_key ? raw : fixture.blocks.at(key));
-            } else if (method == "host.describe") reply = envelope(message, describe_data("webaudio-port-play"));
+            } else if (method == "host.describe") reply = envelope(message, audio_describe_data("webaudio-port-play"));
             else if (method == "audio.buffer.load") {
                 const auto key = text(message.at("params").at("bufferKey"));
+                check(message.at("params") == Json{{"artifactId", artifact.at("artifactId")}, {"bufferKey", key}},
+                      "load request matches frozen Host IO");
                 ++loads;
                 reply = envelope(message, {{"bufferKey", key}, {"state", "ready"}, {"backend", "webaudio_f32"},
                     {"timingClass", "sample_scheduled"}});
@@ -697,7 +710,7 @@ void port_play() {
             if (method == "resource.read") {
                 const auto key = text(message.at("params").at("hash"));
                 reply = resource_reply(message, key == manifest_key ? raw : fixture.blocks.at(key));
-            } else if (method == "host.describe") reply = envelope(message, describe_data("webaudio-port-play"));
+            } else if (method == "host.describe") reply = envelope(message, audio_describe_data("webaudio-port-play"));
             else if (method == "audio.buffer.load") {
                 const auto key = text(message.at("params").at("bufferKey"));
                 ++loads;

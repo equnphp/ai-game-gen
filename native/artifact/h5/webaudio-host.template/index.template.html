@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 仅允许同源资源与 WebAssembly 编译；页面无任何内联脚本、内联事件或外站脚本。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>GameGen H5 开发版</title>
+</head>
+<body>
+<canvas id="game-canvas" width="960" height="540" aria-label="游戏画面"></canvas>
+<p id="game-status" role="status">正在加载开发版…</p>
+<button id="game-start" type="button" disabled>点击开始</button>
+<!-- defer 经典脚本按文档顺序执行：先 WASM 胶水，再 WebAudio 适配器核心，最后启动脚本。 -->
+<script src="runtime/game-runtime.js" defer></script>
+<script src="runtime/webaudio-host.core.js" defer></script>
+<script src="runtime/h5-webaudio-bootstrap.js" defer></script>
+</body>
+</html>

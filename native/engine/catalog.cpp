@@ -10,6 +10,7 @@ const Json& graph2_nodes() {static const auto value=parse(graph2_catalog_json,10
 std::string graph2_nodes_hash() {static const auto value=hash(graph2_nodes().dump());return value;}
 const Json& runtime_bundle_1_1() {static const auto value=parse(bundle_11_json,1048576);return value;}
 const Json& sprite_host_schema() {static const auto value=parse(sprite_host_json,1048576);return value;}
+const Json& audio_host_schema() {static const auto value=parse(audio_host_json,1048576);return value;}
 #ifdef GG_HAS_GRAPH2_AUTHOR_SCHEMA
 const Json& graph2_compile_schema() {static const auto value=parse(graph2_compile_json,1048576);return value;}
 #endif

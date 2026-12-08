@@ -35,15 +35,21 @@ def main():
     parser.add_argument("generated", type=Path, help="已生成的胶水路径")
     parser.add_argument("output", type=Path, help="包装后的 JS 输出路径")
     parser.add_argument("inventory", type=Path, nargs="?", help="可选 inventory JSON 路径")
+    parser.add_argument("--factory-only", action="store_true",
+                        help="WebAudio 浏览器路线：输出即 MODULARIZE 胶水原字节，不做 CJS 包装")
     args = parser.parse_args()
 
-    # 全程按字节处理：不解码不重编码，CRLF/BOM/有效 UTF-8 与胶水字节保持一模一样
-    template = args.template.read_bytes()
+    if args.factory_only:
+        # 浏览器页面按经典脚本加载胶水，顶层 var GameGenRuntimeFactory 成为全局；不做任何包装与改写。
+        output = args.generated.read_bytes()
+    else:
+        # 全程按字节处理：不解码不重编码，CRLF/BOM/有效 UTF-8 与胶水字节保持一模一样
+        template = args.template.read_bytes()
 
-    # 标记必须恰好出现一次；随后只替换这一次
-    if template.count(MARKER) != 1:
-        raise SystemExit("Wrapper marker mismatch")
-    output = template.replace(MARKER, args.generated.read_bytes(), 1)
+        # 标记必须恰好出现一次；随后只替换这一次
+        if template.count(MARKER) != 1:
+            raise SystemExit("Wrapper marker mismatch")
+        output = template.replace(MARKER, args.generated.read_bytes(), 1)
 
     # 收据先在内存里备好，落盘时保证 JS 先写、receipt 最后写
     receipt_bytes = None

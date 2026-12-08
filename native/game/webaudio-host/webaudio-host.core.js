@@ -204,33 +204,22 @@ function createWebAudioHost(options = {}) {
     for (const rt of runtimes.values()) total += rt.residentBytes;
     return total;
   }
+  // 加工并发时先预留字节。仅完全写入且当前代仍有效的 AudioBuffer 才转入驻留账。
+  let reservedBytes = 0;
 
   // ---------- host.describe ----------
 
   async function describe() {
-    try {
-      await ensureContext();
-      return {
-        hostIoVersion: '1.1', hostBuild: HOST_BUILD,
-        audio: {
-          backends: ['webaudio_f32'], timingClass: 'sample_scheduled',
-          unlocked, supportsPan: false, supportsStream: false,
-        },
-        limits: { maxPacketBytes: MAX_PACKET_BYTES, maxVoices, maxResidentBytes },
-      };
-    } catch (error) {
-      // 无后端：不声称任何音频能力；报告 unavailable 与实际初始化错误。
-      return {
-        hostIoVersion: '1.1', hostBuild: HOST_BUILD,
-        audio: {
-          backends: [], timingClass: 'unavailable', unlocked: false,
-          supportsPan: false, supportsStream: false,
-        },
-        unavailable: { code: error && error.code ? error.code : 'AUDIO_BACKEND_UNAVAILABLE',
-          message: String((error && error.message) || error) },
-        limits: { maxPacketBytes: MAX_PACKET_BYTES, maxVoices, maxResidentBytes },
-      };
-    }
+    await ensureContext();
+    return {
+      hostIoVersion: '1.1', hostBuild: HOST_BUILD,
+      renderer: {backend: 'unavailable', maxTextureSize: 0, fragmentHighp: false,
+        maxBackbufferPixels: 0, textureBudgetBytes: '0', contextGeneration: '0'},
+      audio: {backends: ['webaudio_f32'], timingClass: 'sample_scheduled',
+        unlocked, supportsPan: false, supportsStream: false},
+      // 这些是冻结信封的上限，实际音频驻留和活动节点数量在本地单独核对。
+      limits: {maxPacketBytes: MAX_PACKET_BYTES, maxQuads: 8192, maxVoices: DEFAULT_MAX_VOICES},
+    };
   }
 
   // ---------- 可信手势解锁（audio.unlocked 事件） ----------
@@ -272,12 +261,10 @@ function createWebAudioHost(options = {}) {
 
   // ---------- audio.buffer.load ----------
 
-  function bufferData(rt, entry, stateLabel) {
+  function bufferData(entry, stateLabel) {
     return {
-      bufferKey: entry.bufferKey, artifactId: entry.artifactId, state: stateLabel,
+      bufferKey: entry.bufferKey, state: stateLabel,
       backend: 'webaudio_f32', timingClass: 'sample_scheduled',
-      frames: entry.frames, channels: entry.channels, sampleRateHz: entry.sampleRateHz,
-      residentBytes: entry.bytes, totalResidentBytes: rt.residentBytes,
     };
   }
 
@@ -286,16 +273,16 @@ function createWebAudioHost(options = {}) {
     const bufferKey = requireString(params.bufferKey, 'bufferKey');
     if (!HASH_PATTERN.test(bufferKey)) throw fail('AUDIO_PCM_KEY_MISMATCH', 'bufferKey 必须是 sha256 内容摘要');
     if (!provider || typeof provider.readDescriptor !== 'function'
-      || typeof provider.readBlock !== 'function') {
-      throw fail('AUDIO_PROVIDER_FAILED', 'provider 缺少 readDescriptor/readBlock');
+      || typeof provider.describeBlock !== 'function' || typeof provider.readBlock !== 'function') {
+      throw fail('AUDIO_PROVIDER_FAILED', 'provider 缺少描述符或块读取入口');
     }
     const existing = rt.buffers.get(bufferKey);
-    if (existing && existing.complete) return bufferData(rt, existing, 'already_ready');
+    if (existing && existing.complete) return bufferData(existing, 'already_ready');
     const pending = rt.pendingLoads.get(bufferKey);
     if (pending) {
       await pending.catch(() => undefined);
       const done = rt.buffers.get(bufferKey);
-      if (done && done.complete) return bufferData(rt, done, 'already_ready');
+      if (done && done.complete) return bufferData(done, 'already_ready');
       throw fail('AUDIO_PCM_LOAD_FAILED', '同一 bufferKey 的并发装载未成功');
     }
     const job = loadBufferJob(rt, bufferKey, artifactId);
@@ -305,6 +292,7 @@ function createWebAudioHost(options = {}) {
   }
 
   async function loadBufferJob(rt, bufferKey, artifactId) {
+    const generation = rt.generation;
     // 1) 读取并核验规范 descriptor：bufferKey == sha256(规范 JSON)。
     let descriptor;
     try {
@@ -336,14 +324,7 @@ function createWebAudioHost(options = {}) {
       throw fail('AUDIO_PCM_CHUNK_LAYOUT', 'descriptor 缺少 once part');
     }
     const frames = toU64(once.frames, 'once.frames');
-    // 3) 块表：purpose 必须 audio_pcm，登记长度与实际一致。
-    const blockTable = new Map();
-    for (const row of Array.isArray(descriptor.blocks) ? descriptor.blocks : []) {
-      if (!row || typeof row !== 'object' || !HASH_PATTERN.test(String(row.hash || ''))) {
-        throw fail('AUDIO_PCM_BLOCK_MISMATCH', 'blocks 表存在非法行');
-      }
-      blockTable.set(row.hash, row);
-    }
+    // 块用途来自独立包清单。规范 descriptor 的摘要不能因插入块表而改变。
     const chunks = Array.isArray(once.chunks) ? once.chunks : null;
     if (!chunks) throw fail('AUDIO_PCM_CHUNK_LAYOUT', 'once.chunks 必须是数组');
     let offset = 0;
@@ -359,7 +340,7 @@ function createWebAudioHost(options = {}) {
       if (!reference || typeof reference !== 'object' || !HASH_PATTERN.test(String(reference.hash || ''))) {
         throw fail('AUDIO_PCM_BLOCK_MISMATCH', 'chunk.block 引用非法');
       }
-      const row = blockTable.get(reference.hash);
+      const row = provider.describeBlock(reference.hash);
       if (!row || row.purpose !== 'audio_pcm'
         || toU64(row.bytes, 'blocks.bytes') !== blockBytes
         || toU64(reference.bytes, 'block.bytes') !== blockBytes) {
@@ -371,64 +352,47 @@ function createWebAudioHost(options = {}) {
     if (offset !== frames) throw fail('AUDIO_PCM_CHUNK_LAYOUT', '块未恰好覆盖全部帧');
     // 4) 驻留预算：F32 字节全局（适配器级）累计，超限失败。
     const totalBytes = frames * channels * 4;
-    if (globalResidentBytes() + totalBytes > maxResidentBytes) {
+    if (globalResidentBytes() + reservedBytes + totalBytes > maxResidentBytes) {
       throw fail('AUDIO_PCM_RESIDENT_LIMIT', '超出 F32 驻留预算 ' + maxResidentBytes + ' 字节');
     }
-    // 5) 逐块读取：长度与 SHA-256 必须与登记一致。
-    const parts = [];
-    for (const item of plan) {
-      const raw = bytesView(await provider.readBlock(bufferKey, parts.length));
-      if (raw.length !== item.bytes) {
-        throw fail('AUDIO_PCM_BLOCK_MISMATCH', '块实际长度与登记不一致');
-      }
-      const blockDigest = await sha256Hex(raw);
-      if ('sha256:' + blockDigest !== item.hash) {
-        throw fail('AUDIO_PCM_BLOCK_MISMATCH', '块 SHA-256 与登记不一致');
-      }
-      parts.push(raw);
-    }
-    // 6) 零帧：登记空键即可，不建零长 AudioBuffer。
-    let buffer = null;
-    if (frames > 0) {
-      const pcm = new Uint8Array(totalBytes);
-      let cursor = 0;
-      for (const raw of parts) { pcm.set(raw, cursor); cursor += raw.length; }
-      const view = new DataView(pcm.buffer);
-      const planeCount = channels;
-      const planes = [];
-      for (let ch = 0; ch < planeCount; ++ch) planes.push(new Float32Array(Number(frames)));
-      for (let frame = 0; frame < Number(frames); ++frame) {
-        for (let ch = 0; ch < planeCount; ++ch) {
-          const sample = view.getFloat32((frame * channels + ch) * 4, true); // F32LE 交错
-          if (!Number.isFinite(sample)) {
-            throw fail('AUDIO_PCM_NONFINITE_SAMPLE', '样本含 NaN/Infinity（帧 ' + frame + ' 声道 ' + ch + '）');
-          }
-          planes[ch][frame] = sample;
-        }
-      }
-      const ctx = await ensureContext();
-      buffer = ctx.createBuffer(channels, Number(frames), rate);
-      for (let ch = 0; ch < planeCount; ++ch) buffer.copyToChannel(planes[ch], ch);
-      // 位级反向读回比对：copyFromChannel 逐一 Uint32 比对，不等即 failed。
-      for (let ch = 0; ch < planeCount; ++ch) {
-        const roundTrip = new Float32Array(Number(frames));
-        buffer.copyFromChannel(roundTrip, ch);
-        const written = new Uint32Array(planes[ch].buffer);
-        const readBack = new Uint32Array(roundTrip.buffer);
-        for (let i = 0; i < readBack.length; ++i) {
-          if (written[i] !== readBack[i]) {
-            throw fail('AUDIO_PCM_READBACK_MISMATCH', 'AudioBuffer 反向读回与源位型不一致');
-          }
+    reservedBytes += totalBytes;
+    try {
+      const buffer = await decodeAudioBuffer(bufferKey, frames, channels, rate, plan);
+      if (rt.released || rt.generation !== generation) throw fail('AUDIO_RUNTIME_RELEASED');
+      const entry = {bufferKey, artifactId, frames, channels, sampleRateHz: rate, bytes: totalBytes, buffer, complete: true};
+      rt.buffers.set(bufferKey, entry);
+      rt.residentBytes += totalBytes;
+      return bufferData(entry, 'ready');
+    } finally { reservedBytes -= totalBytes; }
+  }
+
+  // 逐块验证并直接填写 AudioBuffer 声道，零帧不建节点，不保留第二份完整 PCM。
+  async function decodeAudioBuffer(bufferKey, frames, channels, rate, plan) {
+    if (frames === 0) return null;
+    const ctx = await ensureContext();
+    const buffer = ctx.createBuffer(channels, frames, rate);
+    if (buffer.numberOfChannels !== channels || buffer.length !== frames || buffer.sampleRate !== rate)
+      throw fail('AUDIO_PCM_READBACK_MISMATCH', 'AudioBuffer 尺寸与描述符不符');
+    const planes = Array.from({length: channels}, (_, channel) => buffer.getChannelData(channel));
+    const bits = planes.map(plane => new Uint32Array(plane.buffer, plane.byteOffset, plane.length));
+    for (const [index, item] of plan.entries()) {
+      const raw = bytesView(await provider.readBlock(bufferKey, index));
+      if (raw.length !== item.bytes || 'sha256:' + await sha256Hex(raw) !== item.hash)
+        throw fail('AUDIO_PCM_BLOCK_MISMATCH', '块实际长度或摘要与登记不一致');
+      const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+      for (let frame = 0; frame < item.frameCount; ++frame) {
+        const destination = item.firstFrame + frame;
+        for (let channel = 0; channel < channels; ++channel) {
+          const offset = (frame * channels + channel) * 4;
+          const sample = view.getFloat32(offset, true);
+          if (!Number.isFinite(sample)) throw fail('AUDIO_PCM_NONFINITE_SAMPLE', '样本含 NaN 或 Infinity');
+          planes[channel][destination] = sample;
+          if (bits[channel][destination] !== view.getUint32(offset, true))
+            throw fail('AUDIO_PCM_READBACK_MISMATCH', 'AudioBuffer 声道位型与源样本不一致');
         }
       }
     }
-    const entry = {
-      bufferKey, artifactId, frames, channels, sampleRateHz: rate,
-      bytes: totalBytes, buffer, complete: true,
-    };
-    rt.buffers.set(bufferKey, entry);
-    rt.residentBytes += totalBytes;
-    return bufferData(rt, entry, 'ready');
+    return buffer;
   }
 
   // ---------- voice 控制 ----------
@@ -517,13 +481,13 @@ function createWebAudioHost(options = {}) {
     voice.sourceNode.onended = makeOnended(rt, voice);
   }
 
-  async function voiceStart(rt, header, params) {
+  async function voiceStart(rt, params) {
     const voiceId = requireString(params.voiceId, 'voiceId');
     const ctx = await ensureContext();
     // 授权检查在前：未解锁或非 running 时不得创建任何节点。
     if (!requireAuthorized(ctx)) {
       return {
-        voiceId, requestId: header.requestId,
+        voiceId,
         state: 'blocked', evidence: 'gesture_required', backend: 'webaudio_f32',
       };
     }
@@ -573,8 +537,7 @@ function createWebAudioHost(options = {}) {
     startSourceNode(rt, voice, startAt);
     rt.voices.set(voiceId, voice);
     return {
-      voiceId, sourceOrdinal: String(sourceOrdinal), requestId: header.requestId,
-      bufferKey, when: startAt, contextTime: now(),
+      voiceId,
       state: 'scheduled', evidence: 'web_audio_scheduled', backend: 'webaudio_f32',
     };
   }
@@ -597,14 +560,14 @@ function createWebAudioHost(options = {}) {
     const voice = rt.voices.get(voiceId);
     if (!voice) throw fail('AUDIO_VOICE_UNKNOWN', 'voiceId 未知');
     if (voice.state === 'scheduled') {
-      return { voiceId, state: 'scheduled', evidence: 'web_audio_scheduled', backend: 'webaudio_f32' }; // 幂等。
+      return { voiceId, state: 'scheduled' }; // 幂等。
     }
     if (voice.state !== 'paused' && voice.state !== 'blocked') {
       throw fail('AUDIO_VOICE_STATE_INVALID', '只有 paused/blocked 的 voice 可以 resume');
     }
     const ctx = await ensureContext();
     if (!requireAuthorized(ctx)) {
-      return { voiceId, state: 'blocked', evidence: 'gesture_required', backend: 'webaudio_f32' };
+      return { voiceId, state: 'blocked' };
     }
     const entry = rt.buffers.get(voice.bufferKey);
     if (!entry || !entry.complete || !entry.buffer) {
@@ -619,10 +582,7 @@ function createWebAudioHost(options = {}) {
     const startAt = now();
     startSourceNode(rt, voice, startAt);
     voice.state = 'scheduled';
-    return {
-      voiceId, state: 'scheduled', evidence: 'web_audio_scheduled', backend: 'webaudio_f32',
-      when: startAt, contextTime: now(),
-    };
+    return { voiceId, state: 'scheduled' };
   }
 
   async function voiceStop(rt, header, params) {
@@ -672,15 +632,12 @@ function createWebAudioHost(options = {}) {
     }
     rt.buffers.delete(bufferKey);
     rt.residentBytes -= entry.bytes;
-    return {
-      bufferKey, state: 'released', residentBytes: entry.bytes,
-      totalResidentBytes: rt.residentBytes,
-    };
+    return { bufferKey, released: true };
   }
 
   function runtimeRelease(rt) {
     if (rt.released) {
-      return { runtimeId: rt.runtimeId, state: 'released', generation: String(rt.generation) }; // 幂等。
+      return { released: true };
     }
     rt.released = true;   // runtimeId 从此不复用。
     rt.generation += 1;   // 全部捕获代次立即过期。
@@ -696,7 +653,7 @@ function createWebAudioHost(options = {}) {
     rt.voices.clear();
     rt.buffers.clear();
     rt.residentBytes = 0;
-    return { runtimeId: rt.runtimeId, state: 'released', generation: String(rt.generation) };
+    return { released: true };
   }
 
   // ---------- 消息入口 ----------
@@ -705,7 +662,7 @@ function createWebAudioHost(options = {}) {
     switch (method) {
       case 'host.describe': return describe();
       case 'audio.buffer.load': return loadBuffer(rt, header, params);
-      case 'audio.voice.start': return voiceStart(rt, header, params);
+      case 'audio.voice.start': return voiceStart(rt, params);
       case 'audio.voice.pause': return voicePause(rt, header, params);
       case 'audio.voice.resume': return voiceResume(rt, header, params);
       case 'audio.voice.stop': return voiceStop(rt, header, params);
@@ -749,7 +706,7 @@ function createWebAudioHost(options = {}) {
         ? error.code : 'HOST_OPERATION_FAILED';
       reply = {
         ...header, ok: false,
-        error: { code, message: String((error && error.message) || code), retryable: false },
+        error: { code, messageKey: 'host.' + code, retryable: false },
       };
     }
     // host.runtime.release 的回执是唯一允许在 released 之后送达的消息。

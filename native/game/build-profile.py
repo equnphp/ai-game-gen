@@ -24,8 +24,26 @@ PNG_SYSTEM_LIBRARIES = (
     "GL-getprocaddr", "al", "html5", "stubs-debug", "noexit", "c-debug", "emmalloc-debug",
     "clang_rt.builtins", "c++-debug", "c++abi-debug", "sockets",
 )
-# WebAudio PCM 开发档与 PNG 档共用同一冻结 SDK sysroot，因此系统库清单一致。
-WEBAUDIO_SYSTEM_LIBRARIES = PNG_SYSTEM_LIBRARIES
+# 以冻结 SDK 该档实际链接的归档名登记，保留链接顺序。
+WEBAUDIO_SYSTEM_LIBRARIES = (
+    "libGL-getprocaddr.a", "libal.a", "libhtml5.a", "libstubs-debug.a", "libnoexit.a",
+    "libc-debug.a", "libemmalloc-debug.a", "libclang_rt.builtins.a",
+    "libc++-debug.a", "libc++abi-debug.a", "libsockets.a",
+)
+# WebAudio 开发档自己的源码闭包：正式适配器、启动脚本、胶水库与冻结档，不再借用 PNG 模板。
+WEBAUDIO_RULESET = "artifact/h5/webaudio-ruleset.preimage.json"
+WEBAUDIO_JS_POLICY = "artifact/h5/webaudio-javascript-policy.json"
+WEBAUDIO_HOST_INPUTS = (
+    "game/host-library.js", "game/wrap-runtime.py", "game/webaudio-host/webaudio-host.core.js",
+    "artifact/h5/webaudio-host.template/index.template.html",
+    "artifact/h5/webaudio-host.template/game-config.schema.json",
+    "artifact/h5/webaudio-host.template/h5-webaudio-bootstrap.js",
+    WEBAUDIO_RULESET, WEBAUDIO_JS_POLICY,
+)
+WEBAUDIO_SOURCE_INPUTS = (
+    "game/wasm-toolchain-profile.webaudio-dev.json", "engine/animation-plan.schema.json",
+    "engine/animation-track-registry.json", *WEBAUDIO_HOST_INPUTS,
+)
 
 
 def digest(data):
@@ -109,6 +127,7 @@ def input_hashes(root, visible_png=False, audio_pcm=False):
         "node-runtime-projection.json", "ir1.3.schema.json", "runtime-bundle-1.1.schema.json", "runtime-bundle-1.2.schema.json",
         "node-catalog.json", "ir1_2.schema.json", "runtime_bundle.schema.json", "runtime_resources.schema.json",
         "runtime_port_1_0.schema.json", "runtime_port_1_1.schema.json", "sprite-host.schema.json",
+        "audio-host.schema.json",
     ):
         files.add(f"engine/{name}")
     for name in (
@@ -123,6 +142,9 @@ def input_hashes(root, visible_png=False, audio_pcm=False):
                 files.add(f"{directory}/{entry.name}")
     if visible_png:
         files.update(PNG_SOURCE_INPUTS)
+    if audio_pcm:
+        files.remove("game/factory-wrapper.cjs")
+        files.update(WEBAUDIO_SOURCE_INPUTS)
     return {name: digest((root / name).read_bytes()) for name in sorted(files)}
 
 
@@ -195,15 +217,15 @@ def webaudio_build_inputs(args, profile):
         "wasmFinalize": sdk_bin / f"wasm-emscripten-finalize{suffix}",
     })
     syslib = emscripten / "cache/sysroot/lib/wasm32-emscripten"
-    host_inputs = {}
-    for entry in args.host_input or ():
-        name, separator, path = entry.partition("=")
-        if not separator or not name or not path:
-            raise ValueError("WebAudio host inputs must be passed as --host-input name=path")
-        host_inputs[name] = file_identity(Path(path))
+    host_inputs = {name: file_identity(args.native_root / name) for name in WEBAUDIO_HOST_INPUTS}
+    declared = profile["visibleWebAudioDevelopment"]
+    for name, field in ((WEBAUDIO_RULESET, "targetRulesetHash"), (WEBAUDIO_JS_POLICY, "playerJavascriptPolicyHash")):
+        if declared[field] != "sha256:" + host_inputs[name]["sha256"]:
+            raise ValueError(f"WebAudio frozen input identity mismatch: {name}")
     return {
         "wavCooker": file_identity(args.wav_cooker),
         "toolFiles": {role: file_identity(path) for role, path in files.items()},
+        # 系统库按 sysroot 的真实归档名登记（lib<name>.a），与 PNG 档同一口径。
         "systemLibraries": [{"name": name, **file_identity(syslib / name)} for name in WEBAUDIO_SYSTEM_LIBRARIES],
         "hostInputs": host_inputs,
         "buildConfiguration": {"generator": "Ninja", "cMakeBuildType": "",
@@ -220,8 +242,6 @@ def main():
     parser.add_argument("output", type=Path)
     for role in ("png-cooker", "wav-cooker", "archives", "emcc", "emcxx", "archiver", "ranlib", "cmake", "ninja", "python", "node"):
         parser.add_argument(f"--{role}", type=Path)
-    parser.add_argument("--host-input", action="append", default=[],
-                        help="WebAudio host-side input registered as name=path")
     args = parser.parse_args()
     profile = locked_profile(args.profile, args.lock, args.output.parent)
     visible_png = profile["profileId"] == PNG_PROFILE

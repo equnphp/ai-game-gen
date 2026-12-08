@@ -27,6 +27,7 @@ class RuntimePort::Impl {
 public:
     struct Operation {std::string id,request;unsigned requested=0,completed=0;};
     struct Frame {std::string id,version;std::uint64_t tick=0;Json entities=Json::array();Clock::time_point expires;};
+    struct AudioRequest { std::string method, buffer_key; };
     struct Instance {
         std::string id,state="CREATED",pause_reason="none";
         Json artifact,diagnostics=Json::array();
@@ -36,8 +37,8 @@ public:
         // 整段 WAV 首变体的逻辑音源；回执与事件只对同一 generation 生效。
         std::unique_ptr<AudioVoices> audio;
         // WebAudio PCM 开发档的会话状态：在途会话请求、待装载缓冲元组、已装载缓冲与事件序号。
-        std::map<std::string,std::string> audio_requests;
-        std::vector<Json> audio_plan;
+        std::map<std::string,AudioRequest> audio_requests;
+        std::vector<std::string> audio_plan;
         std::set<std::string> audio_buffers;
         std::uint64_t audio_event_seq=0;
         bool audio_described=false;
@@ -79,7 +80,9 @@ public:
     }
     // 会话级请求（describe/buffer.load/buffer.release/host.runtime.release）只登记并送出。
     void audio_session_call(Instance& instance,const std::string& method,Json params) {
-        const auto id=config.new_id();require(uuid(id) && instance.audio_requests.emplace(id,method).second,"RNG_UNAVAILABLE");
+        const auto id=config.new_id();
+        const auto key=params.contains("bufferKey")?text(params.at("bufferKey")):std::string{};
+        require(uuid(id) && instance.audio_requests.emplace(id,AudioRequest{method,key}).second,"RNG_UNAVAILABLE");
         // audio_send 形参是 vector<Json>：裸花括号列表会按「每个键值对=一个元素」构造出六个数组，
         // 必须先合成单个请求对象再入列，宿主替身与 abi dispatcher 只认对象信封。
         audio_send({Json{{"protocolVersion","1.1"},{"epoch",config.epoch},{"runtimeId",instance.id},
@@ -120,18 +123,9 @@ public:
         instance.audio=std::make_unique<AudioVoices>(instance.loader->bundle(),std::move(pcm),config.epoch,
             instance.id,instance.generation,config.new_id);
         if(webaudio_profile()) {
-            // WebAudio 会话首步 host.describe；缓冲元组逐字投影包声明，字节由宿主经块清单提供，
-            // 不把 PCM 塞进 JSON 消息。冻结 Schema 的 audio.* 分支落库后这些形状随分支收紧。
-            for(const auto& row:instance.loader->bundle().at("audio").at("buffers")) {
-                const auto& descriptor=row.at("descriptor");Json chunks=Json::array();
-                for(const auto* part:{"once","intro","loop"})
-                    if(!descriptor.at(part).is_null())
-                        for(const auto& chunk:descriptor.at(part).at("chunks"))
-                            chunks.push_back({{"blockHash",chunk.at("block").at("hash")},
-                                {"firstFrame",chunk.at("firstFrame")},{"frameCount",chunk.at("frameCount")}});
-                instance.audio_plan.push_back({{"bufferKey",row.at("bufferKey")},{"format",descriptor.at("format")},
-                    {"sampleRateHz",descriptor.at("sampleRateHz")},{"channels",descriptor.at("channels")},{"chunks",chunks}});
-            }
+            // 按 Host IO 发送 artifactId 与 bufferKey，宿主从已验清单读取描述符和 PCM。
+            for(const auto& row:instance.loader->bundle().at("audio").at("buffers"))
+                instance.audio_plan.push_back(text(row.at("bufferKey")));
             audio_session_call(instance,"host.describe",Json::object());
         }
     }
@@ -147,18 +141,28 @@ public:
         const auto id=text(packet.at("requestId")),method=text(packet.at("method"));
         const auto session=instance.audio_requests.find(id);
         if(session!=instance.audio_requests.end()) {
-            require(session->second==method,"HOST_REPLY_STALE");
+            require(session->second.method==method,"HOST_REPLY_STALE");
+            const auto bound=std::move(session->second.buffer_key);
             instance.audio_requests.erase(session);
             if(!packet.at("ok").get<bool>())throw Error(text(packet.at("error").at("code")));
             if(method=="host.describe") {
-                // 描述达成后按包声明逐缓冲装载。
+                const auto& audio=packet.at("data").at("audio");
+                require(audio.at("backends")==Json::array({"webaudio_f32"}) &&
+                    audio.at("timingClass")=="sample_scheduled","AUDIO_BACKEND_UNAVAILABLE");
                 instance.audio_described=true;
-                for(const auto& row:instance.audio_plan)audio_session_call(instance,"audio.buffer.load",row);
+                for(const auto& key:instance.audio_plan)
+                    audio_session_call(instance,"audio.buffer.load",{{"artifactId",instance.artifact.at("artifactId")},{"bufferKey",key}});
             } else if(method=="audio.buffer.load") {
-                require(instance.audio_buffers.insert(text(packet.at("data").at("bufferKey"))).second,"HOST_REPLY_STALE");
+                const auto& data=packet.at("data");
+                require(data.at("bufferKey")==bound && data.at("backend")=="webaudio_f32" &&
+                    data.at("timingClass")=="sample_scheduled","AUDIO_BUFFER_RECEIPT_MISMATCH");
+                require(instance.audio_buffers.insert(bound).second,"HOST_REPLY_STALE");
             } else if(method=="audio.buffer.release") {
                 instance.audio_buffers.erase(text(packet.at("data").at("bufferKey")));
             }
+            // READY 表示逻辑资源与宿主 AudioBuffer 均就绪；手势授权由宿主另行报告。
+            if(instance.state=="LOADING" && instance.audio_described && instance.audio_buffers.size()==instance.audio_plan.size())
+                state(instance,"READY","RESOURCE_READY");
             return;
         }
         if(instance.audio)(void)instance.audio->complete(instance.generation,packet);
@@ -177,7 +181,7 @@ public:
         const auto& id=packet.at("requestId"),method=packet.at("method");
         if(!id.is_string() || !method.is_string())return false;
         const auto session=instance.audio_requests.find(text(id));
-        if(session!=instance.audio_requests.end())return session->second==text(method);
+        if(session!=instance.audio_requests.end())return session->second.method==text(method);
         // 音源回执乐观受理：真正的待决核验由 AudioVoices 的 pending 表逐字完成。
         return audio_voice_method(text(method));
     }
@@ -419,7 +423,8 @@ void RuntimePort::resource_complete(const Json& result) {
     // WebAudio PCM 开发档：1.1 音频回执/事件进实际 dispatcher；native 音频档仍走 audio_complete。
     if(result.value("protocolVersion","")=="1.1" && instance.audio) {
         require(impl_->webaudio_profile(),"HOST_REPLY_STALE");
-        impl_->audio_dispatch(instance,result);
+        try {impl_->audio_dispatch(instance,result);}
+        catch(const Error& error){impl_->fail(instance,error.code);}
         return;
     }
     require(instance.state=="LOADING" && instance.loader,"RESOURCE_LOADER_INACTIVE");
@@ -457,7 +462,7 @@ unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
                     if(impl_->sprite_profile())instance.graphics=std::make_unique<SpriteHost>(impl_->config.epoch,id,
                         text(instance.artifact.at("artifactId")),instance.loader->bundle(),impl_->config.new_id,impl_->config.host_request);
                     if(impl_->audio_profile() || impl_->webaudio_profile())impl_->audio_bind(instance);
-                    instance.loader.reset();if(!instance.graphics)impl_->state(instance,"READY","RESOURCE_READY");
+                    instance.loader.reset();if(!instance.graphics && !impl_->webaudio_profile())impl_->state(instance,"READY","RESOURCE_READY");
                 }
             }
             if(instance.state!="RUNNING" && !instance.operation) {

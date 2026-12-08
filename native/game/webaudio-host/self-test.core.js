@@ -144,8 +144,8 @@ async function buildFixture(subtle, spec) {
     first += count;
   }
   const descriptor = {
-    blocks: chunks.map(chunk => ({ hash: chunk.block.hash, bytes: chunk.block.bytes, purpose: 'audio_pcm' })),
     channels,
+    clipDocumentId: null,
     cookKey: 'sha256:' + pcmHash,
     descriptorVersion: 'gg-audio-pcm-1',
     envelope: { fadeInFrames: 0, fadeOutFrames: 0 },
@@ -163,11 +163,13 @@ async function buildFixture(subtle, spec) {
   };
   const descriptorText = g.WebAudioHost.canonicalJson(descriptor);
   const bufferKey = 'sha256:' + (await sha256Hex(subtle, utf8(descriptorText)));
+  const blocks = new Map(chunks.map(({block}) => [block.hash, {...block, purpose: 'audio_pcm'}]));
   const provider = {
     async readDescriptor(key) {
       if (key !== bufferKey) throw new Error('provider：未知 bufferKey');
       return utf8(descriptorText);
     },
+    describeBlock(hash) {return blocks.get(hash);},
     async readBlock(key, index) {
       if (key !== bufferKey || !Number.isSafeInteger(index) || index < 0 || index >= slices.length) {
         throw new Error('provider：未知块索引');

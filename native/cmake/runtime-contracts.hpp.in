@@ -6,6 +6,10 @@ inline constexpr char graph_ir_13_json[]=R"GGSCHEMA(@GG_IR_13@)GGSCHEMA";
 inline constexpr char bundle_11_json[]=R"GGSCHEMA(@GG_BUNDLE_11@)GGSCHEMA";
 inline constexpr char bundle_12_json[]=R"GGSCHEMA(@GG_BUNDLE_12@)GGSCHEMA";
 inline constexpr char sprite_host_json[]=R"GGHOSTIO(@GG_SPRITE_HOST@)GGHOSTIO";
+inline constexpr char audio_host_json[]=R"GGAUDIO(@GG_AUDIO_HOST@)GGAUDIO";
+// 精灵动画开发档：私有封套 Schema 与轨道注册，WASM 运行库与原生目录取同一份字节。
+inline constexpr char animation_plan_json[]=R"GGSCHEMA(@GG_ANIMATION_PLAN@)GGSCHEMA";
+inline constexpr char animation_tracks_json[]=R"GGSCHEMA(@GG_ANIMATION_TRACKS@)GGSCHEMA";
 inline constexpr char runtime_port_1_0_schema[]=R"GGRPC10(@GG_RUNTIME_PORT_1_0@)GGRPC10";
 inline constexpr char runtime_port_1_1_schema[]=R"GGRPC11(@GG_RUNTIME_PORT_1_1@)GGRPC11";
 inline constexpr char runtime_host_resource_schema[]=R"GGRESOURCE(@GG_RUNTIME_RESOURCES_SCHEMA@)GGRESOURCE";

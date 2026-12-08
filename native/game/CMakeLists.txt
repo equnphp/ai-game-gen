@@ -33,9 +33,10 @@ elseif(GG_RUNTIME_PROFILE STREQUAL "gg-wasm32-graph1-sprite-png-dev-1")
     message(FATAL_ERROR "Supply the built PNG cooker and acquired SDK archives as absolute paths")
   endif()
 elseif(GG_RUNTIME_PROFILE STREQUAL "gg-wasm32-graph1-webaudio-pcm-dev-1")
-  # H5 整段 PCM 开发档：与 PNG 档同一冻结 SDK 与编译参数，仅换档位、开发定义与宿主输入。
+  # H5 整段 PCM 开发档：源码内独立冻结档，与 PNG 档共用同一 SDK 锁，但链接参数、宿主输入与规则各自登记。
   set(GG_WEBAUDIO_PCM ON)
-  set(GG_WASM_PROFILE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/wasm-toolchain-profile.png-dev.json")
+  set(GG_WRAP_FACTORY_ONLY --factory-only)
+  set(GG_WASM_PROFILE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/wasm-toolchain-profile.webaudio-dev.json")
   if(NOT GG_RUNTIME_VARIANT STREQUAL "development" OR NOT CMAKE_GENERATOR STREQUAL "Ninja" OR CMAKE_BUILD_TYPE)
     message(FATAL_ERROR "The WebAudio PCM profile requires development, single-config Ninja and no CMAKE_BUILD_TYPE")
   endif()
@@ -46,33 +47,14 @@ elseif(GG_RUNTIME_PROFILE STREQUAL "gg-wasm32-graph1-webaudio-pcm-dev-1")
   endforeach()
   set(GG_WEBAUDIO_COOKER_FILE "" CACHE FILEPATH "Built WAV cooker executable to bind")
   set(GG_TOOLCHAIN_ARCHIVES "" CACHE PATH "Directory of the acquired SDK archives")
-  set(GG_WEBAUDIO_HOST_INPUTS "artifact/h5/sprite-host.template" CACHE STRING
-    "Host-side inputs hashed into the identity (native-root relative paths)")
   if(NOT IS_ABSOLUTE "${GG_WEBAUDIO_COOKER_FILE}" OR NOT EXISTS "${GG_WEBAUDIO_COOKER_FILE}" OR
       NOT IS_ABSOLUTE "${GG_TOOLCHAIN_ARCHIVES}" OR NOT IS_DIRECTORY "${GG_TOOLCHAIN_ARCHIVES}")
     message(FATAL_ERROR "Supply the built WAV cooker and acquired SDK archives as absolute paths")
   endif()
-  foreach(GG_HOST_INPUT ${GG_WEBAUDIO_HOST_INPUTS})
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../${GG_HOST_INPUT}")
-      message(FATAL_ERROR "WebAudio host input does not exist: ${GG_HOST_INPUT}")
-    endif()
-  endforeach()
 else()
   message(FATAL_ERROR "Unknown game runtime profile ${GG_RUNTIME_PROFILE}")
 endif()
 file(READ "${GG_WASM_PROFILE_FILE}" GG_WASM_PROFILE)
-if(GG_WEBAUDIO_PCM)
-  # TODO(合同任务落库 wasm-toolchain-profile.webaudio-dev.json 后改为直接引用冻结档)：
-  # 派生档只替换 profileId、移除 PNG 专属块并写明开发档标记；工具链参数与同一 SDK 档案一致。
-  string(JSON GG_WEBAUDIO_PROFILE_DATA SET "${GG_WASM_PROFILE}" profileId "\"${GG_RUNTIME_PROFILE}\"")
-  string(JSON GG_WEBAUDIO_PROFILE_DATA REMOVE "${GG_WEBAUDIO_PROFILE_DATA}" visiblePngDevelopment)
-  string(JSON GG_WEBAUDIO_PROFILE_DATA SET "${GG_WEBAUDIO_PROFILE_DATA}" visibleWebAudioDevelopment
-    "{\"bundleFormat\":\"gg-runtime-bundle-1.2\",\"profileDefine\":\"GG_GAME_WEBAUDIO_PCM=1\",\"capabilities\":[\"graph1.base.v1\",\"audio.io.v1\",\"host.io.1.1\"]}")
-  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/wasm-toolchain-profile.webaudio-dev.json" "${GG_WEBAUDIO_PROFILE_DATA}")
-  set(GG_WASM_PROFILE_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/wasm-toolchain-profile.webaudio-dev.json")
-  file(READ "${GG_WASM_PROFILE_FILE}" GG_WASM_PROFILE)
-endif()
 string(JSON GG_EMSCRIPTEN_VERSION GET "${GG_WASM_PROFILE}" emscripten version)
 string(JSON GG_EMSCRIPTEN_COMMIT GET "${GG_WASM_PROFILE}" emscripten sourceCommit)
 execute_process(COMMAND "${CMAKE_C_COMPILER}" --version OUTPUT_VARIABLE GG_EMCC_REPORT RESULT_VARIABLE GG_EMCC_STATUS)
@@ -122,9 +104,6 @@ if(GG_WEBAUDIO_PCM)
   list(APPEND GG_PROFILE_ARGS --wav-cooker "${GG_WEBAUDIO_COOKER_FILE}" --archives "${GG_TOOLCHAIN_ARCHIVES}"
     --emcc "${CMAKE_C_COMPILER}" --emcxx "${CMAKE_CXX_COMPILER}" --archiver "${CMAKE_AR}" --ranlib "${CMAKE_RANLIB}"
     --cmake "${CMAKE_COMMAND}" --ninja "${CMAKE_MAKE_PROGRAM}" --python "${Python3_EXECUTABLE}" --node "${NODE_JS_EXECUTABLE}")
-  foreach(GG_HOST_INPUT ${GG_WEBAUDIO_HOST_INPUTS})
-    list(APPEND GG_PROFILE_ARGS --host-input "${GG_HOST_INPUT}=${CMAKE_CURRENT_SOURCE_DIR}/../${GG_HOST_INPUT}")
-  endforeach()
 endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/emcc-report.txt" "${GG_EMCC_REPORT}")
@@ -159,13 +138,7 @@ foreach(GG_INDEX RANGE 0 ${GG_INPUT_LAST})
   get_filename_component(GG_INPUT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../${GG_INPUT_NAME}" ABSOLUTE)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_INPUT_PATH}")
 endforeach()
-if(NOT GG_WEBAUDIO_PCM)
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_TOOLCHAIN_LOCK}" "${GG_WASM_PROFILE_FILE}")
-else()
-  # 派生档每次 configure 重写，依赖挂在冻结源档案上，避免自身触发循环重配置。
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_TOOLCHAIN_LOCK}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/wasm-toolchain-profile.png-dev.json")
-endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_TOOLCHAIN_LOCK}" "${GG_WASM_PROFILE_FILE}")
 if(GG_VISIBLE_PNG)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_PNG_COOKER_FILE}"
     "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}" "${CMAKE_AR}" "${CMAKE_RANLIB}"
@@ -190,9 +163,18 @@ if(GG_WEBAUDIO_PCM)
     "${GG_TOOLCHAIN_ARCHIVES}" "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}" "${CMAKE_AR}" "${CMAKE_RANLIB}"
     "${CMAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}" "${Python3_EXECUTABLE}" "${NODE_JS_EXECUTABLE}"
     "${GG_EMSCRIPTEN_BIN}/../../.emscripten" "${GG_EMSCRIPTEN_BIN}/emcc.py" "${GG_EMSCRIPTEN_BIN}/tools/link.py")
-  foreach(GG_HOST_INPUT ${GG_WEBAUDIO_HOST_INPUTS})
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../${GG_HOST_INPUT}")
+  foreach(GG_PROGRAM clang wasm-ld wasm-opt llvm-ar llvm-ranlib llvm-objcopy clang-scan-deps wasm-emscripten-finalize)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GG_EMSCRIPTEN_BIN}/../bin/${GG_PROGRAM}${GG_TOOL_SUFFIX}")
   endforeach()
+  string(JSON GG_AUDIO_LIB_COUNT LENGTH "${GG_INVENTORY}" identity audioDevelopmentInputs systemLibraries)
+  math(EXPR GG_AUDIO_LIB_LAST "${GG_AUDIO_LIB_COUNT}-1")
+  foreach(GG_INDEX RANGE 0 ${GG_AUDIO_LIB_LAST})
+    string(JSON GG_AUDIO_LIB GET "${GG_INVENTORY}" identity audioDevelopmentInputs systemLibraries ${GG_INDEX} name)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${GG_EMSCRIPTEN_BIN}/cache/sysroot/lib/wasm32-emscripten/${GG_AUDIO_LIB}")
+  endforeach()
+  file(GLOB GG_ACQUIRED_ARCHIVES "${GG_TOOLCHAIN_ARCHIVES}/*.zip")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GG_ACQUIRED_ARCHIVES})
 endif()
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/node-catalog.json" GG_NODE_CATALOG)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/ir1_2.schema.json" GG_IR_SCHEMA)
@@ -203,6 +185,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime-bundle-1.2.schema.json"
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/animation-plan.schema.json" GG_ANIMATION_PLAN)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/animation-track-registry.json" GG_ANIMATION_TRACKS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/sprite-host.schema.json" GG_SPRITE_HOST)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/audio-host.schema.json" GG_AUDIO_HOST)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_bundle.schema.json" GG_BUNDLE_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_resources.schema.json" GG_RUNTIME_RESOURCES_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../engine/runtime_port_1_0.schema.json" GG_RUNTIME_PORT_1_0)
@@ -232,10 +215,6 @@ foreach(GG_INDEX RANGE 0 ${GG_LINK_LAST})
   if(GG_FLAG MATCHES "^-sEXPORTED_FUNCTIONS=@")
     set(GG_FLAG "-sEXPORTED_FUNCTIONS=@${CMAKE_CURRENT_SOURCE_DIR}/game-exports-1.1.json")
   endif()
-  if(GG_WEBAUDIO_PCM AND GG_FLAG MATCHES "^-sEXPORTED_RUNTIME_METHODS=")
-    # 宿主循环由模板经 Module 调用；开发档把 gg_game_complete 排队出口一并导出。
-    set(GG_FLAG "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\",\"gg_host_webaudio_dispatch\",\"gg_host_webaudio_loop\",\"gg_host_webaudio_attach\"]")
-  endif()
   target_link_options(gg_game PRIVATE "${GG_FLAG}")
 endforeach()
 target_link_options(gg_game PRIVATE "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/host-library.js")
@@ -245,6 +224,7 @@ add_custom_command(TARGET gg_game POST_BUILD
     "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.wasm" "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.js"
     "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.pair.json"
   COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE_DIR:gg_game>/game-runtime.generated.wasm" "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.wasm"
+  # WebAudio 页面按经典脚本读取 MODULARIZE 胶水本身；PNG/2a 继续输出带私有 facade 的 CJS 包装。
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/wrap-runtime.py" "${CMAKE_CURRENT_SOURCE_DIR}/factory-wrapper.cjs"
-    "$<TARGET_FILE:gg_game>" "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.js" "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime-inventory.json"
+    "$<TARGET_FILE:gg_game>" "${CMAKE_CURRENT_BINARY_DIR}/game-runtime.js" "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime-inventory.json" ${GG_WRAP_FACTORY_ONLY}
   VERBATIM)
