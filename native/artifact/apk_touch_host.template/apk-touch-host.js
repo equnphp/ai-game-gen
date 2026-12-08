@@ -36,7 +36,7 @@
     const core = root.createGameGenTouchHost({limit: 64, onStatus: options.onStatus, call: invoke});
     let generation = 0n, frameId = '', ready = false, fresh = true;
     let logicalWidth = 0, logicalHeight = 0, sx = 0, sy = 0, tx = 0, ty = 0;
-    let targetFrame = '', lastTransform = null;
+    let targetFrame = '', lastTransform = null, lastTarget = null;
     const held = new Set();
 
     function listen(target, type, handler, flags) {
@@ -75,21 +75,23 @@
     // 把当前已绘制帧与表面几何绑定成可命中目标。原生端不更新同一帧的矩阵，
     // 所以首个目标、恢复之后以及同一帧上的布局改变都要开启新的表面代次。
     function bind() {
-      if (!ready || !frameId || !logicalWidth || !sx) return;
+      // 只看是否已有帧与几何；就绪与否由调用方决定（挂起后要等新帧，布局变化时沿用当前状态）。
+      if (!frameId || !logicalWidth || !sx) return false;
       const next = transform();
       if (!fresh && lastTransform && !sameAs(lastTransform, next) && frameId === targetFrame) fresh = true;
       if (fresh) {
         core.reset();
-        if (generation === maxU64) { ready = false; options.onStatus(-6); return; }
+        if (generation === maxU64) { options.onStatus(-1); return false; }
         generation += 1n;
       }
       try {
         core.target({generation: generation.toString(), frameId, surfaceToLocal: next});
       } catch (_) {
         options.onStatus(-1);
-        return;
+        return false;
       }
       fresh = false; targetFrame = frameId; lastTransform = next;
+      return true;
     }
 
     // 失焦、隐藏、进入后台或表面替换：释放捕获并丢弃旧队列；恢复后要等新的已绘制帧才重新接受按下。
@@ -130,7 +132,7 @@
     // 捕获意外丢失时只撤这一根触点；正常抬起后的丢失因已不在跟踪中而忽略。
     listen(canvas, 'lostpointercapture', event => finish(event, 'cancel'));
     listen(canvas, 'contextmenu', event => event.preventDefault());
-    listen(root, 'resize', () => { layout(); bind(); });
+    listen(root, 'resize', () => { layout(); if (ready) bind(); });
     layout();
 
     return {
@@ -139,14 +141,21 @@
         if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0 &&
             width * height <= 4194304)) return;
         logicalWidth = width; logicalHeight = height;
-        layout(); bind();
+        layout(); if (ready) bind();
       },
       frame(id) {
         const text = typeof id === 'string' ? id : (Number.isSafeInteger(id) && id > 0 ? String(id) : '');
         if (!/^[1-9][0-9]*$/.test(text) || BigInt(text) > maxU64) return;
-        if (!ready) { ready = true; fresh = true; }
+        // 同代更小的帧号直接忽略；恢复后的首次绑定若失败则保持未就绪，不能用旧目标接受新的按下。
+        if (!ready) fresh = true;
+        if (lastTarget) {
+          const incoming = BigInt(text), previous = BigInt(lastTarget.frameId);
+          // 就绪时忽略同代更小的帧号；挂起后必须等到比挂起前更新的帧，旧帧不能重新启用触控。
+          if ((ready && generation === lastTarget.generation && incoming < previous) || (!ready && incoming <= previous)) return;
+        }
         frameId = text;
-        bind();
+        ready = bind();
+        if (ready) lastTarget = { generation, frameId };
       },
       flush() { return core.flush(); },
       suspend,

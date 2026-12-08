@@ -459,19 +459,21 @@ function createSpritePresenter(canvas, generation, width, height) {
       }
       ensure(protocolVersion==='1.1','HOST_PROTOCOL_UNSUPPORTED');
       const expectedGraphics=graphicsRevision;
+      // 挂起会递增 revision：在途回执仍可完成，但挂起前送出的帧不能在挂起后成为触控目标。
+      const expectedRevision=revision;
       const header={protocolVersion,epoch,runtimeId,requestId,method};
       let data;
       try {
         data=await renderer.dispatch(method,params);
       } catch(error) {
-        if(ended || expectedGraphics!==graphicsRevision)return;
+        if(ended || expectedGraphics!==graphicsRevision || expectedRevision!==revision)return;
         const code=/^[A-Z_][A-Z_0-9]*$/.test(error.message)?error.message:'HOST_OPERATION_FAILED';
         complete({...header,ok:false,error:{code,messageKey:'host.'+code,retryable:false}});
         return;
       }
       if(ended || expectedGraphics!==graphicsRevision)return;
       complete({...header,ok:true,data});
-      if(method==='render.frame.submit'){
+      if(method==='render.frame.submit' && expectedRevision===revision){
         canvas.dataset.frameId=data.frameId;
         // 回执要等下一次 pump 被运行时消费后才成为已绘制帧，届时再绑定触控目标。
         pendingFrame=String(data.frameId);
