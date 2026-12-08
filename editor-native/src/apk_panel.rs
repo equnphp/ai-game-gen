@@ -194,6 +194,8 @@ pub(crate) enum Intent {
     OpenDocument(String),
     /// 关闭结果页回到目标设置。
     BackToSettings,
+    /// 释放登记前失败留下的快照 consumer。
+    Release(String),
 }
 
 #[derive(Default)]
@@ -209,6 +211,8 @@ pub(crate) struct Panel {
     log_open: bool,
     /// 保存回执到达后需要重新读取本机事实（含新建的目标文档）。
     reload: bool,
+    /// 登记前失败留下的快照 consumer，逐个请 Core 释放。
+    release: Vec<String>,
     message: Option<String>,
 }
 
@@ -221,6 +225,9 @@ impl Panel {
                 match receiver.try_recv() {
                     Ok(Event::Started { job }) => {
                         self.run = Some(Run { job, stages: Vec::new(), result: None });
+                    }
+                    Ok(Event::Release { consumer }) => {
+                        self.release.push(consumer);
                     }
                     Ok(Event::Stage { job, stage, state }) => {
                         if let Some(run) = self.run.as_mut().filter(|run| run.job == job) {
@@ -341,6 +348,10 @@ impl Panel {
         if self.reload && !busy {
             self.reload = false;
             return Some(Intent::Refresh);
+        }
+        if !busy && let Some(consumer) = self.release.first().cloned() {
+            self.release.remove(0);
+            return Some(Intent::Release(consumer));
         }
         egui::ScrollArea::vertical()
             .id_salt("apk_target_page")
@@ -1237,6 +1248,43 @@ mod tests {
         assert!(!is_publish_complete(&json!({"stages": [stage("SUCCEEDED", false)]})));
         assert!(!is_publish_complete(&json!({"stages": [{"stage": "verify", "state": "SUCCEEDED", "receipt": {}}]})));
         assert!(!is_publish_complete(&json!({})));
+    }
+
+    #[test]
+    fn apk_build_requires_every_prerequisite_even_when_other_fields_are_ready() {
+        let valid = CanBuild { editable: true, saved: true, valid: true, changed: false, components: true, signing: true };
+        assert!(can_build_apk(valid));
+        // 每个关闭条件单独改变，避免其他不满足条件遮蔽该条件的影响。
+        let cases = [
+            ("只读", CanBuild { editable: false, ..valid }),
+            ("目标未创建", CanBuild { saved: false, ..valid }),
+            ("字段无效", CanBuild { valid: false, ..valid }),
+            ("存在未保存编辑", CanBuild { changed: true, ..valid }),
+            ("组件不可用", CanBuild { components: false, ..valid }),
+            ("签名身份不可用", CanBuild { signing: false, ..valid }),
+        ];
+        for (name, state) in cases { assert!(!can_build_apk(state), "{name}时不能构建"); }
+    }
+
+    #[test]
+    fn apk_publish_result_requires_correct_stage_state_and_object_receipt() {
+        // outcome 字段及其他阶段的成功不能替代 publish 阶段与实际回执。
+        let outcome = json!({"completed_through":"publish"});
+        assert!(!is_publish_complete(&json!({"outcome":outcome,"stages":[]})));
+        for receipt in [Value::Null, json!("receipt"), json!([]), json!(true), json!(17)] {
+            let report = json!({"stages":[{"stage":"publish","state":"SUCCEEDED","receipt":receipt}]});
+            assert!(!is_publish_complete(&report), "非对象回执不能表示发布完成: {report}");
+        }
+        for state in ["PREPARED", "RUNNING", "FAILED", "CANCELLED", "succeeded"] {
+            let report = json!({"stages":[{"stage":"publish","state":state,"receipt":{}}]});
+            assert!(!is_publish_complete(&report), "发布状态 {state} 不能表示完成");
+        }
+        assert!(!is_publish_complete(&json!({"stages":{}})));
+        assert!(is_publish_complete(&json!({"stages":[
+            {"stage":"prepare","state":"SUCCEEDED","receipt":{}},
+            {"stage":"publish","state":"SUCCEEDED","receipt":{"readbackSha256":"sha256:abc"}},
+            {"stage":"verify","state":"SUCCEEDED","receipt":{}}
+        ]})));
     }
 
     #[test]

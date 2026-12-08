@@ -106,11 +106,14 @@ public final class GameGenActivity extends GameActivity {
         try {
             android.net.Uri uri = android.net.Uri.parse(locator);
             if (!"content".equals(uri.getScheme())) return "failed";
+            Intent open = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // 没有应用能打开时如实返回失败；发起本身仍交给主线程。
+            if (open.resolveActivity(getPackageManager()) == null) return "unavailable";
             runOnUiThread(() -> {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW)
-                            .setDataAndType(uri, "application/vnd.android.package-archive")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                    startActivity(open);
                 } catch (RuntimeException ignored) { }
             });
             return "ok";

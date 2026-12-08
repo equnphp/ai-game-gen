@@ -12,6 +12,9 @@ pub enum Action {
     /// Android：重新读取 APK 目标页的本机事实（目标文档、签名身份与安装代次）。
     #[cfg(target_os = "android")]
     ApkFacts,
+    /// Android：作业登记前失败时释放已固定的快照 consumer。
+    #[cfg(target_os = "android")]
+    ApkRelease(String),
     Versions(crate::versions::Page),
     CompareVersion {
         project: String,
@@ -361,6 +364,11 @@ impl Snapshot {
             #[cfg(target_os = "android")]
             Action::ApkFacts => {
                 self.apk = crate::apk_export::runner::collect_facts(host, id.ok_or("PROJECT_REQUIRED")?, &self.documents);
+                return Ok(String::new());
+            }
+            #[cfg(target_os = "android")]
+            Action::ApkRelease(consumer) => {
+                request(host, "snapshot.release", id, None, json!({"consumerId": consumer}))?;
                 return Ok(String::new());
             }
             #[cfg(target_os = "android")]

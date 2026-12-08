@@ -466,6 +466,7 @@ impl Editor {
                 self.send(Action::ApkFacts);
             }
             Some(crate::apk_panel::Intent::Refresh) => self.send(Action::ApkFacts),
+            Some(crate::apk_panel::Intent::Release(consumer)) => self.send(Action::ApkRelease(consumer)),
             Some(crate::apk_panel::Intent::OpenDocument(locator)) => {
                 if let Err(code) = crate::android_entry::apk_export_open(&locator) {
                     self.notice = code;

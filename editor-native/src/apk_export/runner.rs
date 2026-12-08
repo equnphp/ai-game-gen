@@ -140,6 +140,8 @@ pub(crate) fn start(
         return Err("EXPORT_VIEW_STALE".into());
     }
     let consumer = field("consumerId")?;
+    // 快照租约已建立：此后任何一步失败都要释放它，不留下无人持有的 consumer。
+    let started = (|| -> Result<()> {
     let sibling = host.sibling(&root)?;
     let source = SourceBinding {
         project_id: project.into(),
@@ -150,12 +152,21 @@ pub(crate) fn start(
         core_instance_id: instance(&CORE_INSTANCE),
     };
     let claim = Uuid::new_v4();
+    // 线程持有自己的一份 consumer；启动失败时原值仍可用于释放。
+    let owned = consumer.clone();
     std::thread::Builder::new()
         .name("apk-export".into())
         .spawn(move || {
-            run(sibling, root, source, snapshot, consumer, capture, claim, export, slots, project_root, events)
+            run(sibling, root, source, snapshot, owned, capture, claim, export, slots, project_root, events)
         })
         .map_err(|_| "APK_EXPORT_THREAD_UNAVAILABLE".to_owned())?;
+    Ok(())
+    })();
+    if let Err(code) = started {
+        let release = Uuid::new_v4();
+        let _ = request_with_id(host, release, "snapshot.release", Some(project), None, json!({"consumerId": consumer}));
+        return Err(code);
+    }
     Ok(())
 }
 
@@ -175,7 +186,7 @@ fn run(
     events: Sender<Event>,
 ) {
     let mut job = None;
-    let result = (|| -> Result<Value> {
+    let registered = (|| -> Result<(String, Arc<dyn super::worker::Installation>, ApkJobs)> {
         let staged = AndroidInstallation::stage()?;
         let installation: Arc<dyn super::worker::Installation> = staged;
         let options = installation.options(&export.id)?;
@@ -187,8 +198,20 @@ fn run(
         let mut jobs = ApkJobs::open(&host, &root)?;
         let (id, retain) = jobs.claim_with_retain(claim, capture, &source, &snapshot, &options, &command)?;
         jobs.retained(&id, &retain, &consumer)?;
-        let _ = events.send(Event::Started { job: id.clone() });
-        job = Some(id.clone());
+        Ok((id, installation, jobs))
+    })();
+    let (id, installation, mut jobs) = match registered {
+        Ok(registered) => registered,
+        Err(code) => {
+            // 作业未登记：快照租约没有持有者，交回窗口线程请 Core 释放。
+            let _ = events.send(Event::Release { consumer });
+            let _ = events.send(Event::Finished { job: String::new(), result: Err(code) });
+            return;
+        }
+    };
+    let _ = events.send(Event::Started { job: id.clone() });
+    job = Some(id.clone());
+    let result = (|| -> Result<Value> {
         let mut worker = Worker::new(&host, &mut jobs, installation.clone(), slots, project_root)?;
         worker.host_port = Some(Arc::new(AndroidHostPort) as Arc<dyn HostPort>);
         let sender = events.clone();

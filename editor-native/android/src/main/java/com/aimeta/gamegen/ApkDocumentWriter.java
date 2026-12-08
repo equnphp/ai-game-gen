@@ -28,17 +28,35 @@ final class ApkDocumentWriter {
     private static final int CREATE = 0x4750;
     private static final long LIMIT = 268435456L;
     private static final String PENDING = "{\"status\":\"pending\"}";
-    private final Activity activity;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private final ConcurrentHashMap<String, String> tickets = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, JSONObject> requests = new ConcurrentHashMap<>();
-    private String awaiting;
+    // 工单与在途选择器属于进程：Activity 在同一进程内重建后，选择器返回仍能找到原工单。
+    private static volatile Activity activity;
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static final ConcurrentHashMap<String, String> TICKETS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, JSONObject> REQUESTS = new ConcurrentHashMap<>();
+    private static String awaiting;
 
-    ApkDocumentWriter(Activity activity) { this.activity = activity; }
+    ApkDocumentWriter(Activity current) { activity = current; }
+
+    private static Activity activity() {
+        Activity current = activity;
+        if (current == null) throw new IllegalStateException("APK_HOST_UNAVAILABLE");
+        return current;
+    }
 
     private static String ticket(String id) { return "{\"ticket\":\"" + id + "\"}"; }
 
-    private static String failed(String code) { return "{\"status\":\"failed\",\"code\":\"" + code + "\"}"; }
+    private static String failed(String code) { return failed(code, null); }
+
+    /** 目的地一经确定就随失败回执保留：外部文档可能已部分或完整写出，调用方据此对账。 */
+    private static String failed(String code, String locator) {
+        try {
+            JSONObject body = new JSONObject().put("status", "failed").put("code", code);
+            if (locator != null && !locator.isEmpty()) body.put("grantLocator", locator);
+            return body.toString();
+        } catch (Exception invalid) {
+            return "{\"status\":\"failed\",\"code\":\"" + code + "\"}";
+        }
+    }
 
     private static String hex(byte[] bytes) {
         StringBuilder text = new StringBuilder();
@@ -89,7 +107,7 @@ final class ApkDocumentWriter {
         return name;
     }
 
-    private String displayName(Uri uri) {
+    private static String displayName(Uri uri) {
         try (android.database.Cursor cursor = activity.getContentResolver().query(
                 uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0);
@@ -102,46 +120,48 @@ final class ApkDocumentWriter {
     synchronized String begin(Activity caller, String request) {
         String id = UUID.randomUUID().toString();
         if (awaiting != null) {
-            tickets.put(id, failed("SAF_PICKER_BUSY"));
+            TICKETS.put(id, failed("SAF_PICKER_BUSY"));
             return ticket(id);
         }
-        tickets.put(id, PENDING);
+        TICKETS.put(id, PENDING);
         try {
             JSONObject body = new JSONObject(request);
             Path signed = privateFile(caller, body.getString("signedPath"));
             String expectedSha = body.getString("expectedSha256");
             long expectedBytes = body.getLong("expectedBytes");
+            // 事件线程只做路径与长度核对；内容摘要在独立执行器里、写出之前计算。
             if (!expectedSha.matches("sha256:[0-9a-f]{64}") || expectedBytes <= 0 || expectedBytes > LIMIT
-                    || Files.size(signed) != expectedBytes || !digest(signed).equals(expectedSha)) {
-                tickets.put(id, failed("SAF_SOURCE_MISMATCH"));
+                    || Files.size(signed) != expectedBytes) {
+                TICKETS.put(id, failed("SAF_SOURCE_MISMATCH"));
                 return ticket(id);
             }
             body.put("signedPath", signed.toString());
-            requests.put(id, body);
+            REQUESTS.put(id, body);
             awaiting = id;
             String title = title(body.optString("suggestedName", "game.apk"));
-            activity.runOnUiThread(() -> {
-                synchronized (ApkDocumentWriter.this) {
+            final Activity current = activity();
+            current.runOnUiThread(() -> {
+                synchronized (ApkDocumentWriter.class) {
                     if (!id.equals(awaiting)) return;
                     Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                             .addCategory(Intent.CATEGORY_OPENABLE)
                             .setType("application/vnd.android.package-archive")
                             .putExtra(Intent.EXTRA_TITLE, title);
                     try {
-                        activity.startActivityForResult(intent, CREATE);
+                        current.startActivityForResult(intent, CREATE);
                     } catch (RuntimeException unavailable) {
                         awaiting = null;
-                        requests.remove(id);
-                        tickets.put(id, failed("SAF_UNAVAILABLE"));
+                        REQUESTS.remove(id);
+                        TICKETS.put(id, failed("SAF_UNAVAILABLE"));
                     }
                 }
             });
         } catch (Exception invalid) {
             if (id.equals(awaiting)) {
                 awaiting = null;
-                requests.remove(id);
+                REQUESTS.remove(id);
             }
-            tickets.put(id, failed("SAF_REQUEST_INVALID"));
+            TICKETS.put(id, failed("SAF_REQUEST_INVALID"));
         }
         return ticket(id);
     }
@@ -154,36 +174,40 @@ final class ApkDocumentWriter {
         if (id == null) return true;
         Uri uri = data == null ? null : data.getData();
         if (result != Activity.RESULT_OK || uri == null || !"content".equals(uri.getScheme())) {
-            requests.remove(id);
-            tickets.put(id, failed("SAF_CANCELLED"));
+            REQUESTS.remove(id);
+            TICKETS.put(id, failed("SAF_CANCELLED"));
             return true;
         }
-        JSONObject body = requests.remove(id);
-        io.submit(() -> write(id, body, uri));
+        JSONObject body = REQUESTS.remove(id);
+        IO.submit(() -> write(id, body, uri));
         return true;
     }
 
     /** 只查询本类的工单；不属于本类时返回 null，由调用方继续查询其它工单。 */
     String poll(String id) {
         if (id == null || !id.matches("[0-9a-f-]{36}")) return null;
-        return tickets.get(id);
+        return TICKETS.get(id);
     }
 
-    void close() { io.shutdown(); }
+    void close() { }
+
+    private static synchronized void fail(String id, String code, Uri destination) {
+        TICKETS.put(id, failed(code, destination == null ? null : destination.toString()));
+    }
 
     private void write(String id, JSONObject body, Uri uri) {
         try {
-            Path signed = privateFile(activity, body.getString("signedPath"));
+            Path signed = privateFile(activity(), body.getString("signedPath"));
             String expectedSha = body.getString("expectedSha256");
             long expectedBytes = body.getLong("expectedBytes");
             if (Files.size(signed) != expectedBytes || !digest(signed).equals(expectedSha)) {
-                tickets.put(id, failed("SAF_SOURCE_MISMATCH"));
+                fail(id, "SAF_SOURCE_MISMATCH", null);
                 return;
             }
             long written = 0;
             byte[] block = new byte[65536];
             try (InputStream in = Files.newInputStream(signed, LinkOption.NOFOLLOW_LINKS);
-                 OutputStream out = activity.getContentResolver().openOutputStream(uri, "wt")) {
+                 OutputStream out = activity().getContentResolver().openOutputStream(uri, "wt")) {
                 if (out == null) throw new IOException("SAF_WRITE_FAILED");
                 for (int n; (n = in.read(block)) != -1; ) {
                     out.write(block, 0, n);
@@ -194,7 +218,7 @@ final class ApkDocumentWriter {
             // 关闭后按原地址重开读回：长度与摘要都必须等于验签阶段的产物。
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             long total = 0;
-            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+            try (InputStream in = activity().getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("SAF_READBACK_FAILED");
                 for (int n; (n = in.read(block)) != -1; ) {
                     total += n;
@@ -203,7 +227,7 @@ final class ApkDocumentWriter {
             }
             String sha = "sha256:" + hex(digest.digest());
             if (written != expectedBytes || total != expectedBytes || !sha.equals(expectedSha)) {
-                tickets.put(id, failed("SAF_READBACK_MISMATCH"));
+                fail(id, "SAF_READBACK_MISMATCH", uri);
                 return;
             }
             JSONObject identity = new JSONObject().put("uri", uri.toString()).put("name", displayName(uri)).put("bytes", total);
@@ -214,9 +238,9 @@ final class ApkDocumentWriter {
                     .put("documentIdentity", identity)
                     .put("readbackSha256", sha)
                     .put("readbackBytes", total);
-            tickets.put(id, new JSONObject().put("status", "done").put("reply", reply).toString());
+            TICKETS.put(id, new JSONObject().put("status", "done").put("reply", reply).toString());
         } catch (Exception failure) {
-            tickets.put(id, failed("SAF_WRITE_FAILED"));
+            fail(id, "SAF_WRITE_FAILED", uri);
         }
     }
 }

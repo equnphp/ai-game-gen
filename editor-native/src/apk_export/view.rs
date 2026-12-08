@@ -9,6 +9,8 @@ pub(crate) enum Event {
     /// 作业已登记、快照已固定，开始执行阶段。
     Started { job: String },
     Stage { job: String, stage: &'static str, state: &'static str },
+    /// 快照已固定但作业未能登记：窗口线程请 Core 释放这个 consumer。
+    Release { consumer: String },
     /// 全部阶段结束或某阶段失败；值为阶段清单与结果，供产物详情页展示。
     Finished { job: String, result: Result<Value> },
 }

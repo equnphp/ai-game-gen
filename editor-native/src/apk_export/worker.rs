@@ -73,9 +73,10 @@ pub(crate) trait HostPort: Send + Sync {
     fn poll(&self, ticket: &str) -> Result<Option<Value>>;
 }
 
-/// 按工单号轮询宿主作业直到完成；签名与发布可能耗时较长，上限十五分钟。
+/// 按工单号轮询宿主作业直到完成。系统选择器打开期间窗口可能暂停出帧，
+/// 轮询要等恢复后的第一帧才能执行，因此上限取三十分钟，覆盖用户停留时间。
 fn settle_ticket(port: &dyn HostPort, ticket: &str) -> Result<Value> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1800);
     loop {
         if let Some(reply) = port.poll(ticket)? {
             return Ok(reply);
@@ -296,9 +297,14 @@ impl Worker<'_> {
         suggested.retain(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
         let request = json!({"signedPath": signed_path.to_string_lossy(), "expectedSha256": signed["signedApkSha256"],
             "expectedBytes": signed["signedApkBytes"], "suggestedName": if suggested.is_empty() { "game.apk".to_owned() } else { suggested }});
+        // 目的地一经确定就随失败诊断保留：外部文档可能已部分或完整写出，恢复时据此对账。
+        let mut destination = Value::Null;
         let outcome = (|| -> Result<Value> {
             let ticket = port.submit("publish", &request)?;
             let reply = settle_ticket(port, &ticket)?;
+            if !reply["grantLocator"].as_str().unwrap_or_default().is_empty() {
+                destination = reply["grantLocator"].clone();
+            }
             if reply["ok"] != true { return Err(reply["code"].as_str().unwrap_or("PUBLISH_FAILED").to_owned()); }
             if reply["readbackSha256"] != signed["signedApkSha256"] || reply["readbackBytes"] != signed["signedApkBytes"] {
                 return Err("SAF_READBACK_MISMATCH".into());
@@ -316,7 +322,11 @@ impl Worker<'_> {
             Err(code) => {
                 // 用户取消没有效果；提交后失败（SAF_CANCELLED 之外）按未知效果对账。
                 let unknown = code != "SAF_CANCELLED";
-                self.jobs.fail(job_id, "publish", &json!([{"code": code, "severity": "error"}]), unknown)?;
+                let mut diagnostic = json!({"code": code, "severity": "error"});
+                if !destination.is_null() {
+                    diagnostic["grantLocator"] = destination;
+                }
+                self.jobs.fail(job_id, "publish", &json!([diagnostic]), unknown)?;
                 return Err(code);
             }
         }

@@ -86,13 +86,26 @@ pub(crate) fn activity_call_blocking(
 ) -> Result<String, String> {
     let argument = argument.to_owned();
     let (send, receive) = std::sync::mpsc::channel();
+    // 等待超时后，仍排在事件队列里的调用不得再执行：迟到的签名或选择器会被当作没有发生。
+    let abandoned = std::sync::Arc::new(AtomicBool::new(false));
+    let observed = abandoned.clone();
     on_event_thread(move || {
+        if observed.load(Ordering::Acquire) {
+            return;
+        }
         let _ = send.send(activity_call(call, &argument));
     })?;
     match receive.recv_timeout(timeout) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(())) => Err("ANDROID_HOST_CALL_FAILED".into()),
-        Err(_) => Err("ANDROID_HOST_CALL_TIMEOUT".into()),
+        Err(_) => {
+            abandoned.store(true, Ordering::Release);
+            match receive.try_recv() {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(())) => Err("ANDROID_HOST_CALL_FAILED".into()),
+                Err(_) => Err("ANDROID_HOST_CALL_TIMEOUT".into()),
+            }
+        }
     }
 }
 
@@ -150,9 +163,11 @@ pub(crate) fn apk_export_open(locator: &str) -> Result<(), String> {
     {
         return Err("SAF_LOCATOR_INVALID".into());
     }
-    activity_call(ActivityMethod::ApkExportOpen, locator)
-        .map(|_| ())
-        .map_err(|_| "ANDROID_HOST_CALL_FAILED".into())
+    match activity_call(ActivityMethod::ApkExportOpen, locator) {
+        Ok(ref reply) if reply == "ok" => Ok(()),
+        Ok(_) => Err("APK_OPEN_UNAVAILABLE".into()),
+        Err(()) => Err("ANDROID_HOST_CALL_FAILED".into()),
+    }
 }
 
 // 只在事件线程取签名 APK 内的索引；后台作业使用随后固定的代次。
@@ -175,7 +190,7 @@ fn apk_activity_call(call: ActivityMethod, argument: &str) -> Result<String, Str
         // 轮询工单可能要等用户在系统选择器里完成操作：期间窗口暂停出帧，任务会在恢复后的第一帧执行。
         // 等待上限覆盖 worker 的十五分钟对账期限，避免用户仍在选择时被提前判为超时。
         let timeout = if matches!(call, ActivityMethod::ApkExportHostPoll) {
-            std::time::Duration::from_secs(960)
+            std::time::Duration::from_secs(1860)
         } else {
             std::time::Duration::from_secs(60)
         };
