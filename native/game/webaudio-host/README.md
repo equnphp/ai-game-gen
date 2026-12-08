@@ -121,14 +121,16 @@ Web Audio 无时钟读数，位置一律填 `null` / `positionSource:"unavailabl
 
 1. **P01 位级搬运（P01-s16-stereo）**：16 字节交错 F32（8 kHz、2 声道、2 帧），位型依次
    `bf800000`、`3f000000`、`00000000`、`3f7ffe00`。经 provider→`audio.buffer.load` 后断言
-   AudioBuffer `length=2`、`numberOfChannels=2`、`sampleRate=8000`，`copyFromChannel` 读回四个
-   位型逐一相等（Uint32 位级比对）；重复装载回 `already_ready`。
+   AudioBuffer `length=2`、`numberOfChannels=2`、`sampleRate=8000`；`copyFromChannel` 按
+   声道平面读回（AudioBuffer 为平面布局：平面 0 = `bf800000`/`00000000`，平面 1 =
+   `3f000000`/`3f7ffe00`），两个声道分别做 Uint32 位级比对；重复装载回 `already_ready`。
 2. **P02 500 Hz 离线渲染**：页面内合成夹具（**合成夹具，正式验收以架构包 WAV 为准**）：
    48 kHz 单声道 24000 帧 = 1200 静音 + 21600 方波（±0.25、周期 96 帧） + 1200 静音。
-   `source.volume(gain)=0.5`，预期混音前 ±0.25、混音后 ±0.125。稳态窗口 [3600, 21600)
-   （起止静音各多留 2400 帧）阈值：频率 500 Hz ±5（过零计数）、峰值 0.125 ±0.005、
+   `source.volume(gain)=0.5`，预期混音前 ±0.25、混音后 ±0.125。稳态窗口 [3600, 20400)
+   （起止静音各 1200 帧再各多留 2400 帧）阈值：频率 500 Hz ±5（过零计数）、峰值 0.125 ±0.005、
    RMS 0.125 ±0.005、最长连续非零段 ≥ 4800 帧（≥100 ms）、混音前峰值 0.25。
-   另断言 describe `unlocked:false`→解锁事件 1 次→start `scheduled/web_audio_scheduled`。
+   另断言 describe `unlocked:false`→解锁事件 1 次→buffer.load `ready/already_ready`→
+   start `scheduled/web_audio_scheduled`（start 前缺 buffer.load 会回 `AUDIO_PCM_BUFFER_MISSING`）。
 3. **P03 状态与代次**：假 `state="suspended"` Context 下 start → `blocked/gesture_required`
    且 voice 数为 0（没有创建节点）；注入 `AUDIO_CONTEXT_NOT_RUNNING` 的 unlock 被拒；
    OfflineAudioContext 解锁后 start → `scheduled/web_audio_scheduled`（nodeGeneration=1）；

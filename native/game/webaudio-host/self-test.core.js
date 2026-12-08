@@ -204,23 +204,27 @@ async function runP01(subtle) {
   measured.length = buffer ? buffer.length : null;
   measured.numberOfChannels = buffer ? buffer.numberOfChannels : null;
   measured.sampleRate = buffer ? buffer.sampleRate : null;
+  // copyFromChannel 按声道平面读回（AudioBuffer 内部为平面布局）：平面 0 = 源交错序第 1、3 个 F32，
+  // 平面 1 = 第 2、4 个 F32，不是源交错顺序。
   const readBack = [];
   if (buffer) {
     for (let ch = 0; ch < 2; ++ch) {
       const plane = new Float32Array(2);
       buffer.copyFromChannel(plane, ch);
       const words = new Uint32Array(plane.buffer);
-      readBack.push(words[0].toString(16).padStart(8, '0'), words[1].toString(16).padStart(8, '0'));
+      readBack.push([words[0].toString(16).padStart(8, '0'), words[1].toString(16).padStart(8, '0')]);
     }
   }
-  measured.bits = readBack;
+  measured.bitsPlanes = readBack;
+  measured.readbackMode = 'copyFromChannel 按声道平面读回';
   const again = await host.handleMessage(request('audio.buffer.load', { artifactId: ARTIFACT, bufferKey: fixture.bufferKey }));
   measured.repeatState = again && again.ok ? again.data.state : null;
   measured.zeroNodeCreated = Boolean(buffer);
   const expected = {
     replyOk: true, replyMethod: 'audio.buffer.load', state: 'ready', repeatState: 'already_ready',
     length: 2, numberOfChannels: 2, sampleRate: 8000, zeroNodeCreated: true,
-    bits: ['bf800000', '3f000000', '00000000', '3f7ffe00'],
+    readbackMode: 'copyFromChannel 按声道平面读回',
+    bitsPlanes: [['bf800000', '00000000'], ['3f000000', '3f7ffe00']],
   };
   const pass = measured.replyOk === true
     && measured.replyMethod === 'audio.buffer.load'
@@ -231,7 +235,9 @@ async function runP01(subtle) {
     && measured.numberOfChannels === 2
     && measured.sampleRate === 8000
     && measured.zeroNodeCreated === true
-    && expected.bits.every((hex, index) => measured.bits[index] === hex);
+    && measured.bitsPlanes.length === 2
+    && measured.bitsPlanes[0] && measured.bitsPlanes[0][0] === 'bf800000' && measured.bitsPlanes[0][1] === '00000000'
+    && measured.bitsPlanes[1] && measured.bitsPlanes[1][0] === '3f000000' && measured.bitsPlanes[1][1] === '3f7ffe00';
   return { id: 'P01-pcm-bit-exact', pass, measured, expected };
 }
 
@@ -258,6 +264,10 @@ async function runP02(subtle) {
   const unlock = await host.unlock();
   measured.unlockOk = Boolean(unlock.ok);
   measured.unlockEvents = sent.filter(message => message.event === 'audio.unlocked').length;
+  // start 前必须装载 PCM，否则 audio.voice.start 回 AUDIO_PCM_BUFFER_MISSING。
+  const loadReply = await host.handleMessage(request('audio.buffer.load', { artifactId: ARTIFACT, bufferKey: fixture.bufferKey }));
+  measured.loadOk = Boolean(loadReply && loadReply.ok);
+  measured.loadState = loadReply && loadReply.ok ? loadReply.data.state : null;
   const startReply = await host.handleMessage(request('audio.voice.start', {
     voiceId: 'v-500', sourceOrdinal: '1', bufferKey: fixture.bufferKey,
     gain: 0.5, loop: false, when: 0,
@@ -272,9 +282,9 @@ async function runP02(subtle) {
   let prePeak = 0;
   for (let i = 0; i < sourceData.length; ++i) prePeak = Math.max(prePeak, Math.abs(sourceData[i]));
   measured.prePeak = prePeak;
-  // 稳态窗口：起止静音各 1200 帧再各多留 2400 帧 → [3600, 21600)。
+  // 稳态窗口：起止静音各 1200 帧再各多留 2400 帧 → [3600, 20400)（避开起止静音与边界）。
   const w0 = 3600;
-  const w1 = 21600;
+  const w1 = 20400;
   const data = rendered.getChannelData(0);
   let nonzero = 0;
   let peak = 0;
@@ -303,6 +313,7 @@ async function runP02(subtle) {
   const expected = {
     describeBackends: ['webaudio_f32'], describeUnlocked: false,
     unlockOk: true, unlockEvents: 1,
+    loadOk: true, loadState: 'ready|already_ready',
     startState: 'scheduled', startEvidence: 'web_audio_scheduled', startBackend: 'webaudio_f32',
     prePeak: 0.25,
     nonzeroFrames: windowFrames,
@@ -315,6 +326,8 @@ async function runP02(subtle) {
     && JSON.stringify(measured.describeBackends) === JSON.stringify(['webaudio_f32'])
     && measured.unlockOk === true
     && measured.unlockEvents === 1
+    && measured.loadOk === true
+    && (measured.loadState === 'ready' || measured.loadState === 'already_ready')
     && measured.startState === 'scheduled'
     && measured.startEvidence === 'web_audio_scheduled'
     && measured.startBackend === 'webaudio_f32'
