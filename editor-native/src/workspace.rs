@@ -59,6 +59,13 @@ impl Editor {
                 self.graph = Some(crate::graph_panel::GraphPanel::open(&self.view, true));
                 self.send(Action::GraphCatalog);
             }
+            // Android 的 2D 工程用 APK 目标页：只加载导出目录与本机事实，不弹出旧的整页导出面板。
+            #[cfg(target_os = "android")]
+            Place::Publish => {
+                self.view.exports = None;
+                self.send(Action::ExportCatalog);
+            }
+            #[cfg(not(target_os = "android"))]
             Place::Publish if self.exports.is_none() => {
                 self.view.exports = None;
                 self.exports = Some(Default::default());
@@ -208,7 +215,7 @@ impl Editor {
                 }
                 #[cfg(target_os = "android")]
                 if self.project_dimension() != "3D" {
-                    if self.exports.is_some() {
+                    if self.view.exports.is_some() {
                         self.apk_publish_page(ui);
                     } else {
                         self.pending(ui);
