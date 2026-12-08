@@ -49,6 +49,8 @@
     const p=batches(f.calls).flat();assert(p.length===1 && p[0].x===22 && String(p[0].surfaceGeneration)==='2','旧事件泄漏');
     const frame=f.calls.findIndex(c=>c.name==='frame'), packet=f.calls.findIndex(c=>c.name==='pointers');
     assert(frame>=0 && frame<packet && String(f.calls[frame].payload.surfaceGeneration)==='2','新代次先提交帧');
+    const cancelled=f.calls.findIndex(c=>c.name==='cancel');
+    assert(cancelled>=0 && cancelled<frame && String(f.calls[cancelled].payload.surfaceGeneration)==='1','切代先取消旧代');
   });
   test('T04','已绘制帧变化先更新帧',()=>{
     const f=fixture();target(f,'1','10');f.host.flush();f.calls.length=0;target(f,'1','11');pointer(f,'down',1);f.host.flush();
@@ -77,7 +79,9 @@
     assert(batches(f.calls).length===0,'非法坐标不得送桥');
   });
   test('T09','150事件按序有界拆包',()=>{
-    const f=fixture();target(f);pointer(f,'down',5,0,0);for(let i=1;i<149;i++)pointer(f,'move',5,i,0);pointer(f,'up',5,149,0);f.host.flush();
+    const f=fixture();target(f);pointer(f,'down',5,0,0);for(let i=1;i<149;i++)pointer(f,'move',5,i,0);pointer(f,'up',5,149,0);
+    f.host.flush();assert(batches(f.calls).length===1,'每次 flush 只送一批');
+    f.host.flush();f.host.flush();
     const p=batches(f.calls);assert(p.map(x=>x.length).join(',')==='64,64,22','拆包大小');
     const e=p.flat();assert(e.every((v,i)=>v.x===i),'事件顺序或丢失');
     assert(e.every((v,i)=>!i || serial(v.sequence)>serial(e[i-1].sequence)),'序列顺序');
@@ -87,7 +91,21 @@
     assert(f.calls.length===1 && f.calls[0].name==='cancel' && String(f.calls[0].payload.surfaceGeneration)==='2','重置必须仅取消当前代次');
   });
 
-  const passed=checks.length===10 && checks.every(c=>c.passed);
+  test('T11','模块失败后停止派发',()=>{
+    const f=fixture(name=>name==='pointers' ? -3 : 0);
+    target(f);pointer(f,'down',1);f.host.flush();
+    assert(f.statuses.includes(-3) && f.calls.some(c=>c.name==='cancel'),'应通知 -3 并取消');
+    f.calls.length=0;pointer(f,'down',2,44);f.host.flush();f.host.reset();
+    assert(f.calls.length===0,'-3 之后不得再触碰运行时');
+  });
+  test('T12','-5 时保留队列等待下一轮',()=>{
+    const f=fixture(name=>name==='pointers' ? -5 : 0);
+    target(f);pointer(f,'down',1);f.host.flush();
+    assert(f.calls.filter(c=>c.name==='cancel').length===0 && f.statuses.includes(-5),'-5 只通知不取消');
+    assert(batches(f.calls).length===2 && JSON.stringify(batches(f.calls)[0])===JSON.stringify(batches(f.calls)[1]),'重试同一批');
+  });
+
+  const passed=checks.length===12 && checks.every(c=>c.passed);
   const report={format:'gg-touch-host-self-test/1',passed,cases:checks,scope:'synthetic_fake_bridge_only',device:'not_run',wasm:'not_run'};
   document.getElementById('report').textContent=JSON.stringify(report);
   document.body.dataset.result=passed?'pass':'fail';

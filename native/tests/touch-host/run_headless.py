@@ -81,9 +81,9 @@ def main():
     try:
         report = json.loads("".join(report_parser.parts))
         cases = report["cases"]
-        if not isinstance(cases, list) or len(cases) != 10:
-            raise ValueError("自测结果不是十项")
-        if {case["id"] for case in cases} != {f"T{i:02d}" for i in range(1, 11)}:
+        if not isinstance(cases, list) or len(cases) != 12:
+            raise ValueError("自测结果不是十二项")
+        if {case["id"] for case in cases} != {f"T{i:02d}" for i in range(1, 13)}:
             raise ValueError("自测编号不完整")
         passed = browser_exit == 0 and all(case.get("passed") is True for case in cases)
     except (ValueError, TypeError, KeyError) as exc:
