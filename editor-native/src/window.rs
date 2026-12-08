@@ -269,6 +269,15 @@ impl Editor {
                 }
             }
             self.available = update.available;
+            #[cfg(target_os = "android")]
+            if self.view.project_id != update.view.project_id
+                || self.view.branch_id != update.view.branch_id
+            {
+                // 导入候选属于原工程和分支，切换后只保留已持久化的资源。
+                self.imports = Default::default();
+                self.place = shell::Place::Scene;
+                self.assets_requested = false;
+            }
             self.view = update.view;
             if self.show_project_create && update.result.is_ok() && self.view.project_id.is_some() {
                 self.show_project_create = false;
@@ -849,6 +858,8 @@ impl eframe::App for Editor {
                     .map_copy
                     .t(if self.busy { "pBusy" } else { "pDirty" })
                     .into();
+            } else if self.place == shell::Place::Imports && self.imports.dismiss_selection() {
+                ui.ctx().request_repaint();
             } else if self.components.take().is_some()
                 || self.versions.take().is_some()
                 || self.graph.take().is_some()

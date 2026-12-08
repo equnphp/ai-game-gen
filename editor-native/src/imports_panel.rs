@@ -30,6 +30,7 @@ pub(crate) struct ImportFacts<'a> {
 #[derive(Default)]
 pub(crate) struct ImportsPanel {
     /// 正在选择的文件路径文本（每行一个）；没有进行中的选择时为 None。
+    #[cfg(not(target_os = "android"))]
     paths: Option<String>,
     request: Option<Uuid>,
     report_open: bool,
@@ -40,6 +41,7 @@ pub(crate) struct ImportsPanel {
 }
 
 /// 从路径文本里取出非空行。
+#[cfg(not(target_os = "android"))]
 fn files(paths: &str) -> Vec<PathBuf> {
     paths.lines().filter(|line| !line.trim().is_empty()).map(PathBuf::from).collect()
 }
@@ -66,7 +68,8 @@ impl ImportsPanel {
         self.request
     }
 
-    /// 路径输入：桌面端粘贴或拖入绝对路径，每行一个；移动端由系统选择器填入授权槽路径。
+    /// 桌面端可粘贴或拖入绝对路径，每行一个。
+    #[cfg(not(target_os = "android"))]
     fn path_input(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy) {
         const INPUT_BORDER: egui::Color32 = egui::Color32::from_rgb(212, 224, 238);
         let Some(paths) = self.paths.as_mut() else { return };
@@ -95,49 +98,68 @@ impl ImportsPanel {
             let _ = ui;
         }
         #[cfg(target_os = "android")]
-        match crate::asset_panel::MobilePick::begin() {
-            Ok(pick) => {
-                self.pick = Some(pick);
-                ui.ctx().request_repaint();
-            }
-            Err(code) => {
-                self.notice = Some(code);
-                self.paths = Some(String::new());
+        {
+            // 新一轮选择先释放旧授权槽，导入请求也随所选文件更换。
+            self.done();
+            match crate::asset_panel::MobilePick::begin() {
+                Ok(pick) => {
+                    self.pick = Some(pick);
+                    ui.ctx().request_repaint();
+                }
+                Err(code) => self.notice = Some(code),
             }
         }
     }
 
     /// 导入回执已到：清掉路径输入，等待资产列表刷新。
     pub(crate) fn done(&mut self) {
-        self.paths = None;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.paths = None;
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.pick = None;
+            self.notice = None;
+        }
         self.request = None;
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn dismiss_selection(&mut self) -> bool {
+        let active = self.pick.is_some() || self.notice.is_some();
+        if active {
+            self.done();
+        }
+        active
     }
 
     /// 绘制整页并返回需要执行的导入动作。
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, copy: map_copy::Copy, facts: ImportFacts<'_>) -> Option<Action> {
-        // 移动端的系统选择是异步的：每一帧轮询，结果就绪后转成路径文本。
+        // 移动端保留授权槽直到持久化回执返回、取消或离开工程。
         #[cfg(target_os = "android")]
         if let Some(pick) = self.pick.as_mut() {
             match pick.poll() {
                 Ok(crate::asset_panel::PickStatus::Pending) => {
-                    ui.ctx().request_repaint();
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 }
-                Ok(crate::asset_panel::PickStatus::Cancelled) => self.pick = None,
-                Ok(crate::asset_panel::PickStatus::Ready) => {
-                    let names = pick.take_files().iter().map(|path| path.to_string_lossy().to_owned()).collect::<Vec<_>>().join("\n");
-                    self.paths = Some(names);
-                    self.pick = None;
-                }
+                Ok(crate::asset_panel::PickStatus::Cancelled) => self.done(),
+                Ok(crate::asset_panel::PickStatus::Ready) => {}
                 Err(code) => {
-                    self.paths = Some(String::new());
-                    self.pick = None;
+                    self.done();
                     self.notice = Some(code);
                 }
             }
         }
+        #[cfg(not(target_os = "android"))]
         let selected = self.paths.as_deref().map(files).unwrap_or_default();
-        let candidate = selected.first().cloned();
-        let name = candidate.as_ref().map(file_name);
+        #[cfg(target_os = "android")]
+        let selected = self.pick.as_ref().map_or_else(Vec::new, |pick| pick.files().to_vec());
+        let name = selected.first().map(file_name);
+        #[cfg(target_os = "android")]
+        let choosing = self.pick.is_some() && selected.is_empty();
+        #[cfg(not(target_os = "android"))]
+        let choosing = false;
         // 同名来源再次导入属于重导入：按设计稿提示不会覆盖既有引用。
         let assets = facts.assets.unwrap_or(&[]);
         let diff = name.as_ref().is_some_and(|name| {
@@ -181,7 +203,7 @@ impl ImportsPanel {
             let content = Content {
                 heading: copy.t("states.shared.content"), icon: "组件包", title: copy.t("imports.ui.choose").to_owned(),
                 note: Some(copy.t("states.imports-ready.note").to_owned()), footnote: None, dark: false,
-                action: (copy.t("states.imports-ready.action"), true),
+                action: (copy.t("states.imports-ready.action"), !choosing && !facts.busy),
             };
             let status = Status {
                 heading: copy.t("states.shared.status"), pill: (copy.t("states.shared.unavailable"), Tone::Warn), rows,
@@ -193,6 +215,7 @@ impl ImportsPanel {
                 self.choose(ui);
             }
             // 桌面端在状态画板下方显示路径输入；选定来源后才切回完整的导入画板。
+            #[cfg(not(target_os = "android"))]
             if self.paths.is_some() {
                 ui.add_space(18.);
                 self.path_input(ui, copy);
@@ -209,13 +232,13 @@ impl ImportsPanel {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.;
                 let left_area = ui.allocate_ui_with_layout(egui::vec2(left, ui.available_height()), egui::Layout::top_down(egui::Align::Min),
-                    |ui| action = self.import(ui, copy, &facts, name.as_deref(), &subject, state)).response.rect;
+                    |ui| action = self.import(ui, copy, &facts, &selected, &subject, state)).response.rect;
                 let right_area = ui.allocate_ui_with_layout(egui::vec2(right, ui.available_height()), egui::Layout::top_down(egui::Align::Min),
                     |ui| self.impact(ui, copy, &facts, name.as_deref(), &subject)).response.rect;
                 (left_area, right_area)
             }).inner;
         } else {
-            action = self.import(ui, copy, &facts, name.as_deref(), &subject, state);
+            action = self.import(ui, copy, &facts, &selected, &subject, state);
             ui.add_space(12.);
             self.impact(ui, copy, &facts, name.as_deref(), &subject);
         }
@@ -228,12 +251,13 @@ impl ImportsPanel {
         ui: &mut egui::Ui,
         copy: map_copy::Copy,
         facts: &ImportFacts<'_>,
-        name: Option<&str>,
+        selected: &[PathBuf],
         subject: &Option<String>,
         state: &str,
     ) -> Option<Action> {
-        const INPUT_BORDER: egui::Color32 = egui::Color32::from_rgb(212, 224, 238);
         let mut action = None;
+        let name = selected.first().map(file_name);
+        let name = name.as_deref();
         let top = ui.cursor().min;
         design::panel(ui, |ui| {
             design::panel_heading(ui, copy.t("imports.shared.heading.1"));
@@ -262,31 +286,17 @@ impl ImportsPanel {
                 let note = ui.label(RichText::new(copy.t("imports.ui.choose")).size(13.).color(design::MUTED));
                 record("imports.choose", note.rect);
             }
+            #[cfg(not(target_os = "android"))]
             self.path_input(ui, copy);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 let response = ui.add_enabled(!facts.busy, design::button(copy.t("imports.shared.button.1"), Some("上传"), ButtonKind::Default));
                 record("imports.choose_button", response.rect);
-                if response.clicked() {
-                    // 桌面端显示路径输入；移动端打开系统文件选择。
-                    #[cfg(not(target_os = "android"))]
-                    {
-                        self.paths = Some(self.paths.clone().unwrap_or_default());
-                    }
-                    #[cfg(target_os = "android")]
-                    match crate::asset_panel::MobilePick::begin() {
-                        Ok(pick) => {
-                            self.pick = Some(pick);
-                            ui.ctx().request_repaint();
-                        }
-                        Err(code) => {
-                            self.notice = Some(code);
-                            self.paths = Some(String::new());
-                        }
-                    }
-                }
+                let changed_source = response.clicked();
+                if changed_source { self.choose(ui); }
+                #[cfg(not(target_os = "android"))]
                 let selected = self.paths.as_deref().map(files).unwrap_or_default();
-                let ready = facts.writable && !facts.busy && !selected.is_empty()
+                let ready = !changed_source && facts.writable && !facts.busy && !selected.is_empty()
                     && selected.len() <= 64 && selected.iter().all(|path| path.is_absolute());
                 let label = if state == "diff" { "imports.diff.button.1" } else { "imports.shared.button.2" };
                 let response = ui.add_enabled(ready, design::button(copy.t(label), Some("对勾"), ButtonKind::Primary));
@@ -299,7 +309,7 @@ impl ImportsPanel {
                     action = Some(Action::ImportAssets {
                         project: facts.project.to_owned(),
                         head: facts.head.to_owned(),
-                        files: selected,
+                        files: selected.to_vec(),
                         request_id,
                     });
                 }
@@ -393,7 +403,7 @@ fn record_text(_name: &str, _value: &str) {}
 #[cfg(not(test))]
 fn record_panel(_ui: &egui::Ui, _top: egui::Pos2, _name: &str) {}
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
 

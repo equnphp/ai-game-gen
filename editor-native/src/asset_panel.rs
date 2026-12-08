@@ -613,7 +613,8 @@ impl MobilePick {
         })
     }
 
-    pub(crate) fn take_files(&mut self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.0.files)
+    /// 借用暂存文件列表，选择句柄继续持有该槽的释放权。
+    pub(crate) fn files(&self) -> &[PathBuf] {
+        &self.0.files
     }
 }

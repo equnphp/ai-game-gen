@@ -17,6 +17,19 @@ pub(super) enum Target {
 
 impl Editor {
     pub(super) fn navigate(&mut self, target: Target, ctx: &egui::Context) {
+        #[cfg(target_os = "android")]
+        if self.project_dimension() == "3D"
+            && let Some(place) = match target {
+                Target::Assets => Some(crate::shell::Place::Imports),
+                Target::Graph => Some(crate::shell::Place::Workflow),
+                Target::Export => Some(crate::shell::Place::Publish),
+                _ => None,
+            }
+        {
+            // 手机工作台的快捷入口与工作区导航打开同一张 3D 画板。
+            self.go(place, ctx);
+            return;
+        }
         match target {
             Target::Project => {}
             Target::Versions => self.open_versions(),

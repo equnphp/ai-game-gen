@@ -31,7 +31,7 @@ impl Editor {
     }
 
     /// 侧栏导航。忙碌或场景页有未保存的名称草稿时保留当前页并提示。
-    fn go(&mut self, place: Place, ctx: &egui::Context) {
+    pub(super) fn go(&mut self, place: Place, ctx: &egui::Context) {
         if place == self.place {
             return;
         }
@@ -44,6 +44,11 @@ impl Editor {
             return;
         }
         self.place = place;
+        // 3D 画板直接读场景及资源。初始化旧面板会抢占外层窗口，导致画板下一帧消失。
+        if self.project_dimension() == "3D" {
+            ctx.request_repaint();
+            return;
+        }
         // 资源、工作流与发布沿用既有页面，首次进入时加载各自的目录。
         match place {
             Place::Imports if self.assets.is_none() => {
