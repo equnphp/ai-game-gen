@@ -188,9 +188,11 @@
     }
     ensure(blockIndex.size === config.blocks.length, 'BUNDLE_BLOCK_MISMATCH');
     const resources = new Map([[config.manifest.sha256, {kind: 'manifest', bytes: manifest}]]);
-    for (const item of config.blocks) {
-      const block = blockIndex.get(item.sha256);
-      ensure(block?.bytes === String(item.bytes) && item.path === 'data/blocks/' + item.sha256.slice(7) + '.bin' &&
+    // 公开配置的块顺序与包清单一致；每条路径由同一摘要确定。
+    for (const [index, item] of config.blocks.entries()) {
+      const block = bundle.blocks[index];
+      ensure(block.hash === item.sha256 && block.bytes === String(item.bytes) &&
+        item.path === 'data/blocks/' + item.sha256.slice(7) + '.bin' &&
         !resources.has(item.sha256), 'BUNDLE_BLOCK_MISMATCH');
       resources.set(item.sha256, {kind: 'block', purpose: block.purpose, bytes: await readFile(item.path, item.bytes, item.sha256)});
     }

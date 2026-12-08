@@ -652,10 +652,19 @@ void port_session() {
               outbox.back().at("params") == Json::object(),
           "release notification sent");
 }
-// 端到端（C 首个声音验收的引擎侧半程）：仅 playOnStart 的无图包，真实 PCM 缓冲，
-// 握手 → 缓冲装载 → 成功提交的 tick 发出 audio.voice.start；未解锁时 start 的回执由宿主决定。
-void port_play() {
-    const Fixture fixture("sources");
+// 两个入口共用真实 PCM。图用例关闭 playOnStart，音源只能从已绑定的 Graph1 指令触发。
+void port_play(bool graph_play = false) {
+    Fixture fixture("sources");
+    if (graph_play) {
+        fixture.add_graph(true);
+        fixture.manifest["audio"]["sources"][0]["playOnStart"] = false;
+        auto& components = fixture.manifest["scene"]["entities"][fid(4102)]["components"];
+        components[fid(4104)]["data"]["playOnStart"] = false;
+        components[fid(4105)] = {{"id", fid(4105)}, {"type", "graph.behavior"}, {"schemaVersion", 1},
+            {"enabled", true}, {"data", {{"graphId", fid(4110)},
+                {"graphIRHash", fixture.manifest["graphs"][0]["graphIRHash"]}, {"defaultEntry", "onTick"},
+                {"inputControllerId", nullptr}, {"initialVariables", Json::object()}}}};
+    }
     const auto raw = fixture.manifest.dump();
     const auto manifest_key = hash(raw);
     std::uint64_t total = raw.size();
@@ -732,7 +741,8 @@ void port_play() {
         }
     }
     check(loads >= 1, "at least one audio.buffer.load for the single declared buffer");
-    check(starts == 1, "successful ticks issue exactly one audio.voice.start for playOnStart");
+    check(starts == 1, graph_play ? "Graph1 AUDIO_PLAY issues one host request" :
+        "successful ticks issue exactly one audio.voice.start for playOnStart");
     const auto snapshot = port.audio_snapshot(runtime);
     check(snapshot.at("voices").size() == 1, "one active voice after scheduled start");
 }
@@ -746,6 +756,7 @@ int main(int argc, char** argv) {
         if (test == "catalog_capabilities") webaudio_test::catalog_capabilities();
         else if (test == "port_session") webaudio_test::port_session();
         else if (test == "port_play") webaudio_test::port_play();
+        else if (test == "port_graph_play") webaudio_test::port_play(true);
         else throw std::runtime_error("unknown port vector");
         std::cout << test << " PASS" << std::endl;
         return 0;
