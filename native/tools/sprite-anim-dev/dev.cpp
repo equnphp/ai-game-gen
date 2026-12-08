@@ -166,10 +166,12 @@ ServiceError run_and_record(const Json& bundle,
             const auto& entity = scene.entity(owner);
             const auto& transform = entity.transform;
             std::string tint = "null";
-            if (entity.tint.has_value()) {
+            // 旧 fixture 的回执仍记录其实体级覆盖值。
+            const auto fixture_tint = entity.sprite_tints.find("");
+            if (fixture_tint != entity.sprite_tints.end()) {
                 static constexpr const char* hex = "0123456789abcdef";
                 tint = "#";
-                for (const auto channel : *entity.tint) { tint += hex[channel >> 4]; tint += hex[channel & 15]; }
+                for (const auto channel : fixture_tint->second) { tint += hex[channel >> 4]; tint += hex[channel & 15]; }
             }
             players.push_back({{"componentId", component}, {"entityId", owner},
                 {"transform", {{"x", transform.position.x}, {"y", transform.position.y},
