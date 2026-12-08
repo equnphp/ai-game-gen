@@ -9,6 +9,8 @@ final class EditorTextInput {
     private final GameGenActivity activity;
     private String owner = "";
     private long generation;
+    private long inputRevision;
+    private boolean initializationPending;
     private boolean receiving;
     private State incoming;
 
@@ -18,6 +20,7 @@ final class EditorTextInput {
         if (!receiving || value == null || value.text == null) return false;
         incoming = new State(value.text, value.selectionStart, value.selectionEnd,
                 value.composingRegionStart, value.composingRegionEnd);
+        inputRevision++;
         return true;
     }
 
@@ -38,28 +41,43 @@ final class EditorTextInput {
                         generation++;
                         receiving = false;
                         incoming = null;
+                        initializationPending = false;
                     }
                     return "";
                 case "bind":
-                    boolean newField = !owner.equals(id);
+                    boolean fieldChanged = !owner.equals(id);
                     boolean multiline = command.getBoolean("multiline");
+                    // 同一字段已有未读输入时，旧的编辑器镜像不得覆盖它。
+                    if (!fieldChanged && incoming != null) return "";
+                    if (fieldChanged) initializationPending = true;
+                    boolean newField = initializationPending;
                     owner = id;
                     long current = ++generation;
-                    receiving = false;
-                    incoming = null;
+                    long revision = inputRevision;
+                    if (newField) {
+                        receiving = false;
+                        incoming = null;
+                    }
                     State state = new State(command.getString("text"), command.getInt("start"),
                             command.getInt("end"), -1, -1);
-                    activity.runOnUiThread(() -> apply(current, state, newField, multiline));
+                    activity.runOnUiThread(() -> apply(current, revision, state, newField, multiline));
                     return "";
                 default: return "";
             }
         } catch (JSONException invalid) { return ""; }
     }
 
-    private synchronized void apply(long current, State value, boolean newField, boolean multiline) {
+    private synchronized void apply(long current, long revision, State value, boolean newField, boolean multiline) {
         if (current != generation || activity.isDestroyed()) return;
-        // 输入法组合期间不回写镜像。仅字段切换或编辑器主动更改选区/正文时同步。
-        activity.applyText(value, newField, multiline);
-        receiving = true;
+        // 排队期间即使输入已被读取，也不能再应用先于该输入的旧镜像。
+        if (!newField && revision != inputRevision) return;
+        receiving = false;
+        try {
+            activity.applyText(value, newField, multiline);
+            // 只有当前代次实际完成初始化，后续同字段绑定才可走普通更新。
+            if (current == generation && newField) initializationPending = false;
+        } finally {
+            if (current == generation) receiving = true;
+        }
     }
 }
