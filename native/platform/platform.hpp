@@ -39,6 +39,8 @@ public:
     ArtifactOutput(const std::string& private_root,const std::string& artifact_id);
     ~ArtifactOutput();
     void block(const std::string& content_hash,std::string_view bytes);
+    // 固定写入来源结果；先核对实际落盘摘要，再把该摘要登记到 ready。
+    void source_result(std::string_view bytes,const std::string& expected_hash);
     // ready标记是发布点；其后析构保留产物，之前只清理本实例记录的文件。
     void publish(std::string_view manifest);
     std::uint64_t bytes()const;

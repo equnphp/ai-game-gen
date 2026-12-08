@@ -46,4 +46,31 @@ if(TARGET gg-audio-dev)
   get_filename_component(GG_AUDIO_TOOLCHAIN_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
   add_test(NAME audio-dev.capabilities COMMAND gg-audio-capabilities-tests "${CMAKE_CURRENT_LIST_DIR}/audio-wav-vectors")
   set_tests_properties(audio-dev.capabilities PROPERTIES ENVIRONMENT "PATH=${GG_AUDIO_TOOLCHAIN_BIN}\;$ENV{PATH}")
+  # H5 WebAudio 私有路由端到端：真实 Core 快照 → C++ Artifact prepare/execute → 私有槽落盘。
+  add_executable(gg-h5-webaudio-route-tests
+    "${CMAKE_CURRENT_LIST_DIR}/h5_webaudio_route_tests.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../artifact/abi.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../artifact/build.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../artifact/audio/wav_compile.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../artifact/h5/webaudio_compile.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/tasks/core.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/schema/request.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/application/session.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/application/migration.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/application/references.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/assets/assets.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/assets/proposal.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../core/assets/catalog.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../platform/platform.cpp")
+  target_compile_definitions(gg-h5-webaudio-route-tests PRIVATE GG_ARTIFACT_BUILD GG_AUDIO_DEV=1)
+  target_include_directories(gg-h5-webaudio-route-tests PRIVATE "${CMAKE_BINARY_DIR}/generated")
+  target_compile_features(gg-h5-webaudio-route-tests PRIVATE cxx_std_20)
+  set_target_properties(gg-h5-webaudio-route-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+  target_compile_definitions(gg-h5-webaudio-route-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-h5-webaudio-route-tests PRIVATE gg_repository gg_runtime gg_compiler bcrypt)
+  target_link_options(gg-h5-webaudio-route-tests PRIVATE -static)
+  add_test(NAME h5-webaudio.route COMMAND gg-h5-webaudio-route-tests
+    "${CMAKE_BINARY_DIR}/h5-webaudio-route-smoke"
+    "${CMAKE_CURRENT_LIST_DIR}/audio-wav-vectors")
+  set_tests_properties(h5-webaudio.route PROPERTIES ENVIRONMENT "PATH=${GG_AUDIO_TOOLCHAIN_BIN}\;$ENV{PATH}")
 endif()

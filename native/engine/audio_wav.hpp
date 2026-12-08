@@ -20,6 +20,8 @@ struct WavPcm {
 struct WavCookSource {
     std::string asset_id, version_id, blob_hash, metadata_hash;
     std::string metadata;
+    // 快照资产行声明的原文件字节数；H5 加工请求按十进制字符串携带，本地烹饪不依赖它。
+    std::uint64_t source_bytes = 0;
 };
 
 struct WavCook {

@@ -274,6 +274,11 @@ target_compile_definitions(ggcore PRIVATE GG_CORE_BUILD)
 target_link_libraries(ggcore PRIVATE gg_repository gg_runtime)
 # 产物桥是独立DLL/SO；游戏WASM入口不包含本目标和SQLite。
 add_library(ggartifact SHARED artifact/abi.cpp artifact/build.cpp platform/platform.cpp)
+if(GG_ENABLE_AUDIO_DEV)
+  # 整段 WAV 来源闭包与 H5 WebAudio 私有路线随音频开发档一起编入产物桥；其它构建不带入解码代码。
+  target_sources(ggartifact PRIVATE artifact/audio/wav_compile.cpp artifact/h5/webaudio_compile.cpp)
+  target_compile_definitions(ggartifact PRIVATE GG_AUDIO_DEV=1)
+endif()
 target_include_directories(ggartifact PRIVATE . "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ggartifact PRIVATE GG_ARTIFACT_BUILD)
 target_link_libraries(ggartifact PRIVATE gg_repository gg_runtime)

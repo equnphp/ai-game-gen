@@ -297,9 +297,17 @@ std::string random_uuid() {
 }
 std::string file_hash(const std::string& path, const std::function<void()>& checkpoint) {
     std::ifstream input(native_path(path), std::ios::binary); require(input.good(), "IO_ERROR");
-    Hasher digest; std::array<char, 1048576> block{};
-    while (input) { checkpoint(); input.read(block.data(), block.size()); digest.update({block.data(), static_cast<std::size_t>(input.gcount())}); }
-    require(input.eof(), "IO_ERROR"); return digest.finish();
+    Hasher digest;
+    // 同步 ABI 运行在宿主的 owner 线程，保留原读块大小且不占用该线程的默认栈。
+    constexpr auto block_size = 1048576;
+    const auto block = std::make_unique_for_overwrite<char[]>(block_size);
+    while (input) {
+        checkpoint();
+        input.read(block.get(), block_size);
+        digest.update({block.get(), static_cast<std::size_t>(input.gcount())});
+    }
+    require(input.eof() && !input.bad(), "IO_ERROR");
+    return digest.finish();
 }
 namespace {
 void durable_bytes(const std::filesystem::path& target,std::string_view bytes) {
@@ -340,6 +348,7 @@ public:
     std::shared_ptr<Directory> directory,blocks;
     std::vector<std::filesystem::path> owned;
     std::set<std::string> hashes;
+    std::string source_result_hash;
     std::uint64_t total=0;
     bool ready=false;
     Impl(const std::string& private_root,const std::string& id):root(private_root) {
@@ -367,11 +376,24 @@ void ArtifactOutput::block(const std::string& key,std::string_view bytes) {
     require(content_hash(key) && hash(bytes)==key,"HASH_MISMATCH");if(impl_->hashes.contains(key))return;
     impl_->write(impl_->path/"blocks"/key.substr(7),bytes);impl_->hashes.insert(key);
 }
+void ArtifactOutput::source_result(std::string_view bytes,const std::string& expected_hash) {
+    require(impl_->source_result_hash.empty(),"ALREADY_EXISTS");
+    require(!bytes.empty() && bytes.size()<=8388608,"LIMIT_EXCEEDED");
+    const auto path=impl_->path/"source-result.json";
+    impl_->write(path,bytes);
+    // 控制文件不进入 ArtifactRef 字节数。先核实读回，再允许 publish 引用该文件。
+    impl_->total-=bytes.size();
+    auto observed=file_hash(utf8_path(path),[this]{impl_->directory->verify();});
+    require(observed==expected_hash,"HASH_MISMATCH");
+    impl_->source_result_hash=std::move(observed);
+}
 void ArtifactOutput::publish(std::string_view manifest) {
     require(manifest.size()<=8388608,"LIMIT_EXCEEDED");impl_->write(impl_->path/"manifest.json",manifest);
-    const auto marker=Json{{"manifestHash",hash(manifest)},{"format","gg-artifact-ready-1"}}.dump();
+    Json marker={{"manifestHash",hash(manifest)},{"format","gg-artifact-ready-1"}};
+    if(!impl_->source_result_hash.empty())marker["sourceResultHash"]=impl_->source_result_hash;
+    const auto raw=marker.dump();
     // 标记成功后不再执行可能失败的分配或取消检查，避免已发布产物被误删。
-    impl_->write(impl_->path/"ready.json",marker);impl_->ready=true;
+    impl_->write(impl_->path/"ready.json",raw);impl_->ready=true;
 }
 std::uint64_t ArtifactOutput::bytes()const{return impl_->total;}
 }

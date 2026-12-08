@@ -2,6 +2,7 @@
 #include "artifact/gg_artifact_v1.h"
 #include "artifact/build.hpp"
 #include "artifact/h5/bridge.h"
+#include "artifact/h5/webaudio_compile.hpp"
 #include "platform/platform.hpp"
 #include "contracts.hpp"
 #if defined(__linux__)
@@ -26,6 +27,13 @@ struct GgaContext {
     std::unique_ptr<gg::SnapshotReadPort> source;
     std::string artifact_root,settings,result;
     std::optional<gg::artifact::BuildPlan> plan;
+#ifdef GG_AUDIO_DEV
+    // H5 WebAudio 私有路线：首次 submit 前绑定一次，之后该 context 只服务这一条路线。
+    std::optional<gg::artifact::h5_webaudio::Binding> webaudio;
+    Ggh5WebaudioBrokerV1 webaudio_broker{};
+    bool submit_started=false;
+#endif
+    bool submitting=false;
     struct Receipt {std::string digest,result;};
     std::map<std::string,Receipt> receipts;
     std::size_t cached_bytes=0;
@@ -60,8 +68,19 @@ int32_t gga_open(const void* utf8,uint32_t size,GgaContext** output) {
     catch(...){return -6;}
 }
 static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,bool h5) {
-    if(!context || !utf8 || size==0 || size>2097152)return -1;
+    if(!context)return -1;
+    // broker 在 owner 线程同步执行，不得重新进入同一结果槽。
+    if(context->submitting)return -2;
+#ifdef GG_AUDIO_DEV
+    context->submit_started=true;
+#endif
+    if(!utf8 || size==0 || size>2097152)return -1;
     if(context->failed)return -6;if(!context->result.empty())return -2;
+    context->submitting=true;
+    struct SubmitGuard {
+        bool& active;
+        ~SubmitGuard(){active=false;}
+    } guard{context->submitting};
     gg::Json request;bool accepted=false;std::string id;
     try {
         request=gg::parse({static_cast<const char*>(utf8),size});
@@ -72,7 +91,18 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
                 request.at("requestId").is_string() && gg::uuid(gg::text(request.at("requestId"))),"INVALID_MESSAGE");
         } else check(request,"request");
         id=gg::text(request.at("requestId"));
-        const auto digest=gg::hash((h5?"h5-v1/":"")+request.dump());
+        const bool audio_route=h5 && request.is_object() && request.contains("params") && request.at("params").is_object() &&
+            request.at("params").value("targetRulesetHash",gg::Json(nullptr))==gg::artifact::h5_webaudio::target_ruleset_hash;
+        // 没有安装绑定的 context 拒绝音频路线，不能退回静态档产出静音包。
+        // 请求空间按路线分开：同一 requestId 在不同路线或不同正文下视为冲突。
+#ifdef GG_AUDIO_DEV
+        if(audio_route && !context->webaudio)throw gg::Error("AUDIO_ROUTE_UNBOUND");
+        if(!h5 && context->webaudio)throw gg::Error("TARGET_PROFILE_UNSUPPORTED");
+        const auto digest=gg::hash(std::string(h5?(context->webaudio?"h5-webaudio-v1/":"h5-v1/"):"")+request.dump());
+#else
+        if(audio_route)throw gg::Error("AUDIO_ROUTE_UNBOUND");
+        const auto digest=gg::hash(std::string(h5?"h5-v1/":"")+request.dump());
+#endif
         if(context->receipts.contains(id)) {
             gg::require(context->receipts.at(id).digest==digest,"REQUEST_ID_CONFLICT");context->result=context->receipts.at(id).result;return 0;
         }
@@ -82,6 +112,17 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
         accepted=true;context->checkpoint();
         gg::Json data;
         if(request.at("method")=="prepare") {
+#ifdef GG_AUDIO_DEV
+            if(h5 && context->webaudio) {
+                // 已绑定 context 只接受音频安装行的规则集；六字段在私有预检里闭合校验。
+                gg::require(request.at("params").value("targetRulesetHash",gg::Json(nullptr))==gg::artifact::h5_webaudio::target_ruleset_hash,"TARGET_PROFILE_UNSUPPORTED");
+                auto next=gg::artifact::h5_webaudio::prepare(*context->source,context->settings,request.at("params"),*context->webaudio,[context]{context->checkpoint();});
+                data={{"planId",next.id},{"planHash",next.hash},{"snapshot",context->source->reference()},{"options",request.at("params")},
+                    {"sourceClosure",next.h5_closure},{"sourceClosureHash",gg::hash(next.h5_closure.dump())},
+                    {"compilerBuild",gg::artifact::compiler_build},{"diagnostics",next.diagnostics}};
+                context->plan=std::move(next);
+            } else {
+#endif
             auto prepare=h5?gg::artifact::prepare_h5:gg::artifact::prepare;
             auto next=prepare(*context->source,context->settings,request.at("params"),[context]{context->checkpoint();});
             data={{"planId",next.id},{"planHash",next.hash},{"snapshot",context->source->reference()},{"options",request.at("params")},{"diagnostics",next.diagnostics}};
@@ -90,19 +131,45 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
                 data["compilerBuild"]=gg::artifact::compiler_build;
             }
             context->plan=std::move(next);
+#ifdef GG_AUDIO_DEV
+            }
+#endif
         } else {
             const auto& params=request.at("params");gg::require(context->plan && context->plan->id==gg::text(params.at("planId")) && context->plan->hash==gg::text(params.at("planHash")),"PLAN_MISMATCH");
             gg::require(h5==!context->plan->h5_closure.is_null(),"PLAN_MISMATCH");
-            auto compiled=gg::artifact::compile(*context->source,context->settings,*context->plan,[context]{context->checkpoint();});
-            const auto artifact=gg::random_uuid(),raw=compiled.manifest.dump(),hash=gg::hash(raw);
-            std::uint64_t total=raw.size();for(const auto& [key,bytes]:compiled.blocks)total+=bytes.size();
+            // 音频计划只认同一 context 的绑定与 broker；其它计划沿用原编译入口。
+#ifdef GG_AUDIO_DEV
+            const bool audio=h5 && context->plan->h5_closure.at("format")==gg::artifact::h5_webaudio::input_format;
+#else
+            const bool audio=false;
+#endif
+            gg::Json manifest;std::string source_result,source_result_hash;std::map<std::string,std::string> blocks;
+            if(audio) {
+#ifdef GG_AUDIO_DEV
+                gg::require(context->webaudio.has_value(),"AUDIO_ROUTE_UNBOUND");
+                auto compiled=gg::artifact::h5_webaudio::compile(*context->source,context->settings,*context->plan,*context->webaudio,
+                    context->webaudio_broker,[context]{context->checkpoint();});
+                manifest=std::move(compiled.bundle.manifest);blocks=std::move(compiled.bundle.blocks);
+                source_result=compiled.source_result.dump();source_result_hash=gg::hash(source_result);
+#else
+                throw gg::Error("AUDIO_ROUTE_UNBOUND");
+#endif
+            } else {
+                auto compiled=gg::artifact::compile(*context->source,context->settings,*context->plan,[context]{context->checkpoint();});
+                manifest=std::move(compiled.manifest);blocks=std::move(compiled.blocks);
+            }
+            const auto artifact=gg::random_uuid(),raw=manifest.dump(),hash=gg::hash(raw);
+            std::uint64_t total=raw.size();for(const auto& [key,bytes]:blocks)total+=bytes.size();
             // ArtifactRef大小为manifest与资源块总字节数，ready控制文件不属于内容清单。
             data={{"artifact",{{"artifactId",artifact},{"contentHash",hash},{"manifestHash",hash},{"bytes",std::to_string(total)},{"kind","runtime_bundle"}}},{"diagnostics",gg::Json::array()}};
+            if(audio)data["sourceResultHash"]=source_result_hash;
             auto reply=gg::Json{{"protocolVersion","1.0"},{"requestId",id},{"ok",true},{"data",data}}.dump();
             gg::require(reply.size()<=8388608-context->cached_bytes,"REQUEST_CACHE_FULL");
             entry->second.result.reserve(reply.size());context->result.reserve(reply.size());
             gg::ArtifactOutput output(context->artifact_root,artifact);
-            for(const auto& [key,bytes]:compiled.blocks){context->checkpoint();output.block(key,bytes);}
+            for(const auto& [key,bytes]:blocks){context->checkpoint();output.block(key,bytes);}
+            // 来源结果先于 ready 标记写稳；标记发布后工件与控制文件一起可见。
+            if(audio){context->checkpoint();output.source_result(source_result,source_result_hash);}
             context->checkpoint();output.publish(raw);
             entry->second.result=reply;context->result=reply;context->cached_bytes+=reply.size();return 0;
         }
@@ -126,6 +193,26 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
 int32_t gga_submit(GgaContext* context,const void* utf8,uint32_t size) {
     return submit_route(context,utf8,size,false);
 }
+int32_t ggh5_webaudio_bind_v1(GgaContext* context,const void* utf8,uint32_t n,const Ggh5WebaudioBrokerV1* broker) {
+#ifndef GG_AUDIO_DEV
+    // 未编入音频开发档的产物桥没有这条路线：绑定一律拒绝，签名保留给宿主发现。
+    (void)context;(void)utf8;(void)n;(void)broker;return GGH5_WEBAUDIO_BIND_REJECTED;
+#else
+    // 布局、版本与函数指针先核；绑定不使用消息结果槽，失败不改变 context 状态。
+    if(!context || !utf8 || n==0 || n>65536 || !broker || broker->size!=sizeof(Ggh5WebaudioBrokerV1) ||
+        broker->version!=1 || !broker->cook)return GGH5_WEBAUDIO_BIND_INVALID;
+    // 只允许在首次 submit 前绑定一次。复制函数表，宿主继续持有 user 指向的状态。
+    if(context->webaudio || context->submit_started)return GGH5_WEBAUDIO_BIND_ALREADY_BOUND;
+    try {
+        context->webaudio.emplace(gg::artifact::h5_webaudio::parse_binding(std::string_view(static_cast<const char*>(utf8),n)));
+        context->webaudio_broker=*broker;
+        return GGH5_WEBAUDIO_BIND_OK;
+    }catch(const gg::Error&){return GGH5_WEBAUDIO_BIND_REJECTED;}
+    catch(const gg::Json::exception&){return GGH5_WEBAUDIO_BIND_REJECTED;}
+    catch(const std::bad_alloc&){return GGH5_WEBAUDIO_BIND_NO_MEMORY;}
+    catch(...){return GGH5_WEBAUDIO_BIND_REJECTED;}
+#endif
+}
 int32_t ggh5_submit_v1(GgaContext* context,const void* utf8,uint32_t size) {
     return submit_route(context,utf8,size,true);
 }
@@ -136,4 +223,4 @@ int32_t gga_result_copy(GgaContext* context,void* output,uint32_t capacity) {
 }
 void gga_result_release(GgaContext* context){if(context)context->result.clear();}
 int32_t gga_cancel(GgaContext* context){if(!context)return -1;context->cancelled.store(true,std::memory_order_relaxed);return 0;}
-void gga_close(GgaContext* context){delete context;}
+void gga_close(GgaContext* context){if(context && !context->submitting)delete context;}
