@@ -216,6 +216,7 @@ impl Install {
     }
 }
 impl Installation for Install {
+    fn certificate(&self)->Result<String,String> { Ok(format!("sha256:{}","0".repeat(64))) }
     fn artifact_module(&self)->Result<(PathBuf,String),String> { let p=self.bundle.join("ggartifact.dll"); Ok((p.clone(),format!("{:x}",Sha256::digest(read(&p))))) }
     fn options(&self,config:&str)->Result<Value,String> { Ok(json!({"targetProfileId":"apk-webview-v1","targetRulesetHash":RULE,"exportConfigDocumentId":config,"buildType":"debug","includeSourceMaps":false,"signingCredentialRef":"local-signing:fixture"})) }
     fn bridge_binding(&self)->Result<Value,String> { let p=self.pair_json(); Ok(json!({"routeId":"gg-apk-webview-main-touch.dev.1","targetRulesetHash":RULE,"runtimeProfileId":PROFILE,"runtimeProfileHash":p["profileHash"],"runtimeBuild":p["runtimeBuild"],"runtimePairHash":worker::digest(&self.pair_bytes()),"compilerBuild":self.compiler,"cookerBuild":worker::digest(b"test-cooker")})) }

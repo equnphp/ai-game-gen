@@ -33,6 +33,8 @@ pub(crate) trait Installation {
     fn bridge_binding(&self) -> Result<Value>;
     /// 写入 game-config 的 gg-apk-main-touch-config-binding/1 对象。
     fn config_binding(&self) -> Result<Value>;
+    /// 当前设备签名身份的证书摘要（sha256:），用于签名与验签的预期证书。
+    fn certificate(&self) -> Result<String>;
     /// v2 Cook 回调：Android 在进程内调用 cooker 库，Windows 走受控 cooker 通道；这里只做转交。
     fn cook(&self, request: &[u8], png: &[u8], metadata: &[u8], settings: &[u8]) -> Result<CookedImage>;
     fn runtime_pair(&self) -> Result<RuntimePairOwned>;
@@ -62,6 +64,27 @@ pub(crate) trait AssemblerModule {
     fn entry(&self) -> AssembleFn;
     fn sha256(&self) -> [u8; 32];
     fn build_id(&self) -> String;
+}
+
+/// 签名、验签与 SAF 发布的宿主端口。宿主在后台执行：submit 返回工单号，poll 在完成前返回 None。
+/// Android 实现经事件线程桥调用 Java；未提供时 worker 停在组装之后。
+pub(crate) trait HostPort: Send + Sync {
+    fn submit(&self, method: &str, request: &Value) -> Result<String>;
+    fn poll(&self, ticket: &str) -> Result<Option<Value>>;
+}
+
+/// 按工单号轮询宿主作业直到完成；签名与发布可能耗时较长，上限十五分钟。
+fn settle_ticket(port: &dyn HostPort, ticket: &str) -> Result<Value> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+    loop {
+        if let Some(reply) = port.poll(ticket)? {
+            return Ok(reply);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("HOST_CALL_TIMEOUT".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// 冻结的导出配置文档：正文原字节须与来源闭包登记的 contentHash 一致。
@@ -101,6 +124,8 @@ pub(crate) struct Worker<'a> {
     pub slot_root: PathBuf,
     /// 当前打开工程的具体根目录（绝对路径），由调用方给出。
     pub project_root: PathBuf,
+    /// 签名、验签与 SAF 发布的宿主端口；为 None 时停在组装之后。
+    pub host_port: Option<std::sync::Arc<dyn HostPort>>,
     bridge: Option<ApkBridge>,
 }
 
@@ -120,7 +145,7 @@ impl Worker<'_> {
         project_root: PathBuf,
     ) -> Result<Worker<'a>> {
         need(slot_root.is_absolute() && project_root.is_absolute(), "GRANT_INVALID")?;
-        Ok(Worker { host, jobs, installation, slot_root, project_root, bridge: None })
+        Ok(Worker { host, jobs, installation, slot_root, project_root, host_port: None, bridge: None })
     }
 
     fn slot(&self, job_id: &str, name: &str) -> PathBuf {
@@ -141,12 +166,119 @@ impl Worker<'_> {
         let compiled = self.compile(job_id)?;
         let site = self.project(job_id, &compiled, export)?;
         let assembly = self.assemble(job_id, &site)?;
+        let mut completed_through = "assemble";
+        if let Some(port) = self.host_port.clone() {
+            let identity = self.apk_identity(export)?;
+            let signed = self.sign(job_id, &assembly, &identity, port.as_ref())?;
+            self.verify(job_id, &signed, &assembly, &identity, port.as_ref())?;
+            self.publish(job_id, &signed, port.as_ref())?;
+            completed_through = "publish";
+        }
         Ok(Outcome {
             job_id: job_id.to_owned(),
-            completed_through: "assemble",
+            completed_through,
             projection_hash: Some(site.projection_hash),
             assembly: Some(assembly),
         })
+    }
+
+    fn apk_identity(&self, export: &ExportDocument) -> Result<Value> {
+        let identity = &export.body["identity"];
+        Ok(json!({"packageId": identity["packageId"], "versionCode": identity["versionCode"],
+            "versionName": identity["versionName"], "label": export.body["appDisplayName"]}))
+    }
+
+    fn sign(&mut self, job_id: &str, assembly: &Value, identity: &Value, port: &dyn HostPort) -> Result<Value> {
+        self.jobs.begin(job_id, "sign", &digest(assembly["unsignedApkSha256"].as_str().unwrap_or_default().as_bytes()))?;
+        let attempt = self.jobs.stage(job_id, "sign")?.attempt;
+        let dir = self.slot(job_id, &format!("attempt-{attempt}"));
+        std::fs::create_dir_all(&dir).map_err(|_| "SLOT_UNAVAILABLE")?;
+        let unsigned = self.slot(job_id, "attempt-1").join("unsigned.apk");
+        let signed = dir.join("signed.apk");
+        let request = json!({"unsignedPath": unsigned.to_string_lossy(), "signedPath": signed.to_string_lossy(),
+            "identity": identity, "certificateSha256": self.installation.certificate()?});
+        let outcome = (|| -> Result<Value> {
+            let ticket = port.submit("sign", &request)?;
+            let reply = settle_ticket(port, &ticket)?;
+            if reply["ok"] != true { return Err(reply["code"].as_str().unwrap_or("SIGN_FAILED").to_owned()); }
+            // 效果号即工单：签名结果未知时按它对账。
+            let receipt = json!({"effectId": ticket, "unsignedApkSha256": assembly["unsignedApkSha256"],
+                "signedApkSha256": reply["signedApkSha256"], "signedApkBytes": reply["signedApkBytes"],
+                "certificateSha256": reply["certificateSha256"], "apkIdentity": identity});
+            Ok(receipt)
+        })();
+        match outcome {
+            Ok(receipt) => {
+                let hash = receipt["signedApkSha256"].as_str().unwrap_or_default().to_owned();
+                self.jobs.finish(job_id, "sign", &hash, &receipt)?;
+                Ok(receipt)
+            }
+            Err(code) => {
+                // 提交后才知道结果；签名一旦提交就按未知效果进入对账。
+                let unknown = code != "HOST_PORT_UNAVAILABLE";
+                self.jobs.fail(job_id, "sign", &json!([{"code": code, "severity": "error"}]), unknown)?;
+                return Err(code);
+            }
+        }
+    }
+
+    fn verify(&mut self, job_id: &str, signed: &Value, assembly: &Value, identity: &Value, port: &dyn HostPort) -> Result<Value> {
+        self.jobs.begin(job_id, "verify", &digest(signed["signedApkSha256"].as_str().unwrap_or_default().as_bytes()))?;
+        let request = json!({"signedPath": self.slot(job_id, &format!("attempt-{}", self.jobs.stage(job_id, "sign")?.attempt)).join("signed.apk").to_string_lossy(),
+            "unsignedApkSha256": assembly["unsignedApkSha256"], "identity": identity, "certificateSha256": signed["certificateSha256"]});
+        let outcome = (|| -> Result<Value> {
+            let ticket = port.submit("verify", &request)?;
+            let reply = settle_ticket(port, &ticket)?;
+            if reply["ok"] != true { return Err(reply["code"].as_str().unwrap_or("VERIFY_FAILED").to_owned()); }
+            if reply["signedApkSha256"] != signed["signedApkSha256"] {
+                return Err("SIGNED_APK_MISMATCH".into());
+            }
+            Ok(json!({"unsignedApkSha256": assembly["unsignedApkSha256"], "signedApkSha256": reply["signedApkSha256"],
+                "signedApkBytes": reply["signedApkBytes"], "certificateSha256": reply["certificateSha256"],
+                "apkIdentity": reply["apkIdentity"], "verifierBuild": reply["verifierBuild"], "reportSha256": reply["reportSha256"]}))
+        })();
+        match outcome {
+            Ok(receipt) => {
+                let hash = receipt["signedApkSha256"].as_str().unwrap_or_default().to_owned();
+                self.jobs.finish(job_id, "verify", &hash, &receipt)?;
+                Ok(receipt)
+            }
+            Err(code) => {
+                self.jobs.fail(job_id, "verify", &json!([{"code": code, "severity": "error"}]), false)?;
+                return Err(code);
+            }
+        }
+    }
+
+    fn publish(&mut self, job_id: &str, signed: &Value, port: &dyn HostPort) -> Result<Value> {
+        self.jobs.begin(job_id, "publish", &digest(signed["signedApkSha256"].as_str().unwrap_or_default().as_bytes()))?;
+        let signed_path = self.slot(job_id, &format!("attempt-{}", self.jobs.stage(job_id, "sign")?.attempt)).join("signed.apk");
+        let request = json!({"signedPath": signed_path.to_string_lossy(), "expectedSha256": signed["signedApkSha256"],
+            "expectedBytes": signed["signedApkBytes"]});
+        let outcome = (|| -> Result<Value> {
+            let ticket = port.submit("publish", &request)?;
+            let reply = settle_ticket(port, &ticket)?;
+            if reply["ok"] != true { return Err(reply["code"].as_str().unwrap_or("PUBLISH_FAILED").to_owned()); }
+            if reply["readbackSha256"] != signed["signedApkSha256"] || reply["readbackBytes"] != signed["signedApkBytes"] {
+                return Err("SAF_READBACK_MISMATCH".into());
+            }
+            Ok(json!({"effectId": ticket, "grantLocator": reply["grantLocator"], "outputScopeHash": reply["outputScopeHash"],
+                "documentIdentity": reply["documentIdentity"], "expectedSha256": signed["signedApkSha256"],
+                "expectedBytes": signed["signedApkBytes"], "readbackSha256": reply["readbackSha256"], "readbackBytes": reply["readbackBytes"]}))
+        })();
+        match outcome {
+            Ok(receipt) => {
+                let hash = receipt["readbackSha256"].as_str().unwrap_or_default().to_owned();
+                self.jobs.finish(job_id, "publish", &hash, &receipt)?;
+                Ok(receipt)
+            }
+            Err(code) => {
+                // 用户取消没有效果；提交后失败（SAF_CANCELLED 之外）按未知效果对账。
+                let unknown = code != "SAF_CANCELLED";
+                self.jobs.fail(job_id, "publish", &json!([{"code": code, "severity": "error"}]), unknown)?;
+                return Err(code);
+            }
+        }
     }
 
     fn prepare(&mut self, job_id: &str, snapshot: &Value, consumer: &str, export: &ExportDocument) -> Result<()> {
@@ -167,7 +299,7 @@ impl Worker<'_> {
     }
 
     fn prepare_inner(&mut self, job_id: &str, snapshot: &Value, consumer: &str, export: &ExportDocument) -> Result<Value> {
-        let (module, module_hash) = self.installation.artifact_module()?;
+        let (_module, module_hash) = self.installation.artifact_module()?;
         let options = self.installation.options(&export.id)?;
         let binding = self.installation.bridge_binding()?;
         let artifacts = self.slot(job_id, "artifacts");
@@ -457,4 +589,57 @@ impl OutputSlot for FileSlot {
 struct NeverCancel;
 impl CancelSource for NeverCancel {
     fn cancelled(&self) -> bool { false }
+}
+#[cfg(test)]
+mod port_tests {
+    use super::{HostPort, Result, settle_ticket};
+    use serde_json::{Value, json};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct FakePort {
+        polls_before_done: usize,
+        polls: AtomicUsize,
+        reply: Value,
+        error: Mutex<Option<String>>,
+    }
+    impl HostPort for FakePort {
+        fn submit(&self, _method: &str, _request: &Value) -> Result<String> {
+            Ok("ticket-1".into())
+        }
+        fn poll(&self, _ticket: &str) -> Result<Option<Value>> {
+            if let Some(error) = self.error.lock().unwrap().clone() {
+                return Err(error);
+            }
+            let n = self.polls.fetch_add(1, Ordering::SeqCst);
+            Ok((n >= self.polls_before_done).then(|| self.reply.clone()))
+        }
+    }
+
+    #[test]
+    fn host_job_is_polled_until_the_final_reply() {
+        let port = FakePort {
+            polls_before_done: 3,
+            polls: AtomicUsize::new(0),
+            reply: json!({"ok": true, "signedApkSha256": "sha256:abc"}),
+            error: Mutex::new(None),
+        };
+        let reply = settle_ticket(&port, "ticket-1").unwrap();
+        assert_eq!(reply["ok"], true);
+        // 前三次轮询未完成，第四次取到最终回执。
+        assert_eq!(port.polls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn host_job_error_is_reported_without_a_reply() {
+        let port = FakePort {
+            polls_before_done: 0,
+            polls: AtomicUsize::new(0),
+            reply: Value::Null,
+            error: Mutex::new(Some("ANDROID_HOST_CALL_FAILED".into())),
+        };
+        assert_eq!(settle_ticket(&port, "ticket-1").unwrap_err(), "ANDROID_HOST_CALL_FAILED");
+    }
 }
