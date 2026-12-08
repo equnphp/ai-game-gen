@@ -30,7 +30,7 @@ impl Fixture {
         let snapshot=json!({"snapshotId":"s1","projectId":"p1","branchId":"b1","headRevision":"r1","manifestHash":hash(b"snapshot"),"schemaCatalogHash":hash(b"registry")});
         let source=canonical(&json!({"format":"gg-apk-fixed-source/1","snapshot":snapshot,"exportConfigDocumentId":"export-1","sourceClosureHash":closure_hash,"routeId":"gg-apk-webview-main-touch.dev.1","targetRulesetHash":RULE,"runtimeBuild":"build-1","runtimePairHash":hash(&pair),"compilerBuild":"compiler-1","documents":[{"documentId":"export-1","kind":"project.export","schemaVersion":2,"versionId":export_version,"contentHash":hash(&export_raw),"roles":["export_config"]}],"assets":[]}));
         let block=b"sample graph".to_vec(); let blocks=vec![(hash(&block),block)];
-        let manifest=canonical(&json!({"bundleFormat":"gg-runtime-bundle-1.2","runtimeProfileId":PROFILE,"runtimeProfileHash":profile_hash,"compilerBuild":"compiler-1","blocks":[{"hash":blocks[0].0,"bytes":blocks[0].1.len().to_string(),"purpose":"graph_ir","mediaType":"application/json"}]}));
+        let manifest=canonical(&json!({"bundleFormat":"gg-runtime-bundle-1.2","runtimeProfileId":PROFILE,"runtimeProfileHash":profile_hash,"compilerBuild":"compiler-1","assets":[],"scene":{"entities":{}},"blocks":[{"hash":blocks[0].0,"bytes":blocks[0].1.len().to_string(),"purpose":"graph_ir","mediaType":"application/json"}]}));
         let mh=hash(&manifest); let sh=hash(&source);
         let execute=json!({"ok":true,"data":{"sourceResultHash":sh,"artifact":{"artifactId":"artifact-1","kind":"runtime_bundle","manifestHash":mh,"contentHash":mh,"bytes":(manifest.len()+blocks[0].1.len()).to_string()}}});
         let ready=json!({"format":"gg-artifact-ready-1","manifestHash":mh,"sourceResultHash":sh});
@@ -102,6 +102,44 @@ fn rejects_swapped_runtime_materials() {
 fn rejects_same_document_with_different_version_or_body() {
     let mut f=Fixture::new(); f.export_version="version-2".into(); assert!(f.run().is_err());
     let mut f=Fixture::new(); f.export["appDisplayName"]=json!("另一版本"); f.export_raw=canonical(&f.export); assert!(f.run().is_err());
+}
+
+// 替换合成来源后同步其回执，使负例只针对资产校验而非旧摘要。
+fn set_sprite_closure(f: &mut Fixture, ids: &[&str]) {
+    let mut source:Value=serde_json::from_slice(&f.source).unwrap();
+    let mut manifest:Value=serde_json::from_slice(&f.manifest).unwrap();
+    let mut rows=Vec::new(); let mut assets=Vec::new(); let mut components=serde_json::Map::new();
+    for (i,id) in ids.iter().enumerate() {
+        let h=hash(id.as_bytes()); let meta=hash(format!("meta{id}").as_bytes());
+        rows.push(json!({"source":{"assetId":id,"assetVersionId":format!("v{id}"),"sourceHash":h,
+            "sourceBytes":"3","metadataHash":meta,"metadataBytes":"7","mediaType":"image/png"},
+            "textureKey":hash(b"texture"),"cookKey":hash(b"cook"),"textureBlock":{}}));
+        assets.push(json!({"assetId":id,"assetVersionId":format!("v{id}"),"sourceBlobHash":h,
+            "sourceMetadataHash":meta,"blockHash":h,"bytes":"3","mediaType":"image/png"}));
+        components.insert(format!("component{i}"),json!({"type":"sprite2d","enabled":true,"data":{"asset":{"id":id}}}));
+    }
+    source["assets"]=json!(rows); manifest["assets"]=json!(assets);
+    manifest["scene"]["entities"]=json!({"entity":{"components":components}});
+    f.source=canonical(&source); f.manifest=canonical(&manifest);
+    let source_hash=hash(&f.source); let manifest_hash=hash(&f.manifest);
+    f.execute["data"]["sourceResultHash"]=json!(source_hash); f.ready["sourceResultHash"]=json!(source_hash);
+    f.execute["data"]["artifact"]["manifestHash"]=json!(manifest_hash); f.execute["data"]["artifact"]["contentHash"]=json!(manifest_hash);
+    f.ready["manifestHash"]=json!(manifest_hash);
+    f.execute["data"]["artifact"]["bytes"]=json!((f.manifest.len()+f.blocks.iter().map(|(_,b)|b.len()).sum::<usize>()).to_string());
+}
+
+#[test]
+fn sprite_assets_match_sorted_source_and_scene() {
+    let mut f=Fixture::new(); set_sprite_closure(&mut f,&["a01","b02"]); assert!(f.run().is_ok());
+    let source:Value=serde_json::from_slice(&f.source).unwrap();
+    let manifest:Value=serde_json::from_slice(&f.manifest).unwrap();
+    let check = |s:&Value,m:&Value| { assert_eq!(validate_sprite_assets(s,m).err().as_deref(),Some("APK_GAME_SITE_INVALID")); };
+    let mut bad=source.clone(); bad["assets"].as_array_mut().unwrap().reverse(); check(&bad,&manifest);
+    let mut bad=source.clone(); let duplicate=bad["assets"][0].clone(); bad["assets"].as_array_mut().unwrap().push(duplicate); check(&bad,&manifest);
+    let mut bad=source.clone(); bad["assets"].as_array_mut().unwrap().pop(); check(&bad,&manifest);
+    for bytes in ["03","0","67108865","3.0"] { let mut bad=source.clone(); bad["assets"][0]["source"]["sourceBytes"]=json!(bytes); check(&bad,&manifest); }
+    let mut bad=source.clone(); bad["assets"][0]["source"]["sourceHash"]=json!(hash(b"other")); check(&bad,&manifest);
+    let mut bad=manifest.clone(); bad["scene"]["entities"]["entity"]["components"]["component0"]["data"]["asset"]["id"]=json!("not-in-closure"); check(&source,&bad);
 }
 
 #[test]

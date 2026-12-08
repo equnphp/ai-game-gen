@@ -11,6 +11,25 @@ fn pair(v:&Value)->(Vec<u8>,Vec<u8>){
 }
 fn parsed(v:&Value)->Result<super::installation_index::InstallationIndex,String>{let (cur,raw)=pair(v);parse_installation(&parse_current(&cur)?,&raw)}
 fn fixture()->Value{serde_json::from_str(EXAMPLE).unwrap()}
+
+#[test]
+fn generation_rejects_consecutive_dots_and_accepts_single_dot() {
+ for (generation, accepted) in [("a.b", true), ("a..b", false)] {
+  let mut document=fixture(); document["generation"]=json!(generation);
+  let raw=serde_json::to_vec(&document).unwrap();
+  let current=serde_json::to_vec(&json!({"schema":"gg-android-bundled-apk-export-index/1","generation":generation,
+   "installation":{"assetPath":format!("apk-export/generations/{generation}/installation.json"),"bytes":raw.len(),"sha256":digest(&raw)}})).unwrap();
+  let parsed_current=parse_current(&current);
+  assert_eq!(parsed_current.is_ok(),accepted,"current: {generation}");
+  if let Ok(index)=parsed_current { assert!(parse_installation(&index,&raw).is_ok()); }
+  else {
+   // 直接构造 Current 也不能绕过安装清单入口的代次约束。
+   let (good,_)=pair(&fixture()); let mut forged=parse_current(&good).unwrap();
+   forged.generation=generation.into(); forged.bytes=raw.len() as u64; forged.sha256=digest(&raw);
+   assert!(parse_installation(&forged,&raw).is_err());
+  }
+ }
+}
 #[test]
 fn accepts_frozen_schema_sample_and_verifies_file_bytes(){
  let mut index=parsed(&fixture()).unwrap();

@@ -130,6 +130,44 @@ fn package_name(v: &str) -> bool {
 }
 fn quote(s: &str) -> Result<String, String> { serde_json::to_string(s).map_err(|_| err()) }
 
+// 编译来源、运行资源和实际启用的精灵引用必须是同一组资产，不接受多余或缺失行。
+pub(super) fn validate_sprite_assets(source: &Value, manifest: &Value) -> Result<(), String> {
+    let rows = source["assets"].as_array().ok_or_else(err)?;
+    let declared = manifest["assets"].as_array().ok_or_else(err)?;
+    let entities = manifest["scene"]["entities"].as_object().ok_or_else(err)?;
+    let mut referenced = BTreeSet::new();
+    for entity in entities.values() {
+        let components = entity["components"].as_object().ok_or_else(err)?;
+        for component in components.values() {
+            if component["type"] == "sprite2d" && component["enabled"] == true {
+                referenced.insert(obj(&component["data"]["asset"], "id")?.to_owned());
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut previous: Option<&str> = None;
+    for row in rows {
+        let value = &row["source"];
+        if !exact(value, &["assetId", "assetVersionId", "sourceHash", "sourceBytes", "metadataHash", "metadataBytes", "mediaType"]) { return Err(err()); }
+        let id = obj(value, "assetId")?;
+        let size = obj(value, "sourceBytes")?;
+        let canonical_size = size.parse::<u64>().ok().filter(|n| (1..=67_108_864).contains(n)).is_some_and(|n| n.to_string()==size);
+        if id.is_empty() || previous.is_some_and(|p| p.as_bytes() >= id.as_bytes()) || !canonical_size ||
+            !hash_valid(obj(value,"sourceHash")?) || !hash_valid(obj(value,"metadataHash")?) ||
+            obj(value,"assetVersionId")?.is_empty() || value["mediaType"] != "image/png" { return Err(err()); }
+        previous = Some(id);
+        seen.insert(id.to_owned());
+        let matches: Vec<_> = declared.iter().filter(|v|v["assetId"] == id).collect();
+        if matches.len()!=1 { return Err(err()); }
+        let entry = matches[0];
+        if entry["assetVersionId"] != value["assetVersionId"] || entry["sourceBlobHash"] != value["sourceHash"] ||
+            entry["sourceMetadataHash"] != value["metadataHash"] || entry["bytes"] != value["sourceBytes"] ||
+            entry["mediaType"] != value["mediaType"] || entry["blockHash"] != value["sourceHash"] { return Err(err()); }
+    }
+    if seen != referenced || declared.len() != seen.len() { return Err(err()); }
+    Ok(())
+}
+
 pub(crate) fn build(input: &GameSiteInput<'_>) -> Result<GameSite, String> {
     if input.build_type != "debug" { return Err("APK_BUILD_TYPE_UNSUPPORTED".into()); }
     let data = input.execute.get("data").ok_or_else(err)?;
@@ -158,6 +196,7 @@ pub(crate) fn build(input: &GameSiteInput<'_>) -> Result<GameSite, String> {
         manifest.get("runtimeProfileHash") != Some(&json!(input.runtime.profile_hash)) ||
         manifest.get("compilerBuild") != source.get("compilerBuild") ||
         manifest.get("bundleFormat") != Some(&json!("gg-runtime-bundle-1.2")) { return Err(err()); }
+    validate_sprite_assets(&source, &manifest)?;
     // 来源闭包登记的版本和摘要必须指向本次投影实际使用的正文原字节。
     let export_body: Value=serde_json::from_slice(input.export_document_bytes).map_err(|_|err())?;
     if &export_body != input.export_config || json_bytes(&export_body)? != input.export_document_bytes { return Err(err()); }
