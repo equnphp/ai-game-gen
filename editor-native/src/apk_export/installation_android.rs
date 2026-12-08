@@ -16,9 +16,16 @@ fn fail() -> String { "APK_INSTALLATION_INVALID".into() }
 fn text<'a>(v: &'a Value, name: &str) -> Result<&'a str> { v.get(name).and_then(Value::as_str).ok_or_else(fail) }
 
 // 查询只接受当前已存在且证书摘要完整的身份；pending 不构造凭据。
+// Java 的 status 每次先排队计算、再返回上一次完成的结果，因此首次调用总是 pending：
+// 这里等待同一查询完成（最多约五秒），不重复发起创建。
 fn signing_status() -> Result<Value> {
-    let raw = android_entry::signing_identity_status_blocking().map_err(|_| "ANDROID_SIGNING_UNAVAILABLE")?;
-    let value: Value = serde_json::from_str(&raw).map_err(|_| "ANDROID_SIGNING_UNAVAILABLE")?;
+    let mut value = json!({"status":"pending"});
+    for _ in 0..50 {
+        let raw = android_entry::signing_identity_status_blocking().map_err(|_| "ANDROID_SIGNING_UNAVAILABLE")?;
+        value = serde_json::from_str(&raw).map_err(|_| "ANDROID_SIGNING_UNAVAILABLE")?;
+        if value.get("status") != Some(&json!("pending")) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let valid = value.get("certificateSha256").and_then(Value::as_str)
         .and_then(|s| s.strip_prefix("sha256:"))
         .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
