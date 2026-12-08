@@ -13,6 +13,9 @@ use std::{
 
 const PROJECTION: &str = "h5-native-export-installation.json";
 pub const RULESET: &str = "sha256:3fa6272466d4624013a8f24cb57f9ebd815a5ecddd379bd8a624e1c6282f81f5";
+pub(crate) const WEBAUDIO_RULESET: &str =
+    "sha256:fb3de0f761c1ccd51e98f9981ba016912ce325432a6380b991baf3ac230e5074";
+mod webaudio;
 pub const PUBLIC_E: &str =
     "sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec";
 pub fn hash(bytes: &[u8]) -> String {
@@ -48,6 +51,8 @@ pub(crate) struct Projection {
     pub registry_preimage: String,
     pub interpreter: Option<String>,
     pub entry: String,
+    pub cooker_entry: Option<String>,
+    pub compile_profile_registry: Option<String>,
 }
 pub(crate) struct Installation {
     pub root: PathBuf,
@@ -59,6 +64,7 @@ pub(crate) struct Installation {
     _projection: File,
     projection_bytes: Vec<u8>,
     projection_hash: String,
+    pub(crate) audio_compile_row: Option<Value>,
 }
 
 fn invalid() -> String {
@@ -151,37 +157,92 @@ impl Installation {
     pub fn launch_policy(&self) -> &str {
         &self.projection.launch_policy
     }
+    pub(crate) fn read_wav_cooker(&self) -> Result<Vec<u8>, String> {
+        let entry = self
+            .projection
+            .cooker_entry
+            .as_deref()
+            .ok_or_else(invalid)?;
+        let file = self.files.get(entry).ok_or_else(invalid)?;
+        let bytes = bound_read(file, 64 * 1024 * 1024)?;
+        checked(self.binding["cookerModule"]["sha256"] == hash(&bytes))?;
+        Ok(bytes)
+    }
+    pub(crate) fn read_file(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+        let row = self
+            .projection
+            .files
+            .iter()
+            .find(|row| row.path == name)
+            .ok_or_else(invalid)?;
+        checked(row.bytes <= limit)?;
+        let bytes = bound_read(self.files.get(name).ok_or_else(invalid)?, row.bytes)?;
+        checked(bytes.len() as u64 == row.bytes && hash(&bytes) == row.sha256)?;
+        Ok(bytes)
+    }
     pub fn load(host: &CoreHost) -> Result<Self, String> {
-        let expected =
-            option_env!("GG_EDITOR_H5_PROJECTION_SHA256").ok_or("H5_COMPONENT_REQUIRED")?;
-        let size = option_env!("GG_EDITOR_H5_PROJECTION_BYTES")
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or("H5_COMPONENT_REQUIRED")?;
+        Self::load_pinned(host, false)
+    }
+    pub(crate) fn load_webaudio(host: &CoreHost) -> Result<Self, String> {
+        Self::load_pinned(host, true)
+    }
+    fn load_pinned(host: &CoreHost, audio: bool) -> Result<Self, String> {
+        let (pin, length, folder, max_installation) = if audio {
+            (
+                option_env!("GG_EDITOR_H5_WEBAUDIO_PROJECTION_SHA256"),
+                option_env!("GG_EDITOR_H5_WEBAUDIO_PROJECTION_BYTES"),
+                "h5-webaudio-export-component",
+                2 * 1024 * 1024,
+            )
+        } else {
+            (
+                option_env!("GG_EDITOR_H5_PROJECTION_SHA256"),
+                option_env!("GG_EDITOR_H5_PROJECTION_BYTES"),
+                "h5-export-component",
+                4 * 1024 * 1024,
+            )
+        };
+        let (expected, size) = match (pin, length) {
+            (None, None) => return Err("H5_COMPONENT_REQUIRED".into()),
+            (Some(pin), Some(length)) => (pin, length.parse::<u64>().map_err(|_| invalid())?),
+            _ => return Err(invalid()),
+        };
         checked(
             size > 0
-                && size <= 4 * 1024 * 1024
+                && size <= max_installation
                 && expected.len() == 64
                 && expected
                     .bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
         )?;
         let exe = std::env::current_exe().map_err(|_| invalid())?;
-        let root = exe
-            .parent()
-            .ok_or_else(invalid)?
-            .join("h5-export-component");
-        let file = open_selected_file(&root.join(PROJECTION))
-            .map_err(|_| "H5_COMPONENT_REQUIRED".to_owned())?;
+        let root = exe.parent().ok_or_else(invalid)?.join(folder);
+        let projection = root.join(PROJECTION);
+        match fs::symlink_metadata(&projection) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err("H5_COMPONENT_REQUIRED".into());
+            }
+            Ok(meta) if meta.is_file() && meta.file_attributes() & 0x400 == 0 => {}
+            _ => return Err(invalid()),
+        }
+        let file = open_selected_file(&projection).map_err(|_| invalid())?;
         let data = bound_read(&file, size)?;
         checked(data.len() as u64 == size && hash(&data) == format!("sha256:{expected}"))?;
         let raw = parse_bound_json(&data, 4 * 1024 * 1024)?;
         let interpreter_present = raw.get("interpreter").is_some();
+        if audio {
+            webaudio::projection(&raw, &data)?;
+        } else {
+            checked(
+                raw.get("cookerEntry").is_none() && raw.get("compileProfileRegistry").is_none(),
+            )?;
+        }
         let p: Projection = serde_json::from_value(raw).map_err(|_| invalid())?;
         checked(
             p.channel == "development" && p.host_platform == "windows-x64" && !p.files.is_empty(),
         )?;
         match p.schema.as_str() {
-            "gg-h5-native-export-installation/1" => {
+            "gg-h5-native-export-installation/1" if !audio => {
                 checked(
                     p.launch_policy == "windows-private-cpython-isolated-v1"
                         && p.action == "bound-prepare-execute"
@@ -189,7 +250,7 @@ impl Installation {
                 )?;
                 relative(p.interpreter.as_deref().ok_or_else(invalid)?)?;
             }
-            "gg-h5-native-export-installation/3" => {
+            "gg-h5-native-export-installation/3" if !audio => {
                 // v3 从固定 EXE 启动；即使 interpreter 是 null 也不属于本代合同。
                 checked(
                     !interpreter_present
@@ -198,6 +259,7 @@ impl Installation {
                         && p.entry == "bin/gg-h5-packager.exe",
                 )?;
             }
+            "gg-h5-native-export-installation/5" if audio => {}
             _ => return Err(invalid()),
         }
         let mut keys = BTreeSet::new();
@@ -228,10 +290,11 @@ impl Installation {
         let mut dirs = Vec::new();
         tree(&root, &root, &expected, &mut files, &mut dirs)?;
         checked(files.len() == expected.len())?;
+        let file_limit = if audio { 64 * 1024 * 1024 } else { 268435456 };
         for entry in &p.files {
             let f = files.get(&entry.path).ok_or_else(invalid)?;
             checked(
-                entry.bytes <= 268435456
+                entry.bytes <= file_limit
                     && f.metadata().map_err(|_| invalid())?.len() == entry.bytes
                     && hash(&bound_read(f, entry.bytes)?) == entry.sha256,
             )?;
@@ -247,6 +310,9 @@ impl Installation {
         let active = parse_bound_json(&selection, 65536)?;
         let location = active["relativeRoot"].as_str().ok_or_else(invalid)?;
         relative(location)?;
+        if audio {
+            webaudio::generation_path(location)?;
+        }
         let generation = format!("{}/{location}", p.native_selection_root);
         let installation = read(
             &format!("{generation}/component-installation.json"),
@@ -273,28 +339,39 @@ impl Installation {
             65536,
         )?;
         checked(host.native_bundle() == Some(&bundle))?;
-        checked(
-            binding["schema"] == "gg-h5-build-binding/1"
-                && binding["hostPlatform"] == "windows-x64"
-                && binding["channel"] == "development"
-                && binding["targetRulesetHash"] == RULESET
-                && binding["packagerBuildHash"]
-                    == hash(&read(&p.packager_build_inputs, 1024 * 1024)?)
-                && p.files.iter().any(|row| {
-                    row.path == p.entry
-                        && binding["packagerModule"]["sha256"] == row.sha256
-                        && binding["packagerModule"]["bytes"].as_u64() == Some(row.bytes)
-                })
-                && binding["acceptedSnapshotRegistries"] == serde_json::json!([PUBLIC_E]),
-        )?;
-        if p.interpreter.is_none() {
-            let input =
-                parse_bound_json(&read(&p.packager_build_inputs, 1024 * 1024)?, 1024 * 1024)?;
+        let audio_compile_row = if audio {
+            Some(webaudio::binding(
+                &binding,
+                &binding_bytes,
+                &p,
+                &generation,
+                &read,
+            )?)
+        } else {
             checked(
-                input["format"] == "gg-h5-native-packager-inputs/1"
-                    && input["routeRegistrationHash"] == binding["routeRegistrationHash"],
+                binding["schema"] == "gg-h5-build-binding/1"
+                    && binding["hostPlatform"] == "windows-x64"
+                    && binding["channel"] == "development"
+                    && binding["targetRulesetHash"] == RULESET
+                    && binding["packagerBuildHash"]
+                        == hash(&read(&p.packager_build_inputs, 1024 * 1024)?)
+                    && p.files.iter().any(|row| {
+                        row.path == p.entry
+                            && binding["packagerModule"]["sha256"] == row.sha256
+                            && binding["packagerModule"]["bytes"].as_u64() == Some(row.bytes)
+                    })
+                    && binding["acceptedSnapshotRegistries"] == serde_json::json!([PUBLIC_E]),
             )?;
-        }
+            if p.interpreter.is_none() {
+                let input =
+                    parse_bound_json(&read(&p.packager_build_inputs, 1024 * 1024)?, 1024 * 1024)?;
+                checked(
+                    input["format"] == "gg-h5-native-packager-inputs/1"
+                        && input["routeRegistrationHash"] == binding["routeRegistrationHash"],
+                )?;
+            }
+            None
+        };
         Ok(Self {
             root,
             projection: p,
@@ -305,6 +382,7 @@ impl Installation {
             _projection: file,
             projection_hash: hash(&data),
             projection_bytes: data,
+            audio_compile_row,
         })
     }
     pub fn copy_into(&self, target: &Path) -> Result<(), String> {

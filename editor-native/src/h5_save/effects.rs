@@ -86,10 +86,16 @@ fn same_effect(previous: &Value, new: &Value) -> Result<()> {
 impl DeviceJobs {
     pub fn read(&self, job_id: &str) -> Result<JobState> {
         need(uuid_text(job_id), "INVALID_MESSAGE")?;
-        let rows=self.journal.db.query("SELECT j.state,j.phase,j.recovery,e.state,e.receipt_json FROM jobs j LEFT JOIN external_effects e ON e.job_id=j.job_id AND e.stage_id='publish' WHERE j.job_id=? AND j.principal_scope_id=? AND j.kind='game_export' AND j.profile_id='h5-v1' AND EXISTS(SELECT 1 FROM save_capture_intents i JOIN artifact_handoff_audit a USING(handoff_id) WHERE a.artifact_job_id=j.job_id AND i.label=?)",
+        let rows=self.journal.db.query("SELECT j.state,j.phase,j.recovery,e.state,e.receipt_json,j.options_json FROM jobs j LEFT JOIN external_effects e ON e.job_id=j.job_id AND e.stage_id='publish' WHERE j.job_id=? AND j.principal_scope_id=? AND j.kind='game_export' AND j.profile_id='h5-v1' AND EXISTS(SELECT 1 FROM save_capture_intents i JOIN artifact_handoff_audit a USING(handoff_id) WHERE a.artifact_job_id=j.job_id AND i.label=?)",
             &[json!(job_id),json!(PRINCIPAL),json!(LABEL)])?;
         need(rows.len() < 2, "JOB_STORE_CORRUPT")?;
         let row = rows.first().ok_or("NOT_FOUND")?;
+        // 用作业已保存的选项辨认实际档位，恢复时不依赖当前安装。
+        let options = decode(&row[5])?;
+        let ruleset = strval(&options["targetRulesetHash"])?;
+        let route_id = super::Route::from_ruleset(ruleset)
+            .map_err(|_| "JOB_STORE_CORRUPT")?
+            .id();
         let evidence = (!row[4].is_null()).then(|| decode(&row[4])).transpose()?;
         let mut effect = row[3].as_str();
         if effect == Some("known")
@@ -103,6 +109,7 @@ impl DeviceJobs {
             job_id: job_id.into(),
             state: strval(&row[0])?.into(),
             phase: strval(&row[1])?.into(),
+            route_id,
             recovery: strval(&row[2])?.into(),
             publish_state: effect.map(str::to_owned),
             publish_evidence: evidence,

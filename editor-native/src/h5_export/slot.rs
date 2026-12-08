@@ -1,8 +1,9 @@
-use super::{Result, digest_json, exact, hash_text, uuid_text};
+use super::{Reply, Result, digest_json, exact, hash_text, uuid_text};
 use crate::{
-    core_host::{open_selected_file, parse_bound_json},
+    core_host::{h5_bridge::CookedAudio, open_selected_file, parse_bound_json},
     h5_install::{Installation, hash, lock_dir},
     h5_process,
+    h5_save::CompiledBlock,
 };
 use serde_json::{Value, json};
 use std::{
@@ -42,6 +43,7 @@ const NATIVE_ACTION: [(&str, &str); 6] = [
 ];
 const NATIVE_ENTRY: &str = "bin/gg-h5-packager.exe";
 const NATIVE_MODE: &str = "--pack-h5-v1";
+const WEBAUDIO_MODE: &str = "--pack-h5-webaudio-v1";
 const NATIVE_LAUNCH: &str = "windows-native-lpac-zero-v1";
 const PYTHON_LAUNCH: &str = "windows-private-cpython-isolated-v1";
 
@@ -91,10 +93,71 @@ pub(super) struct Slot {
     parent: Option<File>,
     _root: File,
     attempt: String,
+    job: String,
     retained: bool,
 }
 
 impl Slot {
+    pub(super) fn cook_webaudio(
+        artifact_root: &Path,
+        job: &str,
+        cooker: &[u8],
+        request: &[u8],
+        wav: &[u8],
+        metadata: &[u8],
+        cancelled: &AtomicBool,
+    ) -> Result<CookedAudio> {
+        let slot = Self::new(artifact_root, job)?;
+        let inputs = slot.inputs();
+        let installation = inputs.join("installation");
+        let entry = installation.join("tools/wav-cooker.exe");
+        fs::create_dir_all(entry.parent().ok_or_else(bad)?).map_err(io_error)?;
+        write(&entry, cooker)?;
+        write(&inputs.join("request.json"), request)?;
+        write(&inputs.join("source.wav"), wav)?;
+        write(&inputs.join("metadata.json"), metadata)?;
+        let worker = h5_process::run_wav_cooker(
+            &slot.path,
+            &installation,
+            &entry,
+            Duration::from_secs(180),
+            cancelled,
+        )?;
+        if worker.exit_code != 0 {
+            return Err("H5_WAV_COOKER_FAILED".into());
+        }
+        let status = parse_bound_json(&worker.diagnostics, 65536)?;
+        if !exact(&status, &["code", "bufferKey", "cookKey", "pcmBytes"]) || status["code"] != "OK"
+        {
+            return Err(bad());
+        }
+        let output = slot.path.join("out/cooked");
+        let _output = lock_dir(&output)?;
+        if members(&output, 3)?
+            != BTreeSet::from([
+                OsString::from("audio.json"),
+                OsString::from("pcm.f32le"),
+                OsString::from("cook-key-preimage.json"),
+            ])
+        {
+            return Err(bad());
+        }
+        let descriptor = read(&output.join("audio.json"), 4 * MIB)?;
+        let pcm = read(&output.join("pcm.f32le"), 64 * MIB)?;
+        let preimage = read(&output.join("cook-key-preimage.json"), MIB)?;
+        if status["bufferKey"] != hash(&descriptor)
+            || status["cookKey"] != hash(&preimage)
+            || status["pcmBytes"] != pcm.len().to_string()
+        {
+            return Err(bad());
+        }
+        Ok(CookedAudio {
+            descriptor,
+            pcm,
+            preimage,
+        })
+    }
+
     pub(super) fn new(artifact_root: &Path, job: &str) -> Result<Self> {
         if !uuid_text(job) {
             return Err("INVALID_MESSAGE".into());
@@ -124,6 +187,7 @@ impl Slot {
             parent: Some(lease),
             _root: root_lease,
             attempt,
+            job: job.into(),
             retained: false,
         };
         fs::create_dir(slot.inputs()).map_err(io_error)?;
@@ -164,6 +228,13 @@ impl Slot {
     pub(super) fn site(&self) -> PathBuf {
         self.path.join("out").join("site")
     }
+    pub(super) fn staged_artifact(&self, artifact: &Value) -> Result<PathBuf> {
+        let id = artifact["artifactId"]
+            .as_str()
+            .filter(|id| uuid_text(id))
+            .ok_or_else(bad)?;
+        Ok(self.inputs().join(id))
+    }
     pub(super) fn retain(&mut self) {
         self.retained = true;
     }
@@ -174,7 +245,9 @@ impl Slot {
         artifact: &Value,
         compiler: &Value,
         registry: &Value,
-    ) -> Result<Vec<(String, u64)>> {
+        profile: Option<&Value>,
+        source_hash: Option<&Value>,
+    ) -> Result<Vec<CompiledBlock>> {
         let id = artifact["artifactId"]
             .as_str()
             .filter(|v| uuid_text(v))
@@ -191,59 +264,94 @@ impl Slot {
         }
         let root = root.join(id);
         let _root = lock_dir(&root)?;
-        if members(&root, 3)?
-            != [
-                OsString::from("blocks"),
-                OsString::from("manifest.json"),
-                OsString::from("ready.json"),
-            ]
-            .into_iter()
-            .collect()
-        {
+        let audio = source_hash.is_some();
+        let mut expected_names = BTreeSet::from([
+            OsString::from("blocks"),
+            OsString::from("manifest.json"),
+            OsString::from("ready.json"),
+        ]);
+        if audio {
+            expected_names.insert(OsString::from("source-result.json"));
+        }
+        if members(&root, expected_names.len())? != expected_names {
             return Err(bad());
         }
         let blocks_path = root.join("blocks");
         let _blocks = lock_dir(&blocks_path)?;
         let manifest = read(&root.join("manifest.json"), 8 * MIB)?;
         let marker = read(&root.join("ready.json"), 65536)?;
+        let mut expected_marker =
+            json!({"format":"gg-artifact-ready-1","manifestHash":artifact["manifestHash"]});
+        let source_result = if let Some(source_hash) = source_hash {
+            let bytes = read(&root.join("source-result.json"), 8 * MIB)?;
+            let source = parse_bound_json(&bytes, 8 * MIB)?;
+            if *source_hash != hash(&bytes)
+                || source["format"] != "gg-h5-webaudio-source-result/1"
+                || digest_json(&source)? != bytes
+            {
+                return Err(bad());
+            }
+            expected_marker["sourceResultHash"] = source_hash.clone();
+            Some(bytes)
+        } else {
+            None
+        };
         if artifact["manifestHash"] != hash(&manifest)
-            || parse_bound_json(&marker, 65536)?
-                != json!({"format":"gg-artifact-ready-1","manifestHash":artifact["manifestHash"]})
+            || parse_bound_json(&marker, 65536)? != expected_marker
         {
             return Err(bad());
         }
         let bundle = parse_bound_json(&manifest, 8 * MIB)?;
-        if bundle["bundleFormat"] != "gg-runtime-bundle-1"
+        let format = if audio {
+            "gg-runtime-bundle-1.2"
+        } else {
+            "gg-runtime-bundle-1"
+        };
+        if bundle["bundleFormat"] != format
             || bundle["compilerBuild"] != *compiler
             || bundle["schemaCatalogHash"] != *registry
+            || profile.is_some_and(|profile| bundle["runtimeProfileHash"] != *profile)
         {
             return Err(bad());
         }
         let blocks = bundle["blocks"]
             .as_array()
-            .filter(|v| v.len() <= 20_000)
+            .filter(|v| {
+                if audio {
+                    !v.is_empty() && v.len() <= 2048
+                } else {
+                    v.len() <= 20_000
+                }
+            })
             .ok_or_else(bad)?;
         let mut expected = BTreeMap::new();
         let mut total = 0;
         for block in blocks {
             if !exact(block, &["hash", "bytes", "purpose", "mediaType"])
                 || !hash_text(&block["hash"])
-                || block["purpose"] != "graph_ir"
-                || block["mediaType"] != "application/vnd.gamegen.ir+json"
             {
                 return Err(bad());
             }
+            // PCM 与源 WAV 是不同用途的块，不能以 IR 的限额或种类记录。
+            let (purpose, limit) = match (block["purpose"].as_str(), block["mediaType"].as_str()) {
+                (Some("graph_ir"), Some("application/vnd.gamegen.ir+json")) => ("graph_ir", MIB),
+                (Some("asset"), Some("audio/wav")) if audio => ("asset", 64 * MIB),
+                (Some("audio_pcm"), Some("application/octet-stream")) if audio => {
+                    ("audio_pcm", 64 * MIB)
+                }
+                _ => return Err(bad()),
+            };
             let digest = block["hash"].as_str().ok_or_else(bad)?;
             let n = block["bytes"]
                 .as_str()
                 .and_then(|s| s.parse::<usize>().ok().filter(|n| n.to_string() == s))
-                .filter(|n| (1..=MIB).contains(n))
+                .filter(|n| (1..=limit).contains(n))
                 .ok_or_else(bad)?;
-            if expected.insert(digest, n).is_some() {
+            if expected.insert(digest, (n, purpose)).is_some() {
                 return Err(bad());
             }
             total += n;
-            if total > 64 * MIB {
+            if total > if audio { 128 * MIB } else { 64 * MIB } {
                 return Err("LIMIT_EXCEEDED".into());
             }
         }
@@ -260,15 +368,22 @@ impl Slot {
             .map_err(io_error)?;
         write(&stage.join("manifest.json"), &manifest)?;
         write(&stage.join("ready.json"), &marker)?;
+        if let Some(bytes) = source_result {
+            write(&stage.join("source-result.json"), &bytes)?;
+        }
         let mut verified = Vec::with_capacity(blocks.len());
-        for (digest, n) in expected {
+        for (digest, (n, purpose)) in expected {
             let leaf = &digest[7..];
             let bytes = read(&blocks_path.join(leaf), n)?;
             if bytes.len() != n || hash(&bytes) != digest {
                 return Err(bad());
             }
             write(&block_stage.join(leaf), &bytes)?;
-            verified.push((digest.to_owned(), n as u64));
+            verified.push(CompiledBlock {
+                digest: digest.to_owned(),
+                bytes: n as u64,
+                purpose,
+            });
         }
         Ok(verified)
     }
@@ -277,9 +392,9 @@ impl Slot {
         &self,
         installation: &Installation,
         artifact: &Value,
-        blocks: &[(String, u64)],
-        prepare: &[u8],
-        execute: &[u8],
+        blocks: &[CompiledBlock],
+        prepare: &Reply,
+        execute: &Reply,
         cancelled: &AtomicBool,
     ) -> Result<String> {
         let inputs = self.inputs();
@@ -288,20 +403,46 @@ impl Slot {
         let paths = &installation.projection;
         let build_inputs = read(&install.join(&paths.packager_build_inputs), MIB)?;
         let contract = parse_bound_json(&build_inputs, MIB)?;
-        let proof = json!({"artifactDllSha256":installation.binding["compilerModule"]["sha256"],
-            "manifestHash":artifact["manifestHash"],"irHashes":blocks.iter().map(|b|&b.0).collect::<Vec<_>>()});
+        let hashes = |purpose| {
+            blocks
+                .iter()
+                .filter(|block| block.purpose == purpose)
+                .map(|block| &block.digest)
+                .collect::<Vec<_>>()
+        };
+        let proof = if let Some(row) = &installation.audio_compile_row {
+            let data = &prepare.value["data"];
+            json!({"schema":"gg-h5-webaudio-installed-compile-proof/1","jobId":self.job,"attemptId":self.attempt,
+                "prepareRequestId":prepare.value["requestId"],"executeRequestId":execute.value["requestId"],
+                "prepareReplyHash":hash(&prepare.bytes),"executeReplyHash":hash(&execute.bytes),
+                "planId":data["planId"],"planHash":data["planHash"],"artifact":artifact,
+                "sourceClosureHash":data["sourceClosureHash"],"sourceResultHash":execute.value["data"]["sourceResultHash"],
+                "installationProjectionHash":installation.projection_hash(),"buildBindingHash":hash(&installation.binding_bytes),
+                "compilerBuild":row["compilerBuild"],"artifactDllSha256":installation.binding["compilerModule"]["sha256"],
+                "cookerBuild":row["cookerBuild"],"profileHash":row["runtimeProfileHash"],
+                "irHashes":hashes("graph_ir"),"runtimePairDescriptorHash":installation.binding["runtimePairDescriptorHash"],
+                "pcmBlockHashes":hashes("audio_pcm")})
+        } else {
+            json!({"artifactDllSha256":installation.binding["compilerModule"]["sha256"],
+                "manifestHash":artifact["manifestHash"],"irHashes":hashes("graph_ir")})
+        };
         let proof_path = inputs.join("compile-proof.json");
         let prepare_path = inputs.join("prepare-reply.json");
         let execute_path = inputs.join("execute-reply.json");
         let proof_bytes = digest_json(&proof)?;
         write(&proof_path, &proof_bytes)?;
-        write(&prepare_path, prepare)?;
-        write(&execute_path, execute)?;
+        write(&prepare_path, &prepare.bytes)?;
+        write(&execute_path, &execute.bytes)?;
 
         let artifact_root = inputs.join(artifact["artifactId"].as_str().ok_or_else(bad)?);
         let worker = match installation.launch_policy() {
             NATIVE_LAUNCH => {
-                let mut expected = vec![NATIVE_ENTRY, NATIVE_MODE];
+                let mode = if installation.audio_compile_row.is_some() {
+                    WEBAUDIO_MODE
+                } else {
+                    NATIVE_MODE
+                };
+                let mut expected = vec![NATIVE_ENTRY, mode];
                 for (flag, placeholder) in NATIVE_ACTION {
                     expected.extend([flag, placeholder]);
                 }
@@ -332,7 +473,7 @@ impl Slot {
                     execute_path,
                     self.site(),
                 ];
-                let mut argv = vec![OsString::from(NATIVE_MODE)];
+                let mut argv = vec![OsString::from(mode)];
                 for ((flag, _), path) in NATIVE_ACTION.into_iter().zip(resolved) {
                     argv.extend([OsString::from(flag), path.into_os_string()]);
                 }
@@ -443,5 +584,62 @@ impl Drop for Slot {
                 let _ = fs::remove_dir(parent);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "使用指定的真实 DLL 工件和一次性工作目录"]
+    fn h5_stages_webaudio_source_result_and_blocks() -> Result<()> {
+        let fixture =
+            PathBuf::from(std::env::var_os("GG_EDITOR_H5_STAGE_FIXTURE").ok_or_else(bad)?);
+        let output = PathBuf::from(std::env::var_os("GG_EDITOR_H5_STAGE_OUTPUT").ok_or_else(bad)?);
+        let prepare = parse_bound_json(
+            &read(&fixture.join("prepare-reply.json"), 8 * MIB)?,
+            8 * MIB,
+        )?;
+        let execute = parse_bound_json(
+            &read(&fixture.join("execute-reply.json"), 8 * MIB)?,
+            8 * MIB,
+        )?;
+        let artifact = &execute["data"]["artifact"];
+        let artifact_root = fixture.join("a");
+        let artifact_id = artifact["artifactId"].as_str().ok_or_else(bad)?;
+        let original = artifact_root.join(artifact_id);
+        let manifest = parse_bound_json(&read(&original.join("manifest.json"), 8 * MIB)?, 8 * MIB)?;
+        let job = Uuid::new_v4().to_string();
+        let stage = Slot::new(&output.join("artifacts"), &job)?;
+        let compiler = &prepare["data"]["compilerBuild"];
+        let registry = &prepare["data"]["snapshot"]["schemaCatalogHash"];
+        let profile = Some(&manifest["runtimeProfileHash"]);
+        let result_hash = &execute["data"]["sourceResultHash"];
+        assert!(
+            stage
+                .stage_artifact(
+                    &artifact_root,
+                    artifact,
+                    compiler,
+                    registry,
+                    profile,
+                    Some(&json!(format!("sha256:{}", "0".repeat(64))))
+                )
+                .is_err()
+        );
+        let blocks = stage.stage_artifact(
+            &artifact_root,
+            artifact,
+            compiler,
+            registry,
+            profile,
+            Some(result_hash),
+        )?;
+        assert!(blocks.iter().any(|block| block.purpose == "audio_pcm"));
+        assert!(blocks.iter().any(|block| block.purpose == "asset"));
+        let staged_result = stage.staged_artifact(artifact)?.join("source-result.json");
+        assert_eq!(hash(&read(&staged_result, 8 * MIB)?), *result_hash);
+        Ok(())
     }
 }

@@ -8,7 +8,11 @@ mod journal;
 #[path = "h5_save/sqlite.rs"]
 pub(crate) mod sqlite;
 
-use crate::{core_host::CoreHost, request};
+use crate::{
+    core_host::CoreHost,
+    h5_export::{Route, Selection},
+    request,
+};
 use journal::{Journal, only};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,7 +32,6 @@ const WORKSPACE: &str = "19e213fb-d005-4ca9-803d-e4ba2a7b862b";
 const LABEL: &str = "GameGen native H5 export";
 const PURPOSE: &str = "game_export";
 const PROFILE: &str = "h5-v1";
-const RULESET: &str = "sha256:3fa6272466d4624013a8f24cb57f9ebd815a5ecddd379bd8a624e1c6282f81f5";
 const FIELDS: [&str; 6] = [
     "projectId",
     "branchId",
@@ -79,6 +82,12 @@ pub struct FixedJob {
     pub consumer_id: String,
     binding: String,
 }
+
+pub(crate) struct CompiledBlock {
+    pub(crate) digest: String,
+    pub(crate) bytes: u64,
+    pub(crate) purpose: &'static str,
+}
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Disposition {
     Succeeded,
@@ -90,6 +99,7 @@ pub struct JobState {
     pub job_id: String,
     pub state: String,
     pub phase: String,
+    pub route_id: &'static str,
     pub recovery: String,
     pub publish_state: Option<String>,
     pub publish_evidence: Option<Value>,
@@ -747,6 +757,8 @@ impl DeviceJobs {
         request_id: Uuid,
         options: &Value,
         output_scope_hash: &str,
+        route: Route,
+        selection: Option<&Selection>,
     ) -> Result<FixedJob> {
         self.live(host, source)?;
         let output_digest = json!(output_scope_hash);
@@ -757,7 +769,8 @@ impl DeviceJobs {
         need(
             options.as_object().is_some_and(|v| v.len() == 6)
                 && options["targetProfileId"] == PROFILE
-                && options["targetRulesetHash"] == RULESET
+                && options["targetRulesetHash"] == route.ruleset()
+                && selection.map_or(route == Route::Base, |value| value.route() == Ok(route))
                 && uuid_value(&options["exportConfigDocumentId"])
                 && options["buildType"] == "debug"
                 && options["includeSourceMaps"] == false
@@ -770,10 +783,13 @@ impl DeviceJobs {
             snapshot == capture.snapshot && row[9] == 0,
             "SNAPSHOT_MISMATCH",
         )?;
-        let command_hash = hash_json(
-            &json!({"method":"artifact.prepare","kind":PURPOSE,"snapshot":snapshot,
-            "profileId":PROFILE,"options":options,"inputGrants":[],"outputScopeHash":output_digest}),
-        )?;
+        // 缺省档保留旧请求预像。显式选择一并绑定，避免同 requestId 串档。
+        let mut command = json!({"method":"artifact.prepare","kind":PURPOSE,"snapshot":snapshot,
+            "profileId":PROFILE,"options":options,"inputGrants":[],"outputScopeHash":output_digest});
+        if let Some(selection) = selection {
+            command["h5Selection"] = json!(selection);
+        }
+        let command_hash = hash_json(&command)?;
         let db = &self.journal.db;
         let rid = request_id.to_string();
         let prior=db.query("SELECT r.job_id,r.request_hash,j.binding_id,j.state,r.status,r.response_json FROM requests r JOIN jobs j USING(job_id) WHERE r.principal_scope_id=? AND r.request_id=? AND r.method='artifact.prepare'",

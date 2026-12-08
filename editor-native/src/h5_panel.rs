@@ -1,7 +1,10 @@
 //! 窗口线程选择外部目录。作业线程独占 Core、固定快照和持久化状态。
 use crate::{
     core_host::CoreHost,
-    h5_export::{CancelHandle, Completed, ExportWorker, Prepare, Prepared, Progress, Recovery},
+    h5_export::{
+        CancelHandle, Completed, ExportWorker, Prepare, Prepared, Progress, Recovery, Route,
+        Selection,
+    },
     h5_output::{GrantScope, OutputGrants},
     h5_save::{DraftChoice, JobState},
     map_copy::Copy,
@@ -18,13 +21,34 @@ pub(crate) struct State {
     roots: Vec<PathBuf>,
     reason: String,
     plan: Option<Prepared>,
-    receipt: Option<(String, String)>,
+    receipt: Option<(String, String, &'static str)>,
     recovery: Vec<JobState>,
+    capabilities: Option<CapabilityView>,
+}
+
+#[derive(Clone)]
+struct CapabilityView {
+    project: String,
+    branch: String,
+    revision: String,
+    config: String,
+    result: Result<serde_json::Value, String>,
+}
+
+impl CapabilityView {
+    fn matches(&self, view: &Snapshot, config: &str) -> bool {
+        view.project_id.as_deref() == Some(self.project.as_str())
+            && view.branch_id.as_deref() == Some(self.branch.as_str())
+            && view.head == self.revision
+            && config == self.config
+    }
 }
 
 pub(crate) enum Command {
+    Inspect(String),
     Prepare {
         config: String,
+        selection: Option<Selection>,
         grant: Grant,
         cancel: CancelHandle,
     },
@@ -57,6 +81,7 @@ pub(crate) fn inspect(
     root: &Path,
     view: &mut Snapshot,
 ) {
+    view.h5.capabilities = None;
     let result = (|| {
         if service.is_none() {
             *service = Some(ExportWorker::open(host, root)?);
@@ -68,7 +93,7 @@ pub(crate) fn inspect(
             worker.reconcile(host, &view.directory, p, b)?;
             view.h5.recovery = worker.list_recovery(host, &view.directory, p, b)?;
         }
-        worker.protected_roots(host)
+        worker.protected_roots()
     })();
     match result {
         Ok(roots) => {
@@ -98,19 +123,42 @@ pub(crate) fn execute(
         }
     };
     fn receipt(view: &mut State, done: Completed) {
-        view.receipt = Some((done.job_id, done.receipt.manifest_hash));
+        view.receipt = Some((done.job_id, done.receipt.manifest_hash, done.route_id));
         view.plan = None;
     }
+    fn refresh_after_route_error(view: &mut State, code: &str) {
+        if matches!(
+            code,
+            "PLAN_STALE"
+                | "EXPORT_VIEW_STALE"
+                | "H5_ROUTE_SELECTION_STALE"
+                | "H5_COMPONENT_REQUIRED"
+                | "H5_INSTALLATION_INVALID"
+        ) {
+            view.capabilities = None;
+        }
+    }
     match action {
+        Command::Inspect(config) => {
+            let result = worker.capabilities(host, &view.directory, p, b, &view.head, &config);
+            view.h5.capabilities = Some(CapabilityView {
+                project: p.into(),
+                branch: b.into(),
+                revision: view.head.clone(),
+                config,
+                result,
+            });
+        }
         Command::Prepare {
             config,
+            selection,
             grant,
             cancel,
         } => {
             validate(&grant)?;
             view.h5.receipt = None;
             // 导出按钮仅在全部编辑已保存时启用。选目录在捕获之前，取消选择不会留作业。
-            view.h5.plan = Some(worker.prepare(
+            let result = worker.prepare(
                 host,
                 Prepare {
                     directory: &view.directory,
@@ -118,6 +166,7 @@ pub(crate) fn execute(
                     branch_id: b,
                     expected_revision: &grant.revision,
                     config_id: &config,
+                    selection: selection.as_ref(),
                     grant_token: &grant.token,
                     owner_hwnd: grant.owner,
                     generation: &grant.generation,
@@ -131,13 +180,21 @@ pub(crate) fn execute(
                     prepare_request_id: Uuid::new_v4(),
                 },
                 &cancel,
-            )?);
+            );
+            match result {
+                Ok(plan) => view.h5.plan = Some(plan),
+                Err(code) => {
+                    refresh_after_route_error(&mut view.h5, &code);
+                    return Err(code);
+                }
+            }
         }
         Command::Start { id, hash, cancel } => {
             let job = view.h5.plan.as_ref().ok_or("NOT_READY")?.job_id.clone();
             match worker.start(host, &id, &hash, &cancel) {
                 Ok(done) => receipt(&mut view.h5, done),
                 Err(e) => {
+                    refresh_after_route_error(&mut view.h5, &e);
                     if worker.status(&job).is_ok_and(|s| s.state != "PREPARED") {
                         view.h5.plan = None;
                         view.h5.recovery = worker.list_recovery(host, &view.directory, p, b)?;
@@ -254,7 +311,7 @@ impl Panel {
         self.owner = hwnd;
         let mut action = None;
         ui.separator();
-        if let Some((_, hash)) = &view.h5.receipt {
+        if let Some((_, hash, _)) = &view.h5.receipt {
             ui.strong(copy.t("h5Created"));
             ui.monospace(hash);
         }
@@ -344,11 +401,39 @@ impl Panel {
                 action = Some(Command::Abandon(job.job_id.clone()));
             }
         }
+        // 使用已确认画板上的原按钮和原因区域。新版档位控件交付后再呈现第二条路线。
+        let mut primary_available = false;
+        if let Some(config) = config.filter(|_| !view.read_only) {
+            match view
+                .h5
+                .capabilities
+                .as_ref()
+                .filter(|state| state.matches(view, config))
+            {
+                None if action.is_none() => {
+                    return Some(Action::H5(Command::Inspect(config.to_owned())));
+                }
+                Some(state) => match &state.result {
+                    Ok(reply) => {
+                        let primary = &reply["routes"][0];
+                        primary_available = primary["routeId"] == Route::Base.id()
+                            && primary["status"] == "available";
+                        if let Some(reason) = primary["reasonCode"].as_str() {
+                            ui.weak(copy.t("h5Component")).on_hover_text(reason);
+                        }
+                    }
+                    Err(code) => {
+                        ui.weak(copy.t("h5Component")).on_hover_text(code);
+                    }
+                },
+                None => {}
+            }
+        }
         ui.label(copy.t("h5Folder"));
         ui.text_edit_singleline(&mut self.leaf);
         if ui
             .add_enabled(
-                config.is_some() && !view.read_only && !self.leaf.is_empty(),
+                primary_available && !self.leaf.is_empty(),
                 egui::Button::new(copy.t("h5Choose")),
             )
             .clicked()
@@ -360,6 +445,7 @@ impl Panel {
                     self.cancel = CancelHandle::default();
                     action = Some(Command::Prepare {
                         config: config.unwrap().into(),
+                        selection: None,
                         grant,
                         cancel: self.cancel.clone(),
                     });

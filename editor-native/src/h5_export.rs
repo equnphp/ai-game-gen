@@ -1,15 +1,19 @@
 //! Windows x64 工作线程上的 H5 开发导出。编辑、授权、固定源和外部提交分别持有自己的所有权。
+#[path = "h5_export/routes.rs"]
+mod routes;
 #[path = "h5_export/site_payload.rs"]
 mod site_payload;
 #[path = "h5_export/slot.rs"]
 mod slot;
+#[path = "h5_export/webaudio_site.rs"]
+mod webaudio_site;
 
 use crate::{
     core_host::{
         CoreHost,
         h5_bridge::{Bridge, Cancellation, Reply},
     },
-    h5_install::{Installation, PUBLIC_E, RULESET, hash},
+    h5_install::{Installation, PUBLIC_E, hash},
     h5_output::{
         ClaimedGrant, CommitEvent, DirectoryId, EffectTarget, GrantScope, OutputError,
         OutputGrants, OutputReceipt,
@@ -17,6 +21,8 @@ use crate::{
     h5_receipt,
     h5_save::{DeviceJobs, Disposition, DraftChoice, FixedJob, JobState, Source},
 };
+pub(crate) use routes::Route;
+pub(crate) use routes::Selection;
 use serde_json::{Value, json};
 use slot::Slot;
 use std::{
@@ -31,7 +37,6 @@ use uuid::{Uuid, Version};
 
 type Result<T> = std::result::Result<T, String>;
 const PLAN_AGE: Duration = Duration::from_secs(600);
-const ROUTE: &str = "gg-h5-graph1-source-2a.dev.1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -122,6 +127,7 @@ pub(crate) struct Prepare<'a> {
     pub(crate) branch_id: &'a str,
     pub(crate) expected_revision: &'a str,
     pub(crate) config_id: &'a str,
+    pub(crate) selection: Option<&'a Selection>,
     pub(crate) grant_token: &'a str,
     pub(crate) owner_hwnd: isize,
     pub(crate) generation: &'a str,
@@ -138,6 +144,7 @@ pub(crate) struct Prepared {
     pub(crate) plan_hash: String,
     pub(crate) snapshot: Value,
     pub(crate) config_version: String,
+    pub(crate) route_id: &'static str,
     pub(crate) diagnostics: Vec<Value>,
 }
 
@@ -150,6 +157,7 @@ impl Prepared {
 pub(crate) struct Completed {
     pub(crate) job_id: String,
     pub(crate) receipt: OutputReceipt,
+    pub(crate) route_id: &'static str,
 }
 
 pub(crate) struct Recovery<'a> {
@@ -170,6 +178,7 @@ struct Pending {
     draft: DraftChoice,
     owner_hwnd: isize,
     options: Value,
+    selection: Option<Selection>,
     expires_from: Instant,
     prepare_reply: Reply,
     jobs_source: Source,
@@ -297,12 +306,23 @@ fn prepared_reply(
                     "snapshot",
                 ],
             )
-            && closure["format"] == "gg-h5-fixed-source/1"
+            && closure["format"]
+                == if installation.audio_compile_row.is_some() {
+                    "gg-h5-webaudio-source-input/1"
+                } else {
+                    "gg-h5-fixed-source/1"
+                }
             && closure["snapshot"] == job.snapshot
             && closure["exportConfigDocumentId"] == options["exportConfigDocumentId"]
             && uuid_text(text(&closure["entrySceneId"])?)
             && uuid_text(text(&closure["settingsId"])?)
-            && closure["assets"] == json!([]),
+            && closure["assets"].as_array().is_some_and(|assets| {
+                if installation.audio_compile_row.is_some() {
+                    assets.len() <= 2048
+                } else {
+                    assets.is_empty()
+                }
+            }),
     )?;
     let docs = closure["documents"]
         .as_array()
@@ -378,19 +398,30 @@ impl ExportWorker {
         })
     }
 
-    pub(crate) fn protected_roots(&self, host: &CoreHost) -> Result<Vec<PathBuf>> {
-        let installation = Installation::load(host)?;
+    pub(crate) fn protected_roots(&self) -> Result<Vec<PathBuf>> {
         let root = self.jobs.artifact_root();
         let jobs = root.parent().ok_or("JOB_STORE_ERROR")?;
-        let program = installation
-            .root
-            .parent()
-            .ok_or("H5_INSTALLATION_INVALID")?;
+        let exe = std::env::current_exe().map_err(|_| "H5_INSTALLATION_INVALID")?;
+        let program = exe.parent().ok_or("H5_INSTALLATION_INVALID")?;
         Ok(vec![
             self.projects.clone(),
             jobs.to_owned(),
             program.to_owned(),
         ])
+    }
+
+    pub(crate) fn capabilities(
+        &self,
+        host: &mut CoreHost,
+        directory: &str,
+        project: &str,
+        branch: &str,
+        revision: &str,
+        config: &str,
+    ) -> Result<Value> {
+        // bind 只核对实际工程与分支，不登记 retain、作业或授权。
+        let _source = self.jobs.bind(host, directory, project, branch)?;
+        routes::Scope::read(host, project, branch, revision, config)?.capabilities(host)
     }
 
     pub(crate) fn status(&self, job_id: &str) -> Result<JobState> {
@@ -418,7 +449,8 @@ impl ExportWorker {
         cancel: &CancelHandle,
     ) -> Result<Prepared> {
         cancel.check()?;
-        let options = json!({"targetProfileId":"h5-v1","targetRulesetHash":RULESET,"exportConfigDocumentId":input.config_id,
+        let route = input.selection.map_or(Ok(Route::Base), Selection::route)?;
+        let options = json!({"targetProfileId":"h5-v1","targetRulesetHash":route.ruleset(),"exportConfigDocumentId":input.config_id,
             "buildType":"debug","includeSourceMaps":false,"signingCredentialRef":null});
         let grant_scope = GrantScope {
             generation: input.generation,
@@ -431,6 +463,7 @@ impl ExportWorker {
             }
             if pending.capture_request_id != input.capture_request_id
                 || pending.options != options
+                || pending.selection.as_ref() != input.selection
                 || pending.prepared.snapshot["projectId"] != input.project_id
                 || pending.prepared.snapshot["branchId"] != input.branch_id
                 || pending.prepared.snapshot["headRevision"] != input.expected_revision
@@ -459,25 +492,50 @@ impl ExportWorker {
         if !uuid_text(input.config_id) {
             return Err("INVALID_MESSAGE".into());
         }
-        let installation = Installation::load(host)?;
+        let installation = route.load(host)?;
+        let source = self
+            .jobs
+            .bind(host, input.directory, input.project_id, input.branch_id)?;
+        let config = if let Some(selection) = input.selection {
+            let config = routes::Scope::read(
+                host,
+                input.project_id,
+                input.branch_id,
+                input.expected_revision,
+                input.config_id,
+            )?;
+            if selection.selection_hash != config.selection_hash(route, &installation)? {
+                return Err("H5_ROUTE_SELECTION_STALE".into());
+            }
+            Some(config)
+        } else {
+            None
+        };
         let plan_id = Uuid::new_v4().to_string();
         let claim = input
             .grants
             .claim(input.grant_token, grant_scope, input.owner_hwnd, &plan_id)
             .map_err(output)?;
-        let source = self
-            .jobs
-            .bind(host, input.directory, input.project_id, input.branch_id)?;
-        self.jobs.reconcile(host, &source)?;
-        cancel.check()?;
-        let captured = self.jobs.capture(
-            host,
-            &source,
-            input.capture_request_id,
-            input.expected_revision,
-            input.draft.clone(),
-        )?;
+        let capture = (|| {
+            self.jobs.reconcile(host, &source)?;
+            cancel.check()?;
+            self.jobs.capture(
+                host,
+                &source,
+                input.capture_request_id,
+                input.expected_revision,
+                input.draft.clone(),
+            )
+        })();
+        let captured = match capture {
+            Ok(captured) => captured,
+            Err(error) => {
+                input.grants.revoke_claim(&claim);
+                return Err(error);
+            }
+        };
         if captured.snapshot["schemaCatalogHash"] != PUBLIC_E || cancel.cancelled() {
+            input.grants.revoke_claim(&claim);
             self.jobs.cancel_capture(host, &source, &captured)?;
             return Err(if cancel.cancelled() {
                 "CANCELLED"
@@ -493,9 +551,12 @@ impl ExportWorker {
             input.prepare_request_id,
             &options,
             claim.scope_hash(),
+            route,
+            input.selection,
         ) {
             Ok(job) => job,
             Err(error) => {
+                input.grants.revoke_claim(&claim);
                 // retain 结果未知时，原始意图仍附在作业上，留待原请求对账。
                 let _ = self.jobs.cancel_capture(host, &source, &captured);
                 return Err(error);
@@ -509,11 +570,15 @@ impl ExportWorker {
             &plan_id,
             &claim,
             &installation,
+            route,
+            input.selection,
+            config.as_ref(),
             cancel,
         );
         let (bridge, reply, prepared) = match attached {
             Ok(ready) => ready,
             Err(error) => {
+                input.grants.revoke_claim(&claim);
                 self.jobs.finish(
                     host,
                     &source,
@@ -536,6 +601,7 @@ impl ExportWorker {
             grant_token: input.grant_token.into(),
             draft: input.draft,
             options,
+            selection: input.selection.cloned(),
             expires_from: Instant::now(),
             prepare_reply: reply,
             jobs_source: source,
@@ -558,6 +624,9 @@ impl ExportWorker {
         plan_id: &str,
         claim: &ClaimedGrant,
         installation: &Installation,
+        route: Route,
+        selection: Option<&Selection>,
+        config: Option<&routes::Scope>,
         cancel: &CancelHandle,
     ) -> Result<(Bridge, Reply, Prepared)> {
         let module = text(&installation.binding["compilerModule"]["sha256"])?;
@@ -570,23 +639,52 @@ impl ExportWorker {
             &job.snapshot,
             Uuid::parse_str(&job.consumer_id).map_err(|_| bad())?,
         )?;
+        if let Some(row) = &installation.audio_compile_row {
+            let binding = json!({"routeId":row["routeId"],"targetRulesetHash":row["targetRulesetHash"],
+                "installationProjectionHash":installation.projection_hash(),"buildBindingHash":hash(&installation.binding_bytes),
+                "compilerBuild":row["compilerBuild"],"profileHash":row["runtimeProfileHash"],"cookerBuild":row["cookerBuild"]});
+            let cooker = installation.read_wav_cooker()?;
+            let artifact_root = self.jobs.artifact_root();
+            let job_id = job.job_id.clone();
+            bridge.bind_webaudio(&binding, move |request, wav, metadata, cancelled| {
+                Slot::cook_webaudio(
+                    &artifact_root,
+                    &job_id,
+                    &cooker,
+                    request,
+                    wav,
+                    metadata,
+                    cancelled,
+                )
+            })?;
+        }
         let _track = cancel.track(&bridge);
         cancel.check()?;
         let reply = bridge.prepare(Uuid::new_v4(), options)?;
         cancel.check()?;
         let (config_version, diagnostics) = prepared_reply(&reply, job, options, installation)?;
         let data = &reply.value["data"];
+        if let Some(config) = config {
+            if config.version_id != config_version
+                || data["sourceClosure"]["entrySceneId"] != config.entry_scene_id
+            {
+                return Err("EXPORT_VIEW_STALE".into());
+            }
+        }
         let generation = json!({"projectionHash":installation.projection_hash(),"launchPolicy":installation.launch_policy(),
             "packagerModule":installation.binding["packagerModule"],"packagerBuildHash":installation.binding["packagerBuildHash"],
             "bindingHash":hash(&installation.binding_bytes)});
         let component_set_hash = hash(&digest_json(&generation)?);
-        let plan = json!({"schema":"gg-native-h5-plan/1","route":ROUTE,"planId":plan_id,"jobId":job.job_id,
+        let mut plan = json!({"schema":"gg-native-h5-plan/1","route":route.id(),"planId":plan_id,"jobId":job.job_id,
             "kind":"game_export","snapshot":job.snapshot,"profileId":"h5-v1","options":options,
             "sourceClosureHash":data["sourceClosureHash"],"sourceClosure":data["sourceClosure"],"configVersion":config_version,
             "componentSetHash":component_set_hash,"binding":installation.binding,"installation":generation,
             "bridgePlanId":data["planId"],"bridgePlanHash":data["planHash"],"diagnostics":diagnostics,
             "outputScopeHash":claim.scope_hash(),"target":claim.target_projection(),"inputCapability":"desktop-keyboard",
             "stages":["prepare","compile","package","publish"]});
+        if let Some(selection) = selection {
+            plan["h5Selection"] = json!(selection);
+        }
         let plan_hash = self.jobs.freeze_plan(source, job, &plan)?;
         let prepared = Prepared {
             job_id: job.job_id.clone(),
@@ -594,6 +692,7 @@ impl ExportWorker {
             plan_hash,
             snapshot: job.snapshot.clone(),
             config_version,
+            route_id: route.id(),
             diagnostics,
         };
         Ok((bridge, reply, prepared))
@@ -611,9 +710,12 @@ impl ExportWorker {
             bridge,
             jobs_source,
             job,
+            grants,
+            claim,
             ..
         } = self.pending.take().ok_or("NOT_READY")?;
         drop(bridge);
+        grants.revoke_claim(&claim);
         self.jobs
             .finish(host, &jobs_source, &job, Disposition::Cancelled)
     }
@@ -623,10 +725,13 @@ impl ExportWorker {
             bridge,
             jobs_source,
             job,
+            grants,
+            claim,
             ..
         }) = self.pending.take()
         {
             drop(bridge);
+            grants.revoke_claim(&claim);
             self.jobs
                 .finish(host, &jobs_source, &job, Disposition::Cancelled)?;
         }
@@ -654,6 +759,7 @@ impl ExportWorker {
                 return Ok(Completed {
                     job_id: state.job_id,
                     receipt,
+                    route_id: state.route_id,
                 });
             }
             return Err(match state.publish_state.as_deref() {
@@ -689,6 +795,7 @@ impl ExportWorker {
             claim,
             prepare_reply,
             options,
+            prepared,
             ..
         } = self.pending.take().ok_or("NOT_READY")?;
         let running = self.run(
@@ -705,6 +812,7 @@ impl ExportWorker {
             plan_hash,
             cancel,
         );
+        grants.revoke_claim(&claim);
         // run 拥有 bridge，已等待 native 与隔离 worker 结束后才释放 Core 的 artifact owner。
         let disposition = match &running {
             Ok(_) => Disposition::Succeeded,
@@ -722,6 +830,7 @@ impl ExportWorker {
         running.map(|receipt| Completed {
             job_id: job.job_id,
             receipt,
+            route_id: prepared.route_id,
         })
     }
 
@@ -740,7 +849,8 @@ impl ExportWorker {
         plan_hash: &str,
         cancel: &CancelHandle,
     ) -> Result<OutputReceipt> {
-        let active = Installation::load(host)?;
+        let route = Route::from_ruleset(text(&options["targetRulesetHash"])?)?;
+        let active = route.load(host).map_err(|_| "PLAN_STALE")?;
         if active.binding_bytes != installation.binding_bytes
             || active.root != installation.root
             || active.projection_hash() != installation.projection_hash()
@@ -764,7 +874,12 @@ impl ExportWorker {
         };
         drop(bridge);
         cancel.check()?;
-        data(&execute, &["artifact", "diagnostics"])?;
+        if route == Route::WebAudio {
+            data(&execute, &["artifact", "diagnostics", "sourceResultHash"])?;
+            valid(hash_text(&execute.value["data"]["sourceResultHash"]))?;
+        } else {
+            data(&execute, &["artifact", "diagnostics"])?;
+        }
         valid(execute.value["data"]["diagnostics"] == json!([]))?;
         let artifact = &execute.value["data"]["artifact"];
         let artifact_root = self.jobs.artifact_root();
@@ -774,6 +889,11 @@ impl ExportWorker {
             artifact,
             &data_prepare["compilerBuild"],
             &job.snapshot["schemaCatalogHash"],
+            installation
+                .audio_compile_row
+                .as_ref()
+                .map(|row| &row["runtimeProfileHash"]),
+            execute.value["data"].get("sourceResultHash"),
         )?;
         self.jobs
             .compiled(source, job, artifact, &blocks, slot.attempt())?;
@@ -783,43 +903,55 @@ impl ExportWorker {
             installation,
             artifact,
             &blocks,
-            &prepare.bytes,
-            &execute.bytes,
+            prepare,
+            &execute,
             &cancel.0.cancelled,
         )?;
         cancel.check()?;
-        let config_version = data_prepare["sourceClosure"]["documents"]
-            .as_array()
-            .ok_or_else(bad)?
-            .iter()
-            .find(|d| d["documentId"] == options["exportConfigDocumentId"])
-            .ok_or_else(bad)?["versionId"]
-            .clone();
-        let expected = json!({"snapshot.schemaCatalogHash":job.snapshot["schemaCatalogHash"],"manifestHash":job.snapshot["manifestHash"],
+        let site = slot.site();
+        let manifest_hash = if route == Route::WebAudio {
+            webaudio_site::verify(
+                &site,
+                &slot.staged_artifact(artifact)?,
+                installation,
+                artifact,
+            )?
+        } else {
+            let config_version = data_prepare["sourceClosure"]["documents"]
+                .as_array()
+                .ok_or_else(bad)?
+                .iter()
+                .find(|d| d["documentId"] == options["exportConfigDocumentId"])
+                .ok_or_else(bad)?["versionId"]
+                .clone();
+            let expected = json!({"snapshot.schemaCatalogHash":job.snapshot["schemaCatalogHash"],"manifestHash":job.snapshot["manifestHash"],
             "exportConfigVersion":config_version,"sourceClosureHash":data_prepare["sourceClosureHash"],
             "compilerBuild":data_prepare["compilerBuild"],"packagerBuildHash":installation.binding["packagerBuildHash"],
-            "runtimePairHash":installation.binding["runtimePairDescriptorHash"],"targetRulesetHash":RULESET,
+            "runtimePairHash":installation.binding["runtimePairDescriptorHash"],"targetRulesetHash":route.ruleset(),
             "resolvedOptionsHash":hash(&digest_json(options)?),"resolvedOptions":options,"artifactManifestHash":artifact["manifestHash"],
             "planHash":data_prepare["planHash"],"prepareReplySha256":hash(&prepare.bytes),"executeReplySha256":hash(&execute.bytes)});
-        let site = slot.site();
-        let verified = h5_receipt::verify_site(&site, &expected, &installation.binding_bytes)
-            .map_err(|_| "H5_SITE_INTEGRITY")?;
-        site_payload::verify(
-            &site,
-            installation,
-            artifact,
-            &blocks,
-            &verified.files,
-            &proof_hash,
-        )?;
-        self.jobs
-            .packaged(source, job, &verified.file_manifest_sha256)?;
+            let verified = h5_receipt::verify_site(&site, &expected, &installation.binding_bytes)
+                .map_err(|_| "H5_SITE_INTEGRITY")?;
+            site_payload::verify(
+                &site,
+                installation,
+                artifact,
+                &blocks,
+                &verified.files,
+                &proof_hash,
+            )?;
+            verified.file_manifest_sha256
+        };
+        self.jobs.packaged(source, job, &manifest_hash, (route == Route::WebAudio).then(||
+            json!({"routeId":route.id(),"planHash":plan_hash,"fileManifestHash":manifest_hash,
+                "compileProofHash":proof_hash,"sourceResultHash":execute.value["data"]["sourceResultHash"],
+                "artifactManifestHash":artifact["manifestHash"],"attemptId":slot.attempt()})))?;
         cancel.check()?;
 
         cancel.update(Progress::Publishing);
         let result = output_lease.publish(
             &site,
-            &verified.file_manifest_sha256,
+            &manifest_hash,
             || cancel.cancelled(),
             |event| {
                 match event {
@@ -952,6 +1084,7 @@ impl ExportWorker {
         Ok(Completed {
             job_id: input.job_id.into(),
             receipt,
+            route_id: prior.route_id,
         })
     }
 }

@@ -20,7 +20,8 @@ const FORMAT: &str = "gg-h5-file-manifest/1";
 const PROFILE_ID: &str = "h5-v1";
 const LAYOUT: &str = "gg-h5-static-graph1-dev/1";
 /// 与 staging.hpp 的 development_ruleset 一致。
-const RULESET: &str = "sha256:3fa6272466d4624013a8f24cb57f9ebd815a5ecddd379bd8a624e1c6282f81f5";
+const WEBAUDIO_LAYOUT: &str = "gg-h5-static-graph1-webaudio-pcm-dev/1";
+use crate::h5_install::{RULESET, WEBAUDIO_RULESET};
 
 /// 已核对通过的包内容。files 是全部 payload（不含清单自身），directories 父先子后。
 #[derive(Clone, Debug)]
@@ -93,11 +94,17 @@ pub(super) fn parse(raw: &[u8], expected_hash: &str) -> Result<Inventory, ()> {
     if canonical != raw {
         return Err(());
     }
-    // ruleset hash 必须与 staging 的冻结值一致，并配套同一静态布局和目标 profile。
+    // 两种清单都由已回读的同一原字节摘要进入提交与恢复；布局与规则集必须成对。
+    let route = (
+        document.target_layout.as_str(),
+        document.target_ruleset_hash.as_str(),
+    );
     if document.format != FORMAT
         || document.target_profile_id != PROFILE_ID
-        || document.target_layout != LAYOUT
-        || document.target_ruleset_hash != RULESET
+        || !matches!(
+            route,
+            (LAYOUT, RULESET) | (WEBAUDIO_LAYOUT, WEBAUDIO_RULESET)
+        )
     {
         return Err(());
     }
@@ -248,4 +255,35 @@ fn is_content_hash(text: &str) -> bool {
         && hex
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h5_release_manifest_requires_matched_layout_and_ruleset() {
+        let parse_route = |layout: &str, ruleset: &str| {
+            let payload = b"<html></html>";
+            let document = Document {
+                files: vec![Row {
+                    bytes: payload.len() as u64,
+                    mime: mime_of("index.html").unwrap().into(),
+                    path: "index.html".into(),
+                    sha256: digest(payload),
+                }],
+                format: FORMAT.into(),
+                target_layout: layout.into(),
+                target_profile_id: PROFILE_ID.into(),
+                target_ruleset_hash: ruleset.into(),
+            };
+            let raw = serde_json::to_vec(&document).unwrap();
+            parse(&raw, &digest(&raw))
+        };
+        // 两档可以提交，错配时即使整份清单重新计算了摘要也必须拒绝。
+        assert!(parse_route(LAYOUT, RULESET).is_ok());
+        assert!(parse_route(WEBAUDIO_LAYOUT, WEBAUDIO_RULESET).is_ok());
+        assert!(parse_route(WEBAUDIO_LAYOUT, RULESET).is_err());
+        assert!(parse_route(LAYOUT, WEBAUDIO_RULESET).is_err());
+    }
 }

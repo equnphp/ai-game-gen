@@ -63,9 +63,28 @@ pub(crate) fn run_native(
     )
 }
 
+pub(crate) fn run_wav_cooker(
+    slot: &Path,
+    installation: &Path,
+    entry: &Path,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<WorkerOutput, String> {
+    run_scoped(
+        slot,
+        installation,
+        entry,
+        &[],
+        timeout,
+        cancelled,
+        Launch::Wav,
+    )
+}
+
 enum Launch {
     Python,
     Native,
+    Wav,
 }
 
 fn run_scoped(
@@ -102,6 +121,7 @@ fn run_scoped(
     let mut command = match launch {
         Launch::Python => command_line(&inputs, &out, &installation, &interpreter, argv)?,
         Launch::Native => native_command_line(&inputs, &out, &installation, &interpreter, argv)?,
+        Launch::Wav => wav_command_line(&inputs, &out, &installation, &interpreter)?,
     };
     let mut environment = environment(&slot, &tmp)?;
     let job = job()?;
@@ -123,7 +143,7 @@ fn run_scoped(
         | (1_u64 << 52)
         | match launch {
             Launch::Python => 0,
-            Launch::Native => 1_u64 << 28, // 禁止 Win32k 系统调用，worker 无图形交互。
+            Launch::Native | Launch::Wav => 1_u64 << 28, // 禁止 Win32k 系统调用，worker 无图形交互。
         };
     let mut attrs = Attributes::new(5)?;
     attrs.update(0x20009, &capabilities)?; // SECURITY_CAPABILITIES
@@ -318,7 +338,7 @@ fn native_command_line(
     if installation != inputs.join("installation")
         || entry != installation.join("bin/gg-h5-packager.exe")
         || argv.len() != 1 + 2 * flags.len()
-        || argv[0] != "--pack-h5-v1"
+        || (argv[0] != "--pack-h5-v1" && argv[0] != "--pack-h5-webaudio-v1")
     {
         return Err("H5_WORKER_INVALID_NATIVE_ACTION".into());
     }
@@ -343,6 +363,39 @@ fn native_command_line(
         arguments.extend([(*flag).into(), allowed.into_os_string()]);
     }
     encode_arguments(&arguments)
+}
+
+fn wav_command_line(
+    inputs: &Path,
+    out: &Path,
+    installation: &Path,
+    entry: &Path,
+) -> Result<Vec<u16>, String> {
+    if installation != inputs.join("installation")
+        || entry != installation.join("tools/wav-cooker.exe")
+    {
+        return Err("H5_WORKER_INVALID_NATIVE_ACTION".into());
+    }
+    // 输入和输出均由这次回调的私有工作槽生成，调用方不传路径或附加开关。
+    let cooked = out.join("cooked");
+    if fs::symlink_metadata(&cooked)
+        .err()
+        .is_none_or(|error| error.kind() != io::ErrorKind::NotFound)
+    {
+        return Err("H5_WORKER_INVALID_OUTPUT".into());
+    }
+    encode_arguments(&[
+        entry.as_os_str().to_owned(),
+        "--cook-whole-wav-v1".into(),
+        "--request".into(),
+        below(&inputs.join("request.json"), inputs, false)?.into_os_string(),
+        "--source".into(),
+        below(&inputs.join("source.wav"), inputs, false)?.into_os_string(),
+        "--metadata".into(),
+        below(&inputs.join("metadata.json"), inputs, false)?.into_os_string(),
+        "--output".into(),
+        cooked.into_os_string(),
+    ])
 }
 
 fn output_leaf(variable: &Path, out: &Path) -> Result<PathBuf, String> {

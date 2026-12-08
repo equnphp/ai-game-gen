@@ -491,6 +491,25 @@ impl OutputGrants {
         })
     }
 
+    pub(crate) fn revoke_claim(&self, claim: &ClaimedGrant) {
+        // 仅撤销本计划的授权。已经创建的其他目录授权仍可用于独立作业。
+        let removed = self.grants.lock().ok().and_then(|mut grants| {
+            if grants
+                .get(&claim.token)
+                .is_some_and(|grant| Arc::ptr_eq(grant, &claim.grant))
+            {
+                grants.remove(&claim.token)
+            } else {
+                None
+            }
+        });
+        if let Some(grant) = removed
+            && let Ok(mut life) = grant.life.lock()
+        {
+            life.revoked = true;
+        }
+    }
+
     pub(crate) fn revoke_owner(&self, owner_hwnd: isize, generation: &str) {
         let removed = {
             let Ok(mut grants) = self.grants.lock() else {

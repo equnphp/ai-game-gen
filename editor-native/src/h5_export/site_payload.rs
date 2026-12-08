@@ -60,7 +60,7 @@ pub(super) fn verify(
     site: &Path,
     installation: &Installation,
     artifact: &Value,
-    blocks: &[(String, u64)],
+    blocks: &[crate::h5_save::CompiledBlock],
     files: &[(String, u64, String)],
     compile_proof_hash: &str,
 ) -> Result<()> {
@@ -142,7 +142,7 @@ pub(super) fn verify(
     let (manifest_bytes, manifest_hash) = inventory.require(MANIFEST)?;
     if artifact["manifestHash"] != manifest_hash
         || artifact["bytes"]
-            != (manifest_bytes + blocks.iter().map(|p| p.1).sum::<u64>()).to_string()
+            != (manifest_bytes + blocks.iter().map(|p| p.bytes).sum::<u64>()).to_string()
     {
         return Err(invalid());
     }
@@ -151,7 +151,9 @@ pub(super) fn verify(
         &digest_json(&json!({"format":"gg-artifact-ready-1","manifestHash":manifest_hash}))?,
     )?;
     let mut descriptors = Vec::with_capacity(blocks.len());
-    for (hash, n) in blocks {
+    for block in blocks {
+        let hash = &block.digest;
+        let n = &block.bytes;
         let leaf = hash.strip_prefix("sha256:").ok_or_else(invalid)?;
         let path = format!("data/blocks/{leaf}.bin");
         let (size, actual) = inventory.require(&path)?;

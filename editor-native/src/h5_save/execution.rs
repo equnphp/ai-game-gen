@@ -1,6 +1,6 @@
 use super::{
-    DeviceJobs, FixedJob, JobState, PRINCIPAL, Result, Source, decimal, encode, hash_json,
-    is_digest, need, now, strval, uuid_value,
+    CompiledBlock, DeviceJobs, FixedJob, JobState, PRINCIPAL, Result, Source, decimal, encode,
+    hash_json, is_digest, need, now, strval, uuid_value,
 };
 use serde_json::{Value, json};
 
@@ -153,7 +153,7 @@ impl DeviceJobs {
         source: &Source,
         job: &FixedJob,
         artifact: &Value,
-        blocks: &[(String, u64)],
+        blocks: &[CompiledBlock],
         attempt_id: &str,
     ) -> Result<()> {
         let job_id = self.verify_job(source, job)?;
@@ -177,10 +177,12 @@ impl DeviceJobs {
             db.run("INSERT INTO artifacts VALUES(?,?,'runtime_bundle',?,?,?,1,1,?,?)",
                 &[artifact_id.clone(),json!(job_id),artifact["contentHash"].clone(),artifact["manifestHash"].clone(),json!(bytes),
                     json!(format!("{}/manifest.json",strval(artifact_id)?)),json!(now())])?;
-            for (hash, length) in blocks {
+            for block in blocks {
+                let hash = &block.digest;
                 need(is_digest(&json!(hash)), "ARTIFACT_CONTRACT_VIOLATION")?;
-                db.run("INSERT INTO artifact_blocks VALUES(?,?,?,'graph_ir',?)",
-                    &[artifact_id.clone(),json!(hash),json!(length.to_string()),json!(format!("{}/blocks/{}",strval(artifact_id)?,&hash[7..]))])?;
+                db.run("INSERT INTO artifact_blocks VALUES(?,?,?,?,?)",
+                    &[artifact_id.clone(),json!(hash),json!(block.bytes.to_string()),json!(block.purpose),
+                        json!(format!("{}/blocks/{}",strval(artifact_id)?,&hash[7..]))])?;
             }
             db.run("INSERT INTO artifact_owners VALUES(?,'job_output',?,?,?)",&[artifact_id.clone(),json!(job_id),json!(PRINCIPAL),json!(now())])?;
             db.run("UPDATE job_stages SET state='SUCCEEDED',output_hash=?,receipt_json=? WHERE job_id=? AND stage_id='compile'",
@@ -195,6 +197,7 @@ impl DeviceJobs {
         source: &Source,
         job: &FixedJob,
         manifest_hash: &str,
+        evidence: Option<Value>,
     ) -> Result<()> {
         let job_id = self.verify_job(source, job)?;
         need(
@@ -204,8 +207,14 @@ impl DeviceJobs {
         self.journal.db.transaction(|db| {
             let states=db.query("SELECT state FROM job_stages WHERE job_id=? AND stage_id='package'",&[json!(job_id)])?;
             need(states==vec![vec![json!("RUNNING")]], "NOT_READY")?;
-            db.run("UPDATE job_stages SET state='SUCCEEDED',output_hash=? WHERE job_id=? AND stage_id='package'",
-                &[json!(manifest_hash),json!(job_id)])
+            // WebAudio 的私有 proof 只绑定到本地作业回执，公开站点仅保存发布清单。
+            if let Some(evidence) = &evidence {
+                db.run("UPDATE job_stages SET state='SUCCEEDED',output_hash=?,receipt_json=? WHERE job_id=? AND stage_id='package'",
+                    &[json!(manifest_hash),json!(encode(evidence)?),json!(job_id)])
+            } else {
+                db.run("UPDATE job_stages SET state='SUCCEEDED',output_hash=? WHERE job_id=? AND stage_id='package'",
+                    &[json!(manifest_hash),json!(job_id)])
+            }
         })
     }
 }
