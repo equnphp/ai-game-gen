@@ -30,7 +30,8 @@ int32_t gg_game_lifecycle(uint32_t event,double monotonic_ms); /* 1后台、2前
  *   cancel  {"schema":"gg-game-touch-cancel/1","runtimeId","surfaceGeneration"}
  * frameId 必须是 Host 最近回执 submitted 的渲染帧，相机平面由运行时取自该帧。
  * 三项同步执行，返回：0 成功；-1 报文或参数无效；-2 运行实例不可用；-3 模块已失败；
- * -9 重入；-5 引用的渲染帧尚未绘制；-6 被运行时拒绝。被拒绝的报文不改变世界与输入；
+ * -9 重入；-5 引用的渲染帧尚未绘制；-6 被运行时拒绝；-4 模块内存分配失败（此后模块保持失败态）。
+ * 被拒绝的报文不改变世界与输入；
  * 接触批整批提交，过期表面、重复或未知触点的事件按触控合同丢弃。
  */
 uint32_t gg_game_touch_bridge(void);
