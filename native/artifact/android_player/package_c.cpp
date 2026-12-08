@@ -1,6 +1,12 @@
 #include "package_c.h"
 #include "package.hpp"
 
+#ifdef GG_ASSEMBLER_EMBED_BUILD_ID
+#include "apk-assembler-build-id.hpp"
+// 保留在模块原字节供离线扫描，不新增 ABI 或身份查询符号。
+static const volatile char gg_assembler_build_id[] = GG_APK_ASSEMBLER_BUILD_ID;
+#endif
+
 #ifndef MBEDTLS_CONFIG_FILE
 #define MBEDTLS_CONFIG_FILE "gg_mbedtls_config.h"
 #endif
@@ -279,6 +285,10 @@ Package read_model(Context& context, const gg_apk_request_v1& request) {
 
 extern "C" gg_apk_status gg_android_player_private_assemble_v1(const gg_apk_request_v1* request,
                                                                gg_apk_result_v1* result) {
+#ifdef GG_ASSEMBLER_EMBED_BUILD_ID
+    // 防止链接器在清理未使用节时移除身份字符串。
+    (void)gg_assembler_build_id[0];
+#endif
     if (!result || result->abi_version != GG_ANDROID_PLAYER_PRIVATE_ABI_V1 ||
         result->struct_size < sizeof(gg_apk_result_v1)) return GG_APK_ABI_INVALID;
     result->status = GG_APK_OK;

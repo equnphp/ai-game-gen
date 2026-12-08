@@ -1,0 +1,4 @@
+{
+    global: gg_android_player_private_assemble_v1;
+    local: *;
+};
