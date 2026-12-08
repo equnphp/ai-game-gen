@@ -401,9 +401,7 @@ fn native_view(projection: &Value, files: &io::Files, site: &io::Files) -> Resul
             && meta["compilerBuildInputs"] == record("compiler-build-inputs.json")?,
         "NATIVE_BUILD_IDENTITY_MISMATCH",
     )?;
-    let profiles = array(&meta["runtimeProfiles"])?;
-    require(profiles.len() == 1, "INVALID_NATIVE_RUNTIME_PROFILE")?;
-    let profile = &profiles[0];
+    let profile = select_profile(&meta["runtimeProfiles"])?;
     require(
         profile["runtimeProfileId"] == PROFILE
             && profile["runtimeProfileHash"] == PROFILE_HASH
@@ -433,6 +431,53 @@ fn native_view(projection: &Value, files: &io::Files, site: &io::Files) -> Resul
         compiler_verified: record("compiler-build-verified.json")?,
         build_id: bundle["buildId"].clone(),
     })
+}
+
+// 同一原生组件可以登记多个运行档，但旧路线必须唯一命中原 2a 档。
+fn select_profile(profiles: &Value) -> Result<&Value> {
+    let matches: Vec<_> = array(profiles)?
+        .iter()
+        .filter(|row| row["runtimeProfileId"] == PROFILE)
+        .collect();
+    require(matches.len() == 1, "INVALID_NATIVE_RUNTIME_PROFILE")?;
+    Ok(matches[0])
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_original_profile_must_be_unique() {
+        let legacy = json!({"runtimeProfileId":PROFILE,"sentinel":"original"});
+        assert_eq!(
+            select_profile(&json!([legacy])).unwrap()["sentinel"],
+            "original"
+        );
+        let other = json!({"runtimeProfileId":"gg-wasm32-graph1-webaudio-pcm-dev-1"});
+        assert_eq!(
+            select_profile(&json!([other, legacy])).unwrap()["sentinel"],
+            "original"
+        );
+        assert!(select_profile(&json!([legacy, legacy])).is_err());
+        assert!(select_profile(&json!([other])).is_err());
+    }
+
+    #[test]
+    #[ignore = "仅在显式指定原 2a 安装夹具时运行"]
+    fn original_fixture_native_profile_and_files() {
+        let root = std::env::var_os("GG_H5_LEGACY_INSTALLATION_ROOT").expect("缺少旧安装路径");
+        let root = std::path::PathBuf::from(root);
+        let projection = io::parse(&std::fs::read(root.join(PROJECTION)).unwrap()).unwrap();
+        let mut files = io::Files::new();
+        for row in array(&projection["files"]).unwrap() {
+            let name = text(&row["path"]).unwrap();
+            files.insert(name.to_owned(), std::fs::read(root.join(name)).unwrap());
+        }
+        let site = player_files(&projection, &files).unwrap();
+        let native = native_view(&projection, &files, &site).unwrap();
+        assert!(native.compiler.starts_with("gg-compiler-1-"));
+    }
 }
 
 fn component_record(name: &str, data: &[u8]) -> Value {

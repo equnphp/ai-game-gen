@@ -4,6 +4,15 @@ mod artifact;
 mod installation;
 mod io;
 mod png_candidate;
+mod webaudio;
+#[allow(dead_code)]
+mod webaudio_evidence;
+#[allow(dead_code)]
+mod webaudio_install;
+#[cfg(test)]
+mod webaudio_install_tests;
+#[allow(dead_code)]
+mod webaudio_site;
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -92,11 +101,11 @@ struct Paths {
     output: PathBuf,
 }
 
-fn arguments() -> Result<Paths> {
+fn arguments(action: &str) -> Result<Paths> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
     require(
         argv.len() == ACTION.len() - 1
-            && argv[0] == ACTION[1]
+            && argv[0] == action
             && (0..6).all(|index| argv[1 + index * 2] == ACTION[2 + index * 2]),
         "INVALID_PACKAGER_ACTION",
     )?;
@@ -192,13 +201,19 @@ fn pack(paths: &Paths) -> Result<Value> {
 }
 
 fn main() {
-    let result = if std::env::args_os()
-        .nth(1)
+    let action = std::env::args_os().nth(1);
+    let result = if action
+        .as_deref()
         .is_some_and(|value| value == "--pack-h5-png-dev")
     {
         png_candidate::run()
+    } else if action
+        .as_deref()
+        .is_some_and(|value| value == "--pack-h5-webaudio-v1")
+    {
+        arguments("--pack-h5-webaudio-v1").and_then(|paths| webaudio::run(&paths))
     } else {
-        arguments().and_then(|paths| pack(&paths))
+        arguments(ACTION[1]).and_then(|paths| pack(&paths))
     };
     match result {
         Ok(result) => println!("{result}"),
