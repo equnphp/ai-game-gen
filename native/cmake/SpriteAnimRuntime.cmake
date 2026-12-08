@@ -21,3 +21,37 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/sprite-anim-dev-inventory.txt"
 string(SHA256 sprite_anim_digest "${sprite_anim_receipt}")
 target_compile_definitions(gg_values PRIVATE GG_SPRITE_ANIM_DEV_HASH="sha256:${sprite_anim_digest}")
 target_compile_definitions(gg_runtime PRIVATE GG_SPRITE_ANIM_DEV=1)
+
+# 精灵动画开发档工具与测试：装载校验、证据与回执。
+add_executable(gg-sprite-anim-dev
+  "${GG_SOURCE_ROOT}/tools/sprite-anim-dev/main.cpp"
+  "${GG_SOURCE_ROOT}/tools/sprite-anim-dev/dev.cpp"
+  "${GG_SOURCE_ROOT}/platform/platform.cpp")
+target_compile_features(gg-sprite-anim-dev PRIVATE cxx_std_20)
+set_target_properties(gg-sprite-anim-dev PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_include_directories(gg-sprite-anim-dev PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/generated" "${GG_SOURCE_ROOT}")
+target_link_libraries(gg-sprite-anim-dev PRIVATE gg_runtime gg_repository)
+if(WIN32)
+  target_compile_definitions(gg-sprite-anim-dev PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-sprite-anim-dev PRIVATE bcrypt)
+  target_link_options(gg-sprite-anim-dev PRIVATE -static)
+endif()
+
+add_executable(gg-sprite-anim-dev-tests
+  "${GG_SOURCE_ROOT}/tests/sprite_anim_dev_tests.cpp"
+  "${GG_SOURCE_ROOT}/tools/sprite-anim-dev/dev.cpp"
+  "${GG_SOURCE_ROOT}/platform/platform.cpp")
+target_compile_features(gg-sprite-anim-dev-tests PRIVATE cxx_std_20)
+set_target_properties(gg-sprite-anim-dev-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_include_directories(gg-sprite-anim-dev-tests PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/generated" "${GG_SOURCE_ROOT}"
+  "${GG_SOURCE_ROOT}/../native/tests")
+target_link_libraries(gg-sprite-anim-dev-tests PRIVATE gg_runtime gg_repository)
+if(WIN32)
+  target_compile_definitions(gg-sprite-anim-dev-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-sprite-anim-dev-tests PRIVATE bcrypt)
+  target_link_options(gg-sprite-anim-dev-tests PRIVATE -static)
+endif()
+
+

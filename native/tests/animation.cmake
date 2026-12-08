@@ -16,3 +16,7 @@ if(GG_ENABLE_SPRITE_ANIM_DEV)
   target_link_libraries(gg-animation-runner-tests PRIVATE gg_runtime)
   add_test(NAME animation.runner COMMAND gg-animation-runner-tests)
 endif()
+
+if(GG_ENABLE_SPRITE_ANIM_DEV)
+  add_test(NAME animation.dev-driver COMMAND gg-sprite-anim-dev-tests)
+endif()

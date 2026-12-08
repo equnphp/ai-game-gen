@@ -195,12 +195,15 @@ class Build:
         cache = (self.build / "CMakeCache.txt").read_text(encoding="utf-8")
         enabled = re.search(r"^GG_BUILD_ENGINE3D:[^=]+=(.*)$", cache, re.M)
         self.jolt_root = None
+        self.sprite_anim_dev = False
         if enabled and enabled[1].upper() in ("1", "ON", "TRUE", "YES"):
             # Jolt是第三方依赖的C++17例外；只随显式开发开关进入身份，不改变OFF闭包。
             root = re.search(r"^GG_JOLT_PHYSICS_ROOT:[^=]+=(.*)$", cache, re.M)
             require(root, "GG_BUILD_ENGINE3D requires GG_JOLT_PHYSICS_ROOT")
             self.jolt_root = Path(root[1]).resolve(strict=True)
             require((self.jolt_root / "Jolt/Jolt.cmake").is_file(), "Jolt source root is incomplete")
+        sprite_anim = re.search(r"^GG_ENABLE_SPRITE_ANIM_DEV:[^=]+=(.*)$", cache, re.M)
+        self.sprite_anim_dev = bool(sprite_anim and sprite_anim[1].upper() in ("1", "ON", "TRUE", "YES"))
         require(self.python == Path(self.cfg["python"]).resolve(strict=True),
                 "Running Python does not match the configured identity interpreter")
         python_root = Path(sys.base_prefix).resolve(strict=True)
@@ -447,6 +450,8 @@ class Build:
         if self.jolt_root is not None:
             # 开发库与测试也进入真实动作闭包，不能只登记包而漏掉Jolt编译参数。
             targets.extend(["gg_engine3d", "gg-engine3d-tests", "gg-engine3d-authoring-tests", "gg-engine3d-asset-tests", "gg-engine3d-playtest-tests"])
+        if self.sprite_anim_dev:
+            targets.extend(["gg-sprite-anim-dev", "gg-sprite-anim-dev-tests"])
         if self.cfg["platform"] == "android-arm64-v8a":
             targets.append("ggcore_jni")
         actions = []
@@ -481,6 +486,8 @@ class Build:
                      else ("libggcore.so", "libggartifact.so", "libgg_sqlite3.so"))
         if self.jolt_root is not None:
             names.extend(["libJolt.a", "libgg_engine3d.a", "gg-engine3d-tests.exe", "gg-engine3d-authoring-tests.exe", "gg-engine3d-asset-tests.exe", "gg-engine3d-playtest-tests.exe"])
+        if self.sprite_anim_dev:
+            names.extend(["gg-sprite-anim-dev.exe", "gg-sprite-anim-dev-tests.exe"])
         require(compiler_build.encode("ascii") in (self.build / names[1]).read_bytes(),
                 "Artifact did not embed this compiler input identity")
         known = {item["logicalPath"] for item in identity["sourceFiles"]}
