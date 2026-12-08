@@ -247,6 +247,10 @@ class Build:
             records.append({"logicalPath": f"generated/{name}", **file_digest(self.generated / name)})
         records.append({"logicalPath": "generated/build.ninja", **file_digest(self.build / "build.ninja")})
         records.append({"logicalPath": "generated/rules.ninja", **file_digest(self.build / "CMakeFiles/rules.ninja")})
+        # 测试片段按档位生成的 game-build.hpp 是真实的编译输入；按生成域相对路径登记，
+        # 否则一旦这些目标参与构建，校验会把它们判成未声明依赖。
+        for path in sorted(self.build.glob("gg-game-*.generated/game-build.hpp")):
+            records.append({"logicalPath": "generated/" + path.relative_to(self.build).as_posix(), **file_digest(path)})
         return sorted(records, key=lambda record: record["logicalPath"])
 
     def tool(self, executable):

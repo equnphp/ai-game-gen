@@ -123,7 +123,9 @@ int32_t gg_game_complete(const void* utf8,uint32_t size) {
                 // 新档：实际音频 dispatcher，reply/event 按冻结 Host IO 分支核验；PNG 档维持 SpriteHost 校验器。
                 validate_audio_envelope(packet);validate_audio_schema(packet);
             }else{
-                gg::require(gg::game::profile_id==std::string_view("gg-wasm32-graph1-sprite-png-dev-1"),"HOST_METHOD_UNSUPPORTED");
+                // APK 主触点档与 PNG 档同走 SpriteHost 校验器；其它档位不接受 1.1 宿主回执。
+                gg::require(gg::game::profile_id==std::string_view("gg-wasm32-graph1-sprite-png-dev-1") || gg::game::apk_main_touch(),
+                    "HOST_METHOD_UNSUPPORTED");
                 gg::runtime::SpriteHost::validate_packet(packet);
             }
         }else gg::schema_check_definition(packet,gg::contracts::runtime_resources(),"/$defs/result");
@@ -194,66 +196,90 @@ int32_t touch_status(const gg::Error& error) {
     if(error.code=="INVALID_U64")return -1;
     return -6;
 }
-template<class Work> int32_t touch_call(const void* utf8,uint32_t size,Work work) {
-    auto& value=state();if(value.busy)return -9;if(value.failed)return -3;
-    if(!utf8 || !size || size>262144 || !allocation(value,utf8,size))return -1;
+// 触控入口统一分两段：报文解析与字段校验的任何失败都是 -1，不触碰运行时；
+// 只有校验通过后对运行端口的调用才按状态码回传。内存分配失败置模块失败态并返回 -4。
+template<class Parse, class Run> int32_t touch_call(const void* utf8, uint32_t size, Parse parse, Run run) {
+    auto& value = state();
+    if (value.busy) return -9;
+    if (value.failed) return -3;
+    if (!utf8 || !size || size > 262144 || !allocation(value, utf8, size)) return -1;
     Guard guard(value);
     try {
-        Json packet;try{packet=gg::parse(std::string(static_cast<const char*>(utf8),size));}
-        catch(const Json::exception&){return -1;}
-        return work(packet,runtime(value));
-    }catch(const std::bad_alloc&){fail(value);return -4;}
-    catch(const gg::Error& error){return touch_status(error);}
-    catch(const Json::exception&){return -1;}
-    catch(...){return -1;}
+        std::optional<decltype(parse(std::declval<const Json&>()))> parsed;
+        try {
+            Json packet;
+            try { packet = gg::parse(std::string(static_cast<const char*>(utf8), size)); }
+            catch (const std::bad_alloc&) { throw; }
+            catch (...) { return -1; }
+            parsed.emplace(parse(packet));
+        } catch (const std::bad_alloc&) { throw; }
+        catch (...) { return -1; }
+        return run(runtime(value), std::move(*parsed));
+    } catch (const std::bad_alloc&) { fail(value); return -4; }
+    catch (const gg::Error& error) { return touch_status(error); }
+    catch (const Json::exception&) { return -1; }
+    catch (...) { return -1; }
 }
 }
-uint32_t gg_game_touch_bridge(){return 1;}
-int32_t gg_game_touch_frame(const void* utf8,uint32_t size) {
-    return touch_call(utf8,size,[&](const Json& packet,gg::runtime::RuntimePort& port) {
-        if(!touch_object(packet,{"schema","runtimeId","frameId","surfaceGeneration","surfaceToLocal"}) ||
-            packet.at("schema")!="gg-game-touch-frame/1" || !gg::uuid(gg::text(packet.at("runtimeId"))))return -1;
-        const auto surface=gg::runtime::runtime_u64(packet.at("surfaceGeneration"));
+uint32_t gg_game_touch_bridge() { return 1; }
+
+int32_t gg_game_touch_frame(const void* utf8, uint32_t size) {
+    // 第一段只解析与校验：表面变换必须可逆且表面代次非零，否则触点无法落入已绘制帧的逻辑像素。
+    return touch_call(utf8, size, [](const Json& packet) {
+        gg::require(touch_object(packet, {"schema", "runtimeId", "frameId", "surfaceGeneration", "surfaceToLocal"}) &&
+            packet.at("schema") == "gg-game-touch-frame/1" && gg::uuid(gg::text(packet.at("runtimeId"))), "INVALID_MESSAGE");
+        const auto surface = gg::runtime::runtime_u64(packet.at("surfaceGeneration"));
         gg::engine::Affine2D local;
-        // 表面变换必须可逆且表面代次非零，否则触点无法落入已绘制帧的逻辑像素。
-        if(!touch_affine(packet.at("surfaceToLocal"),local) || !local.inverse(0).has_value() || !surface)return -1;
-        port.present_touch_surface(gg::text(packet.at("runtimeId")),gg::runtime::runtime_u64(packet.at("frameId")),surface,local);
-        return 0;
+        gg::require(touch_affine(packet.at("surfaceToLocal"), local) && local.inverse(0).has_value() && surface, "INVALID_MESSAGE");
+        return std::tuple{gg::text(packet.at("runtimeId")), gg::runtime::runtime_u64(packet.at("frameId")), surface, local};
+    }, [](gg::runtime::RuntimePort& port, auto args) {
+        port.present_touch_surface(std::get<0>(args), std::get<1>(args), std::get<2>(args), std::get<3>(args));
+        return int32_t{0};
     });
 }
-int32_t gg_game_touch_pointers(const void* utf8,uint32_t size) {
-    return touch_call(utf8,size,[&](const Json& packet,gg::runtime::RuntimePort& port) {
-        if(!touch_object(packet,{"schema","runtimeId","events"}) || packet.at("schema")!="gg-game-touch-pointers/1" ||
-            !gg::uuid(gg::text(packet.at("runtimeId"))))return -1;
-        const auto& events=packet.at("events");
-        if(!events.is_array() || events.empty() || events.size()>64)return -1;
+
+int32_t gg_game_touch_pointers(const void* utf8, uint32_t size) {
+    // 一个真实接触批：1–64 个事件，字段全部合法后才整批交给运行时。
+    return touch_call(utf8, size, [](const Json& packet) {
+        gg::require(touch_object(packet, {"schema", "runtimeId", "events"}) && packet.at("schema") == "gg-game-touch-pointers/1" &&
+            gg::uuid(gg::text(packet.at("runtimeId"))), "INVALID_MESSAGE");
+        const auto& events = packet.at("events");
+        gg::require(events.is_array() && !events.empty() && events.size() <= 64, "INVALID_MESSAGE");
         std::vector<gg::runtime::TouchPointer> batch;
-        for(const auto& row:events) {
-            if(!touch_object(row,{"surfaceGeneration","pointerId","downSerial","sequence","phase","x","y"}))return -1;
-            const auto& phase=row.at("phase");gg::runtime::TouchPointer event;
-            if(phase=="down")event.phase=gg::runtime::TouchPhase::down;
-            else if(phase=="move")event.phase=gg::runtime::TouchPhase::move;
-            else if(phase=="up")event.phase=gg::runtime::TouchPhase::up;
-            else if(phase=="cancel")event.phase=gg::runtime::TouchPhase::cancel;
-            else return -1;
-            event.surface_generation=gg::runtime::runtime_u64(row.at("surfaceGeneration"));
-            event.pointer_id=gg::runtime::runtime_u64(row.at("pointerId"));event.down_serial=gg::runtime::runtime_u64(row.at("downSerial"));
-            event.sequence=gg::runtime::runtime_u64(row.at("sequence"));
-            if(!touch_number(row.at("x"),event.point.x) || !touch_number(row.at("y"),event.point.y))return -1;
-            if(!event.surface_generation || !event.pointer_id || !event.down_serial || !event.sequence)return -1;
+        for (const auto& row : events) {
+            gg::require(touch_object(row, {"surfaceGeneration", "pointerId", "downSerial", "sequence", "phase", "x", "y"}),
+                "INVALID_MESSAGE");
+            const auto& phase = row.at("phase");
+            gg::runtime::TouchPointer event;
+            if (phase == "down") event.phase = gg::runtime::TouchPhase::down;
+            else if (phase == "move") event.phase = gg::runtime::TouchPhase::move;
+            else if (phase == "up") event.phase = gg::runtime::TouchPhase::up;
+            else if (phase == "cancel") event.phase = gg::runtime::TouchPhase::cancel;
+            else throw gg::Error("INVALID_MESSAGE");
+            event.surface_generation = gg::runtime::runtime_u64(row.at("surfaceGeneration"));
+            event.pointer_id = gg::runtime::runtime_u64(row.at("pointerId"));
+            event.down_serial = gg::runtime::runtime_u64(row.at("downSerial"));
+            event.sequence = gg::runtime::runtime_u64(row.at("sequence"));
+            gg::require(touch_number(row.at("x"), event.point.x) && touch_number(row.at("y"), event.point.y) &&
+                event.surface_generation && event.pointer_id && event.down_serial && event.sequence, "INVALID_MESSAGE");
             batch.push_back(event);
         }
-        port.touch_pointers(gg::text(packet.at("runtimeId")),batch);
-        return 0;
+        return std::pair{gg::text(packet.at("runtimeId")), std::move(batch)};
+    }, [](gg::runtime::RuntimePort& port, auto args) {
+        port.touch_pointers(args.first, std::move(args.second));
+        return int32_t{0};
     });
 }
-int32_t gg_game_touch_cancel(const void* utf8,uint32_t size) {
-    return touch_call(utf8,size,[&](const Json& packet,gg::runtime::RuntimePort& port) {
-        if(!touch_object(packet,{"schema","runtimeId","surfaceGeneration"}) ||
-            packet.at("schema")!="gg-game-touch-cancel/1" || !gg::uuid(gg::text(packet.at("runtimeId"))))return -1;
-        const auto surface=gg::runtime::runtime_u64(packet.at("surfaceGeneration"));
-        if(!surface)return -1;
-        port.cancel_touch(gg::text(packet.at("runtimeId")),surface);
-        return 0;
+
+int32_t gg_game_touch_cancel(const void* utf8, uint32_t size) {
+    return touch_call(utf8, size, [](const Json& packet) {
+        gg::require(touch_object(packet, {"schema", "runtimeId", "surfaceGeneration"}) &&
+            packet.at("schema") == "gg-game-touch-cancel/1" && gg::uuid(gg::text(packet.at("runtimeId"))), "INVALID_MESSAGE");
+        const auto surface = gg::runtime::runtime_u64(packet.at("surfaceGeneration"));
+        gg::require(surface != 0, "INVALID_MESSAGE");
+        return std::pair{gg::text(packet.at("runtimeId")), surface};
+    }, [](gg::runtime::RuntimePort& port, auto args) {
+        port.cancel_touch(args.first, args.second);
+        return int32_t{0};
     });
 }

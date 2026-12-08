@@ -65,7 +65,8 @@ BundleProfile check_bundle_profile(const Json& bundle,const std::string& profile
     const std::set<std::string>* derived_ir_capabilities) {
     require(bundle.is_object() && bundle.contains("bundleFormat"),"INVALID_MESSAGE");
     const bool mixed=native_st01_profile(profile);
-    const bool sprites=profile=="gg-wasm32-graph1-sprite-png-dev-1";
+    // APK 主触点开发档复用同一 Quad80/SpriteHost 与 Bundle1.2 路线。
+    const bool sprites=profile=="gg-wasm32-graph1-sprite-png-dev-1" || profile=="gg-wasm32-apk-main-touch-dev-1";
     const bool physics=profile=="gg-native-physics-box2d-dev-1";
     const bool audible=profile=="gg-native-audio-pcm-dev-1";
     const bool animated=profile=="gg-native-sprite-anim-dev-1";

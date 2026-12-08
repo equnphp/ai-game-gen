@@ -14,6 +14,7 @@ MAX_SAFE_INTEGER = 9007199254740991
 TOOLS = ("emcc", "clang", "wasm_opt")
 PNG_PROFILE = "gg-wasm32-graph1-sprite-png-dev-1"
 WEBAUDIO_PROFILE = "gg-wasm32-graph1-webaudio-pcm-dev-1"
+APK_TOUCH_PROFILE = "gg-wasm32-apk-main-touch-dev-1"
 PNG_SOURCE_INPUTS = (
     "artifact/h5/sprite-host.template", "artifact/h5/quad80-png.template",
     "artifact/image_cooker/Cargo.toml", "artifact/image_cooker/Cargo.lock",
@@ -40,6 +41,34 @@ WEBAUDIO_HOST_INPUTS = (
     "artifact/h5/webaudio-host.template/h5-webaudio-bootstrap.js",
     WEBAUDIO_RULESET, WEBAUDIO_JS_POLICY,
 )
+# APK 主触点开发档以 PNG 开发档为编译基础：共用 Quad80 呈现器与 PNG cooker，另带触控页面材料；
+# 页面启动脚本由 compose_bootstrap.py 从共用呈现器与启动逻辑拼成，三者一并进入预像。
+APK_TOUCH_HOST_INPUTS = (
+    "artifact/apk_touch_host.template/index.template.html",
+    "artifact/apk_touch_host.template/apk-main-touch-game-config.template.json",
+    "artifact/apk_touch_host.template/apk-player-bootstrap.body.js",
+    "artifact/apk_touch_host.template/apk-player-bootstrap.js",
+    "artifact/apk_touch_host.template/apk-touch-host.js",
+    "artifact/apk_touch_host.template/compose_bootstrap.py",
+    "artifact/h5/touch-host.template/touch-host.core.js",
+    "artifact/h5/quad80-png.template",
+    "game/apk-host-library.js",
+    "game/wasm-toolchain-profile.apk-main-touch-dev.json",
+)
+# 触控预像 hostInputs 的角色名按架构 wasm-build-binding.json 固定，值取仓库内真实文件。
+APK_TOUCH_HOST_ROLES = {
+    "indexTemplate": "artifact/apk_touch_host.template/index.template.html",
+    "configTemplate": "artifact/apk_touch_host.template/apk-main-touch-game-config.template.json",
+    "bootstrap": "artifact/apk_touch_host.template/apk-player-bootstrap.js",
+    "touchCore": "artifact/h5/touch-host.template/touch-host.core.js",
+    "touchHost": "artifact/apk_touch_host.template/apk-touch-host.js",
+    "exportList": "game/game-exports-1.1.json",
+    "gameAbiHeader": "game/game_runtime_v1_1.h",
+    "hostLibrary": "game/apk-host-library.js",
+    "runtimeWrapper": "game/wrap-runtime.py",
+}
+# 规则预像与材料策略属于架构交接，不在 native/ 内；缺失即无法核对声明摘要，构建拒绝。
+APK_TOUCH_CONTRACT_DIR = "architecture/full-local-v1/packages/android-apk-main-touch-host.1"
 WEBAUDIO_SOURCE_INPUTS = (
     "game/wasm-toolchain-profile.webaudio-dev.json", "engine/animation-plan.schema.json",
     "engine/animation-track-registry.json", *WEBAUDIO_HOST_INPUTS,
@@ -107,7 +136,7 @@ def locked_profile(profile_path, lock_path, reports_path):
     return profile
 
 
-def input_hashes(root, visible_png=False, audio_pcm=False):
+def input_hashes(root, visible_png=False, audio_pcm=False, apk_touch=False):
     files = {
         "game/CMakeLists.txt", "game/abi.cpp", "game/identity.cpp", "game/identity.hpp",
         "game/game_runtime_v1_1.h", "game/host-library.js", "game/factory-wrapper.cjs",
@@ -140,7 +169,11 @@ def input_hashes(root, visible_png=False, audio_pcm=False):
         for entry in (root / directory).iterdir():
             if entry.name.endswith(".h"):
                 files.add(f"{directory}/{entry.name}")
-    if visible_png:
+    if apk_touch:
+        files.remove("game/factory-wrapper.cjs")
+        files.update(APK_TOUCH_HOST_INPUTS)
+        files.update(name for name in PNG_SOURCE_INPUTS if name.startswith("artifact/image_cooker/"))
+    elif visible_png:
         files.update(PNG_SOURCE_INPUTS)
     if audio_pcm:
         files.remove("game/factory-wrapper.cjs")
@@ -148,7 +181,7 @@ def input_hashes(root, visible_png=False, audio_pcm=False):
     return {name: digest((root / name).read_bytes()) for name in sorted(files)}
 
 
-def png_build_inputs(args, profile):
+def png_build_inputs(args, profile, profile_define="GG_GAME_VISIBLE_PNG=1"):
     # 路径只定位本机真实输入，身份只写按角色登记的长度和摘要。
     roles = ("png_cooker", "archives", "emcc", "emcxx", "archiver", "ranlib", "cmake", "ninja", "python", "node")
     if args.variant != "development" or any(getattr(args, role) is None for role in roles):
@@ -183,7 +216,7 @@ def png_build_inputs(args, profile):
         "cooker": file_identity(args.png_cooker),
         "tools": {role: file_identity(path) for role, path in files.items()},
         "systemLibraries": [{"name": name, **file_identity(syslib / name)} for name in libraries],
-        "buildConfiguration": {"cMakeBuildType": "", "generator": "Ninja", "profileDefine": "GG_GAME_VISIBLE_PNG=1"},
+        "buildConfiguration": {"cMakeBuildType": "", "generator": "Ninja", "profileDefine": profile_define},
     }
 
 
@@ -233,6 +266,60 @@ def webaudio_build_inputs(args, profile):
     }
 
 
+def touch_build_inputs(args, profile):
+    # APK 主触点档的私有输入闭包：实际工具文件、按链接顺序登记的 sysroot 归档、页面材料、
+    # 规则/材料策略原字节与有效编译链接配置；预像不含最终 JS/WASM、pair、运行配置或安装绑定。
+    roles = ("png_cooker", "archives", "emcc", "emcxx", "archiver", "ranlib", "cmake", "ninja", "python", "node")
+    if args.variant != "development" or any(getattr(args, role) is None for role in roles):
+        raise ValueError("APK touch development inputs missing")
+    archives = profile["emscripten"]["archiveHashes"]
+    for filename, record in archives.items():
+        if Path(filename).name != filename or file_identity(args.archives / filename) != record:
+            raise ValueError(f"SDK archive identity mismatch: {filename}")
+    emscripten = args.emcc.parent
+    sdk_bin = emscripten.parent / "bin"
+    sdk_root = emscripten.parent.parent
+    suffix = args.emcc.suffix
+    config = sdk_root / ".emscripten"
+    selected_config = os.environ.get("EM_CONFIG")
+    if (not selected_config or Path(selected_config).resolve() != config.resolve()
+            or os.environ.get("EM_FROZEN_CACHE") != "1"
+            or any(os.environ.get(var) for var in ("EM_CACHE", "EMCC_CFLAGS", "EM_COMPILER_WRAPPER", "EM_LLVM_ROOT"))):
+        raise ValueError("APK touch build requires the SDK configuration and unmodified frozen cache")
+    files = {role: getattr(args, role) for role in ("emcc", "emcxx", "archiver", "ranlib", "cmake", "ninja", "python", "node")}
+    files.update({
+        "clang": sdk_bin / f"clang{suffix}", "wasmLd": sdk_bin / f"wasm-ld{suffix}",
+        "wasmOpt": sdk_bin / f"wasm-opt{suffix}",
+        "emscriptenDriver": emscripten / "emcc.py", "emscriptenLinker": emscripten / "tools/link.py",
+        "emscriptenConfig": config,
+        "llvmAr": sdk_bin / f"llvm-ar{suffix}", "llvmRanlib": sdk_bin / f"llvm-ranlib{suffix}",
+        "llvmObjcopy": sdk_bin / f"llvm-objcopy{suffix}", "clangScanDeps": sdk_bin / f"clang-scan-deps{suffix}",
+        "wasmFinalize": sdk_bin / f"wasm-emscripten-finalize{suffix}",
+    })
+    syslib = emscripten / "cache/sysroot/lib/wasm32-emscripten"
+    host_inputs = {name: file_identity(args.native_root / path) for name, path in APK_TOUCH_HOST_ROLES.items()}
+    declared = profile["visibleApkMainTouchDevelopment"]
+    repo = args.native_root.resolve().parent
+    for name, field in (("apk-main-touch-ruleset.preimage.json", "targetRulesetHash"),
+                        ("material-policy.json", "materialPolicyHash")):
+        actual = file_identity(repo / APK_TOUCH_CONTRACT_DIR / name)
+        if declared[field] != "sha256:" + actual["sha256"]:
+            raise ValueError(f"APK touch contract identity mismatch: {name}")
+    variant = profile["variants"][args.variant]
+    return {
+        "targetRulesetHash": declared["targetRulesetHash"],
+        "materialPolicyHash": declared["materialPolicyHash"],
+        "toolFiles": {role: file_identity(path) for role, path in files.items()},
+        "systemLibraries": [{"name": name, **file_identity(syslib / name)} for name in WEBAUDIO_SYSTEM_LIBRARIES],
+        "hostInputs": host_inputs,
+        "buildConfiguration": {"generator": "Ninja", "cMakeBuildType": "",
+            "profileDefine": "GG_GAME_APK_MAIN_TOUCH=1", "toolchain": "pinned wasm32 single-threaded",
+            "wrapper": "factory-only",
+            "compileFlags": profile["compileFlags"] + [f for f in variant if f.startswith(("-O", "-g"))],
+            "linkFlags": profile["linkFlags"] + list(variant) + ["--js-library=game/apk-host-library.js"]},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("native_root", type=Path)
@@ -246,13 +333,17 @@ def main():
     profile = locked_profile(args.profile, args.lock, args.output.parent)
     visible_png = profile["profileId"] == PNG_PROFILE
     audio_pcm = profile["profileId"] == WEBAUDIO_PROFILE
+    apk_touch = profile["profileId"] == APK_TOUCH_PROFILE
     source_identity = {
         "schema": "gg-runtime-build-inputs-1",
         "profile": profile,
         "variant": args.variant,
-        "inputs": input_hashes(args.native_root, visible_png, audio_pcm),
+        "inputs": input_hashes(args.native_root, visible_png, audio_pcm, apk_touch),
     }
-    if visible_png:
+    if apk_touch:
+        source_identity["pngDevelopmentInputs"] = png_build_inputs(args, profile, "GG_GAME_APK_MAIN_TOUCH=1")
+        source_identity["touchDevelopmentInputs"] = touch_build_inputs(args, profile)
+    elif visible_png:
         source_identity["pngDevelopmentInputs"] = png_build_inputs(args, profile)
     if audio_pcm:
         source_identity["audioDevelopmentInputs"] = webaudio_build_inputs(args, profile)

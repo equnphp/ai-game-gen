@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<!-- 仅允许同源资源与 WebAssembly 编译；页面无内联脚本、内联事件、内联样式或外站脚本。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>GameGen 游戏</title>
+</head>
+<body>
+<canvas id="game-canvas" width="960" height="540" aria-label="游戏画面"></canvas>
+<p id="game-status" role="status">正在加载…</p>
+<!-- defer 经典脚本按文档顺序执行：先 WASM 胶水，再触控核心与页面适配，最后启动脚本；顺序与材料策略 pageScriptOrder 一致。 -->
+<script src="runtime/game-runtime.js" defer></script>
+<script src="host/apk-touch-core.js" defer></script>
+<script src="host/apk-touch-host.js" defer></script>
+<script src="host/apk-player-bootstrap.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,169 @@
+{
+  "schema": "gg-wasm-toolchain-1",
+  "profileId": "gg-wasm32-apk-main-touch-dev-1",
+  "emscripten": {
+    "version": "6.0.13",
+    "sourceCommit": "e13ee988ce3d87a738dd8f3661d02223308c412a",
+    "emsdkTag": "6.0.13",
+    "payloadRevision": "eb132757325583b787fe9414b09afea9442b72ad",
+    "archiveHashes": null,
+    "archiveHashState": "pending_actual_acquisition",
+    "toolReports": null
+  },
+  "language": "c++20",
+  "compileFlags": [
+    "-std=c++20",
+    "-fexceptions",
+    "-frtti",
+    "-fno-fast-math",
+    "-ffp-contract=off",
+    "-mbulk-memory",
+    "-msign-ext",
+    "-mnontrapping-fptoint",
+    "-mno-simd128",
+    "-mno-relaxed-simd",
+    "-mno-atomics",
+    "-mno-reference-types",
+    "-mno-multivalue",
+    "-mno-tail-call",
+    "-mno-extended-const"
+  ],
+  "linkFlags": [
+    "--no-entry",
+    "-sWASM=1",
+    "-sMEMORY64=0",
+    "-sDISABLE_EXCEPTION_CATCHING=0",
+    "-sMODULARIZE=1",
+    "-sEXPORT_ES6=0",
+    "-sEXPORT_NAME=GameGenRuntimeFactory",
+    "-sENVIRONMENT=web",
+    "-sINITIAL_MEMORY=33554432",
+    "-sMAXIMUM_MEMORY=268435456",
+    "-sSTACK_SIZE=1048576",
+    "-sALLOW_MEMORY_GROWTH=1",
+    "-sMEMORY_GROWTH_LINEAR_STEP=16777216",
+    "-sABORTING_MALLOC=0",
+    "-sMALLOC=emmalloc",
+    "-sSHARED_MEMORY=0",
+    "-sWASM_WORKERS=0",
+    "-sALLOW_TABLE_GROWTH=0",
+    "-sFILESYSTEM=0",
+    "-sFORCE_FILESYSTEM=0",
+    "-sFETCH=0",
+    "-sDYNAMIC_EXECUTION=0",
+    "-sSTANDALONE_WASM=0",
+    "-sSUPPORT_LONGJMP=0",
+    "-sIMPORTED_MEMORY=0",
+    "-sWASM_BIGINT=0",
+    "-sINVOKE_RUN=0",
+    "-sEXIT_RUNTIME=0",
+    "-sEXPORTED_FUNCTIONS=@game-exports-1.1.json",
+    "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\"]",
+    "-sINCOMING_MODULE_JS_API=[\"instantiateWasm\",\"onAbort\",\"print\",\"printErr\",\"locateFile\"]",
+    "-sASYNCIFY=0"
+  ],
+  "variants": {
+    "development": [
+      "-O1",
+      "-g3",
+      "-sASSERTIONS=1",
+      "-sSTACK_OVERFLOW_CHECK=2"
+    ]
+  },
+  "eh": "javascript_emulation",
+  "threads": false,
+  "simd": false,
+  "featuresAllowed": [
+    "mutable-globals",
+    "sign-ext",
+    "nontrapping-fptoint",
+    "bulk-memory"
+  ],
+  "featuresForbidden": [
+    "atomics",
+    "simd128",
+    "relaxed-simd",
+    "memory64",
+    "wasm-exceptions",
+    "reference-types",
+    "multivalue",
+    "gc",
+    "tail-call",
+    "extended-const"
+  ],
+  "runtimeIncludes": [
+    "gg_engine",
+    "gg_values required Runtime subset",
+    "gg_runtime",
+    "game-abi glue"
+  ],
+  "runtimeExcludes": [
+    "SQLite",
+    "AuthoringCore",
+    "gg_compiler",
+    "Agent",
+    "MCP",
+    "Cocos",
+    "filesystem",
+    "editor IPC"
+  ],
+  "outputPair": [
+    "game-runtime.js",
+    "game-runtime.wasm"
+  ],
+  "profileHashRule": "SHA256 gg-json-v1 of profile plus actual toolchain inventory, source/library/link input hashes and selected variant; exclude only measured evidence fields; no ready binary before all actual archive hashes filled",
+  "execution_status": "not_run",
+  "compatibility_verified": false,
+  "gameAbiVersion": "1.1",
+  "frameDriver": "explicit_host_pump_1",
+  "inputPolicy": "gg-action-state-1",
+  "safeFacade": {
+    "realm": "page",
+    "global": "GameGenRuntimeFactory (top-level var of the MODULARIZE glue, classic defer script)",
+    "glueInputs": "Module options {instantiateWasm,ggHostBridge,print,printErr,locateFile}, WebAssembly, TextDecoder, crypto.getRandomValues",
+    "networkFallback": "forbidden; instantiateWasm hook mandatory",
+    "wrapper": "none; the CJS facade wrapper is not part of this profile"
+  },
+  "entropy": {
+    "purpose": "identity and epoch only",
+    "source": "standard getentropy through Emscripten random_get/crypto",
+    "poolBytes": 65536,
+    "bootstrapBytes": 65536,
+    "lowWaterBytes": 8192,
+    "refillBytes": 32768,
+    "securePrng": "MbedTLS3.6.7 CTR_DRBG seeded from getentropy; separate from game seed",
+    "reseedIntervalCalls": 1024,
+    "miniGameCompatibility": "not_verified"
+  },
+  "abiLimits": {
+    "allocBytes": 8388608,
+    "submitBytes": 2097152,
+    "completeBytes": 2097152,
+    "resultBytes": 8388608,
+    "callerAllocationCount": 64,
+    "callerAllocationBytes": 16777216
+  },
+  "moduleFormat": "browser_factory_static_bundle",
+  "visibleApkMainTouchDevelopment": {
+    "routeId": "gg-apk-webview-main-touch.dev.1",
+    "layout": "gg-apk-offline-webview-player/1",
+    "bundleFormat": "gg-runtime-bundle-1.2",
+    "graph": "Graph1/IR1.2",
+    "renderProfile": "gg-webgl1-quad80-1",
+    "capabilities": [
+      "graph1.base.v1",
+      "host.io.1.1",
+      "render.webgl1.quad80.v1",
+      "gameplay.touch.primary.v1"
+    ],
+    "targetRulesetHash": "sha256:6c40be7e921b411820671aa36b3a899390b3531f9aa7b6d81452d585cff0a046",
+    "materialPolicyHash": "sha256:587b39b0de0cccaba453369faf1ad33cefeb8a4299648df75a0fccb68276a399",
+    "cookerRecipe": "gg-image-rgba8-1",
+    "cookerVariant": "png-rgba8-whole-noresize-1",
+    "touchBridge": {
+      "id": "gg-game-touch/1",
+      "version": 1
+    },
+    "hostIo": "1.1"
+  }
+}

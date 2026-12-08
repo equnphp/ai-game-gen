@@ -69,7 +69,10 @@ public:
             config.profile_hash==contracts::audio_profile_hash(),"INVALID_PORT_CONFIG");
         if(webaudio_profile())require(config.adapter=="wasm" && config.development,"INVALID_PORT_CONFIG");
     }
-    bool sprite_profile()const{return config.profile_id=="gg-wasm32-graph1-sprite-png-dev-1";}
+    // PNG 开发档与 APK 主触点开发档共用 SpriteHost；后者另经私有触控桥接收已绘制帧。
+    bool sprite_profile()const{return config.profile_id=="gg-wasm32-graph1-sprite-png-dev-1" ||
+        config.profile_id=="gg-wasm32-apk-main-touch-dev-1";}
+    bool apk_touch_profile()const{return config.profile_id=="gg-wasm32-apk-main-touch-dev-1";}
     bool physics_profile()const{return config.profile_id=="gg-native-physics-box2d-dev-1";}
     bool audio_profile()const{return config.profile_id=="gg-native-audio-pcm-dev-1";}
     bool webaudio_profile()const{return config.profile_id=="gg-wasm32-graph1-webaudio-pcm-dev-1";}
@@ -290,6 +293,8 @@ public:
             const Json profile={{"id",config.profile_id},{"hash",config.profile_hash},
                 {"irRevisions",st01?Json{"1.2","1.3"}:Json{"1.2"}},
                 {"capabilities",st01?Json{"graph1.base.v1","graph2.events.v1","scene.transform.v1"}:
+                    // APK 触控档只多报实际已接通的私有主触点能力。
+                    apk_touch_profile()?Json{"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1","gameplay.touch.primary.v1"}:
                     sprite_profile()?Json{"graph1.base.v1","host.io.1.1","render.webgl1.quad80.v1"}:
                     physics_profile()?Json{"graph1.base.v1","physics.box2d.core.v1"}:
                     audio_profile()?Json{"graph1.base.v1","audio.io.v1"}:

@@ -1,0 +1,39 @@
+{
+  "schema": "gg-apk-main-touch-config/1",
+  "targetProfileId": "apk-webview-v1",
+  "artifact": {
+    "artifactId": "{{artifactId}}",
+    "bytes": "{{artifactBytes}}",
+    "contentHash": "{{manifestHash}}",
+    "kind": "runtime_bundle",
+    "manifestHash": "{{manifestHash}}"
+  },
+  "runtime": {
+    "profileId": "gg-wasm32-apk-main-touch-dev-1",
+    "profileHash": "{{runtimeProfileHash}}",
+    "runtimeBuild": "{{runtimeBuild}}"
+  },
+  "wasm": {
+    "path": "runtime/game-runtime.wasm",
+    "bytes": "{{wasmBytes}}",
+    "sha256": "{{wasmSha256}}"
+  },
+  "manifest": {
+    "path": "data/runtime-bundle.json",
+    "bytes": "{{manifestBytes}}",
+    "sha256": "{{manifestHash}}"
+  },
+  "blocks": [{{blocks}}],
+  "touchHost": {
+    "schema": "gg-apk-main-touch-config-binding/1",
+    "targetRulesetHash": "sha256:6c40be7e921b411820671aa36b3a899390b3531f9aa7b6d81452d585cff0a046",
+    "runtimeProfileId": "gg-wasm32-apk-main-touch-dev-1",
+    "runtimeProfileHash": "{{runtimeProfileHash}}",
+    "runtimeBuild": "{{runtimeBuild}}",
+    "runtimePairHash": "{{runtimePairHash}}",
+    "bridgeId": "gg-game-touch/1",
+    "bridgeVersion": 1,
+    "generation": "{{generation}}",
+    "touchHostBindingSha256": "{{touchHostBindingSha256}}"
+  }
+}
