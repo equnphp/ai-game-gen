@@ -45,6 +45,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--chrome", default=r"C:\Program Files\Google\Chrome\Application\chrome.exe")
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--page", choices=("self-test.html", "host-self-test.html"), default="self-test.html")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     native = here.parents[1]
@@ -59,7 +60,7 @@ def main():
                "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
                "--disable-breakpad", "--disable-crash-reporter", "--allow-file-access-from-files",
                "--user-data-dir=" + str(run / "profile"), "--virtual-time-budget=10000",
-               "--dump-dom", (here / "self-test.html").as_uri()]
+               "--dump-dom", (here / args.page).as_uri()]
     env = os.environ.copy()
     env["TEMP"] = env["TMP"] = str(run / "tmp")
     stdout, stderr, browser_exit, error = "", "", None, None
@@ -81,9 +82,11 @@ def main():
     try:
         report = json.loads("".join(report_parser.parts))
         cases = report["cases"]
-        if not isinstance(cases, list) or len(cases) != 12:
-            raise ValueError("自测结果不是十二项")
-        if {case["id"] for case in cases} != {f"T{i:02d}" for i in range(1, 13)}:
+        expected_ids = ({f"T{i:02d}" for i in range(1, 13)} if args.page == "self-test.html"
+                        else {f"P{i:02d}" for i in range(1, 11)})
+        if not isinstance(cases, list) or len(cases) != len(expected_ids):
+            raise ValueError("自测数量不正确")
+        if {case["id"] for case in cases} != expected_ids:
             raise ValueError("自测编号不完整")
         passed = browser_exit == 0 and all(case.get("passed") is True for case in cases)
     except (ValueError, TypeError, KeyError) as exc:
@@ -91,7 +94,8 @@ def main():
         cases, passed = [], False
     write_json(run / "report.json", report)
     # 证据清单绑定实际运行源码和输出；不把伪桥自测称作设备或 WASM 验证。
-    files = [here / "self-test.html", here / "self-test.js", here / "run_headless.py", core,
+    files = [here / args.page, here / ("self-test.js" if args.page == "self-test.html" else "host-self-test.js"),
+             here / "run_headless.py", core, native / "artifact/apk_touch_host.template/apk-touch-host.js",
              run / "report.json", run / "stdout-dom.html", run / "stderr.log"]
     manifest = {"format": "gamegen-touch-host-evidence/1", "command": command,
                 "browserExitCode": browser_exit, "passed": passed, "device": "not_run",

@@ -27,8 +27,6 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 pub(crate) trait Installation {
     /// ggartifact 的路径与摘要（小写 hex，不带前缀），须与宿主当前装载的组件一致。
     fn artifact_module(&self) -> Result<(PathBuf, String)>;
-    /// Core 工程根（绝对路径）。
-    fn project_root(&self) -> Result<PathBuf>;
     /// 外层六字段选项；exportConfigDocumentId 指向冻结的 project.export@2。
     fn options(&self, export_config_id: &str) -> Result<Value>;
     /// ggapk_bind_v2 的八字段绑定。
@@ -101,6 +99,8 @@ pub(crate) struct Worker<'a> {
     pub installation: std::sync::Arc<dyn Installation>,
     /// 本次作业的私有槽根（调用方保证独占，且不在任何可写工程目录内）。
     pub slot_root: PathBuf,
+    /// 当前打开工程的具体根目录（绝对路径），由调用方给出。
+    pub project_root: PathBuf,
     bridge: Option<ApkBridge>,
 }
 
@@ -117,9 +117,10 @@ impl Worker<'_> {
         jobs: &'a mut ApkJobs,
         installation: std::sync::Arc<dyn Installation>,
         slot_root: PathBuf,
+        project_root: PathBuf,
     ) -> Result<Worker<'a>> {
-        need(slot_root.is_absolute(), "GRANT_INVALID")?;
-        Ok(Worker { host, jobs, installation, slot_root, bridge: None })
+        need(slot_root.is_absolute() && project_root.is_absolute(), "GRANT_INVALID")?;
+        Ok(Worker { host, jobs, installation, slot_root, project_root, bridge: None })
     }
 
     fn slot(&self, job_id: &str, name: &str) -> PathBuf {
@@ -152,23 +153,30 @@ impl Worker<'_> {
         self.jobs.begin(job_id, "prepare", &digest(snapshot.to_string().as_bytes()))?;
         let outcome = self.prepare_inner(job_id, snapshot, consumer, export);
         match outcome {
-            Ok(receipt) => self.jobs.finish(job_id, "prepare", &digest(receipt.to_string().as_bytes()), &receipt),
+            Ok(receipt) => {
+                self.jobs.finish(job_id, "prepare", &digest(receipt.to_string().as_bytes()), &receipt)?;
+            }
             Err(code) => {
                 self.bridge = None;
-                self.jobs.fail(job_id, "prepare", &json!([{"code": code, "severity": "error"}]), false)
+                self.jobs.fail(job_id, "prepare", &json!([{"code": code, "severity": "error"}]), false)?;
+                // 失败原因必须传给调用方：阶段已记为失败，不能继续推进。
+                return Err(code);
             }
         }
+        Ok(())
     }
 
     fn prepare_inner(&mut self, job_id: &str, snapshot: &Value, consumer: &str, export: &ExportDocument) -> Result<Value> {
         let (module, module_hash) = self.installation.artifact_module()?;
         let options = self.installation.options(&export.id)?;
         let binding = self.installation.bridge_binding()?;
+        let artifacts = self.slot(job_id, "artifacts");
+        std::fs::create_dir_all(&artifacts).map_err(|_| "SLOT_UNAVAILABLE")?;
         let mut bridge = ApkBridge::open(
             self.host,
             &format!("sha256:{module_hash}"),
-            &self.installation.project_root()?,
-            &self.slot(job_id, "artifacts"),
+            &self.project_root,
+            &artifacts,
             snapshot,
             Uuid::parse_str(consumer).map_err(|_| "INVALID_MESSAGE")?,
         )?;
@@ -214,6 +222,7 @@ fn compile(&mut self, job_id: &str) -> Result<Compiled> {
             Err(code) => {
                 self.bridge = None;
                 self.jobs.fail(job_id, "compile", &json!([{"code": code, "severity": "error"}]), false)?;
+                return Err(code.clone());
             }
         }
         outcome
@@ -265,7 +274,10 @@ fn compile(&mut self, job_id: &str) -> Result<Compiled> {
                     "assemblyModelHash": site.assembly_model_hash});
                 self.jobs.finish(job_id, "project", &site.projection_hash, &receipt)?;
             }
-            Err(code) => self.jobs.fail(job_id, "project", &json!([{"code": code, "severity": "error"}]), false)?,
+            Err(code) => {
+                self.jobs.fail(job_id, "project", &json!([{"code": code, "severity": "error"}]), false)?;
+                return Err(code.clone());
+            }
         }
         outcome
     }
@@ -328,7 +340,10 @@ fn compile(&mut self, job_id: &str) -> Result<Compiled> {
         let outcome = self.assemble_inner(job_id, site);
         match &outcome {
             Ok(receipt) => self.jobs.finish(job_id, "assemble", &receipt["unsignedApkSha256"].as_str().unwrap_or_default(), receipt)?,
-            Err(code) => self.jobs.fail(job_id, "assemble", &json!([{"code": code, "severity": "error"}]), false)?,
+            Err(code) => {
+                self.jobs.fail(job_id, "assemble", &json!([{"code": code, "severity": "error"}]), false)?;
+                return Err(code.clone());
+            }
         }
         outcome
     }

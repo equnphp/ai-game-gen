@@ -151,6 +151,14 @@ impl SqliteProvider {
     }
 }
 
+/// 装载随编辑器安装的私有组装器模块：先核文件原字节摘要，再按平台装载器映射并核对 ABI 锚点。
+/// 返回的对象存活期间模块保持加载；调用方不得在它析构后继续使用入口。
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub(crate) fn load_assembler(path: &Path, sha256_hex: &str) -> Result<native_module::ExtraModule, String> {
+    let library = native_module::Library::verify(path, sha256_hex).map_err(|e| e.0)?;
+    native_module::ExtraModule::load(path, &library).map_err(|e| e.0)
+}
+
 impl CoreHost {
     pub(crate) fn sqlite_provider(&self) -> Result<SqliteProvider, String> {
         self.api.sqlite_module.ok_or("SQLITE_RUNTIME_INVALID")?;

@@ -102,6 +102,7 @@ std::map<std::string, std::string> actions_of(const State& state, const Json& en
     std::set<std::string> inactive;   // 停用且没有运行时激活入口的组件路径
     std::vector<TouchDiagnostic> touch;
     std::size_t main = 0;
+    std::map<std::string, Json> asset_rows;
     for (const auto& [entity_id, entity] : scene.body.at("entities").items()) {
         checkpoint();
         const auto base = "/entities/" + entity_id + "/components/";
@@ -116,12 +117,25 @@ std::map<std::string, std::string> actions_of(const State& state, const Json& en
             }
             if (!component.at("enabled").get<bool>()) { inactive.insert(path); continue; }
             if (type == "camera2d") { if (data.at("main").get<bool>()) ++main; continue; }
-            if (type == "sprite2d") continue;
             if (type == "ui.virtual_control") {
                 // 首片不交付 ui.virtual_control@2.layoutBinding 命中帧：会实例化的已启用控件直接阻断。
                 Json sources = Json::array({id});
                 if (data.contains("action")) sources.push_back(data.at("action"));
                 touch.push_back({"APK_TOUCH_VIRTUAL_CONTROL_UNSUPPORTED", scene.id, path, std::move(sources)});
+                continue;
+            }
+            if (type == "sprite2d") {
+                // 精灵只接受已登记的 PNG 资源：来源闭包登记实际资产版本，像素留到编译期加工。
+                const auto asset_id = text(data.at("asset").at("id"));
+                const auto asset = state.asset_versions.find(asset_id);
+                if (asset == state.asset_versions.end() || asset->second.media_type != "image/png" ||
+                    asset->second.bytes == 0 || asset->second.bytes > 64ULL * 1024 * 1024) {
+                    add(plan.diagnostics, "RENDER_ASSET_SOURCE_MISMATCH", scene.id, path + "/data/asset", Json::array({id, asset_id}));
+                    continue;
+                }
+                asset_rows.try_emplace(asset_id, Json{{"assetId", asset_id}, {"assetVersionId", asset->second.version},
+                    {"sourceHash", asset->second.content_hash}, {"sourceBytes", std::to_string(asset->second.bytes)},
+                    {"metadataHash", asset->second.metadata_hash}, {"mediaType", asset->second.media_type}});
                 continue;
             }
             if (type != "graph.behavior") {
@@ -196,7 +210,9 @@ std::map<std::string, std::string> actions_of(const State& state, const Json& en
             }
             // 默认场景只是设置元数据；本次游戏的入口由选定的导出配置决定。
             if (id == settings_id && ref.path == "/defaultSceneId") continue;
+            // 文档引用落在闭包角色内；资源引用只接受上面已登记的图片资源；实体/子对象引用留在其作用域文档内。
             const bool supported = ref.kind == "document" ? roles.contains(ref.target)
+                : ref.kind == "asset" ? asset_rows.contains(ref.target)
                 : (ref.kind == "entity" || ref.kind == "subobject") && roles.contains(ref.scope_document);
             if (!supported) add(plan.diagnostics, "APK_REFERENCE_UNSUPPORTED", id, ref.path, Json::array());
         }
@@ -212,7 +228,8 @@ std::map<std::string, std::string> actions_of(const State& state, const Json& en
     }
     plan.h5_closure = {{"format", input_format}, {"routeId", route_id}, {"targetRulesetHash", binding.ruleset},
         {"snapshot", source.reference()}, {"settingsId", settings_id}, {"exportConfigDocumentId", config.id},
-        {"entrySceneId", scene.id}, {"documents", documents}, {"assets", Json::array()},
+        {"entrySceneId", scene.id}, {"documents", documents},
+        {"assets", [&] { Json rows = Json::array(); for (const auto& [id, row] : asset_rows) rows.push_back(row); return rows; }()},
         {"runtimeProfileId", profile}, {"runtimeProfileHash", binding.profile_hash},
         {"runtimeBuild", binding.runtime_build}, {"runtimePairHash", binding.runtime_pair_hash},
         {"compilerBuild", binding.compiler_build}, {"cookerBuild", binding.cooker_build}};
