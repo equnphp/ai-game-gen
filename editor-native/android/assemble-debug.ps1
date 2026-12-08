@@ -18,6 +18,29 @@ $Gradle = (Resolve-Path -LiteralPath $Gradle).Path
 $NativeDir = (Resolve-Path -LiteralPath $NativeDir).Path
 $RustLibrary = (Resolve-Path -LiteralPath $RustLibrary).Path
 $NdkDir = (Resolve-Path -LiteralPath $NdkDir).Path
+# Gradle 实际使用 JAVA_HOME；先锁定其版本，避免不同 JDK 静默改变输出。
+if (-not $env:JAVA_HOME) { throw 'Set JAVA_HOME to a JDK 17 or 21 installation.' }
+$java = Join-Path $env:JAVA_HOME 'bin/java.exe'
+if (-not (Test-Path -LiteralPath $java -PathType Leaf)) { throw "JDK executable missing: $java" }
+$java = (Resolve-Path -LiteralPath $java).Path
+$javaReport = @(& $java -version 2>&1 | ForEach-Object { "$_" })
+if ($LASTEXITCODE -ne 0) { throw 'Unable to read Java version from JAVA_HOME.' }
+$javaVersionLine = @($javaReport | Where-Object { $_ -match '^(openjdk|java) version ' }) | Select-Object -First 1
+if (-not $javaVersionLine -or $javaVersionLine -notmatch '^(openjdk|java) version "(17|21)([.+_"-]|$)') {
+    throw 'Expected JDK 17 or 21 from JAVA_HOME.'
+}
+$javaMajor = $Matches[2]
+$javac = Join-Path $env:JAVA_HOME 'bin/javac.exe'
+if (-not (Test-Path -LiteralPath $javac -PathType Leaf)) { throw "JDK compiler missing: $javac" }
+$javac = (Resolve-Path -LiteralPath $javac).Path
+$javacReport = @(& $javac -version 2>&1 | ForEach-Object { "$_" })
+if ($LASTEXITCODE -ne 0 -or -not ($javacReport | Where-Object { $_ -match "^javac $javaMajor([.+_-]|\s|$)" })) {
+    throw 'Java and javac versions from JAVA_HOME must have the same supported major version.'
+}
+$gradleReport = @(& $Gradle --version 2>&1 | ForEach-Object { "$_" })
+if ($LASTEXITCODE -ne 0 -or -not ($gradleReport | Where-Object { $_ -match '^Gradle 8\.14\.3\s*$' })) {
+    throw 'Expected Gradle 8.14.3.'
+}
 $ndkRevision = Get-Content -LiteralPath "$NdkDir/source.properties" |
     Select-String '^Pkg.Revision\s*=\s*27\.3\.13750724\s*$'
 if (-not $ndkRevision) { throw 'Expected NDK r27d (27.3.13750724).' }
@@ -46,6 +69,20 @@ function Assert-NativeEntrySymbols {
 
 if (Test-Path -LiteralPath $OutputDir) { throw "Output already exists: $OutputDir" }
 $out = (New-Item -Path $OutputDir -ItemType Directory).FullName
+# 仅记录执行入口及其版本；不把启动器摘要冒充完整 JDK 或 Gradle 分发包摘要。
+$toolchain = [ordered]@{
+    javaExecutable = $java
+    javaVersion = $javaVersionLine
+    javaLauncherSha256 = (Get-FileHash -LiteralPath $java -Algorithm SHA256).Hash.ToLowerInvariant()
+    javacVersion = $javacReport[0]
+    javacLauncherSha256 = (Get-FileHash -LiteralPath $javac -Algorithm SHA256).Hash.ToLowerInvariant()
+    gradleExecutable = $Gradle
+    gradleVersion = '8.14.3'
+    gradleLauncherSha256 = (Get-FileHash -LiteralPath $Gradle -Algorithm SHA256).Hash.ToLowerInvariant()
+    gradleJvmDetails = @($gradleReport | Where-Object { $_ -match '^(Launcher JVM|Daemon JVM|JVM):' })
+    ndkVersion = '27.3.13750724'
+}
+$toolchain | ConvertTo-Json | Set-Content -LiteralPath "$out/toolchain-versions.json" -Encoding utf8
 $stage = "$out/stage"
 $gradleBuild = "$out/gradle"
 $inputTool = "$PSScriptRoot/package_inputs.py"
