@@ -58,6 +58,16 @@ pub struct JobRow {
     pub consumer_id: Option<String>,
 }
 
+/// 已登记的计划：bridge 的 planId/planHash 与预检闭包摘要。
+#[derive(Clone, Debug)]
+pub struct PlanRow {
+    pub plan_id: String,
+    pub semantic_plan_hash: String,
+    pub bridge_plan_id: String,
+    pub bridge_plan_hash: String,
+    pub source_closure_hash: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct StageRow {
     pub state: String,
@@ -248,6 +258,22 @@ impl ApkJobs {
             recovery: text(&row[2])?,
             snapshot: serde_json::from_str(&text(&row[3])?).map_err(|_| "JOB_STORE_CORRUPT".to_string())?,
             consumer_id: optional_text(&row[4])?,
+        })
+    }
+
+    pub fn plan(&self, job_id: &str) -> Result<PlanRow> {
+        let rows = self.journal.db.query(
+            "SELECT plan_id,semantic_plan_hash,plan_json,bridge_plan_id,bridge_plan_hash FROM plans WHERE job_id=? AND state IN('prepared','started')",
+            &[json!(job_id)],
+        )?;
+        let row = rows.first().ok_or("PLAN_STALE")?;
+        let plan: Value = serde_json::from_str(&text(&row[2])?).map_err(|_| "JOB_STORE_CORRUPT".to_string())?;
+        Ok(PlanRow {
+            plan_id: text(&row[0])?,
+            semantic_plan_hash: text(&row[1])?,
+            bridge_plan_id: text(&row[3])?,
+            bridge_plan_hash: text(&row[4])?,
+            source_closure_hash: plan["sourceClosureHash"].as_str().ok_or("JOB_STORE_CORRUPT")?.to_owned(),
         })
     }
 
