@@ -114,7 +114,9 @@ std::string import_test_sprite(Harness& h, const std::string& project) {
     h.data(request("asset.upload_finish", {{"uploadId", upload}}, project));
     const Json metadata = {{"name", "sprite.png"}, {"logicalPath", "/Imported/" + id},
         {"tags", Json::array()}, {"favorite", false}, {"assetType", "image"},
-        {"importSettings", {{"settingsKind", "image.default"}, {"settingsVersion", 1}, {"values", Json::object()}}},
+        {"importSettings", {{"settingsKind", "image.import"}, {"settingsVersion", 1},
+            {"values", {{"alphaMode", "straight"}, {"colorSpace", "srgb"}, {"compression", "lossless"},
+                {"filter", "nearest"}, {"maxDimension", nullptr}, {"mipmaps", false}, {"pixelsPerMeter", 100}, {"wrap", "clamp"}}}}},
         {"provenance", {{"sourceKind", "local_file"}, {"sourceName", "sprite.png"}, {"sourceHash", hash(png)},
             {"licenseId", "self-owned"}, {"attribution", ""}, {"commercialUse", "unknown"}, {"localOnly", true}}}};
     commit(h, project, Json::array({{{"kind", "attach_asset"}, {"uploadId", upload}, {"metadata", metadata}}}));
@@ -307,7 +309,12 @@ int main(int argc, char** argv) {
                 project, head(h, project)));
         };
         const auto entity_path = "/entities/" + entity;
-        commit(h, project, Json::array({set_field(scene, entity_path, sprites)}));
+        const auto camera_id = random_uuid();
+        const Json camera = {{"id", camera_id}, {"schemaVersion", 1}, {"enabled", true}, {"type", "camera2d"},
+            {"data", {{"followEntity", nullptr}, {"main", true}, {"projection", "orthographic"},
+                {"viewport", {{"width", 640}, {"height", 360}}}, {"zoom", 1}}}};
+        commit(h, project, Json::array({set_field(scene, entity_path, sprites),
+            set_field(scene, "/entities/" + other_entity + "/components/" + camera_id, camera)}));
         check(capture().at("schemaCatalogHash") == tint_catalog, "放入两只精灵时没有选择子注册");
         auto tint = track(scene, entity);
         tint["path"] = "/components/" + sprite_two + "/data/tint";

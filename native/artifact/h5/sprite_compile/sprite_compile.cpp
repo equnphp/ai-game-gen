@@ -1,10 +1,15 @@
 // 从已保留快照降低 GameGen 可视开发子集，各块和 cook 绑定按实际字节重新摘要。
 #include "artifact/h5/sprite_compile/sprite_compile.hpp"
+#include "artifact/animation/sprite_sources.hpp"
 #include "engine/catalog.hpp"
 #include "engine/graph.hpp"
 #include "engine/runner.hpp"
+#include "engine/sprite_binding.hpp"
+#include "contracts.hpp"
 
+#include <bit>
 #include <cmath>
+#include <format>
 #include <numbers>
 
 namespace gg::artifact::sprite_png {
@@ -17,6 +22,7 @@ struct Builder {
     const Binding& binding;
     const Cook& cook;
     const std::function<void()>& checkpoint;
+    const std::string compiler_id, runtime_profile;
     Output out;
     std::map<std::string, std::set<std::string>> roles;
     std::map<std::string, Json> graphs, textures;
@@ -84,12 +90,22 @@ const Json& Builder::texture(const std::string& id, const Document& settings, st
     auto cooked = cook(request, png, metadata, settings_bytes);
     checkpoint();
     const auto descriptor = parse(cooked.descriptor);
-    const auto preimage = parse(cooked.preimage);
-    require(descriptor.dump() == cooked.descriptor && hash(cooked.preimage) == text(descriptor.at("cookKey")) &&
-        preimage.at("cookerBuild") == binding.cooker_build && preimage.at("profileHash") == binding.profile_hash &&
-        preimage.at("sourceVersion") == asset.version && preimage.at("sourceHash") == asset.content_hash &&
-        preimage.at("metadataHash") == asset.metadata_hash &&
-        preimage.at("dependencyHashes") == Json::array({{{"id", settings.id}, {"hash", settings.content_hash}}}),
+    const auto& import = asset.metadata.at("importSettings");
+    auto values = import.at("values");
+    const auto ppm = values.at("pixelsPerMeter").get<double>();
+    const auto f64 = [](double value) { return std::format("{:016x}", std::bit_cast<std::uint64_t>(value)); };
+    values.erase("pixelsPerMeter");
+    values["pixelsPerMeterF64BE"] = f64(ppm);
+    // 从已校验的快照行重建完整加工键，不接受子进程自己生成且互相匹配的两份证明。
+    const Json preimage = {{"recipeVersion", "gg-image-rgba8-1"}, {"cookerBuild", binding.cooker_build},
+        {"sourceVersion", asset.version}, {"sourceHash", asset.content_hash}, {"metadataHash", asset.metadata_hash},
+        {"dependencyHashes", Json::array({{{"id", settings.id}, {"hash", settings.content_hash}}})},
+        {"profileHash", binding.profile_hash}, {"options", {{"variant", "png-rgba8-whole-noresize-1"},
+            {"unitsPerMeterF64BE", f64(settings.body.at("unitsPerMeter").get<double>())},
+            {"importSettings", {{"settingsKind", import.at("settingsKind")}, {"settingsVersion", import.at("settingsVersion")},
+                {"values", std::move(values)}}}}}};
+    require(descriptor.dump() == cooked.descriptor && preimage.dump() == cooked.preimage &&
+        hash(cooked.preimage) == text(descriptor.at("cookKey")) && descriptor.at("pixelsPerMeter") == ppm,
         "COOK_BINDING_MISMATCH");
     require(descriptor.at("sourceAssetId") == id && descriptor.at("sourceAssetVersionId") == asset.version &&
         descriptor.at("sourceBlobHash") == asset.content_hash && descriptor.at("sourceMetadataHash") == asset.metadata_hash,
@@ -164,7 +180,7 @@ void Builder::behavior(Json& component, const std::string& controller,
     const auto& data = component.at("data");
     const auto& graph = document(text(data.at("graph").at("id")), "graph", 1, "behavior_graph");
     auto program = compiler::compile_graph({graph.id, graph.version, graph.schema, graph.body},
-        {profile, compiler_build, fixed_hz, actions});
+        {runtime_profile, compiler_id, fixed_hz, actions});
     insert(program.ir_hash, program.ir.dump(), "application/vnd.gamegen.ir+json", "graph_ir");
     auto row = Json{{"documentId", graph.id}, {"sourceVersion", graph.version}, {"graphIRHash", program.ir_hash},
         {"irExecutionHash", program.execution_hash}, {"irVersion", 1}, {"irRevision", 2}, {"sourceSchemaVersion", 1}};
@@ -176,27 +192,34 @@ void Builder::behavior(Json& component, const std::string& controller,
 }
 }
 
-Output compile_snapshot(SnapshotReadPort& source, const std::string& settings_id, const std::string& config_id,
-                        const Binding& binding, const Cook& cook, const std::function<void()>& checkpoint) {
+static Output compile_scene(SnapshotReadPort& source, const std::string& settings_id, const std::string& selection,
+                            const std::string& compiler_id, bool author, const Binding& binding,
+                            const Cook& cook, const std::function<void()>& checkpoint) {
     checkpoint();
     require(source.purpose() == "game_export", "SNAPSHOT_CONSUMER_INVALID");
-    require(source.reference().at("schemaCatalogHash") == registry_hash(ModelRegistry::public_offline),
+    const auto registry = registry_from_hash(text(source.reference().at("schemaCatalogHash")));
+    require(registry && (author ? includes_animation(*registry) : *registry == ModelRegistry::public_offline),
             "SNAPSHOT_CATALOG_UNSUPPORTED");
     require(content_hash(binding.profile_hash) && content_hash(binding.cooker_build), "COOK_BINDING_MISMATCH");
-    validate_state(source.state(), settings_id, ModelRegistry::public_offline);
-    Builder b{source, binding, cook, checkpoint, {}, {}, {}, {}};
+    validate_state(source.state(), settings_id, *registry);
+    const std::string selected_profile = author ? sprite_animation::profile_id : profile;
+    Builder b{source, binding, cook, checkpoint, compiler_id, selected_profile, {}, {}, {}, {}};
     const auto& settings = b.document(settings_id, "project.settings", 2, "settings");
     const auto settings_bytes = source.document_bytes(settings_id);
     require(settings.body.at("entryGraphs").empty(), "CAPABILITY_NOT_IMPLEMENTED");
-    const auto& config = b.document(config_id, "project.export", 2, "export_config");
-    require(config.body.at("target") == "h5" && config.body.at("profileId") == "h5-v1", "EXPORT_CONFIG_MISMATCH");
-    const auto& scene = b.document(text(config.body.at("entryScene").at("id")), "scene", 2, "entry_scene");
+    auto scene_id = selection;
+    if (!author) {
+        const auto& config = b.document(selection, "project.export", 2, "export_config");
+        require(config.body.at("target") == "h5" && config.body.at("profileId") == "h5-v1", "EXPORT_CONFIG_MISMATCH");
+        scene_id = text(config.body.at("entryScene").at("id"));
+    }
+    const auto& scene = b.document(scene_id, "scene", 2, "entry_scene");
     const auto hz = settings.body.at("fixedStepHz").get<unsigned>();
     auto& m = b.out.bundle.manifest;
     m = {{"bundleFormat", "gg-runtime-bundle-1.2"}, {"capabilitySet", "scene2-media-physics-1"},
-        {"unitsVersion", "gg-plane-down-radian-runtime-1"}, {"compilerBuild", compiler_build},
+        {"unitsVersion", "gg-plane-down-radian-runtime-1"}, {"compilerBuild", compiler_id},
         {"catalogHash", contracts::graph_nodes_hash()}, {"schemaCatalogHash", source.reference().at("schemaCatalogHash")},
-        {"runtimeProfileId", profile}, {"runtimeProfileHash", binding.profile_hash}, {"fixedStepHz", hz},
+        {"runtimeProfileId", selected_profile}, {"runtimeProfileHash", binding.profile_hash}, {"fixedStepHz", hz},
         {"unitsPerMeter", settings.body.at("unitsPerMeter")}, {"entrySceneId", scene.id}, {"inputPolicy", "gg-action-state-1"},
         {"requiredCapabilities", {"graph1.base.v1", "host.io.1.1", "render.webgl1.quad80.v1"}},
         {"graphs", Json::array()}, {"blocks", Json::array()}, {"assets", Json::array()}, {"inputMaps", Json::object()},
@@ -209,9 +232,11 @@ Output compile_snapshot(SnapshotReadPort& source, const std::string& settings_id
             {"substeps", 4}, {"maxLinearSpeedMetersPerSecond", 200}, {"heightPolicy", "interval_intersection_closed"},
             {"categoryPairs", Json::array()}, {"materials", Json::array()}, {"contactEnterDistanceMeters", 0.005},
             {"contactExitDistanceMeters", 0.01}, {"maxBodies", 10000}, {"maxShapes", 40000}, {"maxPairs", 8192}}}};
-    b.out.source_closure = {{"format", "gg-h5-fixed-source/1"}, {"snapshot", source.reference()},
-        {"settingsId", settings_id}, {"entrySceneId", scene.id}, {"exportConfigDocumentId", config_id},
+    b.out.source_closure = {{"format", author ? "gg-sprite-anim-author-fixed-source/1" : "gg-h5-fixed-source/1"},
+        {"snapshot", source.reference()}, {"settingsId", settings_id}, {"entrySceneId", scene.id},
         {"assets", Json::array()}, {"documents", Json::array()}};
+    if (author) m["requiredCapabilities"] = Json::array({"render.webgl1.quad80.v1"});
+    else b.out.source_closure["exportConfigDocumentId"] = selection;
     unsigned ordinal = 0;
     for (const auto& [entity, original] : scene.body.at("entities").items()) {
         checkpoint();
@@ -223,7 +248,9 @@ Output compile_snapshot(SnapshotReadPort& source, const std::string& settings_id
         auto components = b.input_for(original, controller, actions);
         for (const auto& [id, component] : original.at("components").items()) {
             const auto type = text(component.at("type"));
-            if (type == "input.controller" || component.at("enabled") == false) continue;
+            // 播放器是作者来源，运行端只消费经过固定来源校验的 /2 计划。
+            if (type == "input.controller" || component.at("enabled") == false ||
+                (author && type == "animation.player")) continue;
             auto runtime = component;
             if (type == "camera2d") {
                 if (runtime.at("data").at("main") == true) {
@@ -240,6 +267,7 @@ Output compile_snapshot(SnapshotReadPort& source, const std::string& settings_id
     }
     require(!m["scene"]["activeCamera"].is_null(), "CAMERA_MAIN_MISSING");
     for (const auto& [id, row] : b.graphs) m["graphs"].push_back(row);
+    if (author && !b.graphs.empty()) m["requiredCapabilities"].insert(m["requiredCapabilities"].begin(), "graph1.base.v1");
     for (const auto& [id, roles] : b.roles) {
         const auto& doc = source.state().documents.at(id);
         b.out.source_closure["documents"].push_back({{"documentId", id}, {"kind", doc.kind},
@@ -247,8 +275,25 @@ Output compile_snapshot(SnapshotReadPort& source, const std::string& settings_id
     }
     require(m.dump().size() <= 8388608, "LIMIT_EXCEEDED");
     checkpoint();
-    runtime::WorldRunner linked(random_uuid(), m, b.out.bundle.blocks, profile, binding.profile_hash);
-    (void)linked.sprite_frame(1, 0, 1);
+    if (author) {
+        static const auto schema = parse(bundle_12_json, 1048576);
+        schema_check(m, schema);
+        (void)runtime::bind_sprite_scene(m);
+    } else {
+        runtime::WorldRunner linked(random_uuid(), m, b.out.bundle.blocks, profile, binding.profile_hash);
+        (void)linked.sprite_frame(1, 0, 1);
+    }
     return std::move(b.out);
+}
+
+Output compile_snapshot(SnapshotReadPort& source, const std::string& settings, const std::string& config,
+                        const Binding& binding, const Cook& cook, const std::function<void()>& checkpoint) {
+    return compile_scene(source, settings, config, compiler_build, false, binding, cook, checkpoint);
+}
+
+Output compile_author_scene(SnapshotReadPort& source, const std::string& settings, const std::string& scene,
+                            const std::string& installed_compiler, const Binding& binding,
+                            const Cook& cook, const std::function<void()>& checkpoint) {
+    return compile_scene(source, settings, scene, installed_compiler, true, binding, cook, checkpoint);
 }
 }

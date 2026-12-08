@@ -337,6 +337,10 @@ install(TARGETS ggcore gg_sqlite ggartifact RUNTIME DESTINATION . LIBRARY DESTIN
 install(FILES sdk/include/gg_core_v1.h artifact/gg_artifact_v1.h DESTINATION include)
 include(cmake/NativeIdentity.cmake)
 include(cmake/CompilerIdentity.cmake)
+# 私有动画编译库显式构建，编辑器与公开 Artifact ABI 不由此声明新运行能力。
+if(GG_NATIVE_PLATFORM STREQUAL "windows-x64")
+  add_subdirectory(artifact/animation EXCLUDE_FROM_ALL)
+endif()
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/native-runtime-bundle.json" DESTINATION .)
 
 # Android薄桥单独成库，领域规则继续只在ggcore中。
