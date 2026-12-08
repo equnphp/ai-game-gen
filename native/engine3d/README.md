@@ -65,3 +65,7 @@ CTest：`engine3d.scene`、`engine3d.glb`、`engine3d.runtime`、`engine3d.autho
 - `Runtime` 构造支持注入探针世界（`PhysicsWorld3D`），生产路径留空仍走 Jolt；`runtime3d` 的钥匙门/检查点语义与快照哈希绑定不变。
 - 回执的 Core 事务入口（`playtest.scene3d.run`、租约校验、快照固定读）等架构师对 Core 操作合同裁定后再接。
 
+## GLB 原生网格派生物 cooker（2026-12-08，裁定「本地资产」第 3 条）
+
+`mesh_cooker.hpp/.cpp` 提供 `cook_mesh(GLB bytes, path)`：从预检通过的 GLB 提取 triangle-list 几何数据，生成 `positions(f32le×3)`、可选 `normals(f32le×3)`、可选 `uv0(f32le×2)`、`indices(u32le)` 派生 block。每个 block 独立 SHA-256、byteLength 和元素数。先调 `preflight_glb` 确认结构安全，再做派生提取（POSITION 有限值、indices 范围、三角形预算等安全检查不重复）。CTest `engine3d.mesh` 覆盖正例与预检拦截负例。
+

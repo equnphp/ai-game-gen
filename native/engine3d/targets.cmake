@@ -44,7 +44,7 @@ if(GG_BUILD_ENGINE3D)
     target_compile_options(Jolt PRIVATE -include type_traits)
   endif()
 
-  add_library(gg_engine3d STATIC "${GG_ENGINE3D_ROOT}/runtime3d.cpp" "${GG_ENGINE3D_ROOT}/playtest3d.cpp" "${GG_ENGINE3D_ROOT}/playtest_service.cpp" "${GG_ENGINE3D_ROOT}/jolt_world.cpp")
+  add_library(gg_engine3d STATIC "${GG_ENGINE3D_ROOT}/runtime3d.cpp" "${GG_ENGINE3D_ROOT}/mesh_cooker.cpp" "${GG_ENGINE3D_ROOT}/playtest3d.cpp" "${GG_ENGINE3D_ROOT}/playtest_service.cpp" "${GG_ENGINE3D_ROOT}/jolt_world.cpp")
   target_include_directories(gg_engine3d PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_features(gg_engine3d PUBLIC cxx_std_20)
   set_target_properties(gg_engine3d PROPERTIES CXX_SCAN_FOR_MODULES OFF POSITION_INDEPENDENT_CODE ON ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -55,7 +55,8 @@ if(GG_BUILD_ENGINE3D)
     "${GG_ENGINE3D_ROOT}/../tests/engine3d_test_main.cpp"
     "${GG_ENGINE3D_ROOT}/../tests/engine3d_scene_tests.cpp"
     "${GG_ENGINE3D_ROOT}/../tests/engine3d_glb_tests.cpp"
-    "${GG_ENGINE3D_ROOT}/../tests/engine3d_runtime_tests.cpp")
+    "${GG_ENGINE3D_ROOT}/../tests/engine3d_runtime_tests.cpp"
+    "${GG_ENGINE3D_ROOT}/../tests/engine3d_mesh_tests.cpp")
   target_compile_features(gg-engine3d-tests PRIVATE cxx_std_20)
   set_target_properties(gg-engine3d-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
   target_link_libraries(gg-engine3d-tests PRIVATE gg_engine3d)
@@ -110,6 +111,7 @@ if(GG_BUILD_ENGINE3D)
   endif()
   add_test(NAME engine3d.asset COMMAND gg-engine3d-asset-tests "${CMAKE_BINARY_DIR}/asset-smoke")
   set_tests_properties(engine3d.asset PROPERTIES ENVIRONMENT "PATH=${GG_ENGINE3D_TOOLCHAIN_BIN}\;$ENV{PATH}")
+  add_test(NAME engine3d.mesh COMMAND gg-engine3d-tests mesh)
   add_executable(gg-engine3d-playtest-tests
     "${GG_ENGINE3D_ROOT}/../tests/engine3d_playtest_tests.cpp")
   target_compile_features(gg-engine3d-playtest-tests PRIVATE cxx_std_20)
@@ -136,3 +138,9 @@ if(GG_BUILD_ENGINE3D)
   endif()
   get_filename_component(GG_PLAYTEST_TOOLCHAIN_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 endif()
+
+
+
+
+
+
