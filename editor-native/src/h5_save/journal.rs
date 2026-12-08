@@ -17,7 +17,7 @@ const RECOVERY: &str =
     include_str!("../../../editor/hosts/tauri/src/artifact/contracts/recovery-extension-v1.sql");
 const SCHEMA: &str = "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name";
 
-pub(super) struct Journal {
+pub(crate) struct Journal {
     pub db: Sqlite,
     pub path: PathBuf,
     pub store_id: Value,
@@ -26,7 +26,7 @@ pub(super) struct Journal {
     _lock: File,
 }
 
-pub(super) fn only(db: &Sqlite, sql: &str, params: &[Value]) -> Result<Value> {
+pub(crate) fn only(db: &Sqlite, sql: &str, params: &[Value]) -> Result<Value> {
     let rows = db.query(sql, params)?;
     need(rows.len() == 1 && rows[0].len() == 1, "JOB_STORE_CORRUPT")?;
     Ok(rows[0][0].clone())
@@ -136,7 +136,7 @@ fn extend(db: &Sqlite, bits: u8) -> Result<()> {
     )
 }
 
-fn node(path: &Path, directory: bool) -> Result<bool> {
+pub(crate) fn node(path: &Path, directory: bool) -> Result<bool> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -159,7 +159,7 @@ fn node(path: &Path, directory: bool) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) fn directory_lease(path: &Path) -> Result<File> {
+pub(crate) fn directory_lease(path: &Path) -> Result<File> {
     need(
         path.is_absolute()
             && !path

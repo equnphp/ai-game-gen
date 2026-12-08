@@ -3,10 +3,9 @@
 mod effects;
 #[path = "h5_save/execution.rs"]
 mod execution;
-#[path = "h5_save/journal.rs"]
-mod journal;
-#[path = "h5_save/sqlite.rs"]
-pub(crate) mod sqlite;
+// 存储层已抽为路线中立的 job_store（各平台共用）；这里保留原有名字以稳定 H5 路线的引用。
+pub(crate) use crate::job_store::{journal, sqlite};
+use crate::job_store::{Result, digest, need, now, uuid_text};
 
 use crate::{
     core_host::CoreHost,
@@ -15,18 +14,15 @@ use crate::{
 };
 use journal::{Journal, only};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlite::Sqlite;
 use std::{
     collections::BTreeSet,
     fs::File,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
-type Result<T> = std::result::Result<T, String>;
 const PRINCIPAL: &str = "a772f58f-fcee-46ca-8ac3-404f2228c984";
 const WORKSPACE: &str = "19e213fb-d005-4ca9-803d-e4ba2a7b862b";
 const LABEL: &str = "GameGen native H5 export";
@@ -105,35 +101,11 @@ pub struct JobState {
     pub publish_evidence: Option<Value>,
 }
 
-fn need(condition: bool, code: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(code.to_owned())
-    }
-}
 fn id() -> String {
     Uuid::new_v4().to_string()
 }
-fn uuid_text(value: &str) -> bool {
-    Uuid::parse_str(value).is_ok_and(|uuid| {
-        uuid.get_version_num() == 4
-            && uuid.get_variant() == uuid::Variant::RFC4122
-            && uuid.to_string() == value
-    })
-}
 fn uuid_value(value: &Value) -> bool {
     value.as_str().is_some_and(uuid_text)
-}
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
-}
-fn digest(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 fn is_digest(value: &Value) -> bool {
     value
