@@ -5,6 +5,33 @@ use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 use super::{CORE, Library, SQLITE};
+
+/// APK 导出随编辑器 APK 安装的私有组装器（系统安装目录，非应用可写）。
+pub(crate) const ASSEMBLER: &str = "libgg_android_player_assembler.so";
+/// 额外装载的原生模块句柄；Drop 时关闭。调用期间必须保持存活。
+pub(crate) struct ExtraModule(usize);
+
+impl ExtraModule {
+    /// 以已核对的同一文件描述符映射，并按合同锚点确认映射对象就是该安装文件。
+    pub(crate) fn load(path: &Path, library: &Library) -> Result<Self> {
+        let mut session = LoadSession::new();
+        session.load(path, library)?;
+        let handle = session.0[0].0;
+        std::mem::forget(session);
+        Ok(Self(handle))
+    }
+    pub(crate) fn handle(&self) -> usize {
+        self.0
+    }
+}
+
+impl Drop for ExtraModule {
+    fn drop(&mut self) {
+        unsafe {
+            libc::dlclose(self.0 as *mut c_void);
+        }
+    }
+}
 use crate::core_host::wire::{Fault, Result, need};
 
 #[repr(C)]
@@ -140,6 +167,8 @@ impl LoadSession {
             Some(CORE) => b"gg_abi_version\0",
             Some("libggartifact.so") => b"gga_abi_version\0",
             Some(SQLITE) => b"sqlite3_libversion_number\0",
+            // APK 导出的进程内组装器：合同只允许一个导出符号，用它作 ABI 锚点。
+            Some(ASSEMBLER) => b"gg_android_player_private_assemble_v1\0",
             _ => return Err(Fault::new("LIBRARY_INVALID")),
         };
         let (mapped, _) = origin(unsafe { libc::dlsym(module, anchor.as_ptr().cast()) })?;
@@ -170,6 +199,7 @@ pub(crate) unsafe fn symbol(module: usize, name: &[u8]) -> *mut c_void {
         b"gg_abi_version\0".as_slice(),
         b"gga_abi_version\0",
         b"sqlite3_libversion_number\0",
+        b"gg_android_player_private_assemble_v1\0",
     ] {
         let expected = unsafe { libc::dlsym(module, anchor.as_ptr().cast()) };
         if let Ok((_, base)) = origin(expected) {

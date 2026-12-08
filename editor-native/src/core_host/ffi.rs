@@ -71,6 +71,8 @@ pub struct Api {
         all(target_os = "android", target_arch = "aarch64")
     ))]
     _libraries: native::LoadSession,
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    pub(super) apk_artifact: Option<(usize, String)>,
 }
 struct Lease<'a> {
     api: &'a Api,
@@ -526,6 +528,8 @@ impl Api {
             "SQLITE_RUNTIME_INVALID",
         )?;
         let module = load(entry)?;
+        #[cfg(target_os = "android")]
+        let mut artifact_handle: Option<(usize, String)> = None;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             let sqlite = sqlite_module.ok_or_else(|| Fault::new("SQLITE_RUNTIME_INVALID"))?;
@@ -533,6 +537,11 @@ impl Api {
             // 提前绑定同一运行包的 Artifact；桥重用此句柄而不会每次请求都创建映像。
             let artifact = load("libggartifact.so")?;
             native::verify_sqlite_binding(artifact, sqlite, b"gga_sqlite_provider_identity\0")?;
+            #[cfg(target_os = "android")]
+            {
+                let digest = listed.get(&normalize("libggartifact.so")).ok_or_else(|| Fault::new("LIBRARY_INVALID"))?;
+                artifact_handle = Some((artifact, (*digest).to_owned()));
+            }
         }
         macro_rules! symbol {
             ($name:literal,$ty:ty) => {{
@@ -590,6 +599,9 @@ impl Api {
             validated_bundle: bundle,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             _libraries: candidate,
+            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+            // APK 私有桥复用同一进程内已装载的 Artifact 模块句柄及其安装摘要。
+            apk_artifact: artifact_handle.clone(),
         };
         need(unsafe { (api.version)() } == 0x10000, "VERSION_MISMATCH")?;
         Ok(Arc::new(api))

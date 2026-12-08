@@ -134,18 +134,30 @@ struct Functions {
 
 impl Functions {
     fn load(host: &CoreHost, expected_module: &str) -> Result<Self, String> {
-        let (file, hash) = host
-            .api
-            .h5_library
-            .as_ref()
-            .ok_or("PROFILE_UNAVAILABLE")?;
-        if expected_module.strip_prefix("sha256:") != Some(hash.as_str()) {
-            return Err("PLAN_STALE".into());
-        }
-        let lease = native_module::Library::verify(file, hash).map_err(|e| e.0)?;
-        let module = match native_module::already_loaded("ggartifact.dll", file).map_err(|e| e.0)? {
-            Some(m) => m,
-            None => native_module::load(file, &lease).map_err(|e| e.0)?,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let module = {
+            let (file, hash) = host
+                .api
+                .h5_library
+                .as_ref()
+                .ok_or("PROFILE_UNAVAILABLE")?;
+            if expected_module.strip_prefix("sha256:") != Some(hash.as_str()) {
+                return Err("PLAN_STALE".into());
+            }
+            let lease = native_module::Library::verify(file, hash).map_err(|e| e.0)?;
+            match native_module::already_loaded("ggartifact.dll", file).map_err(|e| e.0)? {
+                Some(m) => m,
+                None => native_module::load(file, &lease).map_err(|e| e.0)?,
+            }
+        };
+        #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+        let module = {
+            // 复用宿主启动时按已核 FD 装载的同一 Artifact 模块；摘要必须与安装清单一致。
+            let (handle, hash) = host.api.apk_artifact.as_ref().ok_or("PROFILE_UNAVAILABLE")?;
+            if expected_module.strip_prefix("sha256:") != Some(hash.as_str()) {
+                return Err("PLAN_STALE".into());
+            }
+            *handle
         };
         macro_rules! symbol {
             ($name:literal,$ty:ty) => {{
