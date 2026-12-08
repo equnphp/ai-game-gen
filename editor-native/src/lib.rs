@@ -15,6 +15,7 @@ mod asset_catalog;
 mod asset_library;
 mod asset_panel;
 mod author_transaction;
+mod apk_panel;
 mod chat_panel;
 mod component_panel;
 mod export_panel;

@@ -4,7 +4,7 @@
 use super::{
     assembler::{AssemblyJob, Assembler, AssembleFn, CancelSource, InputFile, InputSource, OutputSlot},
     game_site::{self, Material, RuntimePair, TouchMaterials},
-    jobs::{ApkJobs, STAGES},
+    jobs::ApkJobs,
 };
 use crate::core_host::{CoreHost, apk_bridge::{ApkBridge, CookedImage}};
 use serde::Serialize;
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 use uuid::Uuid;
 
@@ -116,6 +116,14 @@ pub(crate) struct Outcome {
     pub assembly: Option<Value>,
 }
 
+/// 阶段进度：只供界面显示；阶段事实、尝试次数与诊断以作业库记录为准。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StageProgress {
+    pub stage: &'static str,
+    /// RUNNING、SUCCEEDED 或 FAILED。
+    pub state: &'static str,
+}
+
 pub(crate) struct Worker<'a> {
     pub host: &'a CoreHost,
     pub jobs: &'a mut ApkJobs,
@@ -126,6 +134,8 @@ pub(crate) struct Worker<'a> {
     pub project_root: PathBuf,
     /// 签名、验签与 SAF 发布的宿主端口；为 None 时停在组装之后。
     pub host_port: Option<std::sync::Arc<dyn HostPort>>,
+    /// 每个阶段开始与结束时收到通知；未设置时静默执行。
+    pub observer: Option<Box<dyn FnMut(StageProgress) + Send>>,
     bridge: Option<ApkBridge>,
 }
 
@@ -145,7 +155,7 @@ impl Worker<'_> {
         project_root: PathBuf,
     ) -> Result<Worker<'a>> {
         need(slot_root.is_absolute() && project_root.is_absolute(), "GRANT_INVALID")?;
-        Ok(Worker { host, jobs, installation, slot_root, project_root, host_port: None, bridge: None })
+        Ok(Worker { host, jobs, installation, slot_root, project_root, host_port: None, observer: None, bridge: None })
     }
 
     fn slot(&self, job_id: &str, name: &str) -> PathBuf {
@@ -160,18 +170,34 @@ impl Worker<'_> {
         let compiled_done = self.jobs.stage(job_id, "compile")?.state == "SUCCEEDED";
         // 桥上下文不能跨进程恢复：预检已成功而编译尚未完成时，必须由调用方重新排队后再来。
         need(!prepared || compiled_done || self.bridge.is_some(), "PLAN_STALE")?;
-        if !prepared {
-            self.prepare(job_id, &row.snapshot, &consumer, export)?;
+        // 每个阶段向界面报告开始与结果；失败后不进入下一阶段。
+        macro_rules! step {
+            ($stage:literal, $body:expr) => {{
+                self.note_stage($stage, "RUNNING");
+                match $body {
+                    Ok(value) => {
+                        self.note_stage($stage, "SUCCEEDED");
+                        Ok(value)
+                    }
+                    Err(code) => {
+                        self.note_stage($stage, "FAILED");
+                        Err(code)
+                    }
+                }
+            }};
         }
-        let compiled = self.compile(job_id)?;
-        let site = self.project(job_id, &compiled, export)?;
-        let assembly = self.assemble(job_id, &site)?;
+        if !prepared {
+            step!("prepare", self.prepare(job_id, &row.snapshot, &consumer, export))?;
+        }
+        let compiled = step!("compile", self.compile(job_id))?;
+        let site = step!("project", self.project(job_id, &compiled, export))?;
+        let assembly = step!("assemble", self.assemble(job_id, &site))?;
         let mut completed_through = "assemble";
         if let Some(port) = self.host_port.clone() {
             let identity = self.apk_identity(export)?;
-            let signed = self.sign(job_id, &assembly, &identity, port.as_ref())?;
-            self.verify(job_id, &signed, &assembly, &identity, port.as_ref())?;
-            self.publish(job_id, &signed, port.as_ref())?;
+            let signed = step!("sign", self.sign(job_id, &assembly, &identity, port.as_ref()))?;
+            step!("verify", self.verify(job_id, &signed, &assembly, &identity, port.as_ref()))?;
+            step!("publish", self.publish(job_id, &signed, port.as_ref()))?;
             completed_through = "publish";
         }
         Ok(Outcome {
@@ -180,6 +206,12 @@ impl Worker<'_> {
             projection_hash: Some(site.projection_hash),
             assembly: Some(assembly),
         })
+    }
+
+    fn note_stage(&mut self, stage: &'static str, state: &'static str) {
+        if let Some(observer) = self.observer.as_mut() {
+            observer(StageProgress { stage, state });
+        }
     }
 
     fn apk_identity(&self, export: &ExportDocument) -> Result<Value> {
@@ -253,8 +285,17 @@ impl Worker<'_> {
     fn publish(&mut self, job_id: &str, signed: &Value, port: &dyn HostPort) -> Result<Value> {
         self.jobs.begin(job_id, "publish", &digest(signed["signedApkSha256"].as_str().unwrap_or_default().as_bytes()))?;
         let signed_path = self.slot(job_id, &format!("attempt-{}", self.jobs.stage(job_id, "sign")?.attempt)).join("signed.apk");
+        // 系统选择器的默认文件名取自已签名的应用名与版本；只保留安全字符，最终名称由用户决定。
+        let identity = self.jobs.stage(job_id, "sign")?.receipt.map(|receipt| receipt["apkIdentity"].clone()).unwrap_or(Value::Null);
+        let mut suggested = format!(
+            "{}-{}.apk",
+            identity["label"].as_str().unwrap_or("game"),
+            identity["versionName"].as_str().unwrap_or("1")
+        );
+        // 保留用户的多语言名称，去掉路径分隔符、控制符及常见文件名禁用字符。
+        suggested.retain(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
         let request = json!({"signedPath": signed_path.to_string_lossy(), "expectedSha256": signed["signedApkSha256"],
-            "expectedBytes": signed["signedApkBytes"]});
+            "expectedBytes": signed["signedApkBytes"], "suggestedName": if suggested.is_empty() { "game.apk".to_owned() } else { suggested }});
         let outcome = (|| -> Result<Value> {
             let ticket = port.submit("publish", &request)?;
             let reply = settle_ticket(port, &ticket)?;

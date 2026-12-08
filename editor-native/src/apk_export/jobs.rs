@@ -165,6 +165,20 @@ impl ApkJobs {
         options: &Value,
         command: &Value,
     ) -> Result<(String, String)> {
+        self.claim_with_retain(request_id, Uuid::new_v4(), source, snapshot, options, command)
+    }
+
+    /// 与 claim 相同，但保留请求号由调用方给定：调用方用同一请求号向 Core 固定快照，重启后按它查回原回执。
+    #[allow(clippy::too_many_arguments)]
+    pub fn claim_with_retain(
+        &mut self,
+        request_id: Uuid,
+        retain_request_id: Uuid,
+        source: &SourceBinding,
+        snapshot: &Value,
+        options: &Value,
+        command: &Value,
+    ) -> Result<(String, String)> {
         need(valid_snapshot(snapshot), "SNAPSHOT_VALIDATION_FAILED")?;
         need(valid_options(options), "TARGET_PROFILE_UNSUPPORTED")?;
         need(
@@ -186,8 +200,8 @@ impl ApkJobs {
         let job = id();
         let owner = id();
         let binding_id = id();
-        // 保留请求号在登记时生成并持久化：调用方必须用同一个 requestId 向 Core 发 snapshot.retain。
-        let retain_id = id();
+        // 保留请求号随作业持久化：调用方用同一个 requestId 向 Core 固定快照，对账时据此查回原回执。
+        let retain_id = retain_request_id.to_string();
         let snapshot_text = snapshot.to_string();
         db.transaction(|db| {
             let next = only(db, "SELECT next_job_ordinal FROM service_meta WHERE singleton=1", &[])?

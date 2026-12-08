@@ -6,6 +6,12 @@ use uuid::Uuid;
 pub enum Action {
     #[cfg(all(windows, target_arch = "x86_64"))]
     H5(crate::h5_panel::Command),
+    /// Android：以当前修订固定快照并启动 APK 导出作业；进度事件由窗口线程接收。
+    #[cfg(target_os = "android")]
+    Apk(std::sync::mpsc::Sender<crate::apk_export::view::Event>),
+    /// Android：重新读取 APK 目标页的本机事实（目标文档、签名身份与安装代次）。
+    #[cfg(target_os = "android")]
+    ApkFacts,
     Versions(crate::versions::Page),
     CompareVersion {
         project: String,
@@ -118,6 +124,8 @@ pub struct Snapshot {
     pub restore_receipt: Option<(Uuid, String)>,
     pub graph_nodes: std::sync::Arc<Vec<Value>>,
     pub document_receipt: Option<(Uuid, String)>,
+    /// APK 发布页的本机事实；非 Android 平台保持默认空值。
+    pub apk: crate::apk_export::view::Facts,
     desired_selection: Option<String>,
     pub exports: Option<std::sync::Arc<crate::export_panel::Catalog>>,
     pub(crate) directory: String,
@@ -350,6 +358,35 @@ impl Snapshot {
                 self.restore_receipt = Some((request_id, revision));
                 self.version_diff = None;
             }
+            #[cfg(target_os = "android")]
+            Action::ApkFacts => {
+                self.apk = crate::apk_export::runner::collect_facts(host, id.ok_or("PROJECT_REQUIRED")?, &self.documents);
+                return Ok(String::new());
+            }
+            #[cfg(target_os = "android")]
+            Action::Apk(events) => {
+                let project = id.ok_or("PROJECT_REQUIRED")?;
+                if self.read_only {
+                    return Err("WRITE_UNAVAILABLE".into());
+                }
+                let branch = self.branch_id.clone().ok_or("PROJECT_REQUIRED")?;
+                let (doc, version, _) = self.apk.target.clone().ok_or("APK_TARGET_NOT_CONFIGURED")?;
+                // 预检后目标文档若被改动，要求按新内容重新预检，不把旧表单混进新快照。
+                let current = request(host, "document.read", Some(project), None, json!({"documentId":doc}))?;
+                if current["versionId"] != version || current["body"]["target"] != "apk" {
+                    return Err("APK_TARGET_CHANGED".into());
+                }
+                let export = crate::apk_export::worker::ExportDocument {
+                    id: doc,
+                    version_id: version,
+                    bytes: serde_json::to_vec(&current["body"]).map_err(|error| error.to_string())?,
+                    body: current["body"].clone(),
+                };
+                crate::apk_export::runner::start(
+                    host, root, project, &branch, &self.directory, &self.head, export, events,
+                )?;
+                return Ok(String::new());
+            }
             Action::MoreProjects => {
                 if id.is_none() {
                     self.more(host, root);
@@ -363,6 +400,11 @@ impl Snapshot {
                 self.exports = Some(std::sync::Arc::new(catalog));
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 crate::h5_panel::inspect(exporter, host, root, self);
+                // Android 发布页同时固定 APK 目标、签名身份与安装代次；耗时核验在 Core 线程一次完成。
+                #[cfg(target_os = "android")]
+                {
+                    self.apk = crate::apk_export::runner::collect_facts(host, id.ok_or("PROJECT_REQUIRED")?, &self.documents);
+                }
                 return Ok(String::new());
             }
             Action::GraphCatalog => {

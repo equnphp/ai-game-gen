@@ -1,0 +1,220 @@
+//! Android APK 导出入口与只读预检。Core 线程只负责固定快照；
+//! 登记作业、固定安装代次与七个阶段都在独立线程执行，窗口线程按事件显示进度。
+//! 阶段事实以作业库为准；进程退出后未完成的阶段须由调用方按原请求重新排队。
+use super::{
+    host_android::AndroidHostPort,
+    installation_android::AndroidInstallation,
+    jobs::{ApkJobs, PROFILE, STAGES, SourceBinding},
+    worker::{ExportDocument, HostPort, Worker},
+};
+use crate::{android_entry, core_host::CoreHost};
+use gamegen_editor_native::request_with_id;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock, mpsc::Sender},
+};
+use uuid::Uuid;
+
+use super::view::{Event, Facts, Signing};
+
+type Result<T> = std::result::Result<T, String>;
+
+const LABEL: &str = "GameGen Android APK export";
+static HOST_INSTANCE: OnceLock<Uuid> = OnceLock::new();
+static SESSION: OnceLock<Uuid> = OnceLock::new();
+static CORE_INSTANCE: OnceLock<Uuid> = OnceLock::new();
+
+/// 进程内稳定的主机、会话与 Core 实例标识；重启后生成新的标识。
+fn instance(cell: &'static OnceLock<Uuid>) -> String {
+    cell.get_or_init(Uuid::new_v4).to_string()
+}
+
+fn signing() -> Signing {
+    // Java 在独立执行器查询身份；pending 时短暂等待同一查询，不重复发起创建。
+    for _ in 0..50 {
+        let Ok(raw) = android_entry::signing_identity_status_blocking() else {
+            return Signing::Error("ANDROID_SIGNING_UNAVAILABLE".into());
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            return Signing::Error("ANDROID_SIGNING_UNAVAILABLE".into());
+        };
+        match value["status"].as_str() {
+            Some("absent") => return Signing::Absent,
+            Some("pending") => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Some("ready") => {
+                return match value["certificateSha256"].as_str() {
+                    Some(fingerprint) => Signing::Ready(fingerprint.to_owned()),
+                    None => Signing::Error("ANDROID_SIGNING_UNAVAILABLE".into()),
+                };
+            }
+            Some("error") => {
+                return Signing::Error(
+                    value["code"].as_str().unwrap_or("ANDROID_SIGNING_UNAVAILABLE").to_owned(),
+                );
+            }
+            _ => return Signing::Error("ANDROID_SIGNING_UNAVAILABLE".into()),
+        }
+    }
+    Signing::Pending
+}
+
+/// 发布页只读预检：读取 APK 目标文档、签名身份，并尝试固定安装代次。失败只给出错误码。
+pub(crate) fn collect_facts(host: &mut CoreHost, project: &str, documents: &[Value]) -> Facts {
+    let mut facts = Facts::default();
+    for row in documents.iter().filter(|row| row["kind"] == "project.export") {
+        let Some(id) = row["id"].as_str() else { continue };
+        let Ok(doc) = request_with_id(
+            host,
+            Uuid::new_v4(),
+            "document.read",
+            Some(project),
+            None,
+            json!({"documentId": id}),
+        ) else {
+            continue;
+        };
+        if doc["body"]["target"] == "apk" {
+            if let (Some(id), Some(version)) = (doc["documentId"].as_str(), doc["versionId"].as_str()) {
+                facts.target = Some((id.to_owned(), version.to_owned(), doc["body"].clone()));
+            }
+            break;
+        }
+    }
+    facts.signing = signing();
+    facts.installation = Some(AndroidInstallation::stage().map(|staged| staged.generation().to_owned()));
+    facts
+}
+
+/// 签名适配只接受 no_backup 或缓存目录下的私有路径；作业槽放 no_backup，避免系统清理缓存时丢失对账实物。
+fn slot_root(projects_root: &Path) -> Result<PathBuf> {
+    let data = projects_root
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("APK_SLOT_UNAVAILABLE")?;
+    let root = data.join("no_backup").join("apk-slots");
+    std::fs::create_dir_all(&root).map_err(|_| "APK_SLOT_UNAVAILABLE".to_owned())?;
+    std::fs::canonicalize(&root).map_err(|_| "APK_SLOT_UNAVAILABLE".to_owned())
+}
+
+/// 在 Core 线程调用：以当前修订固定 game_export 快照后立即返回，后台线程完成登记与全部阶段。
+/// 调用方须保证工程可写、编辑已保存，且 export 来自同一修订的 document.read。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start(
+    host: &mut CoreHost,
+    projects_root: &Path,
+    project: &str,
+    branch: &str,
+    directory: &str,
+    head: &str,
+    export: ExportDocument,
+    events: Sender<Event>,
+) -> Result<()> {
+    let root = std::path::absolute(projects_root).map_err(|_| "PROJECT_ROOT_INVALID")?;
+    let project_root = std::fs::canonicalize(root.join(directory))
+        .map_err(|_| "PROJECT_ROOT_INVALID".to_owned())?;
+    let slots = slot_root(&root)?;
+    // 固定快照的请求号同时是作业的保留请求号：重启后按它查回原回执，不重复固定。
+    let capture = Uuid::new_v4();
+    let reply = request_with_id(
+        host,
+        capture,
+        "snapshot.capture",
+        Some(project),
+        Some(head),
+        json!({"purpose":"game_export","label":LABEL}),
+    )?;
+    let field = |key: &str| {
+        reply[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "SNAPSHOT_VALIDATION_FAILED".to_owned())
+    };
+    let snapshot = json!({
+        "projectId": field("projectId")?, "branchId": field("branchId")?,
+        "snapshotId": field("snapshotId")?, "headRevision": field("headRevision")?,
+        "manifestHash": field("manifestHash")?, "schemaCatalogHash": field("schemaCatalogHash")?,
+    });
+    if snapshot["projectId"] != project || snapshot["branchId"] != branch || snapshot["headRevision"] != head {
+        return Err("EXPORT_VIEW_STALE".into());
+    }
+    let consumer = field("consumerId")?;
+    let sibling = host.sibling(&root)?;
+    let source = SourceBinding {
+        project_id: project.into(),
+        branch_id: branch.into(),
+        directory: directory.into(),
+        host_instance_id: instance(&HOST_INSTANCE),
+        session_id: instance(&SESSION),
+        core_instance_id: instance(&CORE_INSTANCE),
+    };
+    let claim = Uuid::new_v4();
+    std::thread::Builder::new()
+        .name("apk-export".into())
+        .spawn(move || {
+            run(sibling, root, source, snapshot, consumer, capture, claim, export, slots, project_root, events)
+        })
+        .map_err(|_| "APK_EXPORT_THREAD_UNAVAILABLE".to_owned())?;
+    Ok(())
+}
+
+/// 后台线程主体：固定安装代次、登记作业，然后逐阶段推进；任何失败都如实回传。
+#[allow(clippy::too_many_arguments)]
+fn run(
+    host: CoreHost,
+    root: PathBuf,
+    source: SourceBinding,
+    snapshot: Value,
+    consumer: String,
+    capture: Uuid,
+    claim: Uuid,
+    export: ExportDocument,
+    slots: PathBuf,
+    project_root: PathBuf,
+    events: Sender<Event>,
+) {
+    let mut job = None;
+    let result = (|| -> Result<Value> {
+        let staged = AndroidInstallation::stage()?;
+        let installation: Arc<dyn super::worker::Installation> = staged;
+        let options = installation.options(&export.id)?;
+        // 输出范围绑定本作业的私有槽；系统选择器给出的目的地另记在 publish 回执。
+        let command = json!({
+            "method":"artifact.prepare","snapshot":snapshot,"profileId":PROFILE,"options":options,
+            "inputGrants":[],"outputScopeHash":super::worker::digest(slots.to_string_lossy().as_bytes()),
+        });
+        let mut jobs = ApkJobs::open(&host, &root)?;
+        let (id, retain) = jobs.claim_with_retain(claim, capture, &source, &snapshot, &options, &command)?;
+        jobs.retained(&id, &retain, &consumer)?;
+        let _ = events.send(Event::Started { job: id.clone() });
+        job = Some(id.clone());
+        let mut worker = Worker::new(&host, &mut jobs, installation.clone(), slots, project_root)?;
+        worker.host_port = Some(Arc::new(AndroidHostPort) as Arc<dyn HostPort>);
+        let sender = events.clone();
+        let observed = id.clone();
+        worker.observer = Some(Box::new(move |progress| {
+            let _ = sender.send(Event::Stage {
+                job: observed.clone(),
+                stage: progress.stage,
+                state: progress.state,
+            });
+        }));
+        let outcome = worker.advance(&id, &export);
+        let stages = STAGES
+            .iter()
+            .map(|(stage, _)| {
+                jobs.stage(&id, stage).map(|row| {
+                    json!({"stage": stage, "state": row.state, "diagnostics": row.diagnostics, "receipt": row.receipt})
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(json!({
+            "jobId": id,
+            "outcome": outcome.as_ref().ok(),
+            "error": outcome.as_ref().err(),
+            "stages": stages,
+        }))
+    })();
+    let _ = events.send(Event::Finished { job: job.unwrap_or_default(), result });
+}

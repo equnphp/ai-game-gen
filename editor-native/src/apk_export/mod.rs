@@ -10,6 +10,8 @@ mod assembler_tests;
 mod png_cook_tests;
 // 导出作业的持久化：与 H5 共用 jobs-v1 作业库，七个阶段记在 job_stages.stage_id。
 pub(crate) mod jobs;
+// 发布页与导出作业之间的事件和事实类型，路线中立。
+pub(crate) mod view;
 // 把预检、编译、投影与组装串成一个作业的 worker。
 pub(crate) mod worker;
 #[cfg(test)]
@@ -24,3 +26,7 @@ pub(crate) mod installation_index;
 mod installation_index_tests;
 #[cfg(target_os = "android")]
 pub(crate) mod installation_android;
+#[cfg(target_os = "android")]
+pub(crate) mod host_android;
+#[cfg(target_os = "android")]
+pub(crate) mod runner;

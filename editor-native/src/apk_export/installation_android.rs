@@ -135,6 +135,45 @@ pub(crate) struct Staged {
 }
 static SELECTED: OnceLock<Mutex<Option<Arc<Staged>>>> = OnceLock::new();
 
+// 临时目录仅由本次调用持有；所有核验完成前不能成为正式代次。
+struct StageDirectory { path: PathBuf, destination: PathBuf, temporary: bool }
+impl StageDirectory {
+    fn new(path: PathBuf, generation: &str) -> Result<Self> {
+        let parent = path.parent().ok_or_else(fail)?;
+        let name = path.file_name().and_then(|v| v.to_str()).ok_or_else(fail)?;
+        let prefix = format!(".apk-stage-{generation}-");
+        let temporary = name.strip_prefix(&prefix).is_some_and(|suffix| !suffix.is_empty());
+        if !path.is_absolute() || parent.file_name().and_then(|v|v.to_str()) != Some("apk-export") ||
+            (!temporary && name != generation) ||
+            !fs::symlink_metadata(&path).is_ok_and(|m|m.is_dir() && !m.file_type().is_symlink()) {
+            return Err(fail());
+        }
+        Ok(Self { destination: parent.join(generation), path, temporary })
+    }
+    fn publish(&mut self) -> Result<PathBuf> {
+        if self.temporary {
+            use std::os::unix::ffi::OsStrExt;
+            let source = std::ffi::CString::new(self.path.as_os_str().as_bytes()).map_err(|_| fail())?;
+            let dest = std::ffi::CString::new(self.destination.as_os_str().as_bytes()).map_err(|_| fail())?;
+            // RENAME_NOREPLACE 保证并发时不覆盖其他已存在的代次；内核不支持时安全拒绝。
+            let status = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(),
+                libc::AT_FDCWD, dest.as_ptr(), 1u32) };
+            if status != 0 { return Err("APK_INSTALLATION_PUBLISH_FAILED".into()); }
+            self.temporary = false;
+            self.path = self.destination.clone();
+        }
+        Ok(self.path.clone())
+    }
+}
+impl Drop for StageDirectory {
+    fn drop(&mut self) {
+        if self.temporary {
+            // 只清理由本次调用创建且名称已约束的临时目录，不触碰正式代次。
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 impl AndroidInstallation {
     /// 后台调用通过事件线程桥访问 Activity；不在持锁期间等待事件队列。
     pub(crate) fn stage() -> Result<Arc<Staged>> {
@@ -150,8 +189,8 @@ impl AndroidInstallation {
                 return Ok(existing.clone());
             }
         }
-        let root = PathBuf::from(android_entry::stage_apk_export_blocking(&current.generation)?);
-        if !root.is_absolute() || fs::symlink_metadata(&root).map_err(|_| fail())?.file_type().is_symlink() { return Err(fail()); }
+        let mut directory = StageDirectory::new(PathBuf::from(android_entry::stage_apk_export_blocking(&current.generation)?), &current.generation)?;
+        let root = directory.path.clone();
         let installation = read_checked(&root, "installation.json", current.bytes, &current.sha256)?;
         let index = parse_installation(&current, &installation)?;
         if index.value["targetRulesetHash"] != RULE || index.value["runtimeProfileId"] != PROFILE { return Err(fail()); }
@@ -214,7 +253,7 @@ impl AndroidInstallation {
         let doc = core_host::parse_bound_json(&evidence,8_388_608).map_err(|_|fail())?;
         let assembler_role=index.roles.get("assembler").ok_or_else(fail)?;
         let header:Vec<_>=doc["sourceFiles"].as_array().ok_or_else(fail)?.iter().filter(|row|
-            row["path"].as_str().is_some_and(|p|p=="native/artifact/android_player/package_c.h" || p=="artifact/android_player/package_c.h")).collect();
+            row["path"].as_str().is_some_and(|p|p=="native/artifact/android_player/package_c.h" || p=="artifact/android_player/package_c.h" || p=="src/native/artifact/android_player/package_c.h")).collect();
         if serde_json::to_vec(&doc).map_err(|_|fail())? != evidence || doc["schema"]!="gg-apk-assembler-build-inputs/1" ||
             doc["hostPlatform"]!="android-arm64" || doc["contractSha256"]!=assembler_role["contractSha256"] ||
             header.len()!=1 || header[0]["sha256"]!=assembler_role["headerSha256"] ||
@@ -226,12 +265,14 @@ impl AndroidInstallation {
         let symbol = unsafe { libc::dlsym(module.handle() as *mut libc::c_void, c"gg_android_player_private_assemble_v1".as_ptr()) };
         if symbol.is_null() { return Err("APK_ASSEMBLER_SYMBOL_MISSING".into()); }
         let entry: AssembleFn = unsafe { std::mem::transmute(symbol) };
-        let staged = Arc::new(Staged { root, native, editor_apk, editor_dex_names, index, index_sha256: current.sha256, roles, credential,
-            module: Arc::new(module), entry, assembler_hash, assembler_build: build });
+        let mut staged = Staged { root, native, editor_apk, editor_dex_names, index, index_sha256: current.sha256, roles, credential,
+            module: Arc::new(module), entry, assembler_hash, assembler_build: build };
         // 构建输入、身份和本进程实际映射必须属于同一代，失败不缓存、不开放加工。
         staged.cooker_build()?;
         staged.runtime_pair()?;
         staged.config_binding()?;
+        staged.root = directory.publish()?;
+        let staged = Arc::new(staged);
         let mut selected = SELECTED.get_or_init(|| Mutex::new(None)).lock().map_err(|_| fail())?;
         if let Some(existing) = selected.as_ref() {
             if existing.index.generation != staged.index.generation || existing.index_sha256 != staged.index_sha256 || existing.credential != staged.credential {
@@ -245,6 +286,9 @@ impl AndroidInstallation {
 }
 
 impl Staged {
+    /// 已固定的安装代次名；供发布页显示离线就绪状态。
+    pub(crate) fn generation(&self) -> &str { &self.index.generation }
+
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         let row = self.index.files.get(path).ok_or_else(fail)?;
         match row.storage.as_str() {

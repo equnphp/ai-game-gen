@@ -128,6 +128,31 @@ enum ActivityMethod {
     ApkExportIndex,
     StageApkExport,
     EditorApkSource,
+    ApkExportHost(String),
+    ApkExportHostPoll,
+    ApkExportOpen,
+}
+
+// 后台 worker 经事件线程提交工单，Java 方法只入队不执行耗时操作。
+pub(crate) fn apk_export_host_submit(method: &str, request: &str) -> Result<String, String> {
+    apk_activity_call(ActivityMethod::ApkExportHost(method.to_owned()), request)
+}
+
+pub(crate) fn apk_export_host_poll(ticket: &str) -> Result<String, String> {
+    apk_activity_call(ActivityMethod::ApkExportHostPoll, ticket)
+}
+
+/// 结果页“打开”：把已写出的文档交给系统。只接受选择器回执里的 content 地址。
+pub(crate) fn apk_export_open(locator: &str) -> Result<(), String> {
+    if locator.len() > 4096
+        || !locator.starts_with("content://")
+        || !locator.bytes().all(|b| (0x20..0x7f).contains(&b))
+    {
+        return Err("SAF_LOCATOR_INVALID".into());
+    }
+    activity_call(ActivityMethod::ApkExportOpen, locator)
+        .map(|_| ())
+        .map_err(|_| "ANDROID_HOST_CALL_FAILED".into())
 }
 
 // 只在事件线程取签名 APK 内的索引；后台作业使用随后固定的代次。
@@ -147,7 +172,14 @@ fn apk_activity_call(call: ActivityMethod, argument: &str) -> Result<String, Str
     if on_event {
         activity_call(call, argument).map_err(|_| "ANDROID_HOST_CALL_FAILED".into())
     } else {
-        activity_call_blocking(call, argument, std::time::Duration::from_secs(60))
+        // 轮询工单可能要等用户在系统选择器里完成操作：期间窗口暂停出帧，任务会在恢复后的第一帧执行。
+        // 等待上限覆盖 worker 的十五分钟对账期限，避免用户仍在选择时被提前判为超时。
+        let timeout = if matches!(call, ActivityMethod::ApkExportHostPoll) {
+            std::time::Duration::from_secs(960)
+        } else {
+            std::time::Duration::from_secs(60)
+        };
+        activity_call_blocking(call, argument, timeout)
     }
 }
 
@@ -156,7 +188,42 @@ pub(crate) fn apk_export_index_blocking() -> Result<String, String> {
 }
 
 pub(crate) fn stage_apk_export_blocking(generation: &str) -> Result<String, String> {
-    apk_activity_call(ActivityMethod::StageApkExport, generation)
+    if ACTIVE.with(|active| active.borrow().is_some()) {
+        return activity_call(ActivityMethod::StageApkExport, generation)
+            .map_err(|_| "ANDROID_HOST_CALL_FAILED".into());
+    }
+    let generation = generation.to_owned();
+    let (send, receive) = std::sync::mpsc::channel();
+    let expired = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let task_expired = expired.clone();
+    on_event_thread(move || {
+        let result = activity_call(ActivityMethod::StageApkExport, &generation);
+        // 超时和投递共用锁，避免超时瞬间投递成功但接收方已经放弃临时目录。
+        let abandoned = match task_expired.lock() {
+            Ok(flag) if !*flag => send.send(result).err().map(|e|e.0),
+            _ => Some(result),
+        };
+        if let Some(Ok(path)) = abandoned {
+                let path = std::path::PathBuf::from(path);
+                let prefix = format!(".apk-stage-{generation}-");
+                if path.is_absolute() && path.parent().and_then(|p|p.file_name()).and_then(|s|s.to_str()) == Some("apk-export") &&
+                    path.file_name().and_then(|s|s.to_str()).and_then(|s|s.strip_prefix(&prefix)).is_some_and(|s|!s.is_empty()) {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+        }
+    })?;
+    match receive.recv_timeout(std::time::Duration::from_secs(60)) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(())) => Err("ANDROID_HOST_CALL_FAILED".into()),
+        Err(_) => {
+            let mut flag = expired.lock().map_err(|_| "ANDROID_HOST_CALL_FAILED")?;
+            match receive.try_recv() {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(())) => Err("ANDROID_HOST_CALL_FAILED".into()),
+                Err(_) => { *flag = true; Err("ANDROID_HOST_CALL_TIMEOUT".into()) }
+            }
+        }
+    }
 }
 
 pub(crate) fn signing_identity_status_blocking() -> Result<String, String> {
@@ -189,6 +256,19 @@ fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
             let arg = env.new_string(argument)?;
             let args = [JValue::Object(&arg)];
             let method = match call {
+                ActivityMethod::ApkExportHost(name) => {
+                    let operation = env.new_string(name.as_str())?;
+                    let values = [JValue::Object(&operation), JValue::Object(&arg)];
+                    let value = env.call_method(
+                        activity.as_ref(),
+                        jni_str!("apkExportHost"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                        &values,
+                    )?.l()?;
+                    return env.cast_local::<JString>(value)?.try_to_string(env);
+                }
+                ActivityMethod::ApkExportHostPoll => jni_str!("apkExportHostPoll"),
+                ActivityMethod::ApkExportOpen => jni_str!("apkExportOpen"),
                 ActivityMethod::Text => jni_str!("editText"),
                 ActivityMethod::Signing => jni_str!("signingIdentity"),
                 ActivityMethod::StageApkExport => jni_str!("stageApkExport"),

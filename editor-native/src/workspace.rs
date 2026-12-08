@@ -202,10 +202,20 @@ impl Editor {
                 }
             }
             Place::Publish => {
-                // 3D 工程用新发布画板；2D 工程在导出任务接入新画板前继续用既有导出面板。
+                // 3D 工程用新发布画板；Android 的 2D 工程用 APK 目标页；其余平台在导出任务接入新画板前继续用既有导出面板。
                 if self.project_dimension() == "3D" {
                     self.publish_page(ui);
-                } else if let Some(panel) = self.exports.as_mut() {
+                }
+                #[cfg(target_os = "android")]
+                if self.project_dimension() != "3D" {
+                    if self.exports.is_some() {
+                        self.apk_publish_page(ui);
+                    } else {
+                        self.pending(ui);
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                if self.project_dimension() != "3D" && let Some(panel) = self.exports.as_mut() {
                     #[cfg(all(windows, target_arch = "x86_64"))]
                     let hwnd = {
                         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -227,7 +237,9 @@ impl Editor {
                     if let crate::export_panel::Intent::Run(action) = intent {
                         self.send(action);
                     }
-                } else {
+                }
+                #[cfg(not(target_os = "android"))]
+                if self.project_dimension() != "3D" && self.exports.is_none() {
                     self.pending(ui);
                 }
             }
@@ -431,6 +443,35 @@ impl Editor {
             Some(WorkflowIntent::SeeFailedStep) => self.go(Place::Evidence, ui.ctx()),
             Some(WorkflowIntent::BackToScene) => self.go(Place::Scene, ui.ctx()),
             None => {}
+        }
+    }
+
+    /// Android 的 2D 发布页：APK 独立目标设置、构建预检与产物详情；数据取本机事实与真实作业事件。
+    #[cfg(target_os = "android")]
+    fn apk_publish_page(&mut self, ui: &mut egui::Ui) {
+        self.apk.sync(&self.view.apk);
+        let facts = self.view.apk.clone();
+        let intent = self.apk.show(ui, self.map_copy, &self.view, &facts, self.busy, self.view.exports.as_deref());
+        match intent {
+            Some(crate::apk_panel::Intent::Save { project, revision, doc, operations, request_id }) => self.send(
+                Action::WriteDocument { project, revision, target: doc, operations, request_id },
+            ),
+            Some(crate::apk_panel::Intent::Build(events)) => self.send(Action::Apk(events)),
+            Some(crate::apk_panel::Intent::Components) => self.components = Some(Default::default()),
+            Some(crate::apk_panel::Intent::CreateSigning) => {
+                // Java 在独立执行器创建密钥；这里只发起创建，结果由随后的本机事实读取确认。
+                if let Err(code) = crate::android_entry::signing_identity(true) {
+                    self.notice = code;
+                }
+                self.send(Action::ApkFacts);
+            }
+            Some(crate::apk_panel::Intent::Refresh) => self.send(Action::ApkFacts),
+            Some(crate::apk_panel::Intent::OpenDocument(locator)) => {
+                if let Err(code) = crate::android_entry::apk_export_open(&locator) {
+                    self.notice = code;
+                }
+            }
+            Some(crate::apk_panel::Intent::BackToSettings) | None => {}
         }
     }
 

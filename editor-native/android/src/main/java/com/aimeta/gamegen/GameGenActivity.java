@@ -18,6 +18,7 @@ import com.google.androidgamesdk.gametextinput.State;
 // 使用锁定版本的原生 Activity 生命周期。Rust 负责编辑器入口和 Core 加载。
 public final class GameGenActivity extends GameActivity {
     private final AssetDocuments docs = new AssetDocuments(this);
+    private final ApkDocumentWriter apkDocuments = new ApkDocumentWriter(this);
     private static native void editorBack();
     private static native void editorTextChanged();
     private final EditorTextInput textInput = new EditorTextInput(this);
@@ -89,6 +90,35 @@ public final class GameGenActivity extends GameActivity {
         return LocalSigningIdentity.invoke(getApplicationContext(), operation);
     }
 
+    // 签名作业只在后台队列执行，事件线程只返回工单。
+    public String apkExportHost(String method, String requestJson) {
+        if ("publish".equals(method)) return apkDocuments.begin(this, requestJson);
+        return ApkExportHost.submit(getApplicationContext(), method, requestJson);
+    }
+
+    public String apkExportHostPoll(String ticket) {
+        String document = apkDocuments.poll(ticket);
+        return document != null ? document : ApkExportHost.poll(ticket);
+    }
+
+    // 结果页“打开”：把已写出的文档交给系统安装器或可打开它的应用。
+    public String apkExportOpen(String locator) {
+        try {
+            android.net.Uri uri = android.net.Uri.parse(locator);
+            if (!"content".equals(uri.getScheme())) return "failed";
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, "application/vnd.android.package-archive")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                } catch (RuntimeException ignored) { }
+            });
+            return "ok";
+        } catch (RuntimeException failure) {
+            return "failed";
+        }
+    }
+
     // 仅返回系统安装的 base APK 来源，DEX 字节仍由 Rust 只读核验。
     public String editorApkSource() {
         try { return getApplicationInfo().sourceDir; }
@@ -113,7 +143,7 @@ public final class GameGenActivity extends GameActivity {
         }
     }
 
-    // 先复制到新建私有目录，再以不覆盖已有代次的方式发布；Rust 在使用前重核全部字节。
+    // 只建立临时目录；Rust 完整核验后才允许发布为正式代次。
     public synchronized String stageApkExport(String generation) {
         if (generation == null || !generation.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
                 || generation.contains("..")) return null;
@@ -139,7 +169,7 @@ public final class GameGenActivity extends GameActivity {
                 }
                 return destination.toAbsolutePath().toString();
             }
-            temporary = java.nio.file.Files.createTempDirectory(root, ".apk-stage-");
+            temporary = java.nio.file.Files.createTempDirectory(root, ".apk-stage-" + generation + "-");
             final android.content.res.AssetManager assets = getAssets();
             class Copy {
                 int count;
@@ -175,10 +205,10 @@ public final class GameGenActivity extends GameActivity {
                         || child.endsWith(".") || child.contains("..")) return null;
                 copier.item(base + "/" + child, temporary.resolve(child), 1);
             }
-            // 不传 REPLACE_EXISTING：其他作业已创建目标时必须失败并保留其内容。
-            java.nio.file.Files.move(temporary, destination);
+            // 所有权交给 Rust；失败由接收方清理，成功后原子发布。
+            String stagedPath = temporary.toAbsolutePath().toString();
             temporary = null;
-            return destination.toAbsolutePath().toString();
+            return stagedPath;
         } catch (Exception failure) {
             return null;
         } finally {
@@ -194,7 +224,7 @@ public final class GameGenActivity extends GameActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (!docs.result(requestCode, resultCode, data)) {
+        if (!apkDocuments.result(requestCode, resultCode, data) && !docs.result(requestCode, resultCode, data)) {
             super.onActivityResult(requestCode, resultCode, data);
         }
     }
@@ -202,6 +232,7 @@ public final class GameGenActivity extends GameActivity {
     @Override
     protected void onDestroy() {
         try {
+            apkDocuments.close();
             docs.close();
         } finally {
             super.onDestroy();

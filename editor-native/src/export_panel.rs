@@ -141,6 +141,12 @@ impl Catalog {
         })
     }
 }
+impl Catalog {
+    /// 已保存的场景文档 (id, 名称)，供 APK 目标页选择启动场景。
+    pub(crate) fn scenes(&self) -> &[(String, String)] {
+        &self.scenes
+    }
+}
 struct Form {
     doc: String,
     existing: bool,

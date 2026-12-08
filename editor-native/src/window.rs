@@ -58,6 +58,7 @@ pub(crate) fn open(
                 workflow: Default::default(),
                 capture: Default::default(),
                 publish: Default::default(),
+                apk: Default::default(),
                 clip: Default::default(),
                 tuning: Default::default(),
                 imports: Default::default(),
@@ -154,6 +155,8 @@ struct Editor {
     capture: capture_panel::CapturePanel,
     /// 发布与导出页的目标选择、画质预览与 Mac 架构选项。
     publish: publish_panel::PublishPanel,
+    /// APK 目标页的草稿、选项与后台导出作业进度。
+    apk: crate::apk_panel::Panel,
     /// 预告剪辑页的片段顺序、播放头与标题字幕。
     clip: clip_panel::ClipPanel,
     /// 试玩调参页的草稿、基准与审阅阶段。
@@ -231,6 +234,7 @@ impl Editor {
             if let Some(panel) = &mut self.exports {
                 panel.receive(&update.view, &update.result);
             }
+            self.apk.receive(&update.view, &update.result);
             if let Some(panel) = &mut self.graph {
                 panel.receive(&update.view, &update.result);
             }
@@ -824,6 +828,8 @@ impl eframe::App for Editor {
 #[cfg(target_os = "android")]
 crate::android_entry::run_pending();
 self.receive();
+        // APK 导出作业在独立线程运行；每帧取出阶段事件，未结束时持续重绘。
+        self.apk.poll(ui.ctx());
         if ui
             .ctx()
             .data(|d| d.get_temp::<usize>(egui::Id::unique("theme-locale")))
@@ -845,12 +851,16 @@ self.receive();
                 .exports
                 .as_ref()
                 .is_some_and(crate::export_panel::ExportPanel::dirty)
+            || self.apk.dirty()
+            || self.apk.running()
             || self.map.as_ref().is_some_and(Workspace::blocks_close);
         #[cfg(target_os = "android")]
         if crate::android_entry::take_back()
             || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack))
         {
-            if self
+            if self.apk.dismiss_overlay() {
+                ui.ctx().request_repaint();
+            } else if self
                 .exports
                 .as_mut()
                 .is_some_and(|panel| panel.dismiss_overlay())
