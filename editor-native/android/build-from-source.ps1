@@ -11,7 +11,13 @@ param(
     [Parameter(Mandatory)] [string]$Gradle,
     [Parameter(Mandatory)] [string]$OutputDir,
     [ValidateRange(1, 256)] [int]$Jobs = 6,
-    [switch]$ResolveOnline
+    [switch]$ResolveOnline,
+    # 可选：APK 导出安装代次输出根（base APK 先行构建后，由 build_generation.py 生成）与同代组装器共享库。
+    [string]$ApkExportGeneration,
+    [string]$ApkAssembler,
+    [string]$ApkExportSchema,
+    # 记录 rustc 与链接命令行，供同代 cooker 构建输入生成器解析。
+    [switch]$CargoVerbose
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,6 +94,7 @@ try {
     $cargoArgs = @('build', '--manifest-path', $cargoManifest, '--lib', '--target', $rustTarget,
                     '--target-dir', $rustBuild, '--release', '--locked', '--jobs', $Jobs)
     if (-not $ResolveOnline) { $cargoArgs += '--offline' }
+    if ($CargoVerbose) { $cargoArgs += '-vv' }
     & $Cargo @cargoArgs *> "$out/cargo-build.log"
     if ($LASTEXITCODE -ne 0) { throw "Rust library build failed. See $out/cargo-build.log" }
 } finally {
@@ -109,6 +116,11 @@ $packageArgs = @{
     Python = $Python
     OutputDir = "$out/package"
     ResolveOnline = $ResolveOnline
+}
+if ($ApkExportGeneration) {
+    $packageArgs.ApkExportGeneration = $ApkExportGeneration
+    $packageArgs.ApkAssembler = $ApkAssembler
+    if ($ApkExportSchema) { $packageArgs.ApkExportSchema = $ApkExportSchema }
 }
 $apk = & "$PSScriptRoot/assemble-debug.ps1" @packageArgs
 $receipt = [ordered]@{

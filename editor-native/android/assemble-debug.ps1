@@ -8,7 +8,11 @@ param(
     [Parameter(Mandatory)] [string]$Gradle,
     [Parameter(Mandatory)] [string]$OutputDir,
     [string]$Python = 'python',
-    [switch]$ResolveOnline
+    [switch]$ResolveOnline,
+    # APK 导出材料：build_generation.py 的输出根与同代组装器共享库；两者必须同时提供。
+    [string]$ApkExportGeneration,
+    [string]$ApkAssembler,
+    [string]$ApkExportSchema
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,7 +90,14 @@ $toolchain | ConvertTo-Json | Set-Content -LiteralPath "$out/toolchain-versions.
 $stage = "$out/stage"
 $gradleBuild = "$out/gradle"
 $inputTool = "$PSScriptRoot/package_inputs.py"
-& $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage
+# 未提供 APK 导出材料时沿旧路径组包（不含 APK 导出能力）；提供时由打包器核对同代清单与组装器。
+$apkExport = @()
+if ($ApkExportGeneration) {
+    if (-not $ApkAssembler) { throw 'ApkExportGeneration requires ApkAssembler.' }
+    $apkExport = @('--apk-export-generation', $ApkExportGeneration, '--apk-assembler', $ApkAssembler)
+    if ($ApkExportSchema) { $apkExport += @('--apk-export-schema', $ApkExportSchema) }
+}
+& $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage @apkExport
 if ($LASTEXITCODE -ne 0) { throw "Input staging failed (exit $LASTEXITCODE)." }
 
 $previousSdk = $env:ANDROID_HOME
