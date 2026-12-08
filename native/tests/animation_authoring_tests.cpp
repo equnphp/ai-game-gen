@@ -3,6 +3,7 @@
 #include "core/document/document.hpp"
 #include "artifact/animation/sprite_sources.hpp"
 #include "engine/catalog.hpp"
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -161,6 +162,17 @@ int main(int argc, char** argv) {
         rotation["path"] = "/transform/rotation";
         rotation["keys"][1]["value"]["value"] = 180;
         clip_body["tracks"].push_back(std::move(rotation));
+        auto position_y = track(scene, entity);
+        position_y["path"] = "/transform/y";
+        position_y["keys"][1]["value"]["value"] = -7;
+        clip_body["tracks"].push_back(std::move(position_y));
+        for (const auto* path : {"/transform/scaleY", "/transform/scaleX"}) {
+            auto scale = track(scene, entity);
+            scale["path"] = path;
+            scale["keys"][0]["value"]["value"] = 1;
+            scale["keys"][1]["value"]["value"] = 2;
+            clip_body["tracks"].push_back(std::move(scale));
+        }
         commit(h, project, Json::array({create_clip(clip, clip_body)}));
         check(read_doc(h, project, clip) == clip_body, "剪辑正文未正确读回");
         const auto snap = h.data(request("snapshot.capture", {{"purpose", "archive"}, {"label", "动画版本"}}, project, head(h, project)));
@@ -201,9 +213,15 @@ int main(int argc, char** argv) {
         };
         const auto compiled = fixed_sources();
         const auto& lowered = compiled.animation_plan.at("players").at(0).at("tracks");
-        check(lowered.at(0).at("fieldId") == "local.rotation" && lowered.at(1).at("fieldId") == "local.x",
-              "轨道没有按运行时字段排序");
-        check(lowered.at(0).at("keys").at(1).at("value") == std::numbers::pi, "作者旋转未转换成运行弧度");
+        const std::array<std::pair<std::string_view, double>, 5> expected = {{
+            {"local.rotation", std::numbers::pi}, {"local.scaleX", 2}, {"local.scaleY", 2}, {"local.x", 10}, {"local.y", -7},
+        }};
+        check(lowered.size() == expected.size(), "没有降低全部 TRS 轨道");
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto& [field, end] = expected[i];
+            check(lowered.at(i).at("fieldId") == field && lowered.at(i).at("keys").at(1).at("value") == end,
+                  "TRS 轨道顺序或运行值不符");
+        }
         check(compiled.cache_preimage.at("clipRows").size() == 1 &&
               compiled.animation_plan.at("snapshotRef") == ref_for_compile, "输入闭包未固定真实快照");
         check(read_doc(h, project, scene).at("entities").at(entity).at("components").at(player) == component, "播放器未持久化");
@@ -237,6 +255,14 @@ int main(int argc, char** argv) {
             project, head(h, project)));
         check(after_animation.at("schemaCatalogHash") == public_e, "移除最后一处动画后没有恢复公开 E");
         check(fixed_sources().animation_plan == compiled.animation_plan, "移除当前动画破坏了固定历史快照");
+        h.data(request("snapshot.release", {{"consumerId", consumer_id}}, project));
+        bool rejected_released = false;
+        try {
+            (void)fixed_sources();
+        } catch (const Error& error) {
+            rejected_released = error.code == "SNAPSHOT_CONSUMER_INVALID";
+        }
+        check(rejected_released, "动画编译读取已释放的快照租约");
         h.data(request("project.close", Json::object(), project));
         std::cout << "animation authoring passed\n"; return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
