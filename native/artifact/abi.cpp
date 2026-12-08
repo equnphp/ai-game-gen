@@ -32,6 +32,9 @@ struct GgaContext {
     // APK 主视口首片：首次 submit 前绑定一次同代安装身份，之后该 context 只服务这一条路线。
     std::optional<gg::artifact::apk_webview::Binding> apk;
     GgapkBrokerV1 apk_broker{};
+    // 正常安装路线使用 v2：把同一保留快照的 Settings2 原字节一并交给宿主 Cook。v1/v2 同一 context 只绑定其一。
+    GgapkPngBrokerV2 apk_png_broker{};
+    bool apk_png_v2=false;
     bool route_started=false;
 #ifdef GG_AUDIO_DEV
     // H5 WebAudio 私有路线：首次 submit 前绑定一次，之后该 context 只服务这一条路线。
@@ -166,8 +169,11 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
                 // APK 首片：同一 Quad80/SpriteHost 编译路径，PNG 加工经宿主 broker 同步完成。
                 gg::require(context->apk.has_value(),"APK_ROUTE_UNBOUND");
                 auto compiled=gg::artifact::apk_webview::compile(*context->source,context->settings,*context->plan,*context->apk,
-                    gg::artifact::apk_webview::broker_cook(context->apk_broker),[context]{context->checkpoint();});
+                    context->apk_png_v2 ? gg::artifact::apk_webview::broker_cook_v2(context->apk_png_broker)
+                        : gg::artifact::apk_webview::broker_cook(context->apk_broker),[context]{context->checkpoint();});
                 manifest=std::move(compiled.bundle.manifest);blocks=std::move(compiled.bundle.blocks);
+                // 来源闭包封存为 source-result.json：投影阶段按 sourceResultHash 核对实际工件的来源。
+                source_result=compiled.source_closure.dump();source_result_hash=gg::hash(source_result);
             } else if(audio) {
 #ifdef GG_AUDIO_DEV
                 gg::require(context->webaudio.has_value(),"AUDIO_ROUTE_UNBOUND");
@@ -186,14 +192,14 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
             std::uint64_t total=raw.size();for(const auto& [key,bytes]:blocks)total+=bytes.size();
             // ArtifactRef大小为manifest与资源块总字节数，ready控制文件不属于内容清单。
             data={{"artifact",{{"artifactId",artifact},{"contentHash",hash},{"manifestHash",hash},{"bytes",std::to_string(total)},{"kind","runtime_bundle"}}},{"diagnostics",gg::Json::array()}};
-            if(audio)data["sourceResultHash"]=source_result_hash;
+            if(audio || apk)data["sourceResultHash"]=source_result_hash;
             auto reply=gg::Json{{"protocolVersion","1.0"},{"requestId",id},{"ok",true},{"data",data}}.dump();
             gg::require(reply.size()<=8388608-context->cached_bytes,"REQUEST_CACHE_FULL");
             entry->second.result.reserve(reply.size());context->result.reserve(reply.size());
             gg::ArtifactOutput output(context->artifact_root,artifact);
             for(const auto& [key,bytes]:blocks){context->checkpoint();output.block(key,bytes);}
             // 来源结果先于 ready 标记写稳；标记发布后工件与控制文件一起可见。
-            if(audio){context->checkpoint();output.source_result(source_result,source_result_hash);}
+            if(audio || apk){context->checkpoint();output.source_result(source_result,source_result_hash);}
             context->checkpoint();output.publish(raw);
             entry->second.result=reply;context->result=reply;context->cached_bytes+=reply.size();return 0;
         }
@@ -226,6 +232,21 @@ int32_t ggapk_bind_v1(GgaContext* context,const void* utf8,uint32_t n,const Ggap
     try {
         context->apk.emplace(gg::artifact::apk_webview::parse_binding(std::string_view(static_cast<const char*>(utf8),n)));
         context->apk_broker=*broker;
+        return GGAPK_BIND_OK;
+    }catch(const gg::Error&){return GGAPK_BIND_REJECTED;}
+    catch(const gg::Json::exception&){return GGAPK_BIND_REJECTED;}
+    catch(const std::bad_alloc&){return GGAPK_BIND_NO_MEMORY;}
+    catch(...){return GGAPK_BIND_REJECTED;}
+}
+int32_t ggapk_bind_v2(GgaContext* context,const void* utf8,uint32_t n,const GgapkPngBrokerV2* broker) {
+    // 布局、版本与函数指针先核；绑定不使用消息结果槽，失败不改变 context 状态。
+    if(!context || !utf8 || n==0 || n>65536 || !broker || broker->size!=sizeof(GgapkPngBrokerV2) ||
+        broker->version!=2 || !broker->cook)return GGAPK_BIND_INVALID;
+    if(context->apk || context->route_started)return GGAPK_BIND_ALREADY_BOUND;
+    try {
+        context->apk.emplace(gg::artifact::apk_webview::parse_binding(std::string_view(static_cast<const char*>(utf8),n)));
+        context->apk_png_broker=*broker;
+        context->apk_png_v2=true;
         return GGAPK_BIND_OK;
     }catch(const gg::Error&){return GGAPK_BIND_REJECTED;}
     catch(const gg::Json::exception&){return GGAPK_BIND_REJECTED;}

@@ -283,4 +283,16 @@ sprite_png::Cook broker_cook(const GgapkBrokerV1& broker) {
         return sprite_png::Cooked{state.descriptor.dump(), std::move(state.pixels), std::move(state.preimage)};
     };
 }
+
+sprite_png::Cook broker_cook_v2(const GgapkPngBrokerV2& broker) {
+    return [&broker](const Json& request, std::string_view png, std::string_view metadata, std::string_view settings) {
+        AcceptState state;
+        const auto wire = request.dump();
+        // Settings2 原字节来自同一保留快照（Builder::document 已读），由宿主 cooker 核对其长度、摘要与单位。
+        const auto status = broker.cook(broker.user, view(wire), view(png), view(metadata), view(settings),
+            accept_result, &state);
+        require(status == 0 && state.called && state.valid, "COOK_FAILED");
+        return sprite_png::Cooked{state.descriptor.dump(), std::move(state.pixels), std::move(state.preimage)};
+    };
+}
 }

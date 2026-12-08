@@ -22,5 +22,7 @@ BuildPlan prepare(SnapshotReadPort&, const std::string& settings_id, const Json&
 sprite_png::Output compile(SnapshotReadPort& source, const std::string& settings_id, const BuildPlan&, const Binding&,
                            const sprite_png::Cook& cook, const std::function<void()>& checkpoint);
 // 把宿主 broker 的同步 PNG 加工包装成精灵编译器的 Cook；回调内不向宿主抛异常。
+// v1 只供夹具使用（不带 Settings2 原字节）；正常安装路线必须使用 v2。
 sprite_png::Cook broker_cook(const GgapkBrokerV1& broker);
+sprite_png::Cook broker_cook_v2(const GgapkPngBrokerV2& broker);
 }

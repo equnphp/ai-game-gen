@@ -1191,6 +1191,7 @@ dependencies = [
  "eframe",
  "egui",
  "flate2",
+ "gg-image-cooker",
  "jni",
  "libc",
  "roxmltree",
@@ -1246,6 +1247,20 @@ dependencies = [
  "libc",
  "r-efi 6.0.0",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gg-image-cooker"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "png",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

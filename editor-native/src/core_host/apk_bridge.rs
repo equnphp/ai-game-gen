@@ -1,4 +1,4 @@
-//! APK 主视口首片只使用当前 Core 宿主绑定的 Artifact 库：私有绑定 `ggapk_bind_v1` 与提交 `ggapk_submit_v1`
+//! APK 主视口首片只使用当前 Core 宿主绑定的 Artifact 库：私有绑定 `ggapk_bind_v2` 与提交 `ggapk_submit_v1`
 //! 保留自己的请求空间，不与 H5 私有方法或旧 compile ABI 混用。模块文件核验与装载沿用 native_module。
 use super::{CoreHost, ffi::Api, native_module, wire};
 use serde_json::{Value, json};
@@ -45,10 +45,11 @@ impl Bytes {
 }
 
 type Accept = unsafe extern "C" fn(*mut c_void, Bytes, Bytes, Bytes) -> i32;
-type Cook = unsafe extern "C" fn(*mut c_void, Bytes, Bytes, Bytes, Accept, *mut c_void) -> i32;
+// v2：request、png、metadata、settings 四份字节按序同步交给宿主，settings 是同一保留快照的 Settings2 原字节。
+type Cook = unsafe extern "C" fn(*mut c_void, Bytes, Bytes, Bytes, Bytes, Accept, *mut c_void) -> i32;
 type Bind = unsafe extern "C" fn(Context, *const c_void, u32, *const Broker) -> i32;
 
-/// 与 C 头 `GgapkBrokerV1`（沿用 Ggh5WebaudioBrokerV1）相同的 24 字节布局：size 必须等于 sizeof、version 为 1。
+/// 与 C 头 `GgapkPngBrokerV2` 相同的 24 字节布局：size 必须等于 sizeof、version 为 2。
 #[repr(C)]
 struct Broker {
     size: u32,
@@ -65,8 +66,8 @@ pub struct CookedImage {
     pub preimage: Vec<u8>,
 }
 
-type CookHandler = dyn FnMut(&[u8], &[u8], &[u8]) -> Result<CookedImage, String>;
-struct CookState(Box<CookHandler>);
+type CookHandler = dyn FnMut(&[u8], &[u8], &[u8], &[u8]) -> Result<CookedImage, String>;
+struct CookState(Box<CookHandler>, Arc<AtomicBool>);
 
 const MIB: usize = 1024 * 1024;
 
@@ -76,22 +77,28 @@ unsafe extern "C" fn image_cook(
     request: Bytes,
     png: Bytes,
     metadata: Bytes,
+    settings: Bytes,
     accept: Accept,
     sink: *mut c_void,
 ) -> i32 {
     if user.is_null() || sink.is_null() {
         return -1;
     }
-    let (Some(request), Some(png), Some(metadata)) = (
+    let (Some(request), Some(png), Some(metadata), Some(settings)) = (
         unsafe { request.checked(16 * 1024) },
         unsafe { png.checked(64 * MIB) },
         unsafe { metadata.checked(2 * MIB) },
+        unsafe { settings.checked(2 * MIB) },
     ) else {
         return -1;
     };
+    // 宿主在解码前后检查取消；解码中途没有额外中断承诺。
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let state = unsafe { &mut *user.cast::<CookState>() };
-        let image = (state.0)(request, png, metadata).map_err(|_| ())?;
+        if state.1.load(Ordering::Acquire) {
+            return Err(());
+        }
+        let image = (state.0)(request, png, metadata, settings).map_err(|_| ())?;
         if !(1..=4 * MIB).contains(&image.descriptor.len())
             || !(1..=256 * MIB).contains(&image.rgba.len())
             || !(1..=MIB).contains(&image.preimage.len())
@@ -162,7 +169,7 @@ impl Functions {
             release: symbol!("gga_result_release", Release),
             cancel: symbol!("gga_cancel", Cancel),
             close: symbol!("gga_close", Release),
-            apk_bind: symbol!("ggapk_bind_v1", Bind),
+            apk_bind: symbol!("ggapk_bind_v2", Bind),
         })
     }
 }
@@ -246,10 +253,11 @@ impl ApkBridge {
     }
 
     /// 绑定同代安装身份（八个字段的 JSON 原字节由调用方按合同生成）与 PNG 加工回调；同一上下文只允许一次。
+    /// 回调依次收到 request、PNG、metadata 与同一保留快照的 Settings2 原字节；宿主不补造 Settings2。
     pub(crate) fn bind(
         &mut self,
         binding: &Value,
-        mut handler: impl FnMut(&[u8], &[u8], &[u8], &AtomicBool) -> Result<CookedImage, String>
+        mut handler: impl FnMut(&[u8], &[u8], &[u8], &[u8], &AtomicBool) -> Result<CookedImage, String>
         + 'static,
     ) -> Result<(), String> {
         if self.cook_handler.is_some() {
@@ -260,12 +268,16 @@ impl ApkBridge {
             return Err("LIMIT_EXCEEDED".into());
         }
         let cancelled = self.cancellation.1.clone();
-        let mut state = Box::new(CookState(Box::new(move |request, png, metadata| {
-            handler(request, png, metadata, &cancelled)
-        })));
+        let flag = cancelled.clone();
+        let mut state = Box::new(CookState(
+            Box::new(move |request, png, metadata, settings| {
+                handler(request, png, metadata, settings, &cancelled)
+            }),
+            flag,
+        ));
         let broker = Broker {
             size: std::mem::size_of::<Broker>() as u32,
-            version: 1,
+            version: 2,
             user: std::ptr::from_mut(state.as_mut()).cast(),
             cook: image_cook,
         };

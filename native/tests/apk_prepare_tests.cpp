@@ -229,6 +229,36 @@ template<class Work> std::string rejected(Work work) {
     try { work(); } catch (const Error& error) { return error.code; }
     return {};
 }
+// v2 broker 替身：记录宿主 Cook 收到的四份字节，并按状态决定是否调用 accept。
+struct FakeCook {
+    std::string descriptor = "{\"cookKey\":\"sha256:abc\"}", pixels = "rgba-bytes", preimage = "{\"recipeVersion\":\"gg-image-rgba8-1\"}";
+    std::string request, png, metadata, settings;
+    std::string delivered_descriptor, delivered_pixels, delivered_preimage;
+    int calls = 0, accept_status = 0, cook_status = 0;
+    bool accepted = false;
+};
+Ggh5Bytes cook_bytes(const std::string& text) {
+    return {reinterpret_cast<const std::uint8_t*>(text.data()), static_cast<std::uint32_t>(text.size())};
+}
+std::string cook_text(Ggh5Bytes bytes) { return {reinterpret_cast<const char*>(bytes.data), bytes.size}; }
+// sink 属于 C++ 包装自己的接收状态，替身不读取它；交付内容与状态经 user 指向的替身记录，
+// accept 的返回码原样作为 cook 的结果（宿主被拒时不得报告成功）。
+int32_t fake_cook(void* user, Ggh5Bytes request, Ggh5Bytes png, Ggh5Bytes metadata, Ggh5Bytes settings,
+                  Ggh5WebaudioAccept accept, void* sink) {
+    auto* state = static_cast<FakeCook*>(user);
+    ++state->calls;
+    state->request = cook_text(request);
+    state->png = cook_text(png);
+    state->metadata = cook_text(metadata);
+    state->settings = cook_text(settings);
+    if (state->cook_status) return state->cook_status;
+    state->delivered_descriptor = state->descriptor;
+    state->delivered_pixels = state->pixels;
+    state->delivered_preimage = state->preimage;
+    const auto status = accept(sink, cook_bytes(state->descriptor), cook_bytes(state->pixels), cook_bytes(state->preimage));
+    state->accepted = status == 0;
+    return status;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -257,6 +287,32 @@ int main(int argc, char** argv) {
             check(rejected([&] { (void)artifact::apk_webview::parse_binding(bad.dump()); }) == "BINDING_INVALID", "foreign profile rejected");
             bad = valid; bad["compilerBuild"] = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
             check(rejected([&] { (void)artifact::apk_webview::parse_binding(bad.dump()); }) == "COMPILER_BUILD_MISMATCH", "compiler identity bound");
+        }
+        stage = "cook";
+        {
+            // v2 把同一保留快照的 Settings2 原字节与 PNG、metadata、request 一并交给宿主，结果原样返回。
+            FakeCook fake;
+            const GgapkPngBrokerV2 broker{sizeof(GgapkPngBrokerV2), 2, &fake, fake_cook};
+            const auto cook = artifact::apk_webview::broker_cook_v2(broker);
+            const Json request = {{"source", {{"assetId", "asset"}}}};
+            const auto cooked = cook(request, "png-bytes", "metadata-bytes", "settings-bytes");
+            check(fake.calls == 1 && fake.accepted && fake.request == request.dump() && fake.png == "png-bytes" &&
+                fake.metadata == "metadata-bytes" && fake.settings == "settings-bytes",
+                "v2 cook forwards all four byte views: calls=" + std::to_string(fake.calls) + " accepted=" +
+                std::to_string(fake.accepted) + " request=[" + fake.request + "] png=[" + fake.png + "] metadata=[" +
+                fake.metadata + "] settings=[" + fake.settings + "]");
+            check(cooked.descriptor == fake.descriptor && cooked.rgba == fake.pixels && cooked.preimage == fake.preimage &&
+                fake.delivered_descriptor == fake.descriptor, "cook returns exactly what accept delivered");
+            fake = FakeCook{};
+            fake.cook_status = -5;
+            check(rejected([&] { (void)cook(request, "png", "metadata", "settings"); }) == "COOK_FAILED", "cook failure is reported");
+            // 描述符不是规范 JSON 原字节时 C++ 接收端拒绝，宿主必须把这个失败如实带回。
+            fake = FakeCook{};
+            fake.descriptor = "{ \"cookKey\": \"sha256:abc\" }";
+            check(rejected([&] { (void)cook(request, "png", "metadata", "settings"); }) == "COOK_FAILED", "accept rejection is reported");
+            fake = FakeCook{};
+            fake.preimage.clear();
+            check(rejected([&] { (void)cook(request, "png", "metadata", "settings"); }) == "COOK_FAILED", "empty preimage is rejected");
         }
         stage = "primary";
         const auto primary = build(root / "primary", "primary");

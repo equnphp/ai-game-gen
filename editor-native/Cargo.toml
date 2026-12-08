@@ -22,6 +22,9 @@ uuid = { version = "=1.18.1", features = ["v4"] }
 unicode-width = "=0.2.3"
 # 随包插图的 PNG 解压；各平台共用同一实现。
 flate2 = "=1.1.11"
+# APK 出包的进程内 PNG 加工：Android 正式链接；其它平台仅测试期使用同一库跑负例与固定向量。
+[dev-dependencies]
+gg-image-cooker = { path = "../native/artifact/image_cooker" }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=30.0.0", default-features = false, features = ["dx12", "wgsl"] }
@@ -33,6 +36,8 @@ wgpu = { version = "=30.0.0", default-features = false, features = ["vulkan", "w
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "=0.37.0", default-features = false, features = ["android-game-activity"] }
+# 进程内 PNG 加工随编辑器原生库静态链接（gg-apk-png-cooker-identity/1）。
+gg-image-cooker = { path = "../native/artifact/image_cooker" }
 jni = "=0.22.4"
 roxmltree = "=0.21.2"
 libc = "=0.2.191"
