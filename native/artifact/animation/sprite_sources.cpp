@@ -19,25 +19,33 @@ const Document& document(SnapshotReadPort& source, const std::string& id, std::s
     return doc;
 }
 
-std::string runtime_field(const std::string& path) {
+std::pair<std::string, std::string> channel_for(const std::string& path, const Json& entity, bool tint) {
     static const auto tracks = parse(animation_tracks_json).at("tracks");
     for (const auto& row : tracks) {
-        if (row.at("authorPath") == path && row.at("componentType").is_null()) return text(row.at("id"));
+        if (row.at("authorPath") == path && row.at("componentType").is_null()) return {text(row.at("id")), {}};
     }
-    // 当前固定作者注册只降低 TRS。tint 须由独立的可保存精灵来源注册接入。
-    require(!(path.starts_with("/components/") && path.ends_with("/data/tint")), "CAPABILITY_NOT_IMPLEMENTED");
-    throw Error("ANIMATION_TRACK_UNREGISTERED");
+    constexpr std::string_view prefix = "/components/", suffix = "/data/tint";
+    require(path.starts_with(prefix) && path.ends_with(suffix), "ANIMATION_TRACK_UNREGISTERED");
+    require(tint, "CAPABILITY_NOT_IMPLEMENTED");
+    // 作者、降低结果与渲染 draw 共用同一组件 UUID，不能以实体下第一个精灵代替。
+    auto id = path.substr(prefix.size(), path.size() - prefix.size() - suffix.size());
+    const auto& components = entity.at("components");
+    require(uuid(id) && components.contains(id), "ANIMATION_TRACK_TARGET");
+    const auto& sprite = components.at(id);
+    require(sprite.at("type") == "sprite2d" && sprite.at("schemaVersion") == 1 &&
+            sprite.at("enabled") == true, "ANIMATION_TRACK_TARGET");
+    return {"sprite.tint", std::move(id)};
 }
 
 Json lower_tracks(const Document& clip, const std::string& scene, const std::string& owner,
-                  std::size_t& track_count, std::size_t& key_count,
+                  const Json& entity, bool tint, std::size_t& track_count, std::size_t& key_count,
                   const std::function<void()>& checkpoint) {
-    std::map<std::string, Json> channels;
+    std::map<std::pair<std::string, std::string>, Json> channels;
     for (const auto& track : clip.body.at("tracks")) {
         checkpoint();
         const auto& target = track.at("target");
         require(target.at("scopeDocumentId") == scene && target.at("id") == owner, "ANIMATION_TRACK_TARGET");
-        auto field = runtime_field(text(track.at("path")));
+        auto [field, component] = channel_for(text(track.at("path")), entity, tint);
         const auto& values = track.at("keys");
         require(++track_count <= 1024 && values.size() <= 65536 - key_count, "ANIMATION_PLAN_LIMIT");
         key_count += values.size();
@@ -48,9 +56,10 @@ Json lower_tracks(const Document& clip, const std::string& scene, const std::str
             if (field == "local.rotation") scalar = scalar.get<double>() * (std::numbers::pi / 180.0);
             keys.push_back({{"tick", key.at("tick")}, {"easing", key.at("easing")}, {"value", std::move(scalar)}});
         }
-        Json row = {{"fieldId", field}, {"targetEntityId", owner}, {"targetComponentId", nullptr},
+        Json row = {{"fieldId", field}, {"targetEntityId", owner},
+            {"targetComponentId", component.empty() ? Json(nullptr) : Json(component)},
             {"valueType", track.at("valueType")}, {"keys", std::move(keys)}};
-        require(channels.emplace(std::move(field), std::move(row)).second,
+        require(channels.emplace(std::pair{std::move(field), std::move(component)}, std::move(row)).second,
                 "ANIMATION_TRACK_DUPLICATE");
     }
     Json result = Json::array();
@@ -66,8 +75,8 @@ RetainedSources read_retained_sources(SnapshotReadPort& source, const Json& snap
     require(source.purpose() == "game_export", "SNAPSHOT_CONSUMER_INVALID");
     require(snapshot_ref.is_object() && snapshot_ref.size() == 6 && snapshot_ref == source.reference(),
             "SNAPSHOT_IDENTITY_MISMATCH");
-    require(snapshot_ref.at("schemaCatalogHash") == registry_hash(ModelRegistry::animation_1) &&
-            snapshot_ref.at("schemaCatalogHash") == binding.animation_registry_hash,
+    const auto registry = registry_from_hash(text(snapshot_ref.at("schemaCatalogHash")));
+    require(registry && includes_animation(*registry) && snapshot_ref.at("schemaCatalogHash") == binding.animation_registry_hash,
             "SNAPSHOT_CATALOG_UNSUPPORTED");
     require(binding.track_registry_hash == contracts::animation_track_registry_hash(),
             "ANIMATION_TRACK_REGISTRY_MISMATCH");
@@ -103,7 +112,8 @@ RetainedSources read_retained_sources(SnapshotReadPort& source, const Json& snap
             require(data.at("layer") == 0, "ANIMATION_PLAYER_LAYER_UNSUPPORTED");
             const auto& clip = document(source, text(data.at("clip").at("id")), "animation.clip", 1);
             require(clip.body.at("events").empty(), "ANIMATION_EVENTS_UNSUPPORTED");
-            auto tracks = lower_tracks(clip, scene.id, owner, track_count, key_count, checkpoint);
+            auto tracks = lower_tracks(clip, scene.id, owner, entity, *registry == ModelRegistry::animation_2,
+                                       track_count, key_count, checkpoint);
             Json row = {{"componentId", component_id}, {"ownerEntityId", owner}, {"clipId", clip.id},
                 {"clipVersionId", clip.version}, {"clipSourceHash", clip.content_hash},
                 {"durationTicks", clip.body.at("durationTicks")}, {"loop", clip.body.at("loop")},

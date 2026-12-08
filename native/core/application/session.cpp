@@ -478,7 +478,8 @@ Json Session::query(const Json& r, const Control&) {
         // 未绑定 C 的构建可枚举只读工程中的文档，但不能把 C 正文作为已支持模型返回。
         if(map_model::supports(d))require(includes_maps(active_author_registry()),"UNSUPPORTED_SCHEMA");
         if(scene3d_model::supports(d))require(scene3d_model::available(),"UNSUPPORTED_SCHEMA");
-        if(export_config(d))require(active_author_registry()==ModelRegistry::public_offline || active_author_registry()==ModelRegistry::animation_1,"UNSUPPORTED_SCHEMA");
+        const auto author_registry=active_author_registry();
+        if(export_config(d))require(author_registry==ModelRegistry::public_offline || includes_animation(author_registry),"UNSUPPORTED_SCHEMA");
         return {{"documentId",id},{"body",d.body},{"kind",d.kind},{"schemaVersion",d.schema},
                 {"versionId",d.version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
     }

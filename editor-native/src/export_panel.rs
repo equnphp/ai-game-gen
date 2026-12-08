@@ -68,7 +68,8 @@ impl Catalog {
             Some(crate::map_adoption::EXPORT_CATALOG) => {
                 "sha256:ccdf76796d988404f5985a32f47e1c3ad8ea6c35c992580d59eff67d319c224e"
             }
-            Some(crate::map_adoption::PUBLIC_CATALOG | crate::map_adoption::ANIMATION_CATALOG) => {
+            Some(crate::map_adoption::PUBLIC_CATALOG | crate::map_adoption::ANIMATION_CATALOG
+                | crate::map_adoption::ANIMATION_TINT_CATALOG) => {
                 "sha256:5f2d807ca6a0531fbe94e40511e46b3501c417ae18f8eb297d002742a45cee30"
             }
             _ => return Err("EXPORT_SCHEMA_UNAVAILABLE".into()),

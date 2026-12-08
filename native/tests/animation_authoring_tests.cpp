@@ -3,6 +3,7 @@
 #include "core/document/document.hpp"
 #include "artifact/animation/sprite_sources.hpp"
 #include "engine/catalog.hpp"
+#include "engine/resource.hpp"
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -26,6 +27,9 @@ struct Harness {
     explicit Harness(const std::string& root) : core(root) {}
     Json submit(const Json& input) {
         auto task = std::make_shared<Task>(); task->input = input.dump(); task->reservation = 3145728;
+        return submit(task);
+    }
+    Json submit(const std::shared_ptr<Task>& task) {
         core.enqueue(task);
         for (unsigned i = 0; i < 2000; ++i) {
             auto status = core.poll(task);
@@ -91,6 +95,30 @@ Json snapshot_ref(const Json& receipt) {
     for (const auto* field : {"projectId", "branchId", "snapshotId", "headRevision", "manifestHash", "schemaCatalogHash"})
         result[field] = receipt.at(field);
     return result;
+}
+
+std::string import_test_sprite(Harness& h, const std::string& project) {
+    // 生成的一像素 PNG 通过真实上传和采用事务接入作者工程。
+    const auto png = runtime::decode_base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=", 68);
+    const auto id = random_uuid();
+    const auto began = h.data(request("asset.upload_begin", {{"assetId", id}, {"byteLength", std::to_string(png.size())},
+        {"mediaType", "image/png"}, {"source", {{"kind", "local_file"}, {"displayName", "sprite.png"}}},
+        {"license", {{"identifier", "self-owned"}, {"status", "allowed"}}}, {"expectedHash", hash(png)}}, project));
+    const auto upload = text(began.at("uploadId"));
+    auto task = std::make_shared<Task>();
+    task->work = Work::Upload;
+    task->input = upload;
+    task->bytes = png;
+    task->reservation = png.size() + 4096;
+    check(h.submit(task).at("ok") == true, "精灵 PNG 上传失败");
+    h.data(request("asset.upload_finish", {{"uploadId", upload}}, project));
+    const Json metadata = {{"name", "sprite.png"}, {"logicalPath", "/Imported/" + id},
+        {"tags", Json::array()}, {"favorite", false}, {"assetType", "image"},
+        {"importSettings", {{"settingsKind", "image.default"}, {"settingsVersion", 1}, {"values", Json::object()}}},
+        {"provenance", {{"sourceKind", "local_file"}, {"sourceName", "sprite.png"}, {"sourceHash", hash(png)},
+            {"licenseId", "self-owned"}, {"attribution", ""}, {"commercialUse", "unknown"}, {"localOnly", true}}}};
+    commit(h, project, Json::array({{{"kind", "attach_asset"}, {"uploadId", upload}, {"metadata", metadata}}}));
+    return id;
 }
 }
 int main(int argc, char** argv) {
@@ -263,6 +291,62 @@ int main(int argc, char** argv) {
             rejected_released = error.code == "SNAPSHOT_CONSUMER_INVALID";
         }
         check(rejected_released, "动画编译读取已释放的快照租约");
+        const auto image = import_test_sprite(h, project);
+        const auto sprite_one = random_uuid(), sprite_two = random_uuid();
+        auto sprites = object;
+        sprites["components"] = Json::object();
+        for (const auto& id : {sprite_one, sprite_two}) {
+            sprites["components"][id] = {{"id", id}, {"type", "sprite2d"}, {"schemaVersion", 1}, {"enabled", true},
+                {"data", {{"asset", {{"kind", "asset"}, {"id", image}, {"type", "image"}, {"scopeDocumentId", nullptr}}},
+                    {"tint", "#ffffffff"}, {"anchor", {{"x", 0.5}, {"y", 0.5}}},
+                    {"layer", 0}, {"order", 0}, {"flipX", false}, {"flipY", false}}}};
+        }
+        const std::string tint_catalog = "sha256:610a1735717e1d8b0a65f79e0149bf6249fabdecdce8885877b46d8b5f1c8586";
+        const auto capture = [&] {
+            return h.data(request("snapshot.capture", {{"purpose", "game_export"}, {"label", "双精灵作者输入"}},
+                project, head(h, project)));
+        };
+        const auto entity_path = "/entities/" + entity;
+        commit(h, project, Json::array({set_field(scene, entity_path, sprites)}));
+        check(capture().at("schemaCatalogHash") == tint_catalog, "放入两只精灵时没有选择子注册");
+        auto tint = track(scene, entity);
+        tint["path"] = "/components/" + sprite_two + "/data/tint";
+        tint["valueType"] = "rgba";
+        tint["keys"][0]["value"] = {{"type", "rgba"}, {"value", "#102030ff"}};
+        tint["keys"][1]["value"] = {{"type", "rgba"}, {"value", "#445566ff"}};
+        const auto tint_clip = random_uuid(), tint_player = random_uuid();
+        const Json tint_body = {{"durationTicks", 10}, {"loop", false},
+            {"tracks", Json::array({tint})}, {"events", Json::array()}};
+        auto disabled_sprite = sprites;
+        disabled_sprite["components"][sprite_two]["enabled"] = false;
+        rejected(h, project, Json::array({set_field(scene, entity_path, disabled_sprite), create_clip(random_uuid(), tint_body)}),
+                 "禁用的目标精灵不接受 tint", "INVALID_REFERENCE");
+        auto color_player = component;
+        color_player["id"] = tint_player;
+        color_player["data"]["clip"]["id"] = tint_clip;
+        sprites["components"][tint_player] = color_player;
+        commit(h, project, Json::array({create_clip(tint_clip, tint_body), set_field(scene, entity_path, sprites)}));
+        const auto tint_snapshot = capture();
+        const auto tint_ref = snapshot_ref(tint_snapshot);
+        {
+            Store reader;
+            reader.open((dir / "Author.ggproject" / "project.sqlite").string(), false, true);
+            Transaction view(reader, Transaction::Access::read);
+            SnapshotReadPort source(reader, tint_ref, text(tint_snapshot.at("consumerId")), checkpoint);
+            auto tint_binding = binding;
+            tint_binding.animation_registry_hash = tint_catalog;
+            const auto result = artifact::sprite_animation::read_retained_sources(source, tint_ref,
+                settings_id, scene, tint_binding, checkpoint);
+            const auto& row = result.animation_plan.at("players").at(0).at("tracks").at(0);
+            check(row.at("fieldId") == "sprite.tint" && row.at("targetComponentId") == sprite_two &&
+                  row.at("keys").at(1).at("value") == "#445566ff", "tint 降低未保留目标组件 UUID 或颜色");
+        }
+        commit(h, project, Json::array({{{"kind", "remove_field"}, {"documentId", scene},
+            {"path", entity_path + "/components/" + tint_player}}, {{"kind", "delete_document"}, {"documentId", tint_clip}}}));
+        check(capture().at("schemaCatalogHash") == tint_catalog, "删掉 tint 后的双精灵仍需子注册");
+        commit(h, project, Json::array({{{"kind", "remove_field"}, {"documentId", scene},
+            {"path", entity_path + "/components/" + sprite_two}}}));
+        check(capture().at("schemaCatalogHash") == public_e, "只剩单精灵时应该回到公开 E");
         h.data(request("project.close", Json::object(), project));
         std::cout << "animation authoring passed\n"; return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

@@ -42,6 +42,17 @@ bool supports(const Document& document) {
     return document.kind == "animation.clip" && document.schema == 1 && document.body.is_object();
 }
 
+bool has_tint_track(const Document& document) {
+    if (!supports(document)) return false;
+    const auto tracks = document.body.find("tracks");
+    if (tracks == document.body.end() || !tracks->is_array()) return false;
+    for (const auto& track : *tracks) {
+        const auto path = track.find("path");
+        if (path != track.end() && path->is_string() && !tint_component(text(*path)).empty()) return true;
+    }
+    return false;
+}
+
 bool available() { return animation_registry::bound_registry_hash().has_value(); }
 
 const std::string& registry_hash() {
@@ -69,7 +80,7 @@ std::vector<Reference> references(const Document& document) {
 std::vector<ObjectIdentity> identities(const Document&) { return {}; }
 
 void validate(const Document& document, ModelRegistry registry) {
-    require(registry == ModelRegistry::animation_1 && available() && supports(document), "UNSUPPORTED_SCHEMA");
+    require(includes_animation(registry) && available() && supports(document), "UNSUPPORTED_SCHEMA");
     require(uuid(document.id) && document.body.dump().size() <= 1048576, "UNSUPPORTED_SCHEMA");
     schema_check_definition(Json{{"kind", document.kind}, {"schemaVersion", document.schema}, {"body", document.body}},
                             validation_schema(), "/$defs/clip");
@@ -111,7 +122,7 @@ void validate(const Document& document, ModelRegistry registry) {
     }
 }
 
-void validate_state(const State& state) {
+void validate_state(const State& state, ModelRegistry registry) {
     // 逐剪辑核对被引用实体与组件的归属，即使播放器尚未挂载也不绕过引用检查。
     for (const auto& [id, document] : state.documents) {
         if (!supports(document)) continue;
@@ -123,7 +134,8 @@ void validate_state(const State& state) {
                 const auto& components = entity.at("components");
                 require(components.contains(component), "INVALID_REFERENCE");
                 const auto& sprite = components.at(component);
-                require(sprite.at("type") == "sprite2d" && sprite.at("schemaVersion") == 2 &&
+                const int version = registry == ModelRegistry::animation_2 ? 1 : 2;
+                require(sprite.at("type") == "sprite2d" && sprite.at("schemaVersion") == version &&
                         sprite.at("enabled") == true, "INVALID_REFERENCE");
             }
             if (path == "/transform/scaleX" || path == "/transform/scaleY") {

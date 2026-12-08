@@ -103,11 +103,15 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/animation-track-registry.json" GG_
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-author.schema.json" GG_ANIMATION_AUTHOR_SCHEMA)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/registration.json" GG_ANIMATION_AUTHOR_REGISTRATION)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-registry.preimage.json" GG_ANIMATION_AUTHOR_REGISTRY)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/tint-core-registration.json" GG_ANIMATION_TINT_REGISTRATION)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/tint-core-registry.preimage.json" GG_ANIMATION_TINT_REGISTRY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/engine/animation-track-registry.json"
   "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-author.schema.json"
   "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/registration.json"
-  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-registry.preimage.json")
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-registry.preimage.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/tint-core-registration.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/tint-core-registry.preimage.json")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/sprite-host.schema.json" GG_SPRITE_HOST)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json" GG_AUDIO_HOST)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json")

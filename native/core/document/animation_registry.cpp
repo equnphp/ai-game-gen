@@ -39,4 +39,33 @@ const std::optional<std::string>& bound_registry_hash() {
     }();
     return result;
 }
+
+const std::optional<std::string>& bound_tint_registry_hash() {
+    static const std::optional<std::string> result = []() -> std::optional<std::string> {
+        try {
+            const auto& parent = bound_registry_hash();
+            if (!parent) return std::nullopt;
+            const auto preimage = parse(animation_tint_registry_json);
+            const auto reg = parse(animation_tint_registration_json);
+            const auto& parent_registration = registration();
+            // 子注册沿用已核过的作者 Schema 与轨道身份，并精确绑定双精灵规则原件。
+            if (hash(animation_tint_registry_json) != tint_catalog_hash ||
+                hash(reg.dump()) != tint_registration_hash ||
+                text(preimage.at("registrationHash")) != tint_registration_hash ||
+                text(preimage.at("authorSchemaHash")) != hash(animation_author_schema_json) ||
+                text(preimage.at("baseRegistryHash")) != *parent) return std::nullopt;
+            for (const auto* field : {"baseRegistryHash", "inheritedPublicRegistryHash",
+                                     "compileCatalogHash", "trackRegistryHash", "semantics"})
+                if (reg.at(field) != preimage.at(field)) return std::nullopt;
+            if (reg.at("trackRegistryHash") != parent_registration.at("trackRegistryHash") ||
+                reg.at("compileCatalogHash") != parent_registration.at("compileCatalogHash") ||
+                reg.at("inheritedPublicRegistryHash") != parent_registration.at("baseRegistryHash"))
+                return std::nullopt;
+            return std::string(tint_catalog_hash);
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }();
+    return result;
+}
 } // namespace gg::animation_registry

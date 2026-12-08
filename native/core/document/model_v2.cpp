@@ -120,8 +120,9 @@ const std::string& registry_hash(ModelRegistry registry) {
         }();
         return identity;
     }
-    if(registry==ModelRegistry::animation_1) {
-        const auto& value=animation_registry::bound_registry_hash();
+    if(includes_animation(registry)) {
+        const auto& value=registry==ModelRegistry::animation_2
+            ? animation_registry::bound_tint_registry_hash() : animation_registry::bound_registry_hash();
         require(value.has_value(),"UNSUPPORTED_SCHEMA");
         return *value;
     }
@@ -138,11 +139,13 @@ const std::string& registry_hash(ModelRegistry registry) {
     return *map;
 }
 ModelRegistry active_author_registry() {
+    if(animation_registry::bound_tint_registry_hash())return ModelRegistry::animation_2;
     return animation_registry::bound_registry_hash() ? ModelRegistry::animation_1 : ModelRegistry::public_offline;
 }
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(digest==registry_hash(ModelRegistry::public_offline))return ModelRegistry::public_offline;
     if(const auto& animation=animation_registry::bound_registry_hash();animation && digest==*animation)return ModelRegistry::animation_1;
+    if(const auto& tint=animation_registry::bound_tint_registry_hash();tint && digest==*tint)return ModelRegistry::animation_2;
     // 三条 scene3d 注册（现行与两条历史行）都识别为 scene3d；写入恒取现行哈希（registry_hash）。
     if(scene3d_model::known_registry_hash(std::string(digest)))return ModelRegistry::scene3d;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
@@ -167,11 +170,12 @@ bool component_container(const Document& doc) {
 }
 }
 ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
-    const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d || generation==ModelRegistry::animation_1;
+    const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d || includes_animation(generation);
     // 组件即使停用也选动画注册；未登记的 3D 混合状态不能写入。
-    bool animation=false, scene3d=false;
+    bool animation=false, tint=false, scene3d=false;
     for(const auto& [id,doc]:state.documents) {
         animation |= animation_model::supports(doc);
+        tint |= animation_model::has_tint_track(doc);
         scene3d |= scene3d_model::supports(doc);
         if(doc.kind!="scene" || doc.schema!=2)continue;
         // 选表可收到未校验候选；完整结构仍由作者 Schema 提供错误定位。
@@ -180,11 +184,19 @@ ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
         for(const auto& entity:*entities) {
             const auto components=entity.find("components");
             if(components==entity.end() || !components->is_object())continue;
-            for(const auto& component:*components)
-                if(component.is_object())animation |= component.value("type",Json(nullptr))=="animation.player";
+            unsigned sprites=0;
+            for(const auto& component:*components) {
+                if(!component.is_object())continue;
+                const auto type=component.value("type",Json(nullptr));
+                animation |= type=="animation.player";
+                if(type=="sprite2d" && component.value("schemaVersion",Json(nullptr))==1)++sprites;
+            }
+            // 禁用精灵仍占用作者组件身份，与启用状态共用子注册。
+            tint |= sprites>1;
         }
     }
-    require(!(animation && scene3d),"UNSUPPORTED_SCHEMA");
+    require(!((animation || tint) && scene3d),"UNSUPPORTED_SCHEMA");
+    if(tint)return ModelRegistry::animation_2;
     if(animation)return ModelRegistry::animation_1;
     if(scene3d)return ModelRegistry::scene3d;
     // 先判定 D 的存在，顺序不受工程里地图或行为图 UUID 排序影响。
@@ -251,7 +263,7 @@ const Json& animation_scene_schema() {
 }
 const Json& schema_root(const Document& doc,ModelRegistry registry=active_author_registry()) {
     if(animation_model::supports(doc))return animation_clip_schema();
-    if(registry==ModelRegistry::animation_1 && doc.kind=="scene" && doc.schema==2)return animation_scene_schema();
+    if(includes_animation(registry) && doc.kind=="scene" && doc.schema==2)return animation_scene_schema();
     if(export_config(doc))return export_schema();
     if(map_model::supports(doc))return map_schema();
     if(doc.kind=="graph" && doc.schema==2) {
@@ -341,7 +353,7 @@ void reference_type(const Json& value, const char* kind, const char* type) {
     if (value.is_null()) return;
     require(value.at("kind") == kind && value.at("type") == type, "INVALID_REFERENCE");
 }
-void scene_rules(const Document& doc) {
+void scene_rules(const Document& doc,ModelRegistry registry) {
     const auto& body = doc.body;
     const auto& entities = body.at("entities");
     require(!body.at("planes").empty(), "INVALID_REFERENCE");
@@ -368,7 +380,10 @@ void scene_rules(const Document& doc) {
             require(c.at("id") == component.key(), "INVALID_REFERENCE");
             const auto type = text(c.at("type"));
             const auto& data = c.at("data");
-            if (type != "graph.behavior" && type != "audio.source" && type != "physics.collider2d" && type != "animation.player")
+            const bool multiple_sprites=registry==ModelRegistry::animation_2 && doc.kind=="scene" &&
+                doc.schema==2 && type=="sprite2d" && c.at("schemaVersion")==1;
+            if (type != "graph.behavior" && type != "audio.source" && type != "physics.collider2d" &&
+                type != "animation.player" && !multiple_sprites)
                 require(singleton_types.insert(type).second, "INVALID_REFERENCE");
             if(type=="animation.player" && c.at("enabled").get<bool>())require(++enabled_players<=1,"INVALID_REFERENCE");
             if (type == "sprite2d") reference_type(data.at("asset"), "asset", "image");
@@ -422,13 +437,13 @@ void validate_model(const Document& doc,ModelRegistry registry) {
     }
     require(doc.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
     if(animation_model::supports(doc)) {
-        require(registry==ModelRegistry::animation_1,"UNSUPPORTED_SCHEMA");
+        require(includes_animation(registry),"UNSUPPORTED_SCHEMA");
         schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},animation_clip_schema());
-        animation_model::validate(doc);
+        animation_model::validate(doc,registry);
         return;
     }
     if(export_config(doc)) {
-        require(registry==ModelRegistry::project_export || registry==ModelRegistry::public_offline || registry==ModelRegistry::animation_1,"UNSUPPORTED_SCHEMA");
+        require(registry==ModelRegistry::project_export || registry==ModelRegistry::public_offline || includes_animation(registry),"UNSUPPORTED_SCHEMA");
         // 存储摘要选定原读者，D 必须实际具备冻结资料，不能用 E 解释历史 D 正文。
         const bool historical=registry==ModelRegistry::project_export;
         if(historical)require(bound_export_registry().has_value(),"UNSUPPORTED_SCHEMA");
@@ -461,7 +476,7 @@ void validate_model(const Document& doc,ModelRegistry registry) {
     // 图分析器自带完整作者格式校验，仅在历史 A 读者下另行限定旧格式。
     if(doc.kind!="graph" || registry==ModelRegistry::legacy)
         schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},root);
-    if (doc.kind == "scene" || doc.kind == "prefab") scene_rules(doc);
+    if (doc.kind == "scene" || doc.kind == "prefab") scene_rules(doc,registry);
     if (doc.kind == "input.map") {
         runtime::validate_input_map(doc.body);
     }
@@ -659,7 +674,7 @@ Json list_models(const Json& params) {
         auto scene3d=describe_model("scene3d",1);scene3d.erase("schemaJson");
         entries.emplace("scene3d@1",std::move(scene3d));
     }
-    if(registry==ModelRegistry::animation_1) {
+    if(includes_animation(registry)) {
         auto clip=describe_model("animation.clip",1);clip.erase("schemaJson");
         entries.emplace("animation.clip@1",std::move(clip));
     }
@@ -669,7 +684,7 @@ Json list_models(const Json& params) {
         auto item=describe_model(kind,version);item.erase("schemaJson");
         entries.emplace(kind+"@"+std::to_string(version),std::move(item));
     }
-    if(registry==ModelRegistry::public_offline || registry==ModelRegistry::animation_1){
+    if(registry==ModelRegistry::public_offline || includes_animation(registry)){
         auto config=describe_model("project.export",2);config.erase("schemaJson");entries.emplace("project.export@2",std::move(config));
     }
     if(includes_maps(registry))
