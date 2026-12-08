@@ -82,6 +82,8 @@ final class ApkDocumentWriter {
         // 保留中文等多语言名称，只替换路径分隔符和文件名禁用字符。
         String name = suggested.replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]", "_");
         while (name.startsWith(".") || name.startsWith("-")) name = name.substring(1);
+        // 空名或只含前导标点时使用可见名称，避免生成隐藏的“.apk”。
+        if (name.isEmpty()) name = "game";
         if (name.codePointCount(0, name.length()) > 120) name = name.substring(0, name.offsetByCodePoints(0, 120));
         if (!name.endsWith(".apk")) name = name + ".apk";
         return name;
