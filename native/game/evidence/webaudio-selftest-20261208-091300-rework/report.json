@@ -1,0 +1,212 @@
+{
+  "suite": "webaudio-host-self-test",
+  "fixtureNote": "500 Hz 夹具为页面内合成（与架构包 playback-500hz.wav 同规格）；正式验收以架构包 WAV 为准。",
+  "generatedAt": "2026-12-08T01:13:49.562Z",
+  "allPass": true,
+  "items": [
+    {
+      "id": "P01-pcm-bit-exact",
+      "pass": true,
+      "measured": {
+        "replyOk": true,
+        "replyMethod": "audio.buffer.load",
+        "replyRequestId": "33333333-3333-4333-8333-000000000001",
+        "state": "ready",
+        "length": 2,
+        "numberOfChannels": 2,
+        "sampleRate": 8000,
+        "bitsPlanes": [
+          [
+            "bf800000",
+            "00000000"
+          ],
+          [
+            "3f000000",
+            "3f7ffe00"
+          ]
+        ],
+        "readbackMode": "copyFromChannel 按声道平面读回",
+        "repeatState": "already_ready",
+        "zeroNodeCreated": true
+      },
+      "expected": {
+        "replyOk": true,
+        "replyMethod": "audio.buffer.load",
+        "state": "ready",
+        "repeatState": "already_ready",
+        "length": 2,
+        "numberOfChannels": 2,
+        "sampleRate": 8000,
+        "zeroNodeCreated": true,
+        "readbackMode": "copyFromChannel 按声道平面读回",
+        "bitsPlanes": [
+          [
+            "bf800000",
+            "00000000"
+          ],
+          [
+            "3f000000",
+            "3f7ffe00"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "P02-500hz-offline-render",
+      "pass": true,
+      "measured": {
+        "describeBackends": [
+          "webaudio_f32"
+        ],
+        "describeUnlocked": false,
+        "unlockOk": true,
+        "unlockEvents": 1,
+        "loadOk": true,
+        "loadState": "ready",
+        "startState": "scheduled",
+        "startEvidence": "web_audio_scheduled",
+        "startBackend": "webaudio_f32",
+        "prePeak": 0.25,
+        "nonzeroFrames": 16800,
+        "longestNonZeroRunFrames": 16800,
+        "peak": 0.125,
+        "rms": 0.125,
+        "zeroCrossings": 349,
+        "frequencyHz": 498.5714285714286
+      },
+      "expected": {
+        "describeBackends": [
+          "webaudio_f32"
+        ],
+        "describeUnlocked": false,
+        "unlockOk": true,
+        "unlockEvents": 1,
+        "loadOk": true,
+        "loadState": "ready|already_ready",
+        "startState": "scheduled",
+        "startEvidence": "web_audio_scheduled",
+        "startBackend": "webaudio_f32",
+        "prePeak": 0.25,
+        "nonzeroFrames": 16800,
+        "longestNonZeroRunFramesMin": 4800,
+        "peak": 0.125,
+        "peakTolerance": 0.005,
+        "rms": 0.125,
+        "rmsTolerance": 0.005,
+        "frequencyHz": 500,
+        "frequencyTolerance": 5
+      }
+    },
+    {
+      "id": "P03-state-generation",
+      "pass": true,
+      "measured": {
+        "aDescribeUnlocked": false,
+        "aUnlockCode": "AUDIO_CONTEXT_NOT_RUNNING",
+        "aState": "blocked",
+        "aEvidence": "gesture_required",
+        "aNodes": 0,
+        "bUnlockOk": true,
+        "bLoadOk": true,
+        "bState": "scheduled",
+        "bEvidence": "web_audio_scheduled",
+        "bNodeGeneration": 1,
+        "cPauseState": "paused",
+        "cGenAfterPause": 2,
+        "cResumeState": "scheduled",
+        "cGenAfterResume": 3,
+        "cEndedForStale": 0,
+        "dStopState": "stopped",
+        "dEndedAfterStop": 0,
+        "eState": "scheduled",
+        "eEndedForLoop": 0,
+        "fState": "scheduled",
+        "fFirstEnded": 1,
+        "fEvidence": "web_audio_onended",
+        "fPosition": [
+          "unavailable",
+          null,
+          null
+        ],
+        "fDuplicateTotal": 1,
+        "fStopAfterEndedState": "stopped",
+        "fTotalAfterAll": 1,
+        "gStartOk": true,
+        "gReleaseOk": true,
+        "gEndedAfterRelease": 0,
+        "gRequestDropped": true,
+        "eventSeqCount": 2,
+        "eventSeqsMonotonic": true,
+        "unlockEventCount": 1
+      },
+      "expected": {
+        "aDescribeUnlocked": false,
+        "aUnlockCode": "AUDIO_CONTEXT_NOT_RUNNING",
+        "aState": "blocked",
+        "aEvidence": "gesture_required",
+        "aNodes": 0,
+        "bUnlockOk": true,
+        "bLoadOk": true,
+        "bState": "scheduled",
+        "bEvidence": "web_audio_scheduled",
+        "bNodeGeneration": 1,
+        "cPauseState": "paused",
+        "cGenAfterPause": 2,
+        "cResumeState": "scheduled",
+        "cGenAfterResume": 3,
+        "cEndedForStale": 0,
+        "dStopState": "stopped",
+        "dEndedAfterStop": 0,
+        "eState": "scheduled",
+        "eEndedForLoop": 0,
+        "fState": "scheduled",
+        "fFirstEnded": 1,
+        "fEvidence": "web_audio_onended",
+        "fPosition": [
+          "unavailable",
+          null,
+          null
+        ],
+        "fDuplicateTotal": 1,
+        "fStopAfterEndedState": "stopped",
+        "fTotalAfterAll": 1,
+        "gStartOk": true,
+        "gReleaseOk": true,
+        "gEndedAfterRelease": 0,
+        "gRequestDropped": true,
+        "eventSeqsMonotonic": true,
+        "unlockEventCount": 1
+      }
+    },
+    {
+      "id": "P04-report-contract",
+      "pass": true,
+      "measured": {
+        "itemCount": 3,
+        "ids": [
+          "P01-pcm-bit-exact",
+          "P02-500hz-offline-render",
+          "P03-state-generation"
+        ],
+        "keySets": [
+          "expected+id+measured+pass",
+          "expected+id+measured+pass",
+          "expected+id+measured+pass"
+        ]
+      },
+      "expected": {
+        "itemCount": 3,
+        "ids": [
+          "P01-pcm-bit-exact",
+          "P02-500hz-offline-render",
+          "P03-state-generation"
+        ],
+        "keySets": [
+          "expected+id+measured+pass",
+          "expected+id+measured+pass",
+          "expected+id+measured+pass"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+T-2 Web Audio self-test rework run manifest
+Run URL: file:///I:/code/GameGen/native/game/webaudio-host/webaudio-host-test.html
+Browser: Google Chrome 158.0.8127.108
+Mode: headless=new, disabled GPU, isolated Chrome profile under %TEMP%, virtual-time-budget=30000
+Run command: & "C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new --disable-gpu --no-first-run --user-data-dir=<temp-profile> --virtual-time-budget=30000 --dump-dom "file:///I:/code/GameGen/native/game/webaudio-host/webaudio-host-test.html"
+Exit: 0
+DOM: chrome-temp-profile-dom.html (7881 bytes)
+Report copy: report.json (JSON parsed successfully)
+Top-level report result: allPass=true
+Fallback evidence: DOM head contains classic scripts webaudio-host.core.js and self-test.core.js; report was produced under file://.
+OfflineAudioContext sample-rate probe exit: 0
+OfflineAudioContext sample-rate probe result: {"requestedSampleRateHz":48000,"actualSampleRateHz":48000}
+P01-pcm-bit-exact: pass=true; planes=[[bf800000,00000000],[3f000000,3f7ffe00]]; length=2; channels=2; sampleRate=8000; repeatState=already_ready
+P02-500hz-offline-render: pass=true; loadState=ready; start=scheduled/web_audio_scheduled/webaudio_f32; prePeak=0.25; nonzeroFrames=16800; longestNonZeroRunFrames=16800; peak=0.125; rms=0.125; frequencyHz=498.5714285714286
+P03-state-generation: pass=true
+P04-report-contract: pass=true
+Startup note: an isolated Chrome profile under evidence on I: failed with exit 21 and created no profile; a %TEMP% isolated profile succeeded. The page/report itself was unaffected.

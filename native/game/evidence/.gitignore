@@ -1,4 +1,8 @@
-# 无头浏览器自测留下的独立配置目录与崩溃转储，不属于证据。
-**/chrome-*-profile/
+# 无头浏览器自测留下的独立配置目录、崩溃转储和诊断转储；仅报告与运行清单属于证据。
+**/chrome*profile/
 **/Crashpad/
+**/*-dom.html
+**/*-stderr.txt
+**/*-version*.txt
+**/sample-rate.*
 
