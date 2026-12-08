@@ -10,6 +10,10 @@ use uuid::Uuid;
 mod durable;
 pub use durable::{ServiceStoreBinding, SessionJournal, StoredSession};
 
+#[path = "opencode_session/read_only.rs"]
+mod read_only;
+pub use read_only::{ReadOnlySessionClient, SessionLookup, VerifiedService};
+
 pub const OPENAPI_SHA256: &str =
     "sha256:05be7298de072704de1b1d1b7140dab4c42c51cc96be5493b97f576de82c677e";
 const VERSION: &str = "1.3.14";
@@ -269,7 +273,8 @@ pub fn recover(journal: &mut impl Journal, scope: &SessionScope) -> Result<Optio
 pub fn messages_request(session: &KnownSession, limit: u16) -> Result<Request> {
     validate_scope(&session.scope)?;
     check_upstream_id(&session.upstream_id, "ses")?;
-    if limit == 0 {
+    // 固定查询只读一页。0 或超出界限不得让上游返回完整消息历史。
+    if !(1..=256).contains(&limit) {
         return Err("OPENCODE_MSG_LIMIT_INVALID".into());
     }
     Ok(Request {
