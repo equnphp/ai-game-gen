@@ -29,6 +29,7 @@ pub fn nodes(host: &mut CoreHost, project: &str) -> Result<Vec<Value>, String> {
         digest(REGISTRY_C),
         crate::map_adoption::EXPORT_CATALOG.to_owned(),
         crate::map_adoption::PUBLIC_CATALOG.to_owned(),
+        crate::map_adoption::ANIMATION_CATALOG.to_owned(),
     ]
     .iter()
     .any(|id| id == active)

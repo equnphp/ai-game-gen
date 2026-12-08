@@ -2,7 +2,7 @@
 use super::{Result, digest_json, hash_text, uuid_text};
 use crate::{
     core_host::{CoreHost, h5_bridge::Bridge},
-    h5_install::{Installation, PUBLIC_E, RULESET, WEBAUDIO_RULESET, hash},
+    h5_install::{Installation, RULESET, WEBAUDIO_RULESET, hash},
     request,
 };
 use serde::{Deserialize, Serialize};
@@ -65,12 +65,12 @@ impl Route {
 
     pub(super) fn capability(self, host: &CoreHost, scope: &Scope) -> Result<Value> {
         let (status, reason, selection_hash) = match self.load(host) {
-            Ok(installation) if scope.registry == PUBLIC_E => (
+            // project.read 公布的是活动作者注册；实际快照兼容性在 prepare 核对。
+            Ok(installation) => (
                 "available",
                 None,
                 Some(scope.selection_hash(self, &installation)?),
             ),
-            Ok(_) => ("not_wired", Some("H5_ROUTE_UNAVAILABLE"), None),
             Err(error) => match error.as_str() {
                 "H5_COMPONENT_REQUIRED" => ("missing", Some("H5_COMPONENT_REQUIRED"), None),
                 "H5_ROUTE_HOST_UNSUPPORTED" => {
@@ -110,7 +110,6 @@ impl Selection {
 
 pub(super) struct Scope {
     value: Value,
-    registry: Value,
     pub(super) version_id: String,
     pub(super) entry_scene_id: String,
 }
@@ -168,7 +167,6 @@ impl Scope {
         Ok(Self {
             value: json!({"projectId":project,"branchId":branch,"headRevision":revision,
                 "exportConfigDocumentId":config,"configVersionId":version_id}),
-            registry: info["schemaCatalogHash"].clone(),
             version_id,
             entry_scene_id,
         })

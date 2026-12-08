@@ -29,6 +29,9 @@ inline constexpr char bundle_12_json[]=R"GGSCHEMA(@GG_BUNDLE_12@)GGSCHEMA";
 // 精灵动画开发档：私有封套 Schema 与轨道注册。
 inline constexpr char animation_plan_json[]=R"GGSCHEMA(@GG_ANIMATION_PLAN@)GGSCHEMA";
 inline constexpr char animation_tracks_json[]=R"GGSCHEMA(@GG_ANIMATION_TRACKS@)GGSCHEMA";
+inline constexpr char animation_author_schema_json[]=R"GGANIMSCHEMA(@GG_ANIMATION_AUTHOR_SCHEMA@)GGANIMSCHEMA";
+inline constexpr char animation_author_registration_json[]=R"GGANIMREG(@GG_ANIMATION_AUTHOR_REGISTRATION@)GGANIMREG";
+inline constexpr char animation_author_registry_json[]=R"GGANIMPRE(@GG_ANIMATION_AUTHOR_REGISTRY@)GGANIMPRE";
 inline constexpr char sprite_host_json[]=R"GGHOSTIO(@GG_SPRITE_HOST@)GGHOSTIO";
 inline constexpr char audio_host_json[]=R"GGAUDIO(@GG_AUDIO_HOST@)GGAUDIO";
 inline constexpr char graph2_compile_json[]=R"GGSCHEMA(@GG_GRAPH2_COMPILE@)GGSCHEMA";

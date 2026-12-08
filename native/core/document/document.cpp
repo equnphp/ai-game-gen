@@ -2,6 +2,7 @@
 #include "core/document/document.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/model_v2.hpp"
+#include "core/document/animation_model.hpp"
 #include "core/document/scene3d_model.hpp"
 #include <algorithm>
 #include <cmath>
@@ -165,6 +166,7 @@ void validate_state(const State& s, const std::string& settings_id,ModelRegistry
             }
     // C 的几何及资源规则依赖完整候选，须等全局身份和引用全部解析完再执行。
     if(includes_maps(registry))map_model::validate_state(s);
+    if(registry==ModelRegistry::animation_1)animation_model::validate_state(s);
 }
 void apply_operations(State& s, const Json& operations) {
     for (const auto& op : operations) {
@@ -178,7 +180,7 @@ void apply_operations(State& s, const Json& operations) {
             }
             if(export_config(document)) {
                 // 离线导出文档只有注册表 D 可写，不能落入旧格式的通用创建分支。
-                require(active_author_registry()==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+                require(active_author_registry()==ModelRegistry::public_offline || active_author_registry()==ModelRegistry::animation_1,"UNSUPPORTED_SCHEMA");
                 require(s.format==2,"FORMAT_UPGRADE_REQUIRED");
             }
             if(map_model::supports(document)) {

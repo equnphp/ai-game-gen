@@ -2,6 +2,8 @@
 #include "core/document/model_v2.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/scene3d_model.hpp"
+#include "core/document/animation_registry.hpp"
+#include "core/document/animation_model.hpp"
 #include "engine/math2d.hpp"
 #include "engine/input.hpp"
 #include "engine/graph.hpp"
@@ -118,6 +120,11 @@ const std::string& registry_hash(ModelRegistry registry) {
         }();
         return identity;
     }
+    if(registry==ModelRegistry::animation_1) {
+        const auto& value=animation_registry::bound_registry_hash();
+        require(value.has_value(),"UNSUPPORTED_SCHEMA");
+        return *value;
+    }
     if(registry==ModelRegistry::scene3d) {
         const auto& scene3d=scene3d_model::bound_registry_hash();
         require(scene3d.has_value(),"UNSUPPORTED_SCHEMA");
@@ -131,10 +138,11 @@ const std::string& registry_hash(ModelRegistry registry) {
     return *map;
 }
 ModelRegistry active_author_registry() {
-    return ModelRegistry::public_offline;
+    return animation_registry::bound_registry_hash() ? ModelRegistry::animation_1 : ModelRegistry::public_offline;
 }
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(digest==registry_hash(ModelRegistry::public_offline))return ModelRegistry::public_offline;
+    if(const auto& animation=animation_registry::bound_registry_hash();animation && digest==*animation)return ModelRegistry::animation_1;
     // 三条 scene3d 注册（现行与两条历史行）都识别为 scene3d；写入恒取现行哈希（registry_hash）。
     if(scene3d_model::known_registry_hash(std::string(digest)))return ModelRegistry::scene3d;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
@@ -159,11 +167,26 @@ bool component_container(const Document& doc) {
 }
 }
 ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
-    // 历史 delta 以保存时的代次判定；当下的新修订由公开写策略选 E。
-    const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d;
-    // 3D使用独立注册；其优先级不能改变只有旧文档的工程结果。
-    for(const auto& [id,doc]:state.documents)
-        if(scene3d_model::supports(doc))return ModelRegistry::scene3d;
+    const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d || generation==ModelRegistry::animation_1;
+    // 组件即使停用也选动画注册；未登记的 3D 混合状态不能写入。
+    bool animation=false, scene3d=false;
+    for(const auto& [id,doc]:state.documents) {
+        animation |= animation_model::supports(doc);
+        scene3d |= scene3d_model::supports(doc);
+        if(doc.kind!="scene" || doc.schema!=2)continue;
+        // 选表可收到未校验候选；完整结构仍由作者 Schema 提供错误定位。
+        const auto entities=doc.body.find("entities");
+        if(entities==doc.body.end() || !entities->is_object())continue;
+        for(const auto& entity:*entities) {
+            const auto components=entity.find("components");
+            if(components==entity.end() || !components->is_object())continue;
+            for(const auto& component:*components)
+                if(component.is_object())animation |= component.value("type",Json(nullptr))=="animation.player";
+        }
+    }
+    require(!(animation && scene3d),"UNSUPPORTED_SCHEMA");
+    if(animation)return ModelRegistry::animation_1;
+    if(scene3d)return ModelRegistry::scene3d;
     // 先判定 D 的存在，顺序不受工程里地图或行为图 UUID 排序影响。
     for(const auto& entry:state.documents)if(export_config(entry.second))return publish?ModelRegistry::public_offline:ModelRegistry::project_export;
     // 独立地图文档也要求 C；其优先级不能被更早遇到的 Graph2 遮盖。
@@ -172,7 +195,6 @@ ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
     for(const auto& [id,doc]:state.documents) {
         if(doc.kind=="graph" && doc.schema==2)return ModelRegistry::graph2;
         if(!component_container(doc))continue;
-        // 尚未校验的候选可能缺字段；选表只识别版本，其余错误交还相应 Schema 诊断。
         const auto entities=doc.body.find("entities");
         if(entities==doc.body.end() || !entities->is_object())continue;
         for(const auto& entity:*entities) {
@@ -206,7 +228,30 @@ const Json& scene_schema() {
     }();
     return value;
 }
-const Json& schema_root(const Document& doc) {
+const Json& animation_clip_schema() {
+    static const auto value=[] {
+        auto author=animation_registry::author_schema();
+        auto clip=author.at("$defs").at("clip");
+        require(clip.at("x-family")=="ANIM","UNSUPPORTED_SCHEMA");
+        clip.erase("x-family");
+        clip["$defs"]=author.at("$defs");
+        clip["$defs"].erase("clip");
+        return clip;
+    }();
+    return value;
+}
+const Json& animation_scene_schema() {
+    static const auto value=[] {
+        auto schema=scene_schema();
+        schema["$defs"]["animationPlayer1"]=animation_registry::author_schema().at("$defs").at("player");
+        schema["$defs"]["component"]["oneOf"].push_back({{"$ref","#/$defs/animationPlayer1"}});
+        return schema;
+    }();
+    return value;
+}
+const Json& schema_root(const Document& doc,ModelRegistry registry=active_author_registry()) {
+    if(animation_model::supports(doc))return animation_clip_schema();
+    if(registry==ModelRegistry::animation_1 && doc.kind=="scene" && doc.schema==2)return animation_scene_schema();
     if(export_config(doc))return export_schema();
     if(map_model::supports(doc))return map_schema();
     if(doc.kind=="graph" && doc.schema==2) {
@@ -218,7 +263,7 @@ const Json& schema_root(const Document& doc) {
 const Json* descriptor(const Document& doc) {
     if(export_config(doc))return &export_schema();
     const auto& root=schema_root(doc);
-    if(doc.kind=="graph" && doc.schema==2)return &root;
+    if((doc.kind=="graph" && doc.schema==2) || animation_model::supports(doc))return &root;
     for (const auto& schema : root.at("oneOf")) {
         const auto& properties = schema.at("properties");
         if (properties.at("kind").at("const") == doc.kind && properties.at("schemaVersion").at("const") == doc.schema)
@@ -317,13 +362,15 @@ void scene_rules(const Document& doc) {
             parent = entities.at(id).at("parentId");
         }
         std::set<std::string> singleton_types;
+        unsigned enabled_players=0;
         for (auto component = value.at("components").begin(); component != value.at("components").end(); ++component) {
             const auto& c = component.value();
             require(c.at("id") == component.key(), "INVALID_REFERENCE");
             const auto type = text(c.at("type"));
             const auto& data = c.at("data");
-            if (type != "graph.behavior" && type != "audio.source" && type != "physics.collider2d")
+            if (type != "graph.behavior" && type != "audio.source" && type != "physics.collider2d" && type != "animation.player")
                 require(singleton_types.insert(type).second, "INVALID_REFERENCE");
+            if(type=="animation.player" && c.at("enabled").get<bool>())require(++enabled_players<=1,"INVALID_REFERENCE");
             if (type == "sprite2d") reference_type(data.at("asset"), "asset", "image");
             if (type == "camera2d") {
                 reference_type(data.at("followEntity"), "entity", "entity");
@@ -365,7 +412,7 @@ void scene_rules(const Document& doc) {
     }
 }
 }
-bool registered_model(const Document& doc) { return scene3d_model::supports(doc) || descriptor(doc) != nullptr; }
+bool registered_model(const Document& doc) { return scene3d_model::supports(doc) || animation_model::supports(doc) || descriptor(doc) != nullptr; }
 void validate_model(const Document& doc,ModelRegistry registry) {
     require(uuid(doc.id) && registered_model(doc), "UNSUPPORTED_SCHEMA");
     if(scene3d_model::supports(doc)) {
@@ -374,8 +421,14 @@ void validate_model(const Document& doc,ModelRegistry registry) {
         return;
     }
     require(doc.body.dump().size() <= 1048576, "LIMIT_EXCEEDED");
+    if(animation_model::supports(doc)) {
+        require(registry==ModelRegistry::animation_1,"UNSUPPORTED_SCHEMA");
+        schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},animation_clip_schema());
+        animation_model::validate(doc);
+        return;
+    }
     if(export_config(doc)) {
-        require(registry==ModelRegistry::project_export || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        require(registry==ModelRegistry::project_export || registry==ModelRegistry::public_offline || registry==ModelRegistry::animation_1,"UNSUPPORTED_SCHEMA");
         // 存储摘要选定原读者，D 必须实际具备冻结资料，不能用 E 解释历史 D 正文。
         const bool historical=registry==ModelRegistry::project_export;
         if(historical)require(bound_export_registry().has_value(),"UNSUPPORTED_SCHEMA");
@@ -404,7 +457,7 @@ void validate_model(const Document& doc,ModelRegistry registry) {
         map_model::validate(doc);
         return;
     }
-    const auto& root=registry==ModelRegistry::legacy?model_schema():schema_root(doc);
+    const auto& root=registry==ModelRegistry::legacy?model_schema():schema_root(doc,registry);
     // 图分析器自带完整作者格式校验，仅在历史 A 读者下另行限定旧格式。
     if(doc.kind!="graph" || registry==ModelRegistry::legacy)
         schema_check(Json{{"kind",doc.kind},{"schemaVersion",doc.schema},{"body",doc.body}},root);
@@ -440,6 +493,7 @@ std::vector<ObjectIdentity> model_identities(const Document& doc) {
 }
 std::vector<Reference> model_references(const Document& doc) {
     if(scene3d_model::supports(doc))return scene3d_model::references(doc);
+    if(animation_model::supports(doc))return animation_model::references(doc);
     if(export_config(doc))return {{"/entryScene","document",text(doc.body.at("entryScene").at("id")),"scene",""}};
     if(map_model::supports(doc))return map_model::references(doc);
     std::vector<Reference> output;
@@ -469,6 +523,7 @@ std::vector<Reference> model_references(const Document& doc) {
     return output;
 }
 std::vector<std::string> model_field_path(const Document& doc, const std::string& path, bool remove) {
+    if(animation_model::supports(doc))return animation_model::field_path(doc,path,remove);
     if(export_config(doc)) {
         const auto& keys=export_rules().at("atomicSets");
         require(!remove && path.starts_with("/") && std::find(keys.begin(),keys.end(),path.substr(1))!=keys.end(),"INVALID_PATH");
@@ -493,6 +548,19 @@ std::vector<std::string> model_field_path(const Document& doc, const std::string
         throw Error("INVALID_PATH");
     }
     std::reverse(parts.begin(), parts.end());
+    // 播放器子字段只允许冻结注册中的相对路径。
+    if(doc.kind=="scene" && doc.schema==2 && parts.size()>4 && parts[0]=="entities" && parts[2]=="components" &&
+       doc.body.contains("entities") && doc.body.at("entities").contains(parts[1])) {
+        const auto& entity=doc.body.at("entities").at(parts[1]);
+        if(entity.contains("components") && entity.at("components").contains(parts[3]) &&
+           entity.at("components").at(parts[3]).value("type","")=="animation.player") {
+            std::string relative;
+            for(std::size_t i=4;i<parts.size();++i)relative+="/"+parts[i];
+            const auto& paths=animation_registry::registration().at("component").at("mutableRelativePaths");
+            require(!remove && std::find(paths.begin(),paths.end(),relative)!=paths.end(),"INVALID_PATH");
+            return parts;
+        }
+    }
     for (const auto& part : parts) {
         if (!graph2) require(!part.empty() && part != "extensions", "INVALID_PATH");
         current = &resolve(*current,schema_root(doc));
@@ -591,13 +659,17 @@ Json list_models(const Json& params) {
         auto scene3d=describe_model("scene3d",1);scene3d.erase("schemaJson");
         entries.emplace("scene3d@1",std::move(scene3d));
     }
+    if(registry==ModelRegistry::animation_1) {
+        auto clip=describe_model("animation.clip",1);clip.erase("schemaJson");
+        entries.emplace("animation.clip@1",std::move(clip));
+    }
     for(const auto& schema:model_schema().at("oneOf")) {
         const auto kind=text(schema.at("properties").at("kind").at("const"));
         const auto version=schema.at("properties").at("schemaVersion").at("const").get<int>();
         auto item=describe_model(kind,version);item.erase("schemaJson");
         entries.emplace(kind+"@"+std::to_string(version),std::move(item));
     }
-    if(registry==ModelRegistry::public_offline){
+    if(registry==ModelRegistry::public_offline || registry==ModelRegistry::animation_1){
         auto config=describe_model("project.export",2);config.erase("schemaJson");entries.emplace("project.export@2",std::move(config));
     }
     if(includes_maps(registry))

@@ -32,9 +32,9 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d };
+enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d, animation_1 };
 inline bool includes_maps(ModelRegistry registry) {
-    return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export || registry == ModelRegistry::public_offline || registry == ModelRegistry::scene3d;
+    return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export || registry == ModelRegistry::public_offline || registry == ModelRegistry::scene3d || registry == ModelRegistry::animation_1;
 }
 inline bool export_config(const Document& doc) { return doc.kind=="project.export" && doc.schema==2; }
 ModelRegistry active_author_registry();

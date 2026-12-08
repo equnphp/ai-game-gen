@@ -99,6 +99,15 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime-bundle-1.1.schema.json" GG
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime-bundle-1.2.schema.json" GG_BUNDLE_12)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/animation-plan.schema.json" GG_ANIMATION_PLAN)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/animation-track-registry.json" GG_ANIMATION_TRACKS)
+# 动画作者注册与运行时轨道表分别绑定，作者机器输入直接取本仓库的冻结原件。
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-author.schema.json" GG_ANIMATION_AUTHOR_SCHEMA)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/registration.json" GG_ANIMATION_AUTHOR_REGISTRATION)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-registry.preimage.json" GG_ANIMATION_AUTHOR_REGISTRY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/engine/animation-track-registry.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-author.schema.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/registration.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-registry.preimage.json")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/sprite-host.schema.json" GG_SPRITE_HOST)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json" GG_AUDIO_HOST)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json")
@@ -249,7 +258,7 @@ endif()
 # 两个native入口复用同一作者模型/仓储，不复制迁移或快照读取逻辑。
 add_library(gg_repository STATIC
   core/document/document.cpp core/document/model_v2.cpp core/document/map_model.cpp core/document/map_state.cpp core/document/scene3d_model.cpp
-  core/storage/sqlite/store.cpp core/storage/sqlite/repository.cpp
+  core/storage/sqlite/store.cpp core/storage/sqlite/repository.cpp core/document/animation_model.cpp core/document/animation_registry.cpp
   core/assets/logical_path.cpp core/assets/metadata.cpp)
 target_include_directories(gg_repository PUBLIC . PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(gg_repository PUBLIC gg_sqlite gg_values gg_compiler gg_unicode)

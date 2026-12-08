@@ -33,8 +33,11 @@ pub const CATALOG: &str = "sha256:670664d189c59131d3fb2e54b74ef7b5e1b6f4dc7452cd
 pub const EXPORT_CATALOG: &str =
     "sha256:3e3149a321ea5ffcc145a9a090f4bdce55bb7f3e299ecf3cf7b942905a0541b4";
 pub const PUBLIC_CATALOG:&str="sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec";
+// 动画作者注册继承公开地图与导出 Schema，目录正文仍由实际 Core 逐项验证。
+pub const ANIMATION_CATALOG: &str =
+    "sha256:361baf52af192cf0ba35d001ef787259787fea450c04423e8d859f191f6bc950";
 pub fn supports_catalog(hash: &Value) -> bool {
-    matches!(hash.as_str(), Some(CATALOG | EXPORT_CATALOG | PUBLIC_CATALOG))
+    matches!(hash.as_str(), Some(CATALOG | EXPORT_CATALOG | PUBLIC_CATALOG | ANIMATION_CATALOG))
 }
 const KINDS: [&str; 5] = [
     "map.definition",

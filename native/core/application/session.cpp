@@ -190,7 +190,7 @@ void Session::open_metadata() {
         if (!known_document(d)) known = false;
         else if (registered_model(d)) {
             // 未安装的组件/节点或未来闭合字段只读保留，不能通过打开工程抹掉原文。
-            try {validate_model(d,active_author_registry());}catch(const Error&){known=false;}
+            try {validate_model(d,scene3d_model::supports(d)?ModelRegistry::scene3d:active_author_registry());}catch(const Error&){known=false;}
         }
     }
     if (known) validate_state(state,settings_);
@@ -478,7 +478,7 @@ Json Session::query(const Json& r, const Control&) {
         // 未绑定 C 的构建可枚举只读工程中的文档，但不能把 C 正文作为已支持模型返回。
         if(map_model::supports(d))require(includes_maps(active_author_registry()),"UNSUPPORTED_SCHEMA");
         if(scene3d_model::supports(d))require(scene3d_model::available(),"UNSUPPORTED_SCHEMA");
-        if(export_config(d))require(active_author_registry()==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        if(export_config(d))require(active_author_registry()==ModelRegistry::public_offline || active_author_registry()==ModelRegistry::animation_1,"UNSUPPORTED_SCHEMA");
         return {{"documentId",id},{"body",d.body},{"kind",d.kind},{"schemaVersion",d.schema},
                 {"versionId",d.version},{"contentHash",d.content_hash},{"revision",std::to_string(revision)}};
     }
