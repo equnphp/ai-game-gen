@@ -1,6 +1,9 @@
 mod ffi;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod h5_bridge;
+// APK 主视口首片的私有绑定与提交；Android arm64 的装载在安装投影裁定后接入。
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod apk_bridge;
 mod native_module;
 mod store_io;
 pub(crate) mod wire;

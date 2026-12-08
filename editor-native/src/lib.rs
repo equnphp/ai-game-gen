@@ -45,6 +45,8 @@ mod publish_panel;
 #[cfg(not(target_os = "android"))]
 pub use window::run as run_window;
 pub mod core_host;
+// APK 游戏包的进程内组装绑定；模块文件核验与装载由集成方经 core_host::native_module 完成。
+mod apk_export;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod h5_export;
 #[cfg(all(windows, target_arch = "x86_64"))]
