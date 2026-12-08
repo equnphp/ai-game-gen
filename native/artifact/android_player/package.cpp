@@ -13,6 +13,7 @@
 
 namespace gg::android_player {
 namespace {
+using CancelCheck = bool (*)(void*) noexcept;
 constexpr std::size_t limit = 268435456;
 constexpr std::uint16_t utf8_names = 0x0800;
 constexpr std::uint16_t zip_date = 33; // 1980-01-01，无主机时区或运行时间变量。
@@ -20,6 +21,11 @@ constexpr std::uint16_t zip_version = 20;
 
 void need(bool valid, const char* error) {
     if (!valid) throw std::runtime_error(error);
+}
+
+// 取消只由私有宿主传入；旧公开入口不提供检查器，维持既有行为。
+void check_cancel(CancelCheck cancelled, void* context) {
+    if (cancelled && cancelled(context)) throw std::runtime_error("APK_CANCELLED");
 }
 
 bool alpha(char byte) {
@@ -243,7 +249,8 @@ void check_game_inventory(const std::vector<File>& assets) {
     need(game.empty(), "APK_GAME_INVENTORY");
 }
 
-void validate(const Package& package) {
+void validate(const Package& package, CancelCheck cancelled, void* context) {
+    check_cancel(cancelled, context);
     const auto& identity = package.manifest;
     need(package_name(identity.package_id), "APK_APPLICATION_ID");
     need(identity.version_code > 0 && identity.version_code <= 2147483647, "APK_VERSION_CODE");
@@ -258,9 +265,11 @@ void validate(const Package& package) {
 
     std::size_t bytes = 0;
     auto verify = [&](const File& file) {
+        check_cancel(cancelled, context);
         need(file.bytes.size() <= limit - bytes, "APK_SIZE_LIMIT");
         bytes += file.bytes.size();
         need(sha256(file.bytes) == file.sha256, "APK_INPUT_HASH");
+        check_cancel(cancelled, context);
     };
     verify(dex);
     need(package.resources.size() == resources.size(), "APK_RESOURCE_SET");
@@ -288,7 +297,9 @@ void validate(const Package& package) {
         inventory |= file.path == "assets/game/file-manifest.json" && !file.bytes.empty();
     }
     need(index && inventory, "APK_GAME_ENTRY");
+    check_cancel(cancelled, context);
     check_game_inventory(package.assets);
+    check_cancel(cancelled, context);
 }
 
 class Zip {
@@ -405,10 +416,13 @@ std::string sha256(View bytes) {
     return text;
 }
 
-AssemblyReceipt assemble_unsigned(const Package& package, std::ostream& output) {
-    validate(package);
+namespace detail {
+AssemblyReceipt assemble_cancellable(const Package& package, std::ostream& output,
+                                     CancelCheck cancelled, void* context) {
+    validate(package, cancelled, context);
     const auto manifest = make_manifest(package.manifest);
     const auto table = make_resource_table(package.manifest);
+    check_cancel(cancelled, context);
     std::map<std::string_view, View> entries{
         {"AndroidManifest.xml", manifest},
         {"resources.arsc", table},
@@ -417,8 +431,18 @@ AssemblyReceipt assemble_unsigned(const Package& package, std::ostream& output) 
     for (const auto& file : package.resources) entries.emplace(file.path, file.bytes);
     for (const auto& file : package.assets) entries.emplace(file.path, file.bytes);
     Zip zip(output);
-    for (const auto& [name, content] : entries) zip.file(name, content);
+    for (const auto& [name, content] : entries) {
+        check_cancel(cancelled, context);
+        zip.file(name, content);
+        check_cancel(cancelled, context);
+    }
+    check_cancel(cancelled, context);
     return zip.finish();
+}
+} // namespace detail
+
+AssemblyReceipt assemble_unsigned(const Package& package, std::ostream& output) {
+    return detail::assemble_cancellable(package, output, nullptr, nullptr);
 }
 
 } // namespace gg::android_player
