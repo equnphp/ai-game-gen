@@ -820,7 +820,10 @@ impl Drop for Editor {
 
 impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.receive();
+// Android 的后台线程把需要 Activity 的调用排队到这里执行。
+#[cfg(target_os = "android")]
+crate::android_entry::run_pending();
+self.receive();
         if ui
             .ctx()
             .data(|d| d.get_temp::<usize>(egui::Id::unique("theme-locale")))

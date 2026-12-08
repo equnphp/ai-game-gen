@@ -43,7 +43,7 @@ mod elf;
 #[path = "native_module/android.rs"]
 mod android;
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-pub(crate) use android::{LoadSession, installed_directory, symbol};
+pub(crate) use android::{ExtraModule, LoadSession, installed_directory, symbol};
 
 #[cfg(any(
     windows,

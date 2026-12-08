@@ -52,6 +52,51 @@ fn wake_window() {
     }
 }
 
+// 后台线程不得直接触碰 Activity：需要 Java 宿主的调用排队到事件线程，由每帧的 run_pending 执行。
+type EventTask = Box<dyn FnOnce() + Send>;
+static EVENT_TASKS: Mutex<Vec<EventTask>> = Mutex::new(Vec::new());
+
+/// 把一次性任务排队到事件线程；任务里可以使用 thread_local 的 Activity。
+pub(crate) fn on_event_thread(task: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    let mut tasks = EVENT_TASKS.lock().map_err(|_| "ANDROID_EVENT_LOOP_UNAVAILABLE".to_string())?;
+    if tasks.len() >= 256 {
+        return Err("ANDROID_EVENT_QUEUE_FULL".into());
+    }
+    tasks.push(Box::new(task));
+    drop(tasks);
+    wake_window();
+    Ok(())
+}
+
+/// 每帧由窗口循环调用：按入队顺序执行，单个任务的 panic 不影响后续任务。
+pub(crate) fn run_pending() {
+    let Ok(mut tasks) = EVENT_TASKS.lock() else { return };
+    let batch: Vec<EventTask> = std::mem::take(&mut *tasks);
+    drop(tasks);
+    for task in batch {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+    }
+}
+
+/// 从任意线程同步调用 Activity 方法：实际 JNI 调用在事件线程执行，调用方最多等待指定时长。
+pub(crate) fn activity_call_blocking(
+    call: ActivityMethod,
+    argument: &str,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let argument = argument.to_owned();
+    let (send, receive) = std::sync::mpsc::channel();
+    on_event_thread(move || {
+        let _ = send.send(activity_call(call, &argument));
+    })?;
+    match receive.recv_timeout(timeout) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(())) => Err("ANDROID_HOST_CALL_FAILED".into()),
+        Err(_) => Err("ANDROID_HOST_CALL_TIMEOUT".into()),
+    }
+}
+
+
 thread_local! {
     // 随原生窗口事件循环生灭，不在后台线程或下一个 Activity 使用旧对象。
     static ACTIVE: RefCell<Option<AndroidApp>> = const { RefCell::new(None) };
