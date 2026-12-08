@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Audio 宿主适配器离线验收（OfflineAudioContext）</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: Consolas, "Cascadia Mono", "Microsoft YaHei", monospace; margin: 16px; line-height: 1.5; }
+  h1 { font-size: 1.1rem; }
+  .hint { color: #6b7280; font-size: 0.85rem; max-width: 72em; }
+  #report { white-space: pre; overflow: auto; border: 1px solid #8888; padding: 12px;
+    background: Canvas; color: CanvasText; max-height: 70vh; font-size: 0.8rem; }
+  body[data-result="pass"] #banner { color: #065f46; background: #d1fae5; }
+  body[data-result="fail"] #banner { color: #7f1d1d; background: #fecaca; }
+  body[data-result="fail"] { background: #fee2e2; outline: 6px solid #dc2626; outline-offset: -6px; }
+  #banner { display: inline-block; padding: 4px 12px; border-radius: 4px; font-weight: 600; }
+</style>
+</head>
+<body data-result="pending">
+<h1>Web Audio 宿主适配器离线验收（OfflineAudioContext，无需手势）</h1>
+<p><span id="banner">运行中……</span></p>
+<p class="hint">直接打开即自动运行四项自测（P01 位级搬运、P02 500 Hz 离线渲染、P03 状态与代次、P04 报告契约），
+报告 JSON 会写入下方 &lt;pre id="report"&gt; 并 console.log。500 Hz 夹具为页面内合成（与架构包
+playback-500hz.wav 同规格），正式验收以架构包 WAV 为准。file:// 直开时若浏览器拦截 ES 模块，
+self-test-boot.js 会自动改用经典脚本链，无需服务器。</p>
+<pre id="report">运行中……</pre>
+<script type="module" src="./self-test.js"></script>
+<script src="./self-test-boot.js"></script>
+</body>
+</html>
