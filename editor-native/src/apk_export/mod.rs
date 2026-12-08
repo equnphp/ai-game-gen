@@ -19,3 +19,8 @@ pub(crate) mod game_site;
 mod game_site_tests;
 #[cfg(test)]
 mod worker_tests;
+pub(crate) mod installation_index;
+#[cfg(test)]
+mod installation_index_tests;
+#[cfg(target_os = "android")]
+pub(crate) mod installation_android;

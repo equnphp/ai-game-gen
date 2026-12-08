@@ -125,6 +125,48 @@ enum ActivityMethod {
     Documents(PickerCall),
     Signing,
     Text,
+    ApkExportIndex,
+    StageApkExport,
+    EditorApkSource,
+}
+
+// 只在事件线程取签名 APK 内的索引；后台作业使用随后固定的代次。
+pub(crate) fn apk_export_index() -> Result<String, String> {
+    activity_call(ActivityMethod::ApkExportIndex, "")
+        .map_err(|_| "ANDROID_APK_EXPORT_UNAVAILABLE".into())
+}
+
+pub(crate) fn stage_apk_export(generation: &str) -> Result<String, String> {
+    activity_call(ActivityMethod::StageApkExport, generation)
+        .map_err(|_| "ANDROID_APK_EXPORT_UNAVAILABLE".into())
+}
+
+// 事件线程直接执行；后台线程投递到事件线程，避免同步等待自身而死锁。
+fn apk_activity_call(call: ActivityMethod, argument: &str) -> Result<String, String> {
+    let on_event = ACTIVE.with(|active| active.borrow().is_some());
+    if on_event {
+        activity_call(call, argument).map_err(|_| "ANDROID_HOST_CALL_FAILED".into())
+    } else {
+        activity_call_blocking(call, argument, std::time::Duration::from_secs(60))
+    }
+}
+
+pub(crate) fn apk_export_index_blocking() -> Result<String, String> {
+    apk_activity_call(ActivityMethod::ApkExportIndex, "")
+}
+
+pub(crate) fn stage_apk_export_blocking(generation: &str) -> Result<String, String> {
+    apk_activity_call(ActivityMethod::StageApkExport, generation)
+}
+
+pub(crate) fn signing_identity_status_blocking() -> Result<String, String> {
+    apk_activity_call(ActivityMethod::Signing, "status")
+        .map_err(|_| "ANDROID_SIGNING_UNAVAILABLE".into())
+}
+
+// 只取 PackageManager 已安装 base APK 的来源路径，供只读校验 DEX 成员。
+pub(crate) fn editor_apk_source_blocking() -> Result<String, String> {
+    apk_activity_call(ActivityMethod::EditorApkSource, "")
 }
 
 pub(crate) fn edit_text(message: &str) -> Result<String, ()> {
@@ -149,6 +191,25 @@ fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
             let method = match call {
                 ActivityMethod::Text => jni_str!("editText"),
                 ActivityMethod::Signing => jni_str!("signingIdentity"),
+                ActivityMethod::StageApkExport => jni_str!("stageApkExport"),
+                ActivityMethod::ApkExportIndex => {
+                    let value = env.call_method(
+                        activity.as_ref(),
+                        jni_str!("apkExportIndex"),
+                        jni_sig!("()Ljava/lang/String;"),
+                        &[],
+                    )?.l()?;
+                    return env.cast_local::<JString>(value)?.try_to_string(env);
+                }
+                ActivityMethod::EditorApkSource => {
+                    let value = env.call_method(
+                        activity.as_ref(),
+                        jni_str!("editorApkSource"),
+                        jni_sig!("()Ljava/lang/String;"),
+                        &[],
+                    )?.l()?;
+                    return env.cast_local::<JString>(value)?.try_to_string(env);
+                }
                 ActivityMethod::Documents(PickerCall::Begin) => jni_str!("beginSelection"),
                 ActivityMethod::Documents(PickerCall::Poll) => jni_str!("pollSelection"),
                 ActivityMethod::Documents(PickerCall::Release) => {
