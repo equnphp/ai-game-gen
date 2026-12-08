@@ -10,5 +10,7 @@ function(gg_add_engine_2d_regressions)
                   audio-runtime physics-query animation game-webaudio)
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/${fragment}.cmake")
   endforeach()
+  # 独立 WAV 加工器的 CLI 冒烟片段随工具目录维护。
+  include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/wav-cooker/tests/wav-cooker.cmake")
 endfunction()
 cmake_language(DEFER CALL gg_add_engine_2d_regressions)

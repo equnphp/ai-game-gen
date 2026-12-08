@@ -1,0 +1,10 @@
+# 独立 WAV 加工器：H5 WebAudio 路线的受管子进程，复用 gg_runtime 的整段 cooker。
+add_executable(gg-wav-cooker "${CMAKE_CURRENT_LIST_DIR}/main.cpp")
+set_target_properties(gg-wav-cooker PROPERTIES OUTPUT_NAME wav-cooker CXX_SCAN_FOR_MODULES OFF)
+target_compile_features(gg-wav-cooker PRIVATE cxx_std_20)
+target_link_libraries(gg-wav-cooker PRIVATE gg_runtime)
+if(WIN32)
+  target_compile_definitions(gg-wav-cooker PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-wav-cooker PRIVATE bcrypt)
+  target_link_options(gg-wav-cooker PRIVATE -static -municode)
+endif()

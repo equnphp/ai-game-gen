@@ -261,6 +261,8 @@ if(GG_ENABLE_PHYSICS_DEV)
 endif()
 if(GG_ENABLE_AUDIO_DEV)
   add_subdirectory(tools/audio-dev)
+  # H5 WebAudio 路线的独立加工器：受管子进程 wav-cooker.exe，与音频开发档同代构建。
+  add_subdirectory(tools/wav-cooker)
 endif()
 add_library(ggcore SHARED
   core/schema/request.cpp

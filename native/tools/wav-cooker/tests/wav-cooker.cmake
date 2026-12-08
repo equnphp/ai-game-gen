@@ -1,0 +1,13 @@
+# CLI 冒烟测试沿用正式构建的 cooker；音频开发档关闭时不另行编入。
+if(NOT TARGET gg-wav-cooker)
+  return()
+endif()
+add_executable(gg-wav-cooker-tests "${CMAKE_CURRENT_LIST_DIR}/cli_tests.cpp")
+target_compile_features(gg-wav-cooker-tests PRIVATE cxx_std_20)
+set_target_properties(gg-wav-cooker-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_link_libraries(gg-wav-cooker-tests PRIVATE gg_values)
+if(WIN32)
+  target_compile_definitions(gg-wav-cooker-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_options(gg-wav-cooker-tests PRIVATE -static)
+endif()
+add_test(NAME wav-cooker.cli COMMAND gg-wav-cooker-tests "$<TARGET_FILE:gg-wav-cooker>" "${CMAKE_CURRENT_LIST_DIR}/../../../tests/audio-wav-vectors" "${CMAKE_BINARY_DIR}/wav-cooker-smoke")
