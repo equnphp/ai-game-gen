@@ -215,6 +215,8 @@ void check_game_inventory(const std::vector<File>& assets) {
         }
     }
     need(manifest != nullptr, "APK_GAME_INVENTORY");
+    // 固定玩家壳冷启动最多读取 1 MiB；组装前拒绝壳必然无法打开的清单。
+    need(manifest->bytes.size() <= 1024 * 1024, "APK_GAME_INVENTORY_SIZE");
     const auto inventory = nlohmann::json::parse(manifest->bytes.begin(), manifest->bytes.end());
     const auto canonical = inventory.dump();
     need(std::string_view(canonical) == std::string_view(
