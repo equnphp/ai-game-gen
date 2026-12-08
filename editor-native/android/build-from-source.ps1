@@ -17,7 +17,9 @@ param(
     [string]$ApkAssembler,
     [string]$ApkExportSchema,
     # 记录 rustc 与链接命令行，供同代 cooker 构建输入生成器解析。
-    [switch]$CargoVerbose
+    [switch]$CargoVerbose,
+    # 经包装器调用 NDK clang，把最终共享库的真实链接参数记入 <输出根>/rust-link-actions.jsonl。
+    [switch]$CaptureLinkActions
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +67,18 @@ $toolEnv = [ordered]@{
     CXXFLAGS_aarch64_linux_android = "--target=$clangTarget -D__BIONIC_NO_PAGE_SIZE_MACRO"
     ANDROID_NDK_HOME = $NdkDir
     ANDROID_NDK_ROOT = $NdkDir
+}
+if ($CaptureLinkActions) {
+    # 包装器只记录 argv 后原样转交 NDK clang；响应文件内容在记录时展开。
+    $linkLog = "$out/rust-link-actions.jsonl"
+    $shim = "$out/link-wrapper.cmd"
+    $lines = @(
+        '@echo off',
+        ('"{0}" "{1}" "{2}" "{3}" %*' -f $Python, "$repo/editor-native/android/link_wrapper.py", $linkLog, "$ndkBin/clang.exe"),
+        'exit /b %ERRORLEVEL%'
+    )
+    $lines | Set-Content -LiteralPath $shim -Encoding ascii
+    $toolEnv['CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER'] = $shim
 }
 $priorEnv = @{}
 try {
@@ -126,6 +140,7 @@ $apk = & "$PSScriptRoot/assemble-debug.ps1" @packageArgs
 $receipt = [ordered]@{
     cargoLockSha256 = $lockHash
     rustProfile = 'release'
+    linkActionsLog = if ($CaptureLinkActions) { 'rust-link-actions.jsonl' } else { $null }
     nativeProfile = 'Release'
     rustTarget = $rustTarget
     ndkVersion = '27.3.13750724'
