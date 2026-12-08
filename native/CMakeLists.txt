@@ -294,6 +294,8 @@ if(GG_ENABLE_AUDIO_DEV)
   target_sources(ggartifact PRIVATE artifact/audio/wav_compile.cpp artifact/h5/webaudio_compile.cpp)
   target_compile_definitions(ggartifact PRIVATE GG_AUDIO_DEV=1)
 endif()
+# APK 主视口首片的固定快照预检与 Quad80 编译路径随产物桥一起编入；不依赖音频开发档。
+target_sources(ggartifact PRIVATE artifact/apk/prepare.cpp artifact/h5/sprite_compile/sprite_compile.cpp)
 target_include_directories(ggartifact PRIVATE . "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ggartifact PRIVATE GG_ARTIFACT_BUILD)
 target_link_libraries(ggartifact PRIVATE gg_repository gg_runtime)

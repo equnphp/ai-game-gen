@@ -2,6 +2,8 @@
 #include "artifact/gg_artifact_v1.h"
 #include "artifact/build.hpp"
 #include "artifact/h5/bridge.h"
+#include "artifact/apk/bridge.h"
+#include "artifact/apk/prepare.hpp"
 #include "artifact/h5/webaudio_compile.hpp"
 #include "platform/platform.hpp"
 #include "contracts.hpp"
@@ -27,6 +29,10 @@ struct GgaContext {
     std::unique_ptr<gg::SnapshotReadPort> source;
     std::string artifact_root,settings,result;
     std::optional<gg::artifact::BuildPlan> plan;
+    // APK 主视口首片：首次 submit 前绑定一次同代安装身份，之后该 context 只服务这一条路线。
+    std::optional<gg::artifact::apk_webview::Binding> apk;
+    GgapkBrokerV1 apk_broker{};
+    bool route_started=false;
 #ifdef GG_AUDIO_DEV
     // H5 WebAudio 私有路线：首次 submit 前绑定一次，之后该 context 只服务这一条路线。
     std::optional<gg::artifact::h5_webaudio::Binding> webaudio;
@@ -67,8 +73,10 @@ int32_t gga_open(const void* utf8,uint32_t size,GgaContext** output) {
     catch(const gg::Json::exception&){return -1;}
     catch(...){return -6;}
 }
-static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,bool h5) {
+static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,bool h5,bool apk=false) {
     if(!context)return -1;
+    // APK 路线沿用 H5 的独立消息包络与来源闭包回执。
+    h5=h5 || apk;context->route_started=true;
     // broker 在 owner 线程同步执行，不得重新进入同一结果槽。
     if(context->submitting)return -2;
 #ifdef GG_AUDIO_DEV
@@ -112,6 +120,15 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
         accepted=true;context->checkpoint();
         gg::Json data;
         if(request.at("method")=="prepare") {
+            if(apk) {
+                // 预检由 C++ Artifact 执行：阻断项以 error 级诊断随 Plan 返回，ok 仍为 true。
+                gg::require(context->apk.has_value(),"APK_ROUTE_UNBOUND");
+                auto next=gg::artifact::apk_webview::prepare(*context->source,context->settings,request.at("params"),*context->apk,[context]{context->checkpoint();});
+                data={{"planId",next.id},{"planHash",next.hash},{"snapshot",context->source->reference()},{"options",request.at("params")},
+                    {"sourceClosure",next.h5_closure},{"sourceClosureHash",gg::hash(next.h5_closure.dump())},
+                    {"compilerBuild",next.h5_closure.at("compilerBuild")},{"diagnostics",next.diagnostics}};
+                context->plan=std::move(next);
+            } else {
 #ifdef GG_AUDIO_DEV
             if(h5 && context->webaudio) {
                 // 已绑定 context 只接受音频安装行的规则集；六字段在私有预检里闭合校验。
@@ -134,6 +151,7 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
 #ifdef GG_AUDIO_DEV
             }
 #endif
+            }
         } else {
             const auto& params=request.at("params");gg::require(context->plan && context->plan->id==gg::text(params.at("planId")) && context->plan->hash==gg::text(params.at("planHash")),"PLAN_MISMATCH");
             gg::require(h5==!context->plan->h5_closure.is_null(),"PLAN_MISMATCH");
@@ -144,7 +162,13 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
             const bool audio=false;
 #endif
             gg::Json manifest;std::string source_result,source_result_hash;std::map<std::string,std::string> blocks;
-            if(audio) {
+            if(apk) {
+                // APK 首片：同一 Quad80/SpriteHost 编译路径，PNG 加工经宿主 broker 同步完成。
+                gg::require(context->apk.has_value(),"APK_ROUTE_UNBOUND");
+                auto compiled=gg::artifact::apk_webview::compile(*context->source,context->settings,*context->plan,*context->apk,
+                    gg::artifact::apk_webview::broker_cook(context->apk_broker),[context]{context->checkpoint();});
+                manifest=std::move(compiled.bundle.manifest);blocks=std::move(compiled.bundle.blocks);
+            } else if(audio) {
 #ifdef GG_AUDIO_DEV
                 gg::require(context->webaudio.has_value(),"AUDIO_ROUTE_UNBOUND");
                 auto compiled=gg::artifact::h5_webaudio::compile(*context->source,context->settings,*context->plan,*context->webaudio,
@@ -192,6 +216,24 @@ static int32_t submit_route(GgaContext* context,const void* utf8,uint32_t size,b
 }
 int32_t gga_submit(GgaContext* context,const void* utf8,uint32_t size) {
     return submit_route(context,utf8,size,false);
+}
+int32_t ggapk_bind_v1(GgaContext* context,const void* utf8,uint32_t n,const GgapkBrokerV1* broker) {
+    // 布局、版本与函数指针先核；绑定不使用消息结果槽，失败不改变 context 状态。
+    if(!context || !utf8 || n==0 || n>65536 || !broker || broker->size!=sizeof(GgapkBrokerV1) ||
+        broker->version!=1 || !broker->cook)return GGAPK_BIND_INVALID;
+    // 只允许在首次 submit 前绑定一次。复制函数表，宿主继续持有 user 指向的状态。
+    if(context->apk || context->route_started)return GGAPK_BIND_ALREADY_BOUND;
+    try {
+        context->apk.emplace(gg::artifact::apk_webview::parse_binding(std::string_view(static_cast<const char*>(utf8),n)));
+        context->apk_broker=*broker;
+        return GGAPK_BIND_OK;
+    }catch(const gg::Error&){return GGAPK_BIND_REJECTED;}
+    catch(const gg::Json::exception&){return GGAPK_BIND_REJECTED;}
+    catch(const std::bad_alloc&){return GGAPK_BIND_NO_MEMORY;}
+    catch(...){return GGAPK_BIND_REJECTED;}
+}
+int32_t ggapk_submit_v1(GgaContext* context,const void* utf8,uint32_t size) {
+    return submit_route(context,utf8,size,false,true);
 }
 int32_t ggh5_webaudio_bind_v1(GgaContext* context,const void* utf8,uint32_t n,const Ggh5WebaudioBrokerV1* broker) {
 #ifndef GG_AUDIO_DEV

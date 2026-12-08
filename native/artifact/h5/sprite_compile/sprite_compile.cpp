@@ -15,14 +15,19 @@
 namespace gg::artifact::sprite_png {
 namespace {
 constexpr auto max_block_bytes = 256ULL * 1024 * 1024;
+// APK 主视口首片的运行档；与 native/game 的档位文件和材料策略保持同一字面量。
+constexpr auto apk_profile = "gg-wasm32-apk-main-touch-dev-1";
 Json xy(double x, double y) { return {{"x", x}, {"y", y}}; }
 
+// 同一编译器服务三条来源：H5 整图 PNG 路线、原生动画作者档与 APK 主视口首片。
+enum class Mode { H5, Author, Apk };
 struct Builder {
     SnapshotReadPort& source;
     const Binding& binding;
     const Cook& cook;
     const std::function<void()>& checkpoint;
     const std::string compiler_id, runtime_profile;
+    const Mode mode;
     Output out;
     std::map<std::string, std::set<std::string>> roles;
     std::map<std::string, Json> graphs, textures;
@@ -160,13 +165,31 @@ Json Builder::input_for(const Json& entity, std::string& controller, std::map<st
         auto lowered = input.body.at("actions");
         for (auto& [action_id, action] : lowered.items()) {
             for (const auto& b : action.at("bindings")) {
+                if (mode == Mode::Apk) {
+                    // APK 首片只向玩家 0 的主视口产生主触点；可选键盘绑定保留，但不能替代触屏动作。
+                    if (b.at("device") == "touch") {
+                        const auto control = text(b.at("control"));
+                        const bool primary = control == "primary/pressed" || control == "primary/position/x" ||
+                            control == "primary/position/y";
+                        require(primary, control.starts_with("virtual/") ? "APK_TOUCH_VIRTUAL_CONTROL_UNSUPPORTED"
+                            : "APK_TOUCH_PRIMARY_REQUIRED");
+                        (void)runtime::describe_control("touch", control);
+                    } else {
+                        require(b.at("device") == "keyboard", "APK_TOUCH_PRIMARY_REQUIRED");
+                        (void)runtime::describe_control("keyboard", text(b.at("control")));
+                    }
+                    continue;
+                }
                 require(b.at("device") == "keyboard", "H5_INPUT_DEVICE_UNSUPPORTED");
                 (void)runtime::describe_control("keyboard", text(b.at("control")));
             }
             const auto family = runtime::action_family(action);
-            require(family == runtime::InputFamily::axis || family == runtime::InputFamily::button,
-                    "H5_INPUT_DEVICE_UNSUPPORTED");
-            action["family"] = family == runtime::InputFamily::axis ? "axis" : "button";
+            require(family == runtime::InputFamily::axis || family == runtime::InputFamily::button ||
+                    (mode == Mode::Apk && family == runtime::InputFamily::position),
+                mode == Mode::Apk ? "APK_TOUCH_PRIMARY_REQUIRED" : "H5_INPUT_DEVICE_UNSUPPORTED");
+            // 降级后的动作族必须与运行时校验器同名；APK 主触点位置是 position 族。
+            action["family"] = family == runtime::InputFamily::axis ? "axis"
+                : family == runtime::InputFamily::position ? "position" : "button";
             actions.emplace(action_id, text(action.at("valueType")));
         }
         out.bundle.manifest["inputMaps"][input.id] = {{"actions", lowered}};
@@ -193,8 +216,10 @@ void Builder::behavior(Json& component, const std::string& controller,
 }
 
 static Output compile_scene(SnapshotReadPort& source, const std::string& settings_id, const std::string& selection,
-                            const std::string& compiler_id, bool author, const Binding& binding,
+                            const std::string& compiler_id, Mode mode, const Binding& binding,
                             const Cook& cook, const std::function<void()>& checkpoint) {
+    const bool author = mode == Mode::Author;
+    const bool apk = mode == Mode::Apk;
     checkpoint();
     require(source.purpose() == "game_export", "SNAPSHOT_CONSUMER_INVALID");
     const auto registry = registry_from_hash(text(source.reference().at("schemaCatalogHash")));
@@ -202,15 +227,17 @@ static Output compile_scene(SnapshotReadPort& source, const std::string& setting
             "SNAPSHOT_CATALOG_UNSUPPORTED");
     require(content_hash(binding.profile_hash) && content_hash(binding.cooker_build), "COOK_BINDING_MISMATCH");
     validate_state(source.state(), settings_id, *registry);
-    const std::string selected_profile = author ? sprite_animation::profile_id : profile;
-    Builder b{source, binding, cook, checkpoint, compiler_id, selected_profile, {}, {}, {}, {}};
+    const std::string selected_profile = author ? sprite_animation::profile_id : apk ? apk_profile : profile;
+    Builder b{source, binding, cook, checkpoint, compiler_id, selected_profile, mode, {}, {}, {}, {}};
     const auto& settings = b.document(settings_id, "project.settings", 2, "settings");
     const auto settings_bytes = source.document_bytes(settings_id);
     require(settings.body.at("entryGraphs").empty(), "CAPABILITY_NOT_IMPLEMENTED");
     auto scene_id = selection;
     if (!author) {
         const auto& config = b.document(selection, "project.export", 2, "export_config");
-        require(config.body.at("target") == "h5" && config.body.at("profileId") == "h5-v1", "EXPORT_CONFIG_MISMATCH");
+        // 导出配置决定入口场景；目标与档位必须和所选路线一致。
+        require(config.body.at("target") == (apk ? "apk" : "h5") &&
+            config.body.at("profileId") == (apk ? "apk-webview-v1" : "h5-v1"), "EXPORT_CONFIG_MISMATCH");
         scene_id = text(config.body.at("entryScene").at("id"));
     }
     const auto& scene = b.document(scene_id, "scene", 2, "entry_scene");
@@ -232,7 +259,8 @@ static Output compile_scene(SnapshotReadPort& source, const std::string& setting
             {"substeps", 4}, {"maxLinearSpeedMetersPerSecond", 200}, {"heightPolicy", "interval_intersection_closed"},
             {"categoryPairs", Json::array()}, {"materials", Json::array()}, {"contactEnterDistanceMeters", 0.005},
             {"contactExitDistanceMeters", 0.01}, {"maxBodies", 10000}, {"maxShapes", 40000}, {"maxPairs", 8192}}}};
-    b.out.source_closure = {{"format", author ? "gg-sprite-anim-author-fixed-source/1" : "gg-h5-fixed-source/1"},
+    b.out.source_closure = {{"format", author ? "gg-sprite-anim-author-fixed-source/1"
+        : apk ? "gg-apk-fixed-source/1" : "gg-h5-fixed-source/1"},
         {"snapshot", source.reference()}, {"settingsId", settings_id}, {"entrySceneId", scene.id},
         {"assets", Json::array()}, {"documents", Json::array()}};
     if (author) m["requiredCapabilities"] = Json::array({"render.webgl1.quad80.v1"});
@@ -259,7 +287,7 @@ static Output compile_scene(SnapshotReadPort& source, const std::string& setting
                 }
             } else if (type == "sprite2d") b.sprite(runtime, entity, id, settings, settings_bytes);
             else if (type == "graph.behavior") b.behavior(runtime, controller, actions, hz);
-            else throw Error("H5_COMPONENT_UNSUPPORTED");
+            else throw Error(apk ? "APK_COMPONENT_UNSUPPORTED" : "H5_COMPONENT_UNSUPPORTED");
             components[id] = std::move(runtime);
         }
         m["scene"]["entities"][entity] = {{"parentId", original.at("parentId")}, {"scheduleOrdinal", ordinal++},
@@ -280,7 +308,7 @@ static Output compile_scene(SnapshotReadPort& source, const std::string& setting
         schema_check(m, schema);
         (void)runtime::bind_sprite_scene(m);
     } else {
-        runtime::WorldRunner linked(random_uuid(), m, b.out.bundle.blocks, profile, binding.profile_hash);
+        runtime::WorldRunner linked(random_uuid(), m, b.out.bundle.blocks, selected_profile, binding.profile_hash);
         (void)linked.sprite_frame(1, 0, 1);
     }
     return std::move(b.out);
@@ -288,12 +316,17 @@ static Output compile_scene(SnapshotReadPort& source, const std::string& setting
 
 Output compile_snapshot(SnapshotReadPort& source, const std::string& settings, const std::string& config,
                         const Binding& binding, const Cook& cook, const std::function<void()>& checkpoint) {
-    return compile_scene(source, settings, config, compiler_build, false, binding, cook, checkpoint);
+    return compile_scene(source, settings, config, compiler_build, Mode::H5, binding, cook, checkpoint);
 }
 
 Output compile_author_scene(SnapshotReadPort& source, const std::string& settings, const std::string& scene,
                             const std::string& installed_compiler, const Binding& binding,
                             const Cook& cook, const std::function<void()>& checkpoint) {
-    return compile_scene(source, settings, scene, installed_compiler, true, binding, cook, checkpoint);
+    return compile_scene(source, settings, scene, installed_compiler, Mode::Author, binding, cook, checkpoint);
+}
+
+Output compile_apk_snapshot(SnapshotReadPort& source, const std::string& settings, const std::string& config,
+                            const Binding& binding, const Cook& cook, const std::function<void()>& checkpoint) {
+    return compile_scene(source, settings, config, compiler_build, Mode::Apk, binding, cook, checkpoint);
 }
 }
