@@ -14,3 +14,8 @@ pub(crate) mod jobs;
 pub(crate) mod worker;
 #[cfg(test)]
 mod jobs_tests;
+pub(crate) mod game_site;
+#[cfg(test)]
+mod game_site_tests;
+#[cfg(test)]
+mod worker_tests;
