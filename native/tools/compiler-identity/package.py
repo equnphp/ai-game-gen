@@ -15,6 +15,8 @@ import uuid
 NATIVE = {"CORE": "ggcore.dll", "ARTIFACT": "ggartifact.dll", "SQLITE": "gg_sqlite3.dll"}
 RUNTIMES = ("libc++.dll", "libunwind.dll")
 PROFILE = "gg-wasm32-scalar-js-eh-2a"
+WEBAUDIO_PROFILE = "gg-wasm32-graph1-webaudio-pcm-dev-1"
+WEBAUDIO_RULESET = "sha256:fb3de0f761c1ccd51e98f9981ba016912ce325432a6380b991baf3ac230e5074"
 
 
 def require(condition, message):
@@ -72,7 +74,47 @@ def indexed(entries, key, expected, label):
     return indexed_entries
 
 
-def collect(build, runtime_build):
+def register_runtime(runtime_build, add):
+    inventory_path = runtime_build / "generated/runtime-inventory.json"
+    inventory, inventory_hash = read_json(inventory_path)
+    profile_id, profile_hash = inventory["profileId"], inventory["profileHash"]
+    identity = inventory["identity"]
+    require(profile_hash == digest(serialize(canonical(identity))), "Runtime inventory identity mismatch")
+    require(profile_id in (PROFILE, WEBAUDIO_PROFILE), "Runtime registration requires an implemented package handler")
+    pair_path = runtime_build / "game-runtime.pair.json"
+    pair, pair_hash = read_json(pair_path)
+    variant = pair["variant"]
+    require(pair["schema"] == "gg-game-runtime-pair-1" and pair["abi"] == "1.1"
+            and all(pair[key] == inventory[key] for key in ("profileId", "profileHash", "runtimeBuild"))
+            and variant == identity["variant"] and variant in ("development", "release"),
+            "Runtime pair mismatch")
+    bundle_format = "gg-runtime-bundle-1"
+    if profile_id == WEBAUDIO_PROFILE:
+        # 只登记实际构建的独立开发档。运行能力与出包授权由各自的接收路径判定。
+        selected = identity["profile"]
+        audio = selected["visibleWebAudioDevelopment"]
+        require(variant == "development" and selected["profileId"] == profile_id
+                and audio["targetRulesetHash"] == WEBAUDIO_RULESET
+                and audio["bundleFormat"] == "gg-runtime-bundle-1.2"
+                and "audioDevelopmentInputs" in identity,
+                "Invalid WebAudio development runtime identity")
+        bundle_format = audio["bundleFormat"]
+    profile_dir = f"runtimes/{profile_id}/{profile_hash[7:]}/{variant}"
+    runtime = {"runtimeProfileId": profile_id, "runtimeProfileHash": profile_hash,
+               "runtimeBuild": inventory["runtimeBuild"], "variant": variant, "runtimeAbi": "1.1",
+               "runtimePortProtocol": "1.1", "bundleFormat": bundle_format,
+               "irVersion": 1, "irRevision": 2}
+    runtime["runtimeInventory"] = add(inventory_path, f"{profile_dir}/runtime-inventory.json", inventory_hash)
+    runtime["runtimePairReceipt"] = add(pair_path, f"{profile_dir}/game-runtime.pair.json", pair_hash)
+    pair_files = indexed(pair["files"], "name", ("game-runtime.js", "game-runtime.wasm"), "runtime pair files")
+    for key, name in (("runtimeJs", "game-runtime.js"), ("runtimeWasm", "game-runtime.wasm")):
+        entry = pair_files[name]
+        runtime[key] = add(runtime_build / name, f"{profile_dir}/{name}", "sha256:" + entry["sha256"])
+        require(runtime[key]["bytes"] == str(entry["bytes"]), "Runtime bytes do not match pair")
+    return runtime
+
+
+def collect(build, runtime_build, webaudio_runtime=None):
     config, _ = read_json(build / "generated/compiler-configuration.json")
     bundle_path = build / "native-runtime-bundle.json"
     bundle, bundle_hash = read_json(bundle_path)
@@ -97,24 +139,6 @@ def collect(build, runtime_build):
     verified = indexed(receipt["files"], "relativeFile", NATIVE.values(), "postbuild receipt files")
     require(compiler.encode() in (build / NATIVE["ARTIFACT"]).read_bytes(),
             "Artifact does not embed this compiler identity")
-
-    inventory_path = runtime_build / "generated/runtime-inventory.json"
-    inventory, inventory_hash = read_json(inventory_path)
-    profile_id, profile_hash = inventory["profileId"], inventory["profileHash"]
-    require(profile_hash == digest(serialize(canonical(inventory["identity"]))), "Runtime inventory identity mismatch")
-    require(profile_id == PROFILE, "Runtime registration requires an implemented package handler")
-    pair_path = runtime_build / "game-runtime.pair.json"
-    pair, pair_hash = read_json(pair_path)
-    variant = pair["variant"]
-    require(pair["schema"] == "gg-game-runtime-pair-1" and pair["abi"] == "1.1"
-            and all(pair[key] == inventory[key] for key in ("profileId", "profileHash", "runtimeBuild"))
-            and variant == inventory["identity"]["variant"] and variant in ("development", "release"),
-            "Runtime pair mismatch")
-    profile_dir = f"runtimes/{profile_id}/{profile_hash[7:]}/{variant}"
-    runtime = {"runtimeProfileId": profile_id, "runtimeProfileHash": profile_hash,
-               "runtimeBuild": inventory["runtimeBuild"], "variant": variant, "runtimeAbi": "1.1",
-               "runtimePortProtocol": "1.1", "bundleFormat": "gg-runtime-bundle-1",
-               "irVersion": 1, "irRevision": 2}
 
     sources = {}
 
@@ -143,13 +167,20 @@ def collect(build, runtime_build):
     entries = [item for item in inputs["sourceFiles"] if item["logicalPath"] == "src/engine/node-catalog.json"]
     require(len(entries) == 1, "Missing catalog build input")
     catalog = add(catalog_path, "compiler-catalog.json", entries[0]["sha256"])
-    runtime["runtimeInventory"] = add(inventory_path, f"{profile_dir}/runtime-inventory.json", inventory_hash)
-    runtime["runtimePairReceipt"] = add(pair_path, f"{profile_dir}/game-runtime.pair.json", pair_hash)
-    pair_files = indexed(pair["files"], "name", ("game-runtime.js", "game-runtime.wasm"), "runtime pair files")
-    for key, name in (("runtimeJs", "game-runtime.js"), ("runtimeWasm", "game-runtime.wasm")):
-        entry = pair_files[name]
-        runtime[key] = add(runtime_build / name, f"{profile_dir}/{name}", "sha256:" + entry["sha256"])
-        require(runtime[key]["bytes"] == str(entry["bytes"]), "Runtime bytes do not match pair")
+    runtimes = [register_runtime(runtime_build, add)]
+    if webaudio_runtime is not None:
+        require(runtimes[0]["runtimeProfileId"] == PROFILE, "The additional WebAudio profile requires a legacy primary pair")
+        audio = register_runtime(webaudio_runtime, add)
+        require(audio["runtimeProfileId"] == WEBAUDIO_PROFILE, "The additional pair must be WebAudio")
+        runtimes.append(audio)
+    if any(runtime["runtimeProfileId"] == WEBAUDIO_PROFILE for runtime in runtimes):
+        # 固定构建动作必须确实把私有 WebAudio 编译分支链进已核验的 DLL。
+        require(any(action["kind"] == "compile" and "src/artifact/abi.cpp" in action["inputPaths"]
+                    and "-DGG_AUDIO_DEV=1" in action["arguments"] for action in inputs["actions"])
+                and any(action["kind"] == "link" and NATIVE["ARTIFACT"] in action["arguments"]
+                        and "generated/CMakeFiles/ggartifact.dir/artifact/h5/webaudio_compile.cpp.obj" in action["inputPaths"]
+                        for action in inputs["actions"]),
+                "WebAudio runtime requires an Artifact DLL with the native audio route linked")
 
     metadata = {"metadataVersion": "gg-compiler-component-1", "declarationKind": "build_declaration",
                 "nativeBuildId": bundle["buildId"], "platform": bundle["platform"], "nativeBundle": native_bundle,
@@ -157,7 +188,7 @@ def collect(build, runtime_build):
                 "artifactJsonProtocols": ["1.0"], "compilerBuild": compiler,
                 "compilerBuildInputs": compiler_inputs, "compilerBuildInputsHash": inputs_hash,
                 "catalog": {"catalogHash": inputs["catalogHash"], "hashPolicy": "gg-embedded-catalog-json-dump-1",
-                            "file": catalog}, "runtimeProfiles": [runtime]}
+                            "file": catalog}, "runtimeProfiles": runtimes}
     wrapper = {"abi": "1.0", "target": "windows-x86_64", "buildId": bundle["buildId"],
                "entryLibrary": NATIVE["CORE"], "artifactLibrary": NATIVE["ARTIFACT"],
                "sqliteRuntime": {"name": NATIVE["SQLITE"], "version": "3.54.1",
@@ -185,8 +216,8 @@ def write_exclusive(path, contents):
         stream.write(contents)
 
 
-def package(build, runtime_build, destination):
-    metadata, wrapper, sources = collect(build, runtime_build)
+def package(build, runtime_build, destination, webaudio_runtime=None):
+    metadata, wrapper, sources = collect(build, runtime_build, webaudio_runtime)
     metadata_bytes = serialize(metadata, pretty=True)
     name = metadata["compilerBuildInputsHash"][7:] + "-" + digest(metadata_bytes)[7:23]
     destination = Path(os.path.abspath(destination))
@@ -239,9 +270,10 @@ def main():
     parser.add_argument("build", type=Path, help="已验证的原生构建目录")
     parser.add_argument("runtime_build", type=Path, help="已生成运行时配对记录的 WASM 构建目录")
     parser.add_argument("destination", type=Path, help="私有组件安装目录")
+    parser.add_argument("--webaudio-runtime", type=Path, help="随旧 WASM 档一起登记的 WebAudio 开发档构建目录")
     args = parser.parse_args()
     try:
-        result = package(args.build, args.runtime_build, args.destination)
+        result = package(args.build, args.runtime_build, args.destination, args.webaudio_runtime)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"组件装配失败：{error}\n")
     print(serialize(result).decode("utf-8"))
