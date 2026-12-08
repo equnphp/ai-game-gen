@@ -34,6 +34,8 @@ public:
     // 私有渲染/宿主入口；暂停时到达的触点只影响未来采样，不改变当前断点的输入。
     void present_touch_frame(TouchFrame frame);
     void touch_pointer(const TouchPointer& event);
+    // 一个真实接触批整批提交；任一事件无效时整批不应用，已发布输入保持原样。
+    void touch_pointers(const std::vector<TouchPointer>& events);
     void cancel_touch(std::uint64_t surface_generation);
     std::uint64_t inject(std::uint64_t at_tick,unsigned player,const Json& actions);
     TickReceipt fixed_step(const DebugControl& debug={});

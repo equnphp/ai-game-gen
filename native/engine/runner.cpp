@@ -524,6 +524,10 @@ void WorldRunner::touch_pointer(const TouchPointer& event) {
     require(impl_->state==RunState::running || impl_->state==RunState::paused,"RUNTIME_STATE_INVALID");
     impl_->touch.pointer(event,impl_->input,impl_->receive_sequence);
 }
+void WorldRunner::touch_pointers(const std::vector<TouchPointer>& events) {
+    require(impl_->state==RunState::running || impl_->state==RunState::paused,"RUNTIME_STATE_INVALID");
+    impl_->touch.pointers(events,impl_->input,impl_->receive_sequence);
+}
 void WorldRunner::cancel_touch(std::uint64_t generation) {
     impl_->touch.cancel(generation,impl_->input);
 }

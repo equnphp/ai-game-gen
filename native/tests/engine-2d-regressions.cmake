@@ -7,7 +7,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/physics-world.cmake")
 
 function(gg_add_engine_2d_regressions)
   foreach(fragment sprite-frame sprite-world sprite-host-protocol touch-router audio_pcm audio_voices audio-wav
-                  audio-runtime physics-query animation game-webaudio)
+                  audio-runtime physics-query animation game-webaudio game-touch)
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/${fragment}.cmake")
   endforeach()
   # 独立 WAV 加工器的 CLI 冒烟片段随工具目录维护。

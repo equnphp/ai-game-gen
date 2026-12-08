@@ -51,6 +51,11 @@ void SpriteHost::pump(const WorldRunner& world,double alpha) {
         const auto& payload=frame.payload;
         expected_frame_={{"id",payload.at("frameId")},{"hash",payload.at("geometry").at("sha256")},
             {"count",payload.at("geometry").at("quadCount")}};
+        // 留存本帧的逻辑尺寸与 height0 平面逆投影；宿主回执 submitted 后才成为可命中的已绘制帧。
+        const auto& plane=payload.at("inputPlaneFromViewport");const auto& logical=payload.at("logicalSize");
+        sent_frame_=DrawnFrame{next_frame_,logical.at("width").get<double>(),logical.at("height").get<double>(),
+            {plane.at("a").get<double>(),plane.at("b").get<double>(),plane.at("c").get<double>(),
+             plane.at("d").get<double>(),plane.at("tx").get<double>(),plane.at("ty").get<double>()}};
         sampled_=sample;send("render.frame.submit",std::move(frame.payload));return;
     }
     default:return;
@@ -74,7 +79,7 @@ void SpriteHost::complete(const Json& p) {
     if(p.contains("event")){
         last_event_=runtime_u64(p.at("eventSeq"));generation_=runtime_u64(p.at("data").at("contextGeneration"));
         // 作废旧请求与采样。重建后必须重新配置、上传和呈现，再由用户恢复固定步。
-        request_.clear();sampled_.reset();presented_=false;next_=0;
+        request_.clear();sampled_.reset();presented_=false;next_=0;sent_frame_.reset();drawn_.reset();
         phase_=p.at("event")=="render.context_lost"?Phase::lost:Phase::describe;return;
     }
     request_.clear();
@@ -114,11 +119,12 @@ void SpriteHost::complete(const Json& p) {
     require(phase_==Phase::draw && data.at("frameId")==expected_frame_.at("id") &&
         data.at("geometryHash")==expected_frame_.at("hash") && data.at("quadCount")==expected_frame_.at("count") &&
         data.at("batchCount")<=data.at("quadCount"),"RENDER_FRAME_RECEIPT_INVALID");
-    if(data.at("status")=="submitted")presented_=true;
-    else sampled_.reset();
+    if(data.at("status")=="submitted"){presented_=true;drawn_=std::move(sent_frame_);}
+    else {sampled_.reset();sent_frame_.reset();}
 }
 void SpriteHost::release() {
     if(phase_==Phase::released)return;
-    phase_=Phase::released;presented_=false;request_.clear();send("host.runtime.release",Json::object());
+    phase_=Phase::released;presented_=false;request_.clear();sent_frame_.reset();drawn_.reset();
+    send("host.runtime.release",Json::object());
 }
 }

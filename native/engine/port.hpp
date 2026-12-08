@@ -1,6 +1,7 @@
 // 运行端口是单写actor；宿主只通过受限资源消息和帧调度推进，不因查询偷偷执行tick。
 #pragma once
 #include "engine/resource.hpp"
+#include "engine/touch.hpp"
 #include <memory>
 namespace gg::runtime {
 struct PortConfig {
@@ -28,6 +29,12 @@ public:
     void present_touch_frame(const std::string& runtime,TouchFrame frame);
     void touch_pointer(const std::string& runtime,const std::string& world,const TouchPointer& point);
     void cancel_touch(const std::string& runtime,const std::string& world,std::uint64_t surface_generation);
+    // 私有触控桥（仅同代可信 Host）：命中帧引用宿主已回执 submitted 的真实渲染帧，
+    // 相机平面取自该帧；frame 尚未绘制抛 TOUCH_FRAME_NOT_DRAWN。接触批整批提交。
+    void present_touch_surface(const std::string& runtime,std::uint64_t frame_id,std::uint64_t surface_generation,
+        const engine::Affine2D& surface_to_local);
+    void touch_pointers(const std::string& runtime,const std::vector<TouchPointer>& events);
+    void cancel_touch(const std::string& runtime,std::uint64_t surface_generation);
     // 以下三项只供持有当前实例的音频开发驱动调用；RuntimePort JSON 与 Game ABI 保持原版本。
     // 已提交固定步之后的逻辑音源快照，只含仍在进行或等待回执的音源。
     Json audio_snapshot(const std::string& runtime)const;

@@ -64,7 +64,11 @@ void TouchRouter::present(TouchFrame frame,InputRouter& input,std::uint64_t& ord
     for(const auto& view:frame.viewports) {
         require(view.player<8 && players.insert(view.player).second,"TOUCH_VIEWPORT_INVALID");
         if(usable(view.geometry)) usable_viewports.insert(view.player);
-        view.camera.unproject({});  // 相机本身必须已能反投影到玩法平面。
+        if(view.plane_from_local) {
+            // 已绘制帧给出的平面必须有限且可逆，否则该视口不能产生玩法平面坐标。
+            require(engine::finite(view.plane_from_local->point({})) &&
+                view.plane_from_local->inverse(0).has_value(),"TOUCH_FRAME_INVALID");
+        } else view.camera.unproject({});  // 相机本身必须已能反投影到玩法平面。
     }
     std::set<std::pair<std::string,std::string>> bindings;
     for(std::size_t i=0;i<frame.items.size();++i) {
@@ -93,11 +97,24 @@ void TouchRouter::present(TouchFrame frame,InputRouter& input,std::uint64_t& ord
         for(unsigned p=0;p<8;++p) if(!usable_viewports.contains(p)) candidate.last_position_[p].reset();
     }
     candidate.frame_=std::make_shared<TouchFrame>(std::move(frame));
-    candidate.publish(input,order);
+    auto next=input;
+    candidate.publish(next,order);
+    input=std::move(next);
     *this=std::move(candidate);
 }
 
 void TouchRouter::pointer(const TouchPointer& event,InputRouter& input,std::uint64_t& order) {
+    auto candidate=*this;auto next=input;auto sequence=order;
+    candidate.apply(event,next,sequence);
+    input=std::move(next);order=sequence;*this=std::move(candidate);
+}
+void TouchRouter::pointers(const std::vector<TouchPointer>& events,InputRouter& input,std::uint64_t& order) {
+    // 整批共用一份候选路由与输入副本；中途失败时两份副本一起丢弃，已发布输入保持原样。
+    auto candidate=*this;auto next=input;auto sequence=order;
+    for(const auto& event:events) candidate.apply(event,next,sequence);
+    input=std::move(next);order=sequence;*this=std::move(candidate);
+}
+void TouchRouter::apply(const TouchPointer& event,InputRouter& next,std::uint64_t& sequence) {
     if(!frame_ || frame_->surface_generation!=event.surface_generation) return;
     const auto found=contacts_.find(event.pointer_id);
     if(event.phase==TouchPhase::down) {
@@ -136,11 +153,11 @@ void TouchRouter::pointer(const TouchPointer& event,InputRouter& input,std::uint
         contact.point=event.point;
         contact.sequence=event.sequence;
     }
-    candidate.publish(input,order,ends?std::nullopt:std::optional(event.pointer_id));
+    candidate.publish(next,sequence,ends?std::nullopt:std::optional(event.pointer_id));
     *this=std::move(candidate);
 }
 
-void TouchRouter::publish(InputRouter& input,std::uint64_t& order,std::optional<std::uint64_t> moved) {
+void TouchRouter::publish(InputRouter& next,std::uint64_t& sequence,std::optional<std::uint64_t> moved) {
     std::map<std::string,Output> desired;
     std::array<const Contact*,8> primary{};
     for(const auto& [pointer,contact]:contacts_) {
@@ -163,7 +180,10 @@ void TouchRouter::publish(InputRouter& input,std::uint64_t& order,std::optional<
         auto& position=last_position_[view.player];
         const auto prefix="gg.touch.primary."+std::to_string(view.player);
         if(const auto* first=primary[view.player];first && usable(view.geometry)) {
-            position=view.camera.unproject(view.geometry.surface_to_local->point(first->point));
+            const auto local=view.geometry.surface_to_local->point(first->point);
+            // 已绘制帧给出的平面矩阵就是该帧真实相机的逆投影；没有时才使用相机参数。
+            position=view.plane_from_local?view.plane_from_local->point(local):view.camera.unproject(local);
+            require(engine::finite(*position),"TOUCH_POSITION_INVALID");
             desired[prefix+".press"]={view.player,"primary/pressed",{},false,false,1,0};
             if(moved && contacts_.contains(*moved) && first==&contacts_.at(*moved)) refresh=prefix+".position";
         }
@@ -171,8 +191,6 @@ void TouchRouter::publish(InputRouter& input,std::uint64_t& order,std::optional<
     }
     // 只在输入变化时复制路由表；任何分量验证失败都不会提交半对轴或部分源释放。
     if(desired==published_ && refresh.empty()) return;
-    auto next=input;
-    auto sequence=order;
     for(const auto& [source,out]:published_)
         if(!desired.contains(source)) next.release_source(out.player,"touch",source,true);
     for(const auto& [source,out]:desired) {
@@ -186,7 +204,7 @@ void TouchRouter::publish(InputRouter& input,std::uint64_t& order,std::optional<
         if(out.pair) { feed(out.base+"/x",out.x); feed(out.base+"/y",out.y); }
         else feed(out.base,out.x);
     }
-    input=std::move(next); order=sequence; published_=std::move(desired);
+    published_=std::move(desired);
 }
 
 void TouchRouter::cancel(InputRouter& input) {

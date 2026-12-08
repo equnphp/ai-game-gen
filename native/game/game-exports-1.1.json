@@ -9,5 +9,9 @@
   "_gg_game_complete",
   "_gg_game_pump",
   "_gg_game_pump_flags",
-  "_gg_game_lifecycle"
+  "_gg_game_lifecycle",
+  "_gg_game_touch_bridge",
+  "_gg_game_touch_frame",
+  "_gg_game_touch_pointers",
+  "_gg_game_touch_cancel"
 ]

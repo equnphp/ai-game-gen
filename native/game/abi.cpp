@@ -169,3 +169,91 @@ int32_t gg_game_lifecycle(uint32_t event,double now) {
     }catch(const std::bad_alloc&){fail(value);return -4;}
     catch(...){fail(value);return -3;}
 }
+
+// 私有触控桥 gg-game-touch/1：报文只含运行实例、已绘制帧与表面几何，相机平面由端口取自该帧。
+namespace {
+bool touch_object(const Json& value,std::initializer_list<const char*> keys) {
+    if(!value.is_object() || value.size()!=keys.size())return false;
+    for(const auto* key:keys)if(!value.contains(key))return false;
+    return true;
+}
+bool touch_number(const Json& value,double& out) {
+    if(!value.is_number())return false;
+    out=value.get<double>();return std::isfinite(out);
+}
+bool touch_affine(const Json& value,gg::engine::Affine2D& out) {
+    if(!touch_object(value,{"a","b","c","d","tx","ty"}))return false;
+    return touch_number(value.at("a"),out.a) && touch_number(value.at("b"),out.b) &&
+        touch_number(value.at("c"),out.c) && touch_number(value.at("d"),out.d) &&
+        touch_number(value.at("tx"),out.tx) && touch_number(value.at("ty"),out.ty);
+}
+// 触控报文被端口拒绝时只回传状态码：世界不进入失败，已提交固定步与输入保持原样。
+int32_t touch_status(const gg::Error& error) {
+    if(error.code=="RUNTIME_STATE_INVALID")return -2;
+    if(error.code=="TOUCH_FRAME_NOT_DRAWN")return -5;
+    if(error.code=="INVALID_U64")return -1;
+    return -6;
+}
+template<class Work> int32_t touch_call(const void* utf8,uint32_t size,Work work) {
+    auto& value=state();if(value.busy)return -9;if(value.failed)return -3;
+    if(!utf8 || !size || size>262144 || !allocation(value,utf8,size))return -1;
+    Guard guard(value);
+    try {
+        Json packet;try{packet=gg::parse(std::string(static_cast<const char*>(utf8),size));}
+        catch(const Json::exception&){return -1;}
+        return work(packet,runtime(value));
+    }catch(const std::bad_alloc&){fail(value);return -4;}
+    catch(const gg::Error& error){return touch_status(error);}
+    catch(const Json::exception&){return -1;}
+    catch(...){return -1;}
+}
+}
+uint32_t gg_game_touch_bridge(){return 1;}
+int32_t gg_game_touch_frame(const void* utf8,uint32_t size) {
+    return touch_call(utf8,size,[&](const Json& packet,gg::runtime::RuntimePort& port) {
+        if(!touch_object(packet,{"schema","runtimeId","frameId","surfaceGeneration","surfaceToLocal"}) ||
+            packet.at("schema")!="gg-game-touch-frame/1" || !gg::uuid(gg::text(packet.at("runtimeId"))))return -1;
+        const auto surface=gg::runtime::runtime_u64(packet.at("surfaceGeneration"));
+        gg::engine::Affine2D local;
+        // 表面变换必须可逆且表面代次非零，否则触点无法落入已绘制帧的逻辑像素。
+        if(!touch_affine(packet.at("surfaceToLocal"),local) || !local.inverse(0).has_value() || !surface)return -1;
+        port.present_touch_surface(gg::text(packet.at("runtimeId")),gg::runtime::runtime_u64(packet.at("frameId")),surface,local);
+        return 0;
+    });
+}
+int32_t gg_game_touch_pointers(const void* utf8,uint32_t size) {
+    return touch_call(utf8,size,[&](const Json& packet,gg::runtime::RuntimePort& port) {
+        if(!touch_object(packet,{"schema","runtimeId","events"}) || packet.at("schema")!="gg-game-touch-pointers/1" ||
+            !gg::uuid(gg::text(packet.at("runtimeId"))))return -1;
+        const auto& events=packet.at("events");
+        if(!events.is_array() || events.empty() || events.size()>64)return -1;
+        std::vector<gg::runtime::TouchPointer> batch;
+        for(const auto& row:events) {
+            if(!touch_object(row,{"surfaceGeneration","pointerId","downSerial","sequence","phase","x","y"}))return -1;
+            const auto& phase=row.at("phase");gg::runtime::TouchPointer event;
+            if(phase=="down")event.phase=gg::runtime::TouchPhase::down;
+            else if(phase=="move")event.phase=gg::runtime::TouchPhase::move;
+            else if(phase=="up")event.phase=gg::runtime::TouchPhase::up;
+            else if(phase=="cancel")event.phase=gg::runtime::TouchPhase::cancel;
+            else return -1;
+            event.surface_generation=gg::runtime::runtime_u64(row.at("surfaceGeneration"));
+            event.pointer_id=gg::runtime::runtime_u64(row.at("pointerId"));event.down_serial=gg::runtime::runtime_u64(row.at("downSerial"));
+            event.sequence=gg::runtime::runtime_u64(row.at("sequence"));
+            if(!touch_number(row.at("x"),event.point.x) || !touch_number(row.at("y"),event.point.y))return -1;
+            if(!event.surface_generation || !event.pointer_id || !event.down_serial || !event.sequence)return -1;
+            batch.push_back(event);
+        }
+        port.touch_pointers(gg::text(packet.at("runtimeId")),batch);
+        return 0;
+    });
+}
+int32_t gg_game_touch_cancel(const void* utf8,uint32_t size) {
+    return touch_call(utf8,size,[&](const Json& packet,gg::runtime::RuntimePort& port) {
+        if(!touch_object(packet,{"schema","runtimeId","surfaceGeneration"}) ||
+            packet.at("schema")!="gg-game-touch-cancel/1" || !gg::uuid(gg::text(packet.at("runtimeId"))))return -1;
+        const auto surface=gg::runtime::runtime_u64(packet.at("surfaceGeneration"));
+        if(!surface)return -1;
+        port.cancel_touch(gg::text(packet.at("runtimeId")),surface);
+        return 0;
+    });
+}

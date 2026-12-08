@@ -27,6 +27,8 @@ struct TouchViewport {
     unsigned player=0;
     TouchSpace geometry;
     CameraView camera;
+    // 取自已实际绘制渲染帧的 height0 平面逆投影（逻辑像素→作者坐标）；存在时优先于 camera。
+    std::optional<engine::Affine2D> plane_from_local;
 };
 struct TouchFrame {
     std::string world;
@@ -45,6 +47,8 @@ class TouchRouter {
 public:
     void present(TouchFrame frame, InputRouter& input, std::uint64_t& order);
     void pointer(const TouchPointer& event, InputRouter& input, std::uint64_t& order);
+    // 一个真实接触批：全部事件在候选副本上求值，任一事件失败则整批不提交。
+    void pointers(const std::vector<TouchPointer>& events, InputRouter& input, std::uint64_t& order);
     void cancel(InputRouter& input);
     void cancel(std::uint64_t surface_generation, InputRouter& input);
 private:
@@ -68,6 +72,8 @@ private:
     std::array<std::optional<engine::Vec2>,8> last_position_{};
     // 私有宿主桥在每一代 surface 的 down 按接收顺序统一分配 serial，系统 pointerId 可复用。
     std::uint64_t last_down_=0;
-    void publish(InputRouter& input, std::uint64_t& order, std::optional<std::uint64_t> moved={});
+    // next 是调用方持有的事务副本；失败时由调用方丢弃副本，不触碰已发布输入。
+    void apply(const TouchPointer& event, InputRouter& next, std::uint64_t& sequence);
+    void publish(InputRouter& next, std::uint64_t& sequence, std::optional<std::uint64_t> moved={});
 };
 }

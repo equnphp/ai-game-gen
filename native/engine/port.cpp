@@ -197,11 +197,14 @@ public:
         }
         instance.audio.reset();
     }
-    WorldRunner& touch_world(const std::string& runtime,const std::string& world) {
+    WorldRunner& touch_runner(const std::string& runtime) {
         auto it=instances.find(runtime);
         require(it!=instances.end() && it->second.world &&
             (it->second.state=="READY" || it->second.state=="RUNNING" || it->second.state=="PAUSED"),"RUNTIME_STATE_INVALID");
-        auto& runner=*it->second.world;
+        return *it->second.world;
+    }
+    WorldRunner& touch_world(const std::string& runtime,const std::string& world) {
+        auto& runner=touch_runner(runtime);
         require(runner.published_scene().id()==world,"TOUCH_WORLD_MISMATCH");
         return runner;
     }
@@ -449,6 +452,34 @@ void RuntimePort::touch_pointer(const std::string& runtime,const std::string& wo
 }
 void RuntimePort::cancel_touch(const std::string& runtime,const std::string& world,std::uint64_t generation) {
     impl_->touch_world(runtime,world).cancel_touch(generation);
+}
+void RuntimePort::present_touch_surface(const std::string& runtime,std::uint64_t frame_id,std::uint64_t surface_generation,
+    const engine::Affine2D& surface_to_local) {
+    const auto found=impl_->instances.find(runtime);
+    require(found!=impl_->instances.end() && found->second.world,"RUNTIME_STATE_INVALID");
+    auto& instance=found->second;auto& runner=*instance.world;
+    // 只有宿主回执 submitted 的帧才拥有可命中的相机平面；更早或更晚的 frameId 都不代表已绘制画面。
+    // 先判定帧再判定运行状态：首帧尚未呈现时实例仍在 LOADING，宿主需要得到“帧未绘制”而不是状态错误。
+    require(instance.graphics && instance.graphics->drawn() && instance.graphics->drawn()->id==frame_id,
+        "TOUCH_FRAME_NOT_DRAWN");
+    require(instance.state=="READY" || instance.state=="RUNNING" || instance.state=="PAUSED","RUNTIME_STATE_INVALID");
+    const auto& drawn=*instance.graphics->drawn();
+    TouchFrame frame;
+    frame.world=runner.published_scene().id();frame.surface_generation=surface_generation;frame.frame_id=frame_id;
+    // 单主相机档只有玩家 0 的主视口；虚拟控件需另行交付已解析的布局命中项。
+    TouchViewport view;
+    view.geometry.bounds=engine::Rect{{0,0},{drawn.width,drawn.height}};
+    view.geometry.surface_to_local=surface_to_local;
+    view.camera.viewport={drawn.width,drawn.height};
+    view.plane_from_local=drawn.plane;
+    frame.viewports.push_back(std::move(view));
+    runner.present_touch_frame(std::move(frame));
+}
+void RuntimePort::touch_pointers(const std::string& runtime,const std::vector<TouchPointer>& events) {
+    impl_->touch_runner(runtime).touch_pointers(events);
+}
+void RuntimePort::cancel_touch(const std::string& runtime,std::uint64_t generation) {
+    impl_->touch_runner(runtime).cancel_touch(generation);
 }
 unsigned RuntimePort::advance(double elapsed,unsigned maximum) {
     require(std::isfinite(elapsed) && elapsed>=0 && maximum<=5,"INVALID_FRAME_TIME");unsigned total=0;
