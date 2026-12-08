@@ -64,7 +64,7 @@ void normal_route_with_tint_in_quad80() {
     world.attach_animation(parsed(plan(Json::array({
         scalar_track("local.x", Json::array({linear(0, 0), linear(4, 8)})),
         tint_track(Json::array({{{"tick", 0}, {"easing", "linear"}, {"value", "#000000ff"}}, {{"tick", 2}, {"easing", "linear"}, {"value", "#ff0300ff"}}}))}), 4, false)));
-    check(!world.published_scene().entity(id(4)).tint.has_value() && x_of(world) == 0, "static binding before the first step");
+    check(world.published_scene().entity(id(4)).sprite_tints.empty() && x_of(world) == 0, "static binding before the first step");
     world.start();
     std::array<double, 5> xs{};
     for (std::uint64_t step = 1; step <= 5; ++step) {

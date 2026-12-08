@@ -386,6 +386,7 @@ public:
         std::vector<AnimPlayhead> heads;
         for(const auto& player:animation->players)heads.push_back(player.finished?AnimPlayhead{anim_advance(player,player.committed_steps).clip_tick,true}:anim_advance(player,player.committed_steps+1));
         SceneTransformEntry edit(*scene,current.transform_budget);
+        const bool fixture=animation->source_kind=="dev_fixture";
         for(std::size_t p=0;p<animation->players.size();++p) {
             auto& player=animation->players[p];
             for(const auto& track:player.tracks) {
@@ -397,7 +398,10 @@ public:
                     case AnimField::local_rotation: edit.set_local_rotation_radians(ref,anim_sample_scalar(track,tick));break;
                     case AnimField::local_scale_x: {auto scale=edit.local_scale(ref);scale.x=anim_sample_scalar(track,tick);edit.set_local_scale(ref,scale);break;}
                     case AnimField::local_scale_y: {auto scale=edit.local_scale(ref);scale.y=anim_sample_scalar(track,tick);edit.set_local_scale(ref,scale);break;}
-                    case AnimField::sprite_tint: edit.set_tint(ref,anim_sample_rgba(track,tick));break;
+                    case AnimField::sprite_tint:
+                        // 旧 fixture 保留实体级覆盖，作者计划只写明确绑定的组件。
+                        edit.set_tint(ref,fixture?std::string{}:track.target_component,anim_sample_rgba(track,tick));
+                        break;
                 }
             }
         }

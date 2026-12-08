@@ -156,21 +156,22 @@ void tint_override_rolls_back_with_the_entry() {
     entities.push_back(sprite);
     SceneWorld scene("00000000-0000-4000-8000-000000000002", std::move(entities));
     const auto ref = scene.entity_reference(sprite_id);
+    const std::string component_id = "00000000-0000-4000-8000-000000000004";
     std::size_t budget = SceneTransformEntry::tick_budget;
     {
         SceneTransformEntry edit(scene, budget);
-        edit.set_tint(ref, {1, 2, 3, 4});
+        edit.set_tint(ref, component_id, {1, 2, 3, 4});
         edit.set_local_position(ref, {5, 5});
-        check(scene.entity(sprite_id).tint == std::optional<std::array<std::uint8_t, 4>>{{1, 2, 3, 4}}, "tint visible inside the entry");
+        check(scene.entity(sprite_id).sprite_tints.at(component_id) == std::array<std::uint8_t, 4>{1, 2, 3, 4}, "tint visible inside the entry");
         check(scene.entity(sprite_id).transform.position.x == 5, "position visible inside the entry");
     }
-    check(!scene.entity(sprite_id).tint.has_value() && scene.entity(sprite_id).transform.position.x == 0, "uncommitted entry restores tint and transform");
+    check(scene.entity(sprite_id).sprite_tints.empty() && scene.entity(sprite_id).transform.position.x == 0, "uncommitted entry restores tint and transform");
     {
         SceneTransformEntry edit(scene, budget);
-        edit.set_tint(ref, {9, 9, 9, 9});
+        edit.set_tint(ref, component_id, {9, 9, 9, 9});
         edit.commit();
     }
-    check(scene.entity(sprite_id).tint == std::optional<std::array<std::uint8_t, 4>>{{9, 9, 9, 9}}, "committed tint stays");
+    check(scene.entity(sprite_id).sprite_tints.at(component_id) == std::array<std::uint8_t, 4>{9, 9, 9, 9}, "committed tint stays");
 }
 }
 

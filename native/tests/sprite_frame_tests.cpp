@@ -285,6 +285,21 @@ void committed_vector() {
     expect_quad(decode(frame_bytes(render(scene, published, 0.5), 1)), {1, 0});
     expect_quad(decode(frame_bytes(render(scene, published, 1), 1)), {2, 0});
     near(published.entity(sprite_id).world.point({0, 0}), {1, 0}, "interpolation leaves committed transform intact");
+
+    // 同一实体的第二个精灵组件必须保持它自己的绑定颜色。
+    const auto other_component = test_id(51);
+    const auto sprites = layout({tile(sprite_id, component_id), tile(sprite_id, other_component)});
+    const std::array<std::uint8_t, 4> animated{17, 34, 51, 255};
+    {
+        SceneTransformEntry entry(published, remaining);
+        entry.set_tint(published.entity_reference(sprite_id), component_id, animated);
+        entry.commit();
+    }
+    const auto frame = render(sprites, published);
+    const auto bytes = frame_bytes(frame, 2);
+    for (std::size_t i = 0; i < frame.sources.size(); ++i)
+        check(decode(bytes, i).color == (frame.sources[i].second == component_id ? animated : tint),
+              "animation tint only changes the bound sprite component");
 }
 
 void reproject_vector() {

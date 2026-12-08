@@ -147,7 +147,8 @@ void SceneTransformEntry::charge_matrix() const {
 
 void SceneTransformEntry::remember(EntityState& state) {
     require(scene_.mutation_<UINT64_MAX,"RUNTIME_SEQUENCE_EXHAUSTED");
-    undo_.try_emplace(&state,Saved{state.transform,state.world,state.height_offset,state.tint});
+    if(!undo_.contains(&state))
+        undo_.emplace(&state,Saved{state.transform,state.world,state.height_offset,state.sprite_tints});
     ++scene_.mutation_;
 }
 
@@ -186,11 +187,11 @@ void SceneWorld::apply_solver_poses(const std::map<std::string,SolverPose>& pose
 
 SceneTransformEntry::~SceneTransformEntry() {
     // 原值直接回填，无分配、无矩阵求值；即使整个 tick 的预算耗尽仍能恢复。
-    for(const auto& [state,saved]:undo_) {
+    for(auto& [state,saved]:undo_) {
         state->transform=saved.transform;
         state->world=saved.world;
         state->height_offset=saved.height_offset;
-        state->tint=saved.tint;
+        state->sprite_tints.swap(saved.sprite_tints);
     }
 }
 
@@ -307,10 +308,10 @@ void SceneTransformEntry::set_local_rotation_radians(const Json& ref,double radi
     transform.rotation_radians=radians;
     replace(state,transform);
 }
-void SceneTransformEntry::set_tint(const Json& ref,std::array<std::uint8_t,4> rgba) {
+void SceneTransformEntry::set_tint(const Json& ref,const std::string& component,std::array<std::uint8_t,4> rgba) {
     auto& state=scene_.resolve(ref);
     remember(state);
-    state.tint=rgba;
+    state.sprite_tints.insert_or_assign(component,rgba);
 }
 void SceneTransformEntry::set_local_scale(const Json& ref,engine::Vec2 scale) {
     auto& state=scene_.resolve(ref);

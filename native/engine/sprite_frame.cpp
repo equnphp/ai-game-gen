@@ -147,7 +147,11 @@ SpriteFrame render_sprite_frame(const SpriteScene& layout,const SceneWorld& worl
     std::string bytes;
     bytes.reserve(visible_draws.size()*record_bytes);
     for(const auto& item:visible_draws) {
-        append_quad(bytes,*item.draw,world.entity(item.draw->entity).tint.value_or(item.draw->tint),item.corners,static_cast<std::uint32_t>(frame.sources.size()));
+        const auto& overrides=world.entity(item.draw->entity).sprite_tints;
+        auto color=overrides.find(item.draw->component);
+        if(color==overrides.end())color=overrides.find("");
+        append_quad(bytes,*item.draw,color==overrides.end()?item.draw->tint:color->second,
+                    item.corners,static_cast<std::uint32_t>(frame.sources.size()));
         frame.sources.emplace_back(item.draw->entity,item.draw->component);
     }
     // 正交反投影的方向系数不依赖相机平移，大世界坐标下也避免两次加减原点损失精度。
