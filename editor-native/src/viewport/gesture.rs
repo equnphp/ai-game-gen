@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn placement(translation: [f32; 3], rotation: super::super::math::Quat) -> Placement {
-        Placement { index: 0, world_translation: translation, world_rotation: rotation, parent: None }
+        Placement { index: 0, world_translation: translation, world_rotation: rotation, parent: None, local_translation: translation, local_rotation: rotation, local_scale: [1.; 3] }
     }
 
     #[test]

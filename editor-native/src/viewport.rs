@@ -10,6 +10,7 @@ mod camera;
 mod draw;
 mod gesture;
 mod math;
+pub(crate) use math::Quat;
 mod mesh;
 mod pick;
 mod scene;
@@ -44,16 +45,32 @@ pub(crate) struct ViewportRequest<'a> {
     pub world_axes: bool,
     /// 工程可写且不忙碌时才显示手柄、才接受拖动。
     pub editable: bool,
-    /// 当前工具为「移动」时才显示平移手柄。
-    pub tool_move: bool,
+    /// 当前变换工具决定手柄形态与写入的字段。
+    pub tool: Tool,
 }
 
-/// 抬手后要写入文档的一次平移：对象 id、数组下标与新的局部平移。
+/// 变换工具：移动改局部平移，缩放改单轴局部缩放，旋转绕视线轴改局部旋转。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tool {
+    #[default]
+    Move,
+    Scale,
+    Rotate,
+}
+
+/// 抬手后要写入文档的一次变换：对象 id、数组下标与新的局部值。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GestureWrite {
     pub object_id: String,
     pub index: usize,
-    pub local: [f32; 3],
+    pub change: LocalChange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LocalChange {
+    Translate([f32; 3]),
+    Scale([f32; 3]),
+    Rotate(math::Quat),
 }
 
 /// 一帧的产出：拾取结果、拖动结束后的写入与是否需要继续重绘。
@@ -104,10 +121,14 @@ struct Dragging {
     object_id: String,
     placement: Placement,
     handles: Handles,
+    tool: Tool,
+    /// 平移与缩放按住的轴；旋转没有轴。
     axis: Axis,
     /// 按住时抓取点沿轴的参数；拖动时保持它与指针的相对关系。
     grab: f32,
+    /// 平移：当前世界位置。缩放：当前局部缩放。旋转：累计的屏幕角（弧度，顺时针为正）。
     current: [f32; 3],
+    rotation: math::Quat,
 }
 
 #[derive(Default)]
@@ -256,8 +277,8 @@ impl Viewport {
             return outcome;
         };
 
-        // 所选对象的落位与平移手柄；只在可写且工具为「移动」时提供。
-        let placement = (request.editable && request.tool_move)
+        // 所选对象的落位与手柄；只在可写时提供（移动/缩放用轴手柄，旋转用环）。
+        let placement = (request.editable)
             .then(|| selected.and_then(|id| scene::placement(document, id)))
             .flatten();
         let per_pixel = placement.and_then(|placement| {
@@ -267,6 +288,19 @@ impl Viewport {
         let handles = per_pixel.zip(placement).and_then(|(per_pixel, placement)| gesture::handles(&placement, request.world_axes, per_pixel));
         // 选择变化时结束手势；按下落在手柄上时开始拖动；Esc 取消；抬手时把最终位移交给页面写入。
         let touch = cfg!(target_os = "android") || input.touch;
+        let view_forward = math::normalize(math::sub(self.camera.target, self.camera.eye())).unwrap_or([0., 0., -1.]);
+        // 旋转环（仅旋转工具）：圆心为对象原点，半径为沿相机右方向一个手柄长度的屏幕投影；
+        // 环所在平面的右、上方向与半径留给叠加层在世界空间画线框。
+        let mut ring = None;
+        let mut ring_wire = None;
+        if request.tool == Tool::Rotate
+            && let (Some(placement), Some(per_pixel)) = (placement, per_pixel)
+            && let Some((right, up)) = self.camera.basis()
+        {
+            let radius = gesture::HANDLE_PIXELS * per_pixel;
+            ring = rotation_ring(placement.world_translation, right, radius, &view_projection, request.rect);
+            ring_wire = Some(ring_lines(placement.world_translation, (right, up), radius));
+        }
         let gesture_frame = GestureFrame {
             inverse: &inverse,
             rect: request.rect,
@@ -278,6 +312,9 @@ impl Viewport {
             per_pixel,
             selected,
             tolerance: gesture::hit_tolerance(touch),
+            tool: request.tool,
+            ring,
+            view_forward,
         };
         // 按下落在近乎平行的轴上：不开始拖动，报告给页面提示。
         outcome.unstable = unstable_axis(&input, &gesture_frame);
@@ -308,13 +345,23 @@ impl Viewport {
         outcome.repaint |= moved;
 
         // 场景：拖动中用临时局部平移预览，子对象跟随；手柄作为叠加层画在场景上方。
-        let preview = self.dragging.as_ref().and_then(|drag| scene::world_to_local_translation(drag.placement.parent, drag.current).map(|local| (drag.object_id.as_str(), local)));
+        let preview = self.dragging.as_ref().and_then(|drag| {
+            let override_ = match drag.tool {
+                Tool::Move => scene::world_to_local_translation(drag.placement.parent, drag.current).map(|translation| scene::LocalOverride { translation: Some(translation), ..Default::default() }),
+                Tool::Scale => Some(scene::LocalOverride { scale: Some(drag.current), ..Default::default() }),
+                Tool::Rotate => {
+                    let world = math::Quat::from_axis_angle(math::scale(view_forward, -1.), -drag.current[2]).mul(drag.placement.world_rotation);
+                    Some(scene::LocalOverride { rotation: Some(drag.placement.parent.map(|parent| parent.rotation.conjugate().mul(world)).unwrap_or(world)), ..Default::default() })
+                }
+            };
+            override_.map(|override_| (drag.object_id.as_str(), override_))
+        });
         let scene = scene::build_with(document, selected, preview);
         self.diagnostics = scene.diagnostics.clone();
         let hovered = hovered_axis(&input, &inverse, request.rect, handles, per_pixel, gesture::hit_tolerance(touch), self.dragging.is_some());
         let active = self.dragging.as_ref().map(|drag| drag.axis).or(hovered);
         let selection = scene.outline.clone();
-        let (edges, outlines, overlays) = handle_overlays(handles, active);
+        let (edges, outlines, overlays) = handle_overlays(handles, active, request.tool, ring_wire);
         let (mut edges, mut outlines) = (edges, outlines);
         if let Some(lines) = selection {
             // 选区：深色衬边用两倍线宽画在下方，亮线 2 px 画在上面；两者都沿用场景深度、遵循遮挡。
@@ -367,6 +414,11 @@ struct GestureFrame<'a> {
     per_pixel: Option<f32>,
     selected: Option<&'a str>,
     tolerance: f32,
+    tool: Tool,
+    /// 旋转环（仅旋转工具）。
+    ring: Option<Ring>,
+    /// 相机视线方向（指向场景）。
+    view_forward: [f32; 3],
 }
 
 fn screen_ray(frame: &GestureFrame<'_>, position: egui::Pos2) -> Option<Ray> {
@@ -378,47 +430,130 @@ fn screen_ray(frame: &GestureFrame<'_>, position: egui::Pos2) -> Option<Ray> {
 }
 
 /// 手势状态机的单步：返回抬手后的写入与是否需要继续重绘。
-/// 没有手柄（不可写、非移动工具或没有选中对象）时任何输入都不开始手势。
+/// 旋转环在屏幕上的圆心与半径（逻辑像素）：过手柄端点、垂直于视线的圆投影。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ring {
+    pub center: egui::Vec2,
+    pub radius: f32,
+}
+
+/// 世界点投影到视口坐标。
+fn to_screen(view_projection: &Mat4, rect: egui::Rect, point: [f32; 3]) -> Option<egui::Vec2> {
+    let ndc = math::project(view_projection, point)?;
+    Some(egui::vec2(rect.left() + (ndc[0] + 1.) / 2. * rect.width(), rect.top() + (1. - ndc[1]) / 2. * rect.height()))
+}
+
+/// 旋转环：圆心为对象原点，半径取沿相机右方向一个手柄长度的屏幕投影。
+fn rotation_ring(ring_origin: [f32; 3], right: [f32; 3], length: f32, view_projection: &Mat4, rect: egui::Rect) -> Option<Ring> {
+    let center = to_screen(view_projection, rect, ring_origin)?;
+    let edge = to_screen(view_projection, rect, math::add(ring_origin, math::scale(right, length)))?;
+    Some(Ring { center, radius: (edge - center).length() })
+}
+
+/// 指针到环的距离（像素），带符号：环外为正。
+fn ring_offset(ring: &Ring, pointer: egui::Pos2) -> f32 {
+    (egui::vec2(pointer.x, pointer.y) - ring.center).length() - ring.radius
+}
+
+/// 屏幕角：以圆心为原点、x 向右 y 向下，atan2 的结果在顺时针方向递增。
+fn screen_angle(ring: &Ring, pointer: egui::Pos2) -> f32 {
+    let offset = egui::vec2(pointer.x, pointer.y) - ring.center;
+    offset.y.atan2(offset.x)
+}
+
+/// 把角度差折到 (-π, π]，避免跨过 ±π 时跳一整圈。
+fn wrap_angle(delta: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let wrapped = delta.rem_euclid(tau);
+    if wrapped > std::f32::consts::PI { wrapped - tau } else { wrapped }
+}
+
+/// 缩放：沿轴拖动一个手柄长度等于放大一倍；其余轴保持基线，结果限制在文档允许的 (1e-6, 100]。
+fn scaled_component(baseline: f32, along: f32, handle_length: f32) -> f32 {
+    let factor = 1. + along / handle_length.max(1e-6);
+    (baseline * factor).clamp(1e-6, 100.)
+}
+
+/// 没有手柄（不可写或没有选中对象）时任何输入都不开始手势。
 fn step_gesture(dragging: &mut Option<Dragging>, input: &ViewportInput, frame: &GestureFrame<'_>) -> (Option<GestureWrite>, bool) {
-    if dragging.as_ref().is_some_and(|drag| Some(drag.object_id.as_str()) != frame.selected) {
+    if dragging.as_ref().is_some_and(|drag| Some(drag.object_id.as_str()) != frame.selected || drag.tool != frame.tool) {
         *dragging = None;
     }
+    let press_ray = input.press.and_then(|press| frame.rect.contains(press).then_some(press)).and_then(|press| screen_ray(frame, press));
     if dragging.is_none()
-        && let (Some(press), Some(handles), Some(placement), Some(per_pixel)) = (input.press, frame.handles, frame.placement, frame.per_pixel)
-        && frame.rect.contains(press)
-        && let Some(ray) = screen_ray(frame, press)
-        && let Some((axis, _, grab)) = gesture::hit_handle(&ray, &handles, per_pixel, frame.tolerance)
-        && gesture::axis_stable(&ray, handles.directions[axis.index()])
+        && let (Some(handles), Some(placement), Some(per_pixel), Some(ray)) = (frame.handles, frame.placement, frame.per_pixel, press_ray)
     {
-        *dragging = Some(Dragging {
-            object_id: frame.selected.unwrap_or("").to_owned(),
-            placement,
-            handles,
-            axis,
-            grab,
-            current: placement.world_translation,
-        });
+        let started = match frame.tool {
+            Tool::Move | Tool::Scale => gesture::hit_handle(&ray, &handles, per_pixel, frame.tolerance)
+                .filter(|(axis, _, _)| gesture::axis_stable(&ray, handles.directions[axis.index()]))
+                .map(|(axis, _, grab)| Dragging {
+                    object_id: frame.selected.unwrap_or("").to_owned(), placement, handles, tool: frame.tool, axis, grab,
+                    current: if frame.tool == Tool::Scale { placement.local_scale } else { placement.world_translation },
+                    rotation: placement.world_rotation,
+                }),
+            Tool::Rotate => frame.ring.and_then(|ring| {
+                let press = input.press?;
+                (ring_offset(&ring, press).abs() <= frame.tolerance).then(|| Dragging {
+                    object_id: frame.selected.unwrap_or("").to_owned(), placement, handles, tool: Tool::Rotate, axis: Axis::Y, grab: 0.,
+                    current: [screen_angle(&ring, press), 0., 0.], rotation: placement.world_rotation,
+                })
+            }),
+        };
+        if let Some(started) = started {
+            *dragging = Some(started);
+        }
     }
     if input.cancel {
         *dragging = None;
         return (None, true);
     }
     let Some(drag) = dragging.as_mut() else { return (None, false) };
-    if let Some(moved) = input.pointer.and_then(|position| screen_ray(frame, position))
-        .and_then(|ray| gesture::drag_along(&ray, &drag.handles, drag.axis, drag.grab))
-    {
-        drag.current = moved;
-    }
+    let pointer_ray = input.pointer.and_then(|position| screen_ray(frame, position));
+    let changed = match drag.tool {
+        Tool::Move => pointer_ray
+            .and_then(|ray| gesture::drag_along(&ray, &drag.handles, drag.axis, drag.grab))
+            .map(|moved| { drag.current = moved; })
+            .is_some(),
+        Tool::Scale => pointer_ray
+            .and_then(|ray| gesture::ray_line(&ray, drag.handles.origin, drag.handles.directions[drag.axis.index()]).map(|(_, s)| s - drag.grab))
+            .map(|along| {
+                let axis = drag.axis.index();
+                drag.current[axis] = scaled_component(drag.placement.local_scale[axis], along, drag.handles.length);
+            })
+            .is_some(),
+        Tool::Rotate => frame.ring.zip(input.pointer)
+            .map(|(ring, pointer)| {
+                let now = screen_angle(&ring, pointer);
+                let previous = drag.current[0];
+                drag.current[0] = now;
+                drag.current[2] += wrap_angle(now - previous);
+            })
+            .is_some(),
+    };
+    let _ = changed;
     if !input.released {
         return (None, true);
     }
-    let moved = math::sub(drag.current, drag.placement.world_translation).iter().map(|value| value * value).sum::<f32>().sqrt() > MIN_DRAG;
-    let write = if moved {
-        scene::world_to_local_translation(drag.placement.parent, drag.current)
-            .map(|local| GestureWrite { object_id: drag.object_id.clone(), index: drag.placement.index, local })
-    } else {
-        None
+    let change = match drag.tool {
+        Tool::Move => {
+            let moved = math::sub(drag.current, drag.placement.world_translation).iter().map(|value| value * value).sum::<f32>().sqrt() > MIN_DRAG;
+            scene::world_to_local_translation(drag.placement.parent, drag.current).filter(|_| moved).map(LocalChange::Translate)
+        }
+        Tool::Scale => {
+            let changed = drag.current.iter().zip(drag.placement.local_scale).any(|(a, b)| (a - b).abs() > 1e-4);
+            changed.then_some(LocalChange::Scale(drag.current))
+        }
+        Tool::Rotate => {
+            // 绕指向观者的轴（-视线）旋转；屏幕角以 y 向下为正，所以数学角取负。
+            let axis = math::scale(frame.view_forward, -1.);
+            let angle = -drag.current[2];
+            let changed = angle.abs() > 1e-4;
+            let world = math::Quat::from_axis_angle(axis, angle).mul(drag.placement.world_rotation);
+            let local = drag.placement.parent.map(|parent| parent.rotation.conjugate().mul(world)).unwrap_or(world);
+            changed.then_some(LocalChange::Rotate(local))
+        }
     };
+    let write = change.map(|change| GestureWrite { object_id: drag.object_id.clone(), index: drag.placement.index, change });
     *dragging = None;
     (write, true)
 }
@@ -426,6 +561,23 @@ fn step_gesture(dragging: &mut Option<Dragging>, input: &ViewportInput, frame: &
 /// 一条世界空间的线框叠加对象。
 fn wire(id: &str, lines: Vec<[f32; 3]>, color: [f32; 3]) -> DrawObject {
     DrawObject { id: id.to_owned(), name: String::new(), kind: String::new(), world: Mat4::IDENTITY, shape: Shape::Wire { lines }, color, pickable: false }
+}
+
+/// 旋转环的世界空间线框：以对象原点为圆心、给定半径，在相机右、上方向张成的平面上取 48 段。
+fn ring_lines(origin: [f32; 3], basis: ([f32; 3], [f32; 3]), radius: f32) -> Vec<[f32; 3]> {
+    let (right, up) = basis;
+    let segments = 48;
+    let mut lines = Vec::with_capacity(segments * 2);
+    let point = |angle: f32| {
+        let offset = math::add(math::scale(right, angle.cos()), math::scale(up, angle.sin()));
+        math::add(origin, math::scale(offset, radius))
+    };
+    for index in 0..segments {
+        let a = index as f32 / segments as f32 * std::f32::consts::TAU;
+        let b = (index + 1) as f32 / segments as f32 * std::f32::consts::TAU;
+        lines.extend_from_slice(&[point(a), point(b)]);
+    }
+    lines
 }
 
 /// 指针悬停在哪个手柄轴上（没有手势时），用来强调当前轴。
@@ -474,9 +626,19 @@ fn handle_labels(handles: Option<Handles>, view_projection: &Mat4, rect: egui::R
 }
 
 /// 手柄叠加层（轴线用粗线、箭头用圆锥）；悬停或拖动中的轴提亮。选区轮廓由调用方另行加入。
-fn handle_overlays(handles: Option<Handles>, active: Option<Axis>) -> (Vec<DrawObject>, Vec<DrawObject>, Vec<DrawObject>) {
-    let mut out = Vec::with_capacity(6);
+fn handle_overlays(handles: Option<Handles>, active: Option<Axis>, tool: Tool, ring_wire: Option<Vec<[f32; 3]>>) -> (Vec<DrawObject>, Vec<DrawObject>, Vec<DrawObject>) {
+    let mut out = Vec::with_capacity(8);
     let Some(handles) = handles else { return (Vec::new(), Vec::new(), out) };
+    if tool == Tool::Rotate {
+        // 旋转环：垂直于视线的圆，用视线与相机的上方向张成平面；悬停或拖动时提亮。
+        if let Some(lines) = ring_wire {
+            // 悬停或拖动时提亮。
+            let mut color = scene::HANDLE_COLORS[2];
+            if active.is_some() { color = [color[0] + 0.2, color[1] + 0.2, color[2] + 0.1]; }
+            out.push(wire("__rotate_ring", lines, color));
+        }
+        return (Vec::new(), Vec::new(), out);
+    }
     for (index, axis) in [Axis::X, Axis::Y, Axis::Z].iter().enumerate() {
         let direction = handles.directions[index];
         let end = [
@@ -489,6 +651,7 @@ fn handle_overlays(handles: Option<Handles>, active: Option<Axis>) -> (Vec<DrawO
             color = [color[0] + (1. - color[0]) * 0.35, color[1] + (1. - color[1]) * 0.35, color[2] + (1. - color[2]) * 0.35];
         }
         out.push(wire(&format!("__handle_{index}"), vec![handles.origin, end], color));
+        // 缩放工具的端点用小立方体（这里仍用圆锥，规格待设计确认）；移动工具保持箭头。
         // 箭头：单位圆锥（沿 +Y）转到该轴方向，再按屏幕尺寸换算的半径与长度缩放。
         let rotation = math::Quat::between([0., 1., 0.], direction);
         let world = Mat4::translation(end) * rotation.to_mat4() * Mat4::scaling([handles.tip_radius, handles.tip_length, handles.tip_radius]);
@@ -547,7 +710,7 @@ mod tests {
             geometry_key: "",
             world_axes: true,
             editable: true,
-            tool_move: true,
+            tool: Tool::Move,
         }
     }
 
@@ -574,6 +737,12 @@ mod tests {
         assert_eq!(touch_zoom(f32::INFINITY), 0.);
     }
 
+    /// 测试用落位：原点、单位旋转与缩放、无父对象。
+    fn test_placement(index: usize) -> Placement {
+        Placement { index, world_translation: [0.; 3], world_rotation: math::Quat { x: 0., y: 0., z: 0., w: 1. }, parent: None,
+            local_translation: [0.; 3], local_rotation: math::Quat { x: 0., y: 0., z: 0., w: 1. }, local_scale: [1.; 3] }
+    }
+
     /// 相机在 +Z 方向正对原点、400×400 视口：手柄在屏幕上的位置由 project 换算。
     fn gesture_frame<'a>(camera: &'a camera::Camera, inverse: &'a Mat4, placement: Option<Placement>, selected: Option<&'a str>) -> GestureFrame<'a> {
         let per_pixel = placement.and_then(|placement| {
@@ -591,6 +760,9 @@ mod tests {
             per_pixel,
             selected,
             tolerance: gesture::hit_tolerance(false),
+            tool: Tool::Move,
+            ring: None,
+            view_forward: [0., 0., -1.],
         }
     }
 
@@ -602,7 +774,7 @@ mod tests {
     fn dragging_a_handle_previews_then_writes_local_translation_on_release() {
         let camera = camera::Camera { target: [0.; 3], yaw: 0., pitch: 0., distance: 10. };
         let inverse = camera.view_projection(1., true).unwrap().inverse().unwrap();
-        let placement = Placement { index: 3, world_translation: [0.; 3], world_rotation: math::Quat { x: 0., y: 0., z: 0., w: 1. }, parent: None };
+        let placement = test_placement(3);
         let frame = gesture_frame(&camera, &inverse, Some(placement), Some("hero"));
         let handles = frame.handles.unwrap();
         let mut dragging = None;
@@ -625,7 +797,8 @@ mod tests {
         let write = write.expect("release writes");
         assert_eq!(write.object_id, "hero");
         assert_eq!(write.index, 3);
-        assert!((write.local[0] - 1.325).abs() < 1e-2 && write.local[1] == 0. && write.local[2] == 0., "{:?}", write.local);
+        let LocalChange::Translate(local) = write.change else { panic!("移动工具写局部平移") };
+        assert!((local[0] - 1.325).abs() < 1e-2 && local[1] == 0. && local[2] == 0., "{local:?}");
         assert!(dragging.is_none());
         // 原地按下再抬手：位移小于阈值，不产生写入。
         input = ViewportInput { press: Some(press), pointer: Some(press), ..Default::default() };
@@ -638,7 +811,7 @@ mod tests {
     fn gesture_ignores_presses_off_the_handles_and_cancels_on_escape_or_reselect() {
         let camera = camera::Camera { target: [0.; 3], yaw: 0., pitch: 0., distance: 10. };
         let inverse = camera.view_projection(1., true).unwrap().inverse().unwrap();
-        let placement = Placement { index: 0, world_translation: [0.; 3], world_rotation: math::Quat { x: 0., y: 0., z: 0., w: 1. }, parent: None };
+        let placement = test_placement(0);
         let frame = gesture_frame(&camera, &inverse, Some(placement), Some("hero"));
         let mut dragging = None;
         // 按在空白处不开始手势。
@@ -666,11 +839,66 @@ mod tests {
     }
 
     #[test]
+    fn scale_tool_drags_one_axis_and_writes_local_scale() {
+        let camera = camera::Camera { target: [0.; 3], yaw: 0., pitch: 0., distance: 10. };
+        let inverse = camera.view_projection(1., true).unwrap().inverse().unwrap();
+        let mut frame = gesture_frame(&camera, &inverse, Some(test_placement(2)), Some("hero"));
+        frame.tool = Tool::Scale;
+        let handles = frame.handles.unwrap();
+        let press = screen(frame.rect, math::project(&camera.view_projection(1., true).unwrap(), [handles.length * 0.5, 0., 0.]).unwrap());
+        let mut dragging = None;
+        step_gesture(&mut dragging, &ViewportInput { press: Some(press), pointer: Some(press), ..Default::default() }, &frame);
+        assert!(dragging.is_some());
+        // 向右拖一个手柄长度：x 轴缩放放大一倍，其余轴不变。
+        let pointer = screen(frame.rect, math::project(&camera.view_projection(1., true).unwrap(), [handles.length * 1.5, 0., 0.]).unwrap());
+        step_gesture(&mut dragging, &ViewportInput { pointer: Some(pointer), ..Default::default() }, &frame);
+        let (write, _) = step_gesture(&mut dragging, &ViewportInput { released: true, ..Default::default() }, &frame);
+        let LocalChange::Scale(scale) = write.expect("scale writes").change else { panic!("缩放工具写局部缩放") };
+        assert!((scale[0] - 2.).abs() < 1e-3 && scale[1] == 1. && scale[2] == 1., "{scale:?}");
+        // 原地抬手不写入；移动工具的平移手柄在缩放工具下也用于缩放，不会写平移。
+        step_gesture(&mut dragging, &ViewportInput { press: Some(press), pointer: Some(press), ..Default::default() }, &frame);
+        assert_eq!(step_gesture(&mut dragging, &ViewportInput { released: true, ..Default::default() }, &frame), (None, true));
+    }
+
+    #[test]
+    fn rotate_tool_uses_screen_ring_and_writes_local_rotation() {
+        let camera = camera::Camera { target: [0.; 3], yaw: 0., pitch: 0., distance: 10. };
+        let view_projection = camera.view_projection(1., true).unwrap();
+        let inverse = view_projection.inverse().unwrap();
+        let mut frame = gesture_frame(&camera, &inverse, Some(test_placement(5)), Some("hero"));
+        frame.tool = Tool::Rotate;
+        // 环半径 72 逻辑像素，圆心在视口中心。
+        let (right, up) = camera.basis().unwrap();
+        let radius = gesture::HANDLE_PIXELS * frame.per_pixel.unwrap();
+        frame.ring = rotation_ring([0.; 3], right, radius, &view_projection, frame.rect);
+        let ring = frame.ring.clone().unwrap();
+        assert!((ring.center.x - 200.).abs() < 1e-3 && (ring.center.y - 200.).abs() < 1e-3 && (ring.radius - 72.).abs() < 1e-2, "{ring:?}");
+        let ring_lines = ring_lines([0.; 3], (right, up), radius);
+        assert_eq!(ring_lines.len(), 96, "48 段圆");
+        // 环内 20 像素处按下不命中；环上按下开始旋转。
+        let inside = egui::pos2(220., 200.);
+        let mut dragging = None;
+        step_gesture(&mut dragging, &ViewportInput { press: Some(inside), pointer: Some(inside), ..Default::default() }, &frame);
+        assert!(dragging.is_none(), "环内不开始");
+        let start = egui::pos2(272., 200.);
+        step_gesture(&mut dragging, &ViewportInput { press: Some(start), pointer: Some(start), ..Default::default() }, &frame);
+        assert!(dragging.is_some());
+        // 顺时针拖到正下方（屏幕角 +90°）：绕 +Z 轴旋转 -90°。
+        let end = egui::pos2(200., 272.);
+        step_gesture(&mut dragging, &ViewportInput { pointer: Some(end), ..Default::default() }, &frame);
+        let (write, _) = step_gesture(&mut dragging, &ViewportInput { released: true, ..Default::default() }, &frame);
+        let LocalChange::Rotate(rotation) = write.expect("rotate writes").change else { panic!("旋转工具写局部旋转") };
+        let expected = math::Quat::from_axis_angle([0., 0., 1.], -std::f32::consts::FRAC_PI_2);
+        assert!((rotation.z - expected.z).abs() < 1e-4 && (rotation.w - expected.w).abs() < 1e-4 && rotation.x.abs() < 1e-5 && rotation.y.abs() < 1e-5, "{rotation:?}");
+        assert!((wrap_angle(3. * std::f32::consts::PI) - std::f32::consts::PI).abs() < 1e-5 || wrap_angle(3. * std::f32::consts::PI).abs() < 1e-5, "角差折回半圈以内");
+    }
+
+    #[test]
     fn handle_overlays_draw_three_axes_and_tips_with_active_axis_lit() {
             let identity = math::Quat { x: 0., y: 0., z: 0., w: 1. };
-        let placement = Placement { index: 0, world_translation: [1., 2., 3.], world_rotation: identity, parent: None };
+        let placement = Placement { index: 0, world_translation: [1., 2., 3.], world_rotation: identity, parent: None, local_translation: [1., 2., 3.], local_rotation: identity, local_scale: [1.; 3] };
         let handles = gesture::handles(&placement, true, 0.01).unwrap();
-        let (_, _, overlays) = handle_overlays(Some(handles), None);
+        let (_, _, overlays) = handle_overlays(Some(handles), None, Tool::Move, None);
         assert_eq!(overlays.len(), 6);
         assert_eq!(overlays.iter().filter(|object| matches!(object.shape, Shape::Wire { .. })).count(), 3);
         assert!(overlays.iter().all(|object| !object.pickable));
@@ -681,8 +909,8 @@ mod tests {
         // 箭头的顶点落在轴线末端再沿轴伸出 tip_length。
         let tip = overlays[1].world.transform_point([0., 1., 0.]);
         assert!((tip[0] - 1.72 - 0.09).abs() < 1e-5 && (tip[1] - 2.).abs() < 1e-5 && (tip[2] - 3.).abs() < 1e-5);
-        let (_, _, active) = handle_overlays(Some(handles), Some(Axis::Y));
+        let (_, _, active) = handle_overlays(Some(handles), Some(Axis::Y), Tool::Move, None);
         assert!(active[2].color[1] > overlays[2].color[1], "拖动中的 Y 轴提亮");
-        assert!(handle_overlays(None, None).2.is_empty());
+        assert!(handle_overlays(None, None, Tool::Move, None).2.is_empty());
     }
 }

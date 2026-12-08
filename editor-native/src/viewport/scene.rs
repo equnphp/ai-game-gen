@@ -96,7 +96,7 @@ impl Frame {
     }
 }
 
-/// 所选对象在文档中的落位：数组下标、世界平移、世界朝向与父坐标系。
+/// 所选对象在文档中的落位：数组下标、世界平移、世界朝向、父坐标系与文档里的局部变换。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Placement {
     /// 文档 body.objects 里的数组下标，供 set_field 路径使用。
@@ -104,6 +104,18 @@ pub(crate) struct Placement {
     pub world_translation: [f32; 3],
     pub world_rotation: Quat,
     pub parent: Option<Frame>,
+    /// 文档 transform 里的局部平移、旋转（xyzw）与缩放，手势的基线。
+    pub local_translation: [f32; 3],
+    pub local_rotation: Quat,
+    pub local_scale: [f32; 3],
+}
+
+/// 手势预览：把某个对象的局部变换临时换成给定值，只影响绘制，不写文档；子对象跟随。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LocalOverride {
+    pub translation: Option<[f32; 3]>,
+    pub rotation: Option<Quat>,
+    pub scale: Option<[f32; 3]>,
 }
 
 /// 把世界平移换回文档里的局部平移；父缩放退化时返回 None。
@@ -258,11 +270,11 @@ fn kind_color(kind: &str) -> [f32; 3] {
 
 /// 求出每个对象的坐标系。父引用缺失的对象按根对象绘制并记原因；
 /// 父链成环或自身变换非法的对象不求坐标系（调用方跳过绘制）。
-fn frames(objects: &[Value], preview: Option<(&str, [f32; 3])>, diagnostics: &mut Vec<(String, String)>) -> Vec<Option<Frame>> {
+fn frames(objects: &[Value], preview: Option<(&str, LocalOverride)>, diagnostics: &mut Vec<(String, String)>) -> Vec<Option<Frame>> {
     fn resolve(
         index: usize,
         objects: &[Value],
-        preview: Option<(&str, [f32; 3])>,
+        preview: Option<(&str, LocalOverride)>,
         frames: &mut [Option<Frame>],
         path: &mut Vec<usize>,
         diagnostics: &mut Vec<(String, String)>,
@@ -276,10 +288,12 @@ fn frames(objects: &[Value], preview: Option<(&str, [f32; 3])>, diagnostics: &mu
             diagnostics.push((id, "VIEWPORT_INVALID_TRANSFORM".to_owned()));
             return;
         };
-        if let Some((target, translation)) = preview
+        if let Some((target, override_)) = preview
             && target == id
         {
-            local.translation = translation;
+            if let Some(translation) = override_.translation { local.translation = translation; }
+            if let Some(rotation) = override_.rotation { local.rotation = rotation; }
+            if let Some(scale) = override_.scale { local.scale = scale; }
         }
         path.push(index);
         let mut parent = None;
@@ -348,8 +362,8 @@ pub(crate) fn build(document: Option<&Value>, selected: Option<&str>) -> Scene {
     build_with(document, selected, None)
 }
 
-/// 同 build，但可带一份手势预览：target 对象的局部平移临时换成 translation（子对象跟随）。
-pub(crate) fn build_with(document: Option<&Value>, selected: Option<&str>, preview: Option<(&str, [f32; 3])>) -> Scene {
+/// 同 build，但可带一份手势预览：target 对象的局部平移、旋转或缩放临时换成给定值（子对象跟随）。
+pub(crate) fn build_with(document: Option<&Value>, selected: Option<&str>, preview: Option<(&str, LocalOverride)>) -> Scene {
     let mut scene = Scene::default();
     scene.selected = selected.map(str::to_owned);
     let Some(objects) = document.and_then(|document| document["body"]["objects"].as_array()) else {
@@ -438,7 +452,9 @@ pub(crate) fn placement(document: Option<&Value>, id: &str) -> Option<Placement>
     let parent = objects[index].get("parent").and_then(|value| value.as_str())
         .and_then(|parent| objects.iter().position(|object| object["id"].as_str() == Some(parent)))
         .and_then(|parent| frames.get(parent)).copied().flatten();
-    Some(Placement { index, world_translation: frame.translation, world_rotation: frame.rotation, parent })
+    let local = local_frame(&objects[index])?;
+    Some(Placement { index, world_translation: frame.translation, world_rotation: frame.rotation, parent,
+        local_translation: local.translation, local_rotation: local.rotation, local_scale: local.scale })
 }
 
 #[cfg(test)]
@@ -593,7 +609,7 @@ mod tests {
             value["collider"] = json!({"shape": "box", "size": [1, 1, 1]});
             value["transform"]["scale"] = json!([2, 1, 1]);
             value
-        }, child])), None, Some(("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", [0., 5., 0.])));
+        }, child])), None, Some(("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", LocalOverride { translation: Some([0., 5., 0.]), ..Default::default() })));
         let moved = preview.objects.iter().find(|object| object.kind == "static").unwrap();
         let follower = preview.objects.iter().find(|object| object.kind == "character").unwrap();
         assert_eq!(moved.world.transform_point([0., 0., 0.]), [0., 5., 0.]);

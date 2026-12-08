@@ -100,6 +100,28 @@ impl Quat {
         Quat { x: cross[0], y: cross[1], z: cross[2], w: 1. + cosine }.normalized().unwrap_or(Self::IDENTITY)
     }
 
+    /// 四元数相乘：先应用 rhs，再应用 self。
+    pub fn mul(self, rhs: Quat) -> Quat {
+        Quat {
+            x: self.w * rhs.x + self.x * rhs.w + self.y * rhs.z - self.z * rhs.y,
+            y: self.w * rhs.y - self.x * rhs.z + self.y * rhs.w + self.z * rhs.x,
+            z: self.w * rhs.z + self.x * rhs.y - self.y * rhs.x + self.z * rhs.w,
+            w: self.w * rhs.w - self.x * rhs.x - self.y * rhs.y - self.z * rhs.z,
+        }
+    }
+
+    /// 共轭；单位四元数的共轭就是逆。
+    pub fn conjugate(self) -> Quat {
+        Quat { x: -self.x, y: -self.y, z: -self.z, w: self.w }
+    }
+
+    /// 绕单位轴旋转 angle（弧度）。
+    pub fn from_axis_angle(axis: [f32; 3], angle: f32) -> Quat {
+        let Some(unit) = normalize(axis) else { return Self::IDENTITY };
+        let half = (angle * 0.5).sin_cos();
+        Quat { x: unit[0] * half.0, y: unit[1] * half.0, z: unit[2] * half.0, w: half.1 }
+    }
+
     /// 只含旋转的 4×4（列主序）。
     pub fn to_mat4(self) -> Mat4 {
         let (x, y, z, w) = (self.x, self.y, self.z, self.w);
@@ -390,6 +412,18 @@ mod tests {
         let opposite = Quat::between([0., 1., 0.], [0., -1., 0.]);
         assert!(close(opposite.rotate([0., 1., 0.]), [0., -1., 0.]));
         assert_eq!(Quat::between([0.; 3], [1., 0., 0.]), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn quaternion_multiply_axis_angle_and_inverse() {
+        let x = Quat::from_axis_angle([1., 0., 0.], std::f32::consts::FRAC_PI_2);
+        let z = Quat::from_axis_angle([0., 0., 1.], std::f32::consts::FRAC_PI_2);
+        // 先绕 Z 再绕 X：+X 先到 +Y，再到 +Z。
+        let combined = x.mul(z);
+        assert!(close(combined.rotate([1., 0., 0.]), [0., 0., 1.]));
+        assert!(close(x.mul(x.conjugate()).rotate([0., 1., 0.]), [0., 1., 0.]), "q × q⁻¹ = 单位旋转");
+        assert!(close(z.conjugate().rotate(z.rotate([1., 0., 0.])), [1., 0., 0.]));
+        assert_eq!(Quat::from_axis_angle([0.; 3], 1.), Quat::IDENTITY);
     }
 
     #[test]

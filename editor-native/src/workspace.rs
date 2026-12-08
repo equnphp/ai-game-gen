@@ -329,7 +329,7 @@ impl Editor {
 
     /// 把本帧的视口输入交给原生视口：调整相机、渲染离屏帧，并用同一帧的投影处理拾取。
     fn present_viewport(&mut self, ui: &mut egui::Ui, document: Option<&serde_json::Value>, available: bool) -> crate::viewport::PresentOutcome {
-        let mut outcome = crate::viewport::PresentOutcome::default();
+        let outcome = crate::viewport::PresentOutcome::default();
         if !available {
             return outcome;
         }
@@ -354,7 +354,11 @@ impl Editor {
             geometry_key: &geometry_key,
             world_axes: self.scene.world_axes(),
             editable: self.available && !self.busy && !self.view.read_only,
-            tool_move: self.scene.moving(),
+            tool: match self.scene.tool() {
+                scene_panel::Tool::Move => crate::viewport::Tool::Move,
+                scene_panel::Tool::Scale => crate::viewport::Tool::Scale,
+                scene_panel::Tool::Rotate => crate::viewport::Tool::Rotate,
+            },
         };
         let mut outcome = self.viewport.present(self.render_state.as_ref(), &request, document, selected.as_deref(), self.scene.perspective());
         // 相机在动、选择变化或离屏目标尚未建立时继续重绘，让下一帧拿到稳定画面。
@@ -372,7 +376,11 @@ impl Editor {
                 project: self.view.project_id.clone().unwrap_or_default(),
                 revision: self.view.head.clone(),
                 target: document_id.to_owned(),
-                operations: vec![scene_panel::translation_operation(document_id, write.index, write.local)],
+                operations: vec![match write.change {
+                    crate::viewport::LocalChange::Translate(local) => scene_panel::translation_operation(document_id, write.index, local),
+                    crate::viewport::LocalChange::Scale(scale) => scene_panel::scale_operation(document_id, write.index, scale),
+                    crate::viewport::LocalChange::Rotate(rotation) => scene_panel::rotation_operation(document_id, write.index, rotation),
+                }],
                 request_id: Uuid::new_v4(),
             });
             self.scene_notice = None;

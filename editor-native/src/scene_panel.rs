@@ -359,6 +359,20 @@ pub(crate) fn translation_operation(document: &str, index: usize, local: [f32; 3
     operation(document, index, "/transform/translation", serde_json::json!(value))
 }
 
+/// 视口缩放手柄抬手后的一次写入：局部缩放三分量取到 0.001。
+pub(crate) fn scale_operation(document: &str, index: usize, scale: [f32; 3]) -> serde_json::Value {
+    let value: Vec<f64> = scale.iter().map(|value| ((*value * 1000.).round() / 1000.) as f64).collect();
+    operation(document, index, "/transform/scale", serde_json::json!(value))
+}
+
+/// 视口旋转环抬手后的一次写入：局部旋转四元数 xyzw 取到 0.000001，w 非负（与 Core 规范化一致）。
+pub(crate) fn rotation_operation(document: &str, index: usize, rotation: crate::viewport::Quat) -> serde_json::Value {
+    let mut q = [rotation.x, rotation.y, rotation.z, rotation.w];
+    if q[3] < 0. { q = q.map(|value| -value); }
+    let value: Vec<f64> = q.iter().map(|value| ((*value * 1_000_000.).round() / 1_000_000.) as f64).collect();
+    operation(document, index, "/transform/rotation", serde_json::json!(value))
+}
+
 fn operation(document: &str, index: usize, path: &str, value: serde_json::Value) -> serde_json::Value {
     serde_json::json!({"kind":"set_field","documentId":document,
         "path":format!("/objects/{index}/{path}"),"value":value})
@@ -794,9 +808,9 @@ impl ScenePanel {
         self.world_axis
     }
 
-    /// 当前工具是否为「移动」：只有这时视口才提供平移手柄。
-    pub(crate) fn moving(&self) -> bool {
-        self.tool == Tool::Move
+    /// 当前变换工具：决定视口手柄形态与拖动写入的字段。
+    pub(crate) fn tool(&self) -> Tool {
+        self.tool
     }
 
     /// 视口拾取后按对象 id 选中；选择变化时丢弃属性草稿，和场景树点击一致。
