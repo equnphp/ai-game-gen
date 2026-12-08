@@ -123,8 +123,26 @@ impl Draft {
         None
     }
 
-    /// 与初始正文逐对象比较，生成 Core 的 set_field 操作；未改动的对象不提交。
+    /// 尚未保存到 Core 的目标草稿：文档 id 为空，首次保存时创建 project.export@2 文档。
+    fn pending(project: &str, scene: Option<&str>) -> Self {
+        let body = json!({
+            "target":"apk","profileId":"apk-webview-v1","appDisplayName":project,
+            "identity":{"packageId":"","appId":"","versionName":"1.0","versionCode":1},
+            "display":{"orientation":"auto","width":1280,"height":720,"fit":"contain"},
+            "entryScene":{"kind":"document","type":"scene","scopeDocumentId":null,"id":scene.unwrap_or_default()},
+            "environment":null,"publicOptions":{},"moduleOverrides":{}
+        });
+        Self::new("", "", &body)
+    }
+
+    /// 已有目标文档的保存操作。
     fn operations(&self) -> Vec<Value> {
+        self.operations_for(&self.doc)
+    }
+
+    /// 与初始正文逐对象比较，生成 Core 的 set_field 操作；未改动的对象不提交。
+    /// 首次保存（草稿没有文档 id）时改为一条 create_document，文档 id 由调用方给定。
+    fn operations_for(&self, document: &str) -> Vec<Value> {
         let mut next = self.initial.clone();
         next["appDisplayName"] = json!(self.name.trim());
         next["identity"]["packageId"] = json!(self.package.trim());
@@ -141,6 +159,10 @@ impl Draft {
             next["display"]["height"] = json!(height);
         }
         next["display"]["fit"] = json!(self.fit);
+        if self.doc.is_empty() {
+            return vec![json!({"kind":"create_document","documentId":document,
+                "documentKind":"project.export","schemaVersion":2,"body":next})];
+        }
         [
             ("/appDisplayName", &next["appDisplayName"], &self.initial["appDisplayName"]),
             ("/identity", &next["identity"], &self.initial["identity"]),
@@ -185,13 +207,15 @@ pub(crate) struct Panel {
     run: Option<Run>,
     result_open: bool,
     log_open: bool,
+    /// 保存回执到达后需要重新读取本机事实（含新建的目标文档）。
+    reload: bool,
     message: Option<String>,
 }
 
 impl Panel {
     /// 每帧取出后台作业的事件；作业未结束时持续重绘。
     pub(crate) fn poll(&mut self, ctx: &egui::Context) {
-        let mut finished = false;
+        let mut outcome = None;
         if let Some(receiver) = &self.receiver {
             loop {
                 match receiver.try_recv() {
@@ -206,21 +230,34 @@ impl Panel {
                             }
                         }
                     }
-                    Ok(Event::Finished { job, result }) => {
-                        if let Some(run) = self.run.as_mut().filter(|run| run.job == job) {
-                            run.result = Some(result);
-                        }
-                        finished = true;
+                    // 其它作业的结束事件不能结束当前作业；没有作业号的事件是登记前的失败。
+                    Ok(Event::Finished { job, result }) if job.is_empty() || self.run.as_ref().is_some_and(|run| run.job == job) => {
+                        outcome = Some((job, result));
                         break;
                     }
-                    Err(_) => break,
+                    Ok(Event::Finished { .. }) => {}
+                    // 发送端已退出且没有结果：作业在登记前失败或线程异常结束，必须让页面可见。
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        outcome = Some((String::new(), Err("APK_EXPORT_INTERRUPTED".into())));
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 }
             }
         }
-        if finished {
+        if let Some((job, result)) = outcome {
+            let failed = result.is_err();
+            if job.is_empty() && self.run.is_none() {
+                self.run = Some(Run { job, stages: Vec::new(), result: Some(result.clone()) });
+            } else if let Some(run) = self.run.as_mut().filter(|run| run.job == job || job.is_empty()) {
+                run.result = Some(result.clone());
+            }
+            if let Err(code) = result {
+                self.message = Some(code);
+            }
             self.receiver = None;
             self.result_open = true;
-            self.log_open = false;
+            self.log_open = failed;
         }
         if self.receiver.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
@@ -258,7 +295,9 @@ impl Panel {
 
     pub(crate) fn receive(&mut self, view: &Snapshot, result: &Result<String, String>) {
         if let Err(error) = result {
+            // 保存失败后释放挂起的请求并保留用户草稿，允许修改后重试。
             self.message = Some(error.clone());
+            self.saving = None;
         }
         if let Some((id, _)) = &view.document_receipt
             && self.saving == Some(*id)
@@ -266,6 +305,7 @@ impl Panel {
             self.saving = None;
             self.draft = None;
             self.choice = None;
+            self.reload = true;
         }
     }
 
@@ -276,8 +316,9 @@ impl Panel {
         }
         let stale = match (&self.draft, &facts.target) {
             (None, Some(_)) => true,
-            (Some(_), None) => true,
             (Some(draft), Some((doc, version, _))) => draft.doc != *doc || draft.version != *version,
+            // 目标尚未创建时保留用户正在填写的草稿，不每帧重建。
+            (Some(draft), None) => !draft.doc.is_empty(),
             (None, None) => false,
         };
         if stale {
@@ -297,6 +338,10 @@ impl Panel {
     ) -> Option<Intent> {
         let mut intent = None;
         ui.style_mut().visuals = egui::Visuals::light();
+        if self.reload && !busy {
+            self.reload = false;
+            return Some(Intent::Refresh);
+        }
         egui::ScrollArea::vertical()
             .id_salt("apk_target_page")
             .auto_shrink([false, false])
@@ -334,21 +379,17 @@ impl Panel {
         intent: &mut Option<Intent>,
     ) {
         header(ui, copy.t("apk.page.title"), copy.t("apk.page.note"));
-        let Some(mut draft) = self.draft.take() else {
-            if state_card(
-                ui,
-                copy,
-                Tone::Warn,
-                copy.t("apk.s.notConfigured"),
-                copy.t("apk.s.notConfigured.note"),
-                "",
-                &[("apk.b.refresh", ButtonKind::Primary)],
-            ) == Some("apk.b.refresh")
-            {
-                *intent = Some(Intent::Refresh);
-            }
-            return;
-        };
+        // 目标文档尚未创建时进入待创建草稿：填写应用包名等字段后，保存即创建文档。
+        let mut draft = self.draft.take().unwrap_or_else(|| {
+            let scene = catalog.and_then(|catalog| catalog.scenes().first()).map(|(id, _)| id.as_str());
+            Draft::pending(&view.name, scene)
+        });
+        if draft.doc.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(muted(copy.t("apk.s.notConfigured.note"), 11.));
+            });
+            ui.add_space(12.);
+        }
         let installation = facts
             .installation
             .clone()
@@ -399,6 +440,12 @@ impl Panel {
         }
         if let Some(message) = self.message.take() {
             ui.label(RichText::new(message).size(12.).color(design::RED));
+        }
+        // 启动场景为空而工程已有场景时，把默认场景写入草稿；保存前它仍是一次待提交的修改。
+        if draft.scene.is_empty()
+            && let Some((scene, _)) = catalog.and_then(|catalog| catalog.scenes().first())
+        {
+            draft.scene = scene.clone();
         }
         let editable = !busy && !view.read_only;
         let changed = draft.changed();
@@ -503,17 +550,25 @@ impl Panel {
         let save_enabled = editable && changed && issue.is_none();
         if wide_button(ui, copy.t("apk.b.save"), save_enabled, ButtonKind::Primary) {
             let request_id = Uuid::new_v4();
+            let document = if draft.doc.is_empty() { Uuid::new_v4().to_string() } else { draft.doc.clone() };
             self.saving = Some(request_id);
             *intent = Some(Intent::Save {
                 project: view.project_id.clone().unwrap_or_default(),
                 revision: view.head.clone(),
-                doc: draft.doc.clone(),
-                operations: draft.operations(),
+                doc: document.clone(),
+                operations: draft.operations_for(&document),
                 request_id,
             });
         }
         ui.add_space(11.);
-        let build_enabled = editable && !changed && installation.is_ok() && matches!(facts.signing, Signing::Ready(_));
+        let build_enabled = can_build_apk(CanBuild {
+            editable,
+            saved: !draft.doc.is_empty(),
+            valid: issue.is_none(),
+            changed,
+            components: installation.is_ok(),
+            signing: matches!(facts.signing, Signing::Ready(_)),
+        });
         if wide_button(ui, copy.t("apk.b.build"), build_enabled, ButtonKind::Default) {
             let (send, receive) = channel();
             self.receiver = Some(receive);
@@ -579,7 +634,7 @@ impl Panel {
             .and_then(|stages| stages.iter().find(|row| row["stage"] == "verify"))
             .map(|row| row["receipt"].clone())
             .unwrap_or(Value::Null);
-        let complete = report["outcome"]["completedThrough"] == "publish";
+        let complete = is_publish_complete(&report);
         ui.add_space(14.);
         // 摘要行：文件名与对应的工程修订。
         let name = view.name.clone();
@@ -682,6 +737,35 @@ impl Panel {
         wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary);
     }
 
+}
+
+/// 构建按钮的启用条件；目标文档必须已保存且有效，组件、签名与草稿都已就绪。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CanBuild {
+    pub editable: bool,
+    /// 目标文档已保存到 Core（待创建的草稿不能构建）。
+    pub saved: bool,
+    /// 字段通过本地校验。
+    pub valid: bool,
+    /// 有未保存修改。
+    pub changed: bool,
+    /// 安装代次已固定。
+    pub components: bool,
+    /// 本机签名身份可用。
+    pub signing: bool,
+}
+
+pub(crate) fn can_build_apk(state: CanBuild) -> bool {
+    state.editable && state.saved && state.valid && !state.changed && state.components && state.signing
+}
+
+/// 结果页的完成判定：publish 阶段在作业库记录为 SUCCEEDED 且带回执。
+pub(crate) fn is_publish_complete(report: &Value) -> bool {
+    report["stages"].as_array().is_some_and(|stages| {
+        stages
+            .iter()
+            .any(|row| row["stage"] == "publish" && row["state"] == "SUCCEEDED" && row["receipt"].is_object())
+    })
 }
 
 /// 证书指纹只显示前 16 个十六进制位，完整值保留在回执中。
@@ -1100,8 +1184,278 @@ mod tests {
     }
 
     #[test]
+    fn apk_pending_draft_creates_target_document_once() {
+        let copy = Copy::for_test(1);
+        let mut draft = Draft::pending("星溪冒险", Some("scene-1"));
+        assert!(draft.doc.is_empty() && !draft.changed());
+        // 应用包名为空时不能保存；填写后生成一条 create_document。
+        assert_eq!(draft.issue(copy), Some(copy.t("apk.f.package")));
+        draft.package = "com.example.startrail".into();
+        assert!(draft.changed() && draft.issue(copy).is_none());
+        let operations = draft.operations_for("doc-new");
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0]["kind"], "create_document");
+        assert_eq!(operations[0]["documentId"], "doc-new");
+        assert_eq!(operations[0]["documentKind"], "project.export");
+        assert_eq!(operations[0]["schemaVersion"], 2);
+        assert_eq!(operations[0]["body"]["target"], "apk");
+        assert_eq!(operations[0]["body"]["identity"]["packageId"], "com.example.startrail");
+        assert_eq!(operations[0]["body"]["appDisplayName"], "星溪冒险");
+        assert_eq!(operations[0]["body"]["entryScene"]["id"], "scene-1");
+        // 目标文档出现前保留用户输入；出现后按真实文档重建草稿。
+        let mut panel = Panel::default();
+        panel.draft = Some(draft);
+        panel.sync(&Facts::default());
+        assert_eq!(panel.draft.as_ref().unwrap().package, "com.example.startrail");
+        let mut facts = Facts::default();
+        facts.target = Some(("doc-real".into(), "v1".into(), body()));
+        panel.sync(&facts);
+        assert_eq!(panel.draft.as_ref().unwrap().doc, "doc-real");
+    }
+
+    #[test]
+    fn apk_build_requires_saved_valid_target_and_ready_host() {
+        let ready = CanBuild { editable: true, saved: true, valid: true, changed: false, components: true, signing: true };
+        assert!(can_build_apk(ready));
+        // 待创建的草稿即使组件与签名就绪也不能构建。
+        assert!(!can_build_apk(CanBuild { saved: false, ..ready }));
+        assert!(!can_build_apk(CanBuild { valid: false, ..ready }));
+        assert!(!can_build_apk(CanBuild { changed: true, ..ready }));
+        assert!(!can_build_apk(CanBuild { components: false, ..ready }));
+        assert!(!can_build_apk(CanBuild { signing: false, ..ready }));
+        assert!(!can_build_apk(CanBuild { editable: false, ..ready }));
+    }
+
+    #[test]
+    fn apk_result_requires_successful_publish_stage() {
+        let stage = |state: &str, with_receipt: bool| {
+            json!({"stage": "publish", "state": state, "receipt": if with_receipt { json!({"readbackSha256": "sha256:00"}) } else { Value::Null }})
+        };
+        assert!(is_publish_complete(&json!({"stages": [stage("SUCCEEDED", true)]})));
+        // 仅看 Outcome 的字段名或缺失回执都不能判定完成。
+        assert!(!is_publish_complete(&json!({"outcome": {"completedThrough": "publish"}, "stages": [stage("FAILED", true)]})));
+        assert!(!is_publish_complete(&json!({"stages": [stage("SUCCEEDED", false)]})));
+        assert!(!is_publish_complete(&json!({"stages": [{"stage": "verify", "state": "SUCCEEDED", "receipt": {}}]})));
+        assert!(!is_publish_complete(&json!({})));
+    }
+
+    #[test]
     fn apk_fingerprint_is_shortened() {
         assert_eq!(short_fingerprint("sha256:0123456789abcdef0123"), "0123456789abcdef…");
         assert_eq!(short_fingerprint("0123456789abcdef"), "0123456789abcdef");
+    }
+
+    #[test]
+    fn apk_draft_rejects_package_and_numeric_boundaries() {
+        let copy = Copy::for_test(1);
+        for package in ["one", ".demo", "com..demo", "com.Demo", "com.1game", "com.demo-name", "com.中"] {
+            let mut draft = Draft::new("doc", "v1", &body());
+            draft.package = package.into();
+            assert_eq!(draft.issue(copy), Some(copy.t("apk.f.package")), "package={package}");
+        }
+        for (field, value) in [("version", "-1"), ("version", "4294967296"), ("width", "0"), ("width", "1.5"), ("height", "4294967296")] {
+            let mut draft = Draft::new("doc", "v1", &body());
+            let expected = match field {
+                "version" => { draft.version_code = value.into(); "apk.f.versionCode" },
+                "width" => { draft.width = value.into(); "apk.f.width" },
+                _ => { draft.height = value.into(); "apk.f.height" },
+            };
+            assert_eq!(draft.issue(copy), Some(copy.t(expected)), "{field}={value}");
+        }
+    }
+
+    #[test]
+    fn apk_draft_changes_name_scene_and_preserves_other_fields() {
+        let mut draft = Draft::new("export-id", "v1", &body());
+        draft.name = "  星球  ".into();
+        draft.scene = "scene-2".into();
+        let operations = draft.operations();
+        assert_eq!(operations.len(), 2);
+        assert_eq!(operations[0], json!({"kind":"set_field","documentId":"export-id","path":"/appDisplayName","value":"星球"}));
+        assert_eq!(operations[1]["path"], "/entryScene");
+        assert_eq!(operations[1]["value"], json!({"kind":"document","type":"scene","scopeDocumentId":null,"id":"scene-2"}));
+        assert!(operations.iter().all(|op| op["path"] != "/identity" && op["path"] != "/display"));
+    }
+
+    #[test]
+    fn apk_panel_dismisses_overlays_in_order_and_preserves_running() {
+        let mut panel = Panel::default();
+        panel.result_open = true;
+        panel.log_open = true;
+        panel.choice = Some("fit");
+        panel.signing_confirm = true;
+        let (_send, receive) = channel::<Event>();
+        panel.receiver = Some(receive);
+        assert!(panel.dismiss_overlay());
+        assert!(panel.result_open && panel.log_open && panel.choice.is_some() && panel.signing_confirm);
+        panel.receiver = None;
+        assert!(panel.dismiss_overlay());
+        assert!(!panel.result_open && !panel.log_open && panel.choice.is_some() && panel.signing_confirm);
+        assert!(panel.dismiss_overlay());
+        assert!(panel.choice.is_none() && panel.signing_confirm);
+        assert!(panel.dismiss_overlay());
+        assert!(!panel.signing_confirm);
+        assert!(!panel.dismiss_overlay());
+    }
+
+    #[test]
+    fn apk_panel_ignores_early_or_foreign_stage_events() {
+        let mut panel = Panel::default();
+        let (send, receive) = channel::<Event>();
+        panel.receiver = Some(receive);
+        send.send(Event::Stage { job:"active".into(), stage:"prepare", state:"RUNNING" }).unwrap();
+        send.send(Event::Started { job:"active".into() }).unwrap();
+        send.send(Event::Stage { job:"foreign".into(), stage:"compile", state:"FAILED" }).unwrap();
+        send.send(Event::Stage { job:"active".into(), stage:"prepare", state:"SUCCEEDED" }).unwrap();
+        panel.poll(&egui::Context::default());
+        assert!(panel.running());
+        assert_eq!(panel.run.as_ref().unwrap().job, "active");
+        assert_eq!(panel.run.as_ref().unwrap().stages, vec![("prepare", "SUCCEEDED")]);
+    }
+
+    #[test]
+    fn apk_panel_ignores_foreign_finished_event() {
+        let mut panel = Panel::default();
+        let (send, receive) = channel::<Event>();
+        panel.receiver = Some(receive);
+        send.send(Event::Started { job:"active".into() }).unwrap();
+        send.send(Event::Finished { job:"foreign".into(), result:Ok(json!({"stages":[]})) }).unwrap();
+        panel.poll(&egui::Context::default());
+        // 无关作业不能结束当前接收器，否则真实结果会被丢弃。
+        assert!(panel.running(), "foreign completion must not end the active job");
+        assert!(!panel.result_open);
+        assert!(panel.run.as_ref().unwrap().result.is_none());
+        send.send(Event::Finished { job:"active".into(), result:Ok(json!({"stages":[]})) }).unwrap();
+        panel.poll(&egui::Context::default());
+        assert!(!panel.running() && panel.result_open);
+        assert!(panel.run.as_ref().unwrap().result.is_some());
+    }
+
+    #[test]
+    fn apk_panel_disconnected_sender_does_not_leave_a_running_job() {
+        let mut panel = Panel::default();
+        let (send, receive) = channel::<Event>();
+        panel.receiver = Some(receive);
+        send.send(Event::Started { job: "active".into() }).unwrap();
+        drop(send);
+        panel.poll(&egui::Context::default());
+        // 发送端退出后不存在未来事件，不能无限拦截返回和切换工程。
+        assert!(!panel.running(), "disconnected event channel must end the running state");
+        assert!(panel.message.is_some() || panel.run.as_ref().is_some_and(|run| matches!(&run.result, Some(Err(_)))),
+            "channel failure must remain visible");
+    }
+
+    #[test]
+    fn apk_panel_retains_failure_before_job_is_started() {
+        let mut panel = Panel::default();
+        let (send, receive) = channel::<Event>();
+        panel.receiver = Some(receive);
+        send.send(Event::Finished { job: String::new(), result: Err("SNAPSHOT_FAILED".into()) }).unwrap();
+        panel.poll(&egui::Context::default());
+        assert!(!panel.running());
+        // claim 前就失败时没有 Started/job，错误也必须让页面可见。
+        let message = panel.message.as_deref() == Some("SNAPSHOT_FAILED");
+        let result = panel.run.as_ref().and_then(|run| run.result.as_ref())
+            .is_some_and(|result| matches!(result, Err(error) if error == "SNAPSHOT_FAILED"));
+        assert!(message || result, "failure before Started was discarded");
+    }
+
+    #[test]
+    fn apk_panel_save_failure_releases_pending_and_preserves_edits() {
+        let mut panel = Panel::default();
+        let mut draft = Draft::new("doc", "v1", &body());
+        draft.name = "未保存的名称".into();
+        panel.draft = Some(draft);
+        panel.saving = Some(Uuid::new_v4());
+        panel.receive(&Snapshot::default(), &Err("SAVE_FAILED".into()));
+        assert!(panel.saving.is_none(), "failed save must not leave an in-flight request forever");
+        assert!(panel.dirty(), "failed save must preserve unsaved edits");
+        assert_eq!(panel.message.as_deref(), Some("SAVE_FAILED"));
+    }
+
+    #[test]
+    fn apk_pending_draft_survives_repeated_missing_target_sync() {
+        let mut panel = Panel::default();
+        let mut draft = Draft::pending("星溪冒险", Some("scene-1"));
+        draft.package = "com.example.stars".into();
+        draft.width = "960".into();
+        panel.draft = Some(draft);
+        // 每帧刷新事实时尚无文档，不能丢掉用户填写的首次创建草稿。
+        for _ in 0..3 { panel.sync(&Facts::default()); }
+        let kept = panel.draft.as_ref().expect("missing target must preserve pending draft");
+        assert!(kept.doc.is_empty());
+        assert_eq!(kept.package, "com.example.stars");
+        assert_eq!(kept.width, "960");
+        assert!(panel.dirty());
+    }
+
+    #[test]
+    fn apk_operations_for_existing_document_respects_stored_identity() {
+        let mut draft = Draft::new("original-doc", "v1", &body());
+        assert!(draft.operations_for("other-doc").is_empty());
+        draft.width = "960".into();
+        let operations = draft.operations_for("other-doc");
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0]["kind"], "set_field");
+        assert_eq!(operations[0]["documentId"], "original-doc");
+        assert_eq!(operations[0]["path"], "/display");
+        assert_eq!(operations[0]["value"]["width"], 960);
+        assert_eq!(operations[0]["value"]["height"], 720);
+    }
+
+    #[test]
+    fn apk_pending_creation_preserves_export_schema_defaults() {
+        let mut draft = Draft::pending("项目", Some("scene-1"));
+        draft.package = "com.example.game".into();
+        draft.name = "  新游戏  ".into();
+        draft.version_code = "7".into();
+        let operations = draft.operations_for("new-target");
+        assert_eq!(operations.len(), 1);
+        let operation = &operations[0];
+        assert_eq!(operation["kind"], "create_document");
+        assert_eq!(operation["documentId"], "new-target");
+        assert_eq!(operation["documentKind"], "project.export");
+        assert_eq!(operation["schemaVersion"], 2);
+        let target = &operation["body"];
+        assert_eq!(target["target"], "apk");
+        assert_eq!(target["profileId"], "apk-webview-v1");
+        assert_eq!(target["appDisplayName"], "新游戏");
+        assert_eq!(target["identity"]["packageId"], "com.example.game");
+        assert_eq!(target["identity"]["versionCode"], 7);
+        assert_eq!(target["entryScene"], json!({"kind":"document","type":"scene","scopeDocumentId":null,"id":"scene-1"}));
+        assert_eq!(target["display"], json!({"orientation":"auto","width":1280,"height":720,"fit":"contain"}));
+        assert!(target["environment"].is_null());
+        assert_eq!(target["moduleOverrides"], json!({}));
+        assert_eq!(target["publicOptions"], json!({}));
+    }
+
+    #[test]
+    fn apk_matching_save_receipt_requests_fact_refresh() {
+        let id = Uuid::new_v4();
+        let mut panel = Panel::default();
+        let mut draft = Draft::new("doc", "v1", &body());
+        draft.name = "已保存".into();
+        panel.draft = Some(draft);
+        panel.saving = Some(id);
+        panel.choice = Some("fit");
+        let mut view = Snapshot::default();
+        view.document_receipt = Some((Uuid::new_v4(), "r1".into()));
+        panel.receive(&view, &Ok(String::new()));
+        assert_eq!(panel.saving, Some(id), "unrelated receipt must not finish save");
+        assert!(!panel.reload);
+        view.document_receipt = Some((id, "r2".into()));
+        panel.receive(&view, &Ok(String::new()));
+        assert!(panel.saving.is_none() && panel.draft.is_none() && panel.choice.is_none());
+        assert!(panel.reload);
+        // 通过无窗口 egui 上下文验证首个可用帧仅发一次 Refresh。
+        let ctx = egui::Context::default();
+        let mut refresh = false;
+        ctx.run_pass(egui::RawInput::default(), |ctx| ctx.root_ui(|ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                refresh = matches!(panel.show(ui, Copy::for_test(1), &view, &Facts::default(), false, None), Some(Intent::Refresh));
+            });
+        })).drop_without_applying_deltas();
+        assert!(refresh, "matching save receipt should refresh facts");
+        assert!(!panel.reload);
     }
 }

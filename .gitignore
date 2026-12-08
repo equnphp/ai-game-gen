@@ -67,3 +67,6 @@ github.txt
 !/editor/hosts/tauri/icons/图标.svg
 !/editor/hosts/tauri/icons/icon.ico
 !/editor/hosts/tauri/icons/icon.png
+
+# Gradle 在工程目录内生成的会话缓存（本地构建产物）
+/editor-native/android/.gradle/
