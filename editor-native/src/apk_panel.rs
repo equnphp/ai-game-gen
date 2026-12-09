@@ -410,7 +410,13 @@ impl Panel {
         if missing_components || missing_signing {
             if let Err(code) = &installation {
                 ui.add_space(8.);
-                ui.label(RichText::new(code.as_str()).size(11.).color(SUBDUED));
+                // 已知原因用用户语言说明，其余保留原始错误码供排查。
+                let reason = match code.as_str() {
+                    "APK_INSTALLATION_MISSING" => copy.t("apk.installation.missing"),
+                    "APK_INSTALLATION_GENERATION_CHANGED" => copy.t("apk.installation.changed"),
+                    _ => code.as_str(),
+                };
+                ui.label(RichText::new(reason).size(11.).color(SUBDUED));
             }
             // 缺组件或签名时在字段上方给出逐项修复入口；构建按钮保持不可用。
             let mut actions: Vec<(&'static str, ButtonKind)> = Vec::new();

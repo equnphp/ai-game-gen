@@ -199,7 +199,9 @@ fn apk_activity_call(call: ActivityMethod, argument: &str) -> Result<String, Str
 }
 
 pub(crate) fn apk_export_index_blocking() -> Result<String, String> {
+    // Java 在安装包缺少 APK 导出材料时返回空；统一报“安装材料缺失”，供发布页按缺组件处理。
     apk_activity_call(ActivityMethod::ApkExportIndex, "")
+        .map_err(|_| "APK_INSTALLATION_MISSING".to_owned())
 }
 
 pub(crate) fn stage_apk_export_blocking(generation: &str) -> Result<String, String> {

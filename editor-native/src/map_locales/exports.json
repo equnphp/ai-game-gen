@@ -293,5 +293,7 @@
   "apk.result.certificate": ["Signing certificate", "签名证书", "簽名憑證", "署名証明書", "서명 인증서", "Certificado de firma", "Certificat de signature"],
   "apk.result.properties": ["Properties", "属性", "屬性", "プロパティ", "속성", "Propiedades", "Propriétés"],
   "apk.result.all": ["All", "全部", "全部", "すべて", "전체", "Todos", "Tous"],
-  "apk.result.items": ["items", "项", "項", "項目", "개 항목", "elementos", "éléments"]
+  "apk.result.items": ["items", "项", "項", "項目", "개 항목", "elementos", "éléments"],
+  "apk.installation.missing": ["This editor build does not include the APK export materials", "当前编辑器安装包未包含 APK 导出材料", "目前編輯器安裝套件未包含 APK 匯出材料", "このエディターのインストール パッケージに APK 書き出し材料が含まれていません", "이 편집기 설치 패키지에 APK 내보내기 자료가 없습니다", "Esta compilación del editor no incluye los materiales de exportación APK", "Cette version de l’éditeur n’inclut pas les éléments d’export APK"],
+  "apk.installation.changed": ["The APK export materials changed; reopen the project to check again", "APK 导出材料已变化，请重新打开工程后再检查", "APK 匯出材料已變更，請重新開啟專案後再檢查", "APK 書き出し材料が変わりました。プロジェクトを開き直して再確認してください", "APK 내보내기 자료가 변경되었습니다. 프로젝트를 다시 열어 확인하세요", "Los materiales de exportación APK cambiaron; vuelve a abrir el proyecto para comprobarlo", "Les éléments d’export APK ont changé ; rouvrez le projet pour vérifier"]
 }
