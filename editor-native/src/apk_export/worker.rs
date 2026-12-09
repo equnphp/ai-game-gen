@@ -137,6 +137,8 @@ pub(crate) struct Worker<'a> {
     pub host_port: Option<std::sync::Arc<dyn HostPort>>,
     /// 每个阶段开始与结束时收到通知；未设置时静默执行。
     pub observer: Option<Box<dyn FnMut(StageProgress) + Send>>,
+    /// 最近一次预检回执中的诊断；PLAN_HAS_ERRORS 时随阶段失败一起保存。
+    last_diagnostics: Value,
     bridge: Option<ApkBridge>,
 }
 
@@ -156,7 +158,7 @@ impl Worker<'_> {
         project_root: PathBuf,
     ) -> Result<Worker<'a>> {
         need(slot_root.is_absolute() && project_root.is_absolute(), "GRANT_INVALID")?;
-        Ok(Worker { host, jobs, installation, slot_root, project_root, host_port: None, observer: None, bridge: None })
+        Ok(Worker { host, jobs, installation, slot_root, project_root, host_port: None, observer: None, last_diagnostics: Value::Null, bridge: None })
     }
 
     fn slot(&self, job_id: &str, name: &str) -> PathBuf {
@@ -341,7 +343,12 @@ impl Worker<'_> {
             }
             Err(code) => {
                 self.bridge = None;
-                self.jobs.fail(job_id, "prepare", &json!([{"code": code, "severity": "error"}]), false)?;
+                // 阻断项要原样进入阶段诊断：用户需要看到缺的是哪个对象或资源。
+                let mut diagnostics = json!([{"code": code, "severity": "error"}]);
+                if code == "PLAN_HAS_ERRORS" && self.last_diagnostics.is_array() && !self.last_diagnostics.as_array().is_some_and(Vec::is_empty) {
+                    diagnostics = self.last_diagnostics.clone();
+                }
+                self.jobs.fail(job_id, "prepare", &diagnostics, false)?;
                 // 失败原因必须传给调用方：阶段已记为失败，不能继续推进。
                 return Err(code);
             }
@@ -376,6 +383,7 @@ impl Worker<'_> {
         self.jobs.record_reply(job_id, &request.to_string(), "bridge.prepare", &digest(&reply.bytes), &value)?;
         need(value["ok"] == true, "PREPARE_REJECTED")?;
         let diagnostics = value["data"]["diagnostics"].as_array().cloned().unwrap_or_default();
+        self.last_diagnostics = Value::Array(diagnostics.clone());
         // 公开 Plan 的 diagnostics 有 error 时不可执行：阻断项已带定位，直接失败。
         need(!diagnostics.iter().any(|d| d["severity"] == "error"), "PLAN_HAS_ERRORS")?;
         let plan_id = text(&value["data"], "planId")?.to_owned();

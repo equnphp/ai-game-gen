@@ -780,9 +780,31 @@ impl Panel {
         }
         ui.add_space(8.);
         ui.label(RichText::new(error).size(12.).color(design::RED));
+        // 阻断项逐条显示错误码与位置，让用户知道要修复哪个对象或资源。
+        for stage in &failed {
+            let Some(items) = stage["diagnostics"].as_array() else { continue };
+            for item in items.iter().take(12) {
+                let path = item["path"].as_str().unwrap_or("");
+                let text = if path.is_empty() {
+                    item["code"].as_str().unwrap_or("ARTIFACT_DIAGNOSTIC").to_owned()
+                } else {
+                    format!("{}  {}", item["code"].as_str().unwrap_or("ARTIFACT_DIAGNOSTIC"), path)
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(17.);
+                    ui.label(muted(&text, 12.));
+                });
+            }
+            if items.len() > 12 {
+                ui.horizontal(|ui| {
+                    ui.add_space(17.);
+                    ui.label(muted(&format!("+{}", items.len() - 12), 12.));
+                });
+            }
+        }
         if self.log_open {
             ui.add_space(6.);
-            for stage in failed {
+            for stage in &failed {
                 let name = STAGES.iter().find(|(id, _)| Some(*id) == stage["stage"].as_str()).map(|(_, key)| copy.t(key)).unwrap_or("—");
                 ui.label(RichText::new(name).size(12.).strong().color(INK));
                 ui.add_space(2.);
