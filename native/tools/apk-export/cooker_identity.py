@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tarfile
 import tomllib
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def tree_rows(root, prefix=""):
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
         # 构建缓存与 Cargo 注册表的验签元数据不属于源文件。
-        if any(p in {"target", ".git"} for p in relative.parts) or relative.name == ".cargo-checksum.json":
+        if any(p in {"target", ".git"} for p in relative.parts) or relative.name in {".cargo-checksum.json", ".cargo-ok"}:
             continue
         if path.is_symlink():
             raise ValueError(f"源文件含符号链接: {path}")
@@ -78,9 +79,32 @@ def package_rows(metadata, lock, crate_root):
             raise ValueError(f"Cargo.lock 缺少依赖包摘要: {p['name']}")
         directory = Path(p["manifest_path"]).resolve(strict=True).parent
         checksum_file = directory / ".cargo-checksum.json"
-        recorded = json.loads(checksum_file.read_text(encoding="utf-8"))
-        if recorded.get("package") != checksum:
-            raise ValueError(f"注册表缓存与 Cargo.lock 不一致: {p['name']}")
+        if checksum_file.exists():
+            recorded = json.loads(checksum_file.read_text(encoding="utf-8"))
+            if recorded.get("package") != checksum:
+                raise ValueError(f"注册表缓存与 Cargo.lock 不一致: {p['name']}")
+        else:
+            # 新版 Cargo 不再保留 .cargo-checksum.json：核对原包摘要及解包文件原字节。
+            archive = directory.parent.parent.parent / "cache" / directory.parent.name / f"{p['name']}-{p['version']}.crate"
+            if file_row(archive)["sha256"] != "sha256:" + checksum:
+                raise ValueError(f"注册表原包与 Cargo.lock 不一致: {p['name']}")
+            expected = {}
+            with tarfile.open(archive, "r:gz") as tar:
+                for member in tar:
+                    if not member.isfile():
+                        if not member.isdir():
+                            raise ValueError(f"注册表原包包含非常规文件: {p['name']}")
+                        continue
+                    prefix = f"{p['name']}-{p['version']}/"
+                    if not member.name.startswith(prefix):
+                        raise ValueError(f"注册表原包路径无效: {p['name']}")
+                    name = member.name[len(prefix):]
+                    if not name or name in expected or ".." in name.split("/"):
+                        raise ValueError(f"注册表原包路径重复或越界: {p['name']}")
+                    expected[name] = digest(tar.extractfile(member).read())
+            actual = {r["path"]: r["sha256"] for r in tree_rows(directory)}
+            if actual != expected:
+                raise ValueError(f"注册表解包文件与原包不一致: {p['name']}")
         rows = tree_rows(directory)
         # sourceFilesHash 记录本地已展开源码的实际内容，不声称闭合沙箱。
         normalized = [{"path": r["path"], "sha256": r["sha256"]} for r in rows]
@@ -101,7 +125,7 @@ def tokenize(line):
             for x in shlex.split(line, posix=False)]
 
 
-def action_rows(log, rustc, linker, producer, closure):
+def action_rows(log, link_log, rustc, linker, linker_sha256, producer, closure):
     rustc, linker, producer = map(lambda x: Path(x).resolve(strict=True), (rustc, linker, producer))
     compiled, linked = [], []
     for line in log.splitlines():
@@ -126,15 +150,35 @@ def action_rows(log, rustc, linker, producer, closure):
                 if not output.is_file():
                     raise ValueError(f"cooker 构建输出不存在: {output}")
                 compiled.append({"output": str(output), "tool": str(tool), "argv": cmd, "inputClosureSha256": closure})
-            if tool == linker and "-o" in cmd:
-                output = Path(cmd[cmd.index("-o") + 1]).resolve()
-                if output == producer:
-                    linked.append({"output": str(output), "tool": str(tool), "argv": cmd, "inputClosureSha256": closure})
             break
     if not compiled:
         raise ValueError("日志未记录目标平台 gg_image_cooker 的真实 rustc 动作")
-    if not linked:
-        raise ValueError("日志未记录最终 producer 的真实 clang 链接动作；cargo -vv 本身通常不打印 rustc 内部链接命令")
+    # 链接日志来自构建期间记录的原始 argv，不用 rustc 选项推测 clang 动作。
+    for number, line in enumerate(link_log.splitlines(), 1):
+        try:
+            cmd = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"链接日志第 {number} 行不是合法 JSON") from exc
+        if not isinstance(cmd, list) or not cmd or any(not isinstance(s, str) or not s or "\0" in s for s in cmd):
+            raise ValueError(f"链接日志第 {number} 行不是非空字符串 argv 数组")
+        tool_path = Path(cmd[0])
+        if not tool_path.is_absolute() or tool_path.resolve(strict=True) != linker:
+            raise ValueError(f"链接日志第 {number} 行工具与指定 linker 不一致")
+        if file_row(tool_path)["sha256"] != linker_sha256:
+            raise ValueError("链接工具在采集期间发生变化")
+        # 其他构建动作无需作为 producer；仅匹配明确给出输出路径的调用。
+        if "-o" not in cmd:
+            continue
+        if cmd.count("-o") != 1 or cmd.index("-o") + 1 >= len(cmd):
+            raise ValueError(f"链接日志第 {number} 行含歧义的 -o")
+        output_path = Path(cmd[cmd.index("-o") + 1])
+        if not output_path.is_absolute():
+            continue
+        output = output_path.resolve()
+        if output == producer:
+            linked.append({"output": str(output), "tool": str(linker), "argv": cmd, "inputClosureSha256": closure})
+    if len(linked) != 1:
+        raise ValueError("链接日志中最终 producer 的 clang 动作必须恰有一条")
     for actions in (compiled, linked):
         actions.sort(key=lambda x: x["output"].encode("utf-8"))
         if len({a["output"] for a in actions}) != len(actions):
@@ -156,6 +200,21 @@ def build(args):
         path = Path(name).resolve(strict=True)
         version = subprocess.run([str(path), "--version"], check=True, capture_output=True, text=True).stdout.strip().splitlines()[0]
         tools.append({"role": role, "version": version, "file": file_row(path)})
+    rustc_action_tool = args.rustc
+    if getattr(args, "rustc_proxy", None):
+        # rustup 代理不等于实际编译器；两者都登记，并核代理当前选择的真实路径。
+        # rustup 多调用可执行文件依赖 argv[0]，不能把 rustc 代理名解析成 rustup 再执行。
+        proxy = Path(args.rustc_proxy).absolute()
+        proxy.resolve(strict=True)
+        rustup = proxy.with_name("rustup.exe" if proxy.suffix.lower() == ".exe" else "rustup")
+        selected = subprocess.run([str(rustup), "which", "rustc"], check=True, capture_output=True, text=True).stdout.strip()
+        if Path(selected).resolve(strict=True) != Path(args.rustc).resolve(strict=True):
+            raise ValueError("rustup 代理当前选择的编译器与登记文件不一致")
+        proxy_version = subprocess.run([str(proxy), "--version"], check=True, capture_output=True, text=True).stdout.strip().splitlines()[0]
+        if proxy_version != next(row["version"] for row in tools if row["role"] == "rustc"):
+            raise ValueError("rustup 代理与实际编译器版本不一致")
+        tools.append({"role": "rustc-proxy", "version": proxy_version, "file": file_row(proxy, str(proxy))})
+        rustc_action_tool = str(proxy)
     # 可复算的声明闭包，不能替代受控构建或封闭沙箱证明。
     closure_preimage = {"sourceFiles": [{"path": r["path"], "sha256": r["sha256"]} for r in sources],
                         "packages": [{"name": r["name"], "version": r["version"], "checksum": r["checksum"]} for r in packages],
@@ -164,7 +223,10 @@ def build(args):
     closure_preimage["packages"].sort(key=lambda row: (row["name"], row["version"], row["checksum"]))
     closure_preimage["toolFiles"].sort(key=lambda row: (row["path"], row["sha256"]))
     closure = digest(canonical(closure_preimage))
-    rust_actions, link_actions = action_rows(Path(args.log).read_text(encoding="utf-8"), args.rustc, args.linker, args.producer, closure)
+    linker_hash = next(t["file"]["sha256"] for t in tools if t["role"] == "linker")
+    rust_actions, link_actions = action_rows(Path(args.log).read_text(encoding="utf-8"),
+                                              Path(args.link_log).read_text(encoding="utf-8"), rustc_action_tool,
+                                              args.linker, linker_hash, args.producer, closure)
     inputs = {"schema": "gg-apk-png-cooker-build-inputs/1", "target": "aarch64-linux-android", "crate": "gg-image-cooker",
               "recipeId": RECIPE, "variant": VARIANT, "cargoManifest": manifest, "cargoLock": lock_row,
               "sourceFiles": sources, "toolFiles": tools, "packages": packages, "rustcActions": rust_actions, "linkActions": link_actions}
@@ -179,8 +241,9 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("log", "manifest", "lock", "metadata", "crate-root", "rustc", "cargo", "linker", "producer", "generation", "output-dir"):
+    for name in ("log", "link-log", "manifest", "lock", "metadata", "crate-root", "rustc", "cargo", "linker", "producer", "generation", "output-dir"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--rustc-proxy")
     args = parser.parse_args()
     try:
         inputs, binding = build(args)

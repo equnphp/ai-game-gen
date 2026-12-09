@@ -155,6 +155,7 @@ def main():
     own_output = False
     try:
         # DEX 必须来自本次实际 base APK，重复的 ZIP 成员和异常名称均拒绝。
+        dex_members = []
         with zipfile.ZipFile(args.base_apk) as apk:
             candidates = [i for i in apk.infolist() if re.fullmatch(r'classes[0-9]*\.dex', i.filename)]
             names = [i.filename for i in candidates]
@@ -167,15 +168,22 @@ def main():
             own_dex_dir = True
             for member in candidates:
                 target = dex_dir / member.filename
+                member_hash = hashlib.sha256()
                 with apk.open(member) as src, target.open('xb') as dst:
                     created.append(target)
                     while True:
                         data = src.read(1024 * 1024)
                         if not data:
                             break
+                        member_hash.update(data)
                         dst.write(data)
                 if target.stat().st_size != member.file_size:
                     fail('EDITOR_DEX_SIZE_MISMATCH')
+                extracted_hash = sha(target)
+                if extracted_hash != 'sha256:' + member_hash.hexdigest():
+                    fail('EDITOR_DEX_READBACK_MISMATCH: ' + member.filename)
+                dex_members.append({'name': member.filename, 'bytes': member.file_size,
+                                    'sha256': extracted_hash})
                 add('editor-code/' + member.filename, 'editor_dex', target)
         if sha(args.base_apk) != common['editorApk']['sha256']:
             fail('EDITOR_APK_CHANGED_DURING_READ')
@@ -193,6 +201,16 @@ def main():
                 fail('LICENSE_METADATA_INVALID: ' + logical)
             storage, path = entries[logical]
             rows.append({'path': logical, 'storage': storage, **descriptor(path), **item})
+        # 将每次重新提取的来源和已读回成员一并留证；该文件不进入 APK 材料清单。
+        if sha(args.base_apk) != common['editorApk']['sha256']:
+            fail('EDITOR_APK_CHANGED_DURING_READ')
+        origin = {'schema': 'gg-apk-editor-dex-origin/1', 'editorApk': common['editorApk'],
+                  'members': sorted(dex_members, key=lambda member: member['name'])}
+        origin_path = dex_dir / 'source-manifest.json'
+        with origin_path.open('xb') as stream:
+            created.append(origin_path)
+            stream.write(json.dumps(origin, ensure_ascii=False, sort_keys=True,
+                                    separators=(',', ':'), allow_nan=False).encode('utf-8'))
         spec = {'generation': args.generation, 'files': rows, **common}
         data = json.dumps(spec, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
         with args.output.open('xb') as stream:
