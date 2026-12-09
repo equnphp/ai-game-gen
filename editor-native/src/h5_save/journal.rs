@@ -198,6 +198,45 @@ pub(crate) fn directory_lease(path: &Path) -> Result<File> {
     File::open(path).map_err(|_| "JOB_STORE_ERROR".into())
 }
 
+/// 把已初始化的临时库发布为正式库：目标已存在时失败，不覆盖其它宿主已发布的库。
+/// Windows 用硬链接实现“不覆盖”；Android 与 Linux glibc 用 renameat2(RENAME_NOREPLACE)，
+/// 应用的 SELinux 策略不允许对应用数据文件建立硬链接。
+fn publish_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(
+        target_os = "android",
+        all(target_os = "linux", target_env = "gnu")
+    ))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let source = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+        let destination = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+        const RENAME_NOREPLACE: u32 = 1;
+        // SAFETY: 两个路径都以 NUL 结尾，长度受路径编码约束；系统调用只按路径执行重命名。
+        let status = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                libc::AT_FDCWD,
+                destination.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_os = "linux", target_env = "gnu")
+    )))]
+    {
+        fs::hard_link(from, to)
+    }
+}
+
 fn init(api: Arc<SqliteApi>, path: &Path, schemas: &[(u8, Vec<Vec<Value>>)]) -> Result<()> {
     let partial = path.with_file_name(format!(".jobs-{}.partial.sqlite", Uuid::new_v4()));
     let created = OpenOptions::new()
@@ -237,12 +276,13 @@ fn init(api: Arc<SqliteApi>, path: &Path, schemas: &[(u8, Vec<Vec<Value>>)]) -> 
             .open(&partial)
             .and_then(|f| f.sync_all())
             .map_err(|_| "JOB_STORE_ERROR")?;
-        // 同目录新链接不覆盖已出现的库。原 DB 可由任何旧宿主按冻结结构读取。
-        fs::hard_link(&partial, path).map_err(|_| "JOB_STORE_PUBLISH_UNKNOWN")?;
+        // 同目录发布不覆盖已出现的库。原 DB 可由任何旧宿主按冻结结构读取。
+        publish_no_replace(&partial, path).map_err(|_| "JOB_STORE_PUBLISH_UNKNOWN")?;
         #[cfg(unix)]
-        File::open(path.parent().ok_or("PATH_UNSAFE")?)
-            .and_then(|f| f.sync_all())
-            .map_err(|_| "JOB_STORE_PUBLISH_UNKNOWN")?;
+        // 目录同步只为掉电持久化；Android 不保证允许对目录 fsync，失败时记录而不阻断发布。
+        if let Err(error) = File::open(path.parent().ok_or("PATH_UNSAFE")?).and_then(|file| file.sync_all()) {
+            eprintln!("job-store: directory sync skipped: {error}");
+        }
         Ok(())
     })();
     for suffix in ["", "-wal", "-shm"] {
