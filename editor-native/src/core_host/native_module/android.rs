@@ -92,18 +92,28 @@ fn require_installed(path: &Path) -> Result<()> {
     // APK 必须使用 PackageManager 提取的原生目录。宿主不接受应用可写目录或 ZIP 伪路径。
     let name = os_name(path)?;
     let access = unsafe { libc::access(name.as_ptr(), libc::W_OK) };
+    let denied = std::io::Error::last_os_error();
+    // 以下进度行写入 logcat，用于设备上区分装载失败的具体检查。
+    if access == 0 || !matches!(denied.raw_os_error(), Some(libc::EACCES | libc::EROFS | libc::EPERM)) {
+        eprintln!("native-module: not read-only installed path {}: access={} error={}", path.display(), access, denied);
+    }
     need(
         access != 0
-            && matches!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::EACCES | libc::EROFS | libc::EPERM)
-            ),
+            && matches!(denied.raw_os_error(), Some(libc::EACCES | libc::EROFS | libc::EPERM)),
         "LIBRARY_INVALID",
     )
 }
 
 fn require_system_owner(metadata: &fs::Metadata) -> Result<()> {
     // 去掉自己写位的应用私有对象仍归应用所有，不能充当系统安装对象。
+    if metadata.uid() == unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
+        eprintln!(
+            "native-module: not system owned: uid={} mode={:o} euid={}",
+            metadata.uid(),
+            metadata.mode(),
+            unsafe { libc::geteuid() }
+        );
+    }
     need(
         metadata.uid() != unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
         "LIBRARY_INVALID",
@@ -160,6 +170,11 @@ impl LoadSession {
         };
         let module =
             unsafe { android_dlopen_ext(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL, &ext) };
+        if module.is_null() {
+            let error = unsafe { libc::dlerror() };
+            let text = if error.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy().into_owned() };
+            eprintln!("native-module: dlopen failed for {}: {}", path.display(), text);
+        }
         need(!module.is_null(), "LIBRARY_INVALID")?;
         let loaded = Loaded(module as usize);
         let anchor: &[u8] = match path.file_name().and_then(OsStr::to_str) {
@@ -171,8 +186,18 @@ impl LoadSession {
             Some(ASSEMBLER) => b"gg_android_player_private_assemble_v1\0",
             _ => return Err(Fault::new("LIBRARY_INVALID")),
         };
-        let (mapped, _) = origin(unsafe { libc::dlsym(module, anchor.as_ptr().cast()) })?;
+        let anchor_address = unsafe { libc::dlsym(module, anchor.as_ptr().cast()) };
+        if anchor_address.is_null() {
+            eprintln!("native-module: anchor missing in {}", path.display());
+        }
+        let (mapped, mapped_base) = origin(anchor_address)?;
         let actual = fs::metadata(&mapped).map_err(|_| Fault::new("LIBRARY_INVALID"))?;
+        if !(mapped == path && actual.dev() == source.dev() && actual.ino() == source.ino()) {
+            eprintln!(
+                "native-module: origin mismatch: mapped={} path={} dev={}:{} ino={}:{} base={:x}",
+                mapped.display(), path.display(), actual.dev(), source.dev(), actual.ino(), source.ino(), mapped_base
+            );
+        }
         need(
             mapped == path && actual.dev() == source.dev() && actual.ino() == source.ino(),
             "LIBRARY_INVALID",
