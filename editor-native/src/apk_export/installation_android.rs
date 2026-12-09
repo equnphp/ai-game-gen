@@ -137,7 +137,7 @@ fn read_role_map(index: &InstallationIndex) -> Result<BTreeMap<String, BTreeSet<
 pub(crate) struct AndroidInstallation;
 pub(crate) struct Staged {
     root: PathBuf, native: PathBuf, editor_apk: PathBuf, editor_dex_names: BTreeSet<String>, index: InstallationIndex, index_sha256: String,
-    roles: BTreeMap<String, BTreeSet<String>>, credential: Value,
+    roles: BTreeMap<String, BTreeSet<String>>, credential: Option<Value>,
     module: Arc<dyn Any + Send + Sync>, entry: AssembleFn, assembler_hash: [u8; 32], assembler_build: String,
 }
 static SELECTED: OnceLock<Mutex<Option<Arc<Staged>>>> = OnceLock::new();
@@ -186,14 +186,18 @@ impl AndroidInstallation {
     pub(crate) fn stage() -> Result<Arc<Staged>> {
         let raw = android_entry::apk_export_index_blocking()?;
         let current = parse_current(raw.as_bytes())?;
-        let credential = signing_status()?;
+        // 安装材料的核验不依赖签名身份：没有身份时仍可固定代次，导出前才要求身份可用。
+        let credential = signing_status().ok();
         {
             let selected = SELECTED.get_or_init(|| Mutex::new(None)).lock().map_err(|_| fail())?;
             if let Some(existing) = selected.as_ref() {
-                if existing.index.generation != current.generation || existing.index_sha256 != current.sha256 || existing.credential != credential {
+                if existing.index.generation != current.generation || existing.index_sha256 != current.sha256 {
                     return Err("APK_INSTALLATION_GENERATION_CHANGED".into());
                 }
-                return Ok(existing.clone());
+                // 签名身份新建或变化后按同一代次重新固定，不沿用旧凭据。
+                if existing.credential == credential {
+                    return Ok(existing.clone());
+                }
             }
         }
         let mut directory = StageDirectory::new(PathBuf::from(android_entry::stage_apk_export_blocking(&current.generation)?), &current.generation)?;
@@ -281,11 +285,10 @@ impl AndroidInstallation {
         staged.root = directory.publish()?;
         let staged = Arc::new(staged);
         let mut selected = SELECTED.get_or_init(|| Mutex::new(None)).lock().map_err(|_| fail())?;
-        if let Some(existing) = selected.as_ref() {
-            if existing.index.generation != staged.index.generation || existing.index_sha256 != staged.index_sha256 || existing.credential != staged.credential {
-                return Err("APK_INSTALLATION_GENERATION_CHANGED".into());
-            }
-            return Ok(existing.clone());
+        if let Some(existing) = selected.as_ref()
+            && (existing.index.generation != staged.index.generation || existing.index_sha256 != staged.index_sha256)
+        {
+            return Err("APK_INSTALLATION_GENERATION_CHANGED".into());
         }
         *selected = Some(staged.clone());
         Ok(staged)
@@ -454,7 +457,7 @@ impl AssemblerModule for Module {
 impl Installation for Staged {
     fn certificate(&self) -> Result<String> {
         let status = signing_status()?;
-        if status != self.credential { return Err("ANDROID_SIGNING_UNAVAILABLE".into()); }
+        if Some(status.clone()) != self.credential { return Err("ANDROID_SIGNING_UNAVAILABLE".into()); }
         Ok(status["certificateSha256"].as_str().ok_or("ANDROID_SIGNING_UNAVAILABLE")?.to_owned())
     }
     fn artifact_module(&self) -> Result<(PathBuf, String)> {
@@ -465,7 +468,7 @@ impl Installation for Staged {
     }
     fn options(&self, export: &str) -> Result<Value> {
         Ok(json!({"targetProfileId":"apk-webview-v1","targetRulesetHash":RULE,"exportConfigDocumentId":export,
-            "buildType":"debug","includeSourceMaps":false,"signingCredentialRef":self.credential}))
+            "buildType":"debug","includeSourceMaps":false,"signingCredentialRef":self.credential.as_ref().ok_or("ANDROID_SIGNING_UNAVAILABLE")?}))
     }
     fn bridge_binding(&self) -> Result<Value> {
         let (raw,pair) = self.pair_json()?;
