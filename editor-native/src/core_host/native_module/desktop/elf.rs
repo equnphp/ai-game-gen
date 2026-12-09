@@ -28,11 +28,12 @@ fn file_range(offset: u64, length: u64, maximum: usize) -> Result<Range<usize>> 
 }
 
 pub(super) fn check_dynamic(bytes: &[u8], name: &str) -> Result<()> {
-    need(
-        [super::CORE, "libggartifact.so", SQLITE].contains(&name)
-            || (cfg!(target_os = "android") && name == "libc++_shared.so"),
-        "LIBRARY_INVALID",
-    )?;
+    // Android 另接受同代私有组装器：它只依赖 NDK 系统库，不链接 SQLite，导出表只有合同锚点。
+    let known = [super::CORE, "libggartifact.so", SQLITE].contains(&name)
+        || (cfg!(target_os = "android") && name == "libc++_shared.so");
+    #[cfg(target_os = "android")]
+    let known = known || name == crate::core_host::native_module::android::ASSEMBLER;
+    need(known, "LIBRARY_INVALID")?;
     // 上层已校验 ELF64 小端头、共享对象类型与宿主机器号。
     let count = u16_at(bytes, 56) as u64;
     need(
