@@ -401,59 +401,13 @@ impl Panel {
             });
             ui.add_space(12.);
         }
+        let page_top = ui.cursor().min.y;
         let installation = facts
             .installation
             .clone()
             .unwrap_or(Err("APK_INSTALLATION_NOT_CHECKED".into()));
-        let missing_components = installation.is_err();
-        let missing_signing = !matches!(facts.signing, Signing::Ready(_));
-        if missing_components || missing_signing {
-            if let Err(code) = &installation {
-                ui.add_space(8.);
-                // 已知原因用用户语言说明，其余保留原始错误码供排查。
-                let reason = match code.as_str() {
-                    "APK_INSTALLATION_MISSING" => copy.t("apk.installation.missing"),
-                    "APK_INSTALLATION_GENERATION_CHANGED" => copy.t("apk.installation.changed"),
-                    _ => code.as_str(),
-                };
-                ui.label(RichText::new(reason).size(11.).color(SUBDUED));
-            }
-            // 缺组件或签名时在字段上方给出逐项修复入口；构建按钮保持不可用。
-            let mut actions: Vec<(&'static str, ButtonKind)> = Vec::new();
-            if missing_components {
-                actions.push(("apk.b.components", ButtonKind::Primary));
-            }
-            if missing_signing {
-                let kind = if missing_components { ButtonKind::Default } else { ButtonKind::Primary };
-                actions.push(("apk.b.signing", kind));
-            }
-            match state_card(
-                ui,
-                copy,
-                Tone::Warn,
-                copy.t("apk.s.missing"),
-                copy.t("apk.s.missing.note"),
-                copy.t("apk.s.missing.sub"),
-                &actions,
-            ) {
-                Some("apk.b.components") => *intent = Some(Intent::Components),
-                Some("apk.b.signing") => self.signing_confirm = true,
-                _ => {}
-            }
-            if self.signing_confirm && matches!(facts.signing, Signing::Absent) {
-                ui.add_space(4.);
-                ui.label(RichText::new(copy.t("apkKeyScope")).size(11.).color(SUBDUED));
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(design::button(copy.t("apkCreateIdentity"), None, ButtonKind::Primary)).clicked() {
-                        self.signing_confirm = false;
-                        *intent = Some(Intent::CreateSigning);
-                    }
-                    if ui.add(design::button(copy.t("aCancel"), None, ButtonKind::Default)).clicked() {
-                        self.signing_confirm = false;
-                    }
-                });
-                ui.add_space(12.);
-            }
+        if let Some(picked) = self.missing_card(ui, copy, facts, &installation, page_top) {
+            *intent = Some(picked);
         }
         if let Some(message) = self.message.take() {
             ui.label(RichText::new(message).size(12.).color(design::RED));
@@ -466,6 +420,7 @@ impl Panel {
         }
         let editable = !busy && !view.read_only;
         let changed = draft.changed();
+        let missing_signing = !matches!(facts.signing, Signing::Ready(_));
         text_field(ui, copy.t("apk.f.name"), copy.t("apk.v.na"), &mut draft.name, editable);
         text_field(ui, copy.t("apk.f.package"), copy.t("apk.v.na"), &mut draft.package, editable);
         text_field(ui, copy.t("apk.f.versionName"), copy.t("apk.v.na"), &mut draft.version_name, editable);
@@ -605,6 +560,91 @@ impl Panel {
             ui.add_space(8.);
             ui.label(RichText::new(reason).size(10.).color(SUBDUED));
         }
+    }
+
+    /// 缺组件或签名：按设计稿悬浮在字段列表上方（距页面顶端 363 px）的提示卡，
+    /// 含标题条、逐项说明与竖排操作；下方字段仍可滚动查看。
+    fn missing_card(
+        &mut self,
+        ui: &egui::Ui,
+        copy: Copy,
+        facts: &Facts,
+        installation: &std::result::Result<String, String>,
+        page_top: f32,
+    ) -> Option<Intent> {
+        let missing_components = installation.is_err();
+        let missing_signing = !matches!(facts.signing, Signing::Ready(_));
+        if !missing_components && !missing_signing {
+            self.signing_confirm = false;
+            return None;
+        }
+        let mut actions: Vec<(&'static str, ButtonKind)> = Vec::new();
+        if missing_components {
+            actions.push(("apk.b.components", ButtonKind::Primary));
+        }
+        if missing_signing {
+            let kind = if missing_components { ButtonKind::Default } else { ButtonKind::Primary };
+            actions.push(("apk.b.signing", kind));
+        }
+        // 已知原因用用户语言说明，其余保留原始错误码供排查。
+        let reason = match installation {
+            Err(code) => match code.as_str() {
+                "APK_INSTALLATION_MISSING" => copy.t("apk.installation.missing"),
+                "APK_INSTALLATION_GENERATION_CHANGED" => copy.t("apk.installation.changed"),
+                _ => code.as_str(),
+            },
+            Ok(_) => "",
+        };
+        let origin = egui::pos2(ui.max_rect().left() + 17., page_top + 363.);
+        let width = ui.max_rect().width() - 34.;
+        let mut confirm = std::mem::take(&mut self.signing_confirm);
+        let mut intent = None;
+        egui::Area::new(ui.make_persistent_id("apk-missing-card"))
+            .order(egui::Order::Middle)
+            .fixed_pos(origin)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.;
+                let picked = state_card(
+                    ui,
+                    copy,
+                    Tone::Warn,
+                    copy.t("apk.s.missing"),
+                    copy.t("apk.s.missing.note"),
+                    copy.t("apk.s.missing.sub"),
+                    &actions,
+                );
+                if !reason.is_empty() {
+                    ui.add_space(8.);
+                    ui.horizontal(|ui| {
+                        ui.label(muted(reason, 11.));
+                    });
+                }
+                match picked {
+                    Some("apk.b.components") => intent = Some(Intent::Components),
+                    Some("apk.b.signing") => confirm = true,
+                    _ => {}
+                }
+                if confirm && matches!(facts.signing, Signing::Absent) {
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        ui.label(muted(copy.t("apkKeyScope"), 11.));
+                    });
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(design::button(copy.t("apkCreateIdentity"), None, ButtonKind::Primary)).clicked() {
+                            confirm = false;
+                            intent = Some(Intent::CreateSigning);
+                        }
+                        if ui.add(design::button(copy.t("aCancel"), None, ButtonKind::Default)).clicked() {
+                            confirm = false;
+                        }
+                    });
+                    ui.add_space(8.);
+                }
+            });
+        self.signing_confirm = confirm;
+        intent
     }
 
     /// 构建进行中：七个阶段逐项显示真实状态，完成前不显示结果。
@@ -960,6 +1000,7 @@ fn group_box(ui: &mut egui::Ui, label: &str, rows: &[(&str, &str)], copy: Copy) 
     child.spacing_mut().item_spacing.y = 5.;
     for (name, value) in rows {
         let inner = width - 24.;
+        let row_top = child.cursor().min.y;
         child.horizontal(|ui| {
             ui.set_width(inner);
             ui.spacing_mut().item_spacing.x = 9.;
@@ -969,9 +1010,11 @@ fn group_box(ui: &mut egui::Ui, label: &str, rows: &[(&str, &str)], copy: Copy) 
             let room = (rect.right() - 12. - 20. - at.x).max(0.);
             let area = egui::Rect::from_min_size(at, egui::vec2(room, 15.));
             inline(ui, area, 0., value, 12., INK, false);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("\u{22ee}").size(14.).color(SUBDUED));
-            });
+            // 字体可能没有竖省略号字形，直接绘制三个圆点。
+            let center = egui::pos2(rect.right() - 18., row_top + 7.);
+            for step in -1..=1 {
+                ui.painter().circle_filled(egui::pos2(center.x, center.y + 3.6 * step as f32), 1.2, SUBDUED);
+            }
         });
     }
     child.horizontal(|ui| {
@@ -1036,9 +1079,34 @@ fn state_card(
 }
 
 /// 通栏按钮：高 44 px、圆角 8，占满当前宽度。
+/// 禁用态按设计稿的实色绘制：主要按钮 #E5EAF1 配白字，次要按钮白底描边配次要色文字。
 fn wide_button(ui: &mut egui::Ui, text: &str, enabled: bool, kind: ButtonKind) -> bool {
     let width = ui.available_width();
-    ui.add_enabled(enabled, design::button(text, None, kind).min_size(egui::vec2(width, 44.))).clicked()
+    let primary = kind == ButtonKind::Primary;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 44.), egui::Sense::click());
+    let painter = ui.painter();
+    let (fill, ink) = match (primary, enabled) {
+        (true, true) => (design::BLUE, PAPER),
+        (true, false) => (egui::Color32::from_rgb(229, 234, 241), PAPER),
+        (false, true) => (PAPER, INK),
+        (false, false) => (PAPER, SUBDUED),
+    };
+    painter.rect_filled(rect, 8, fill);
+    if !primary {
+        painter.rect_stroke(rect, 8, Stroke::new(1., LINE), egui::StrokeKind::Inside);
+    }
+    let galley = crate::shell::line(ui, text, |value| RichText::new(value).size(13.).strong().color(ink), width - 24.);
+    crate::shell::paint_line(
+        &painter,
+        egui::Rect::from_min_size(egui::pos2(rect.center().x - galley.size().x / 2., rect.center().y - galley.size().y / 2.), galley.size()),
+        &galley,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    } else {
+        false
+    }
 }
 
 /// 阶段卡：57 px 高，标题 13 px 加粗；进行中显示等待图标，其余按状态显示标签。

@@ -881,6 +881,14 @@ self.receive();
                 || self.map.take().is_some()
             {
                 ui.ctx().request_repaint();
+            }
+            // Android 发布页没有旧面板可弹出：返回键回到场景页，不关闭工程。
+            else if cfg!(target_os = "android")
+                && self.place == shell::Place::Publish
+                && self.project_dimension() != "3D"
+            {
+                let _ = self.apk.dismiss_overlay();
+                self.go(shell::Place::Scene, ui.ctx());
             } else if self.view.project_id.is_some() {
                 self.send(Action::Close);
             } else if self.show_project_create {
