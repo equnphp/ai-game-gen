@@ -169,7 +169,8 @@ impl StageDirectory {
             self.temporary = false;
             self.path = self.destination.clone();
         }
-        Ok(self.path.clone())
+        // 后续逐级安全读取不允许经过 /data/user/0 这类链接，返回规范路径。
+        std::fs::canonicalize(&self.path).map_err(|_| "APK_INSTALLATION_PUBLISH_FAILED".into())
     }
 }
 impl Drop for StageDirectory {
