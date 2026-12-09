@@ -142,6 +142,8 @@ public final class GameGenActivity extends GameActivity {
                     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
                     .decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString();
         } catch (Exception failure) {
+            // 安装包缺材料或读取失败都记入日志，宿主据空返回值按“材料缺失”处理。
+            android.util.Log.e("GameGenApkExport", "index read failed", failure);
             return null;
         }
     }
@@ -213,6 +215,7 @@ public final class GameGenActivity extends GameActivity {
             temporary = null;
             return stagedPath;
         } catch (Exception failure) {
+            android.util.Log.e("GameGenApkExport", "stage failed: " + generation, failure);
             return null;
         } finally {
             if (temporary != null) {

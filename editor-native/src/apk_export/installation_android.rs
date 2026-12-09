@@ -200,14 +200,22 @@ impl AndroidInstallation {
                 }
             }
         }
+        // 以下进度行写入 logcat（RustStderrStdout），用于设备上定位固定失败在哪一步。
+        eprintln!("apk-install: staging generation {}", current.generation);
         let mut directory = StageDirectory::new(PathBuf::from(android_entry::stage_apk_export_blocking(&current.generation)?), &current.generation)?;
-        let root = directory.path.clone();
+        eprintln!("apk-install: staged directory ready");
+        // Java 返回的是 /data/user/0/... 形式的路径，其中 /data/user/0 是指向 /data/data 的链接；
+        // 逐级 openat 禁止经过链接，因此读取前先取规范路径（发布 rename 仍使用原路径）。
+        let root = std::fs::canonicalize(&directory.path).map_err(|_| fail())?;
         let installation = read_checked(&root, "installation.json", current.bytes, &current.sha256)?;
         let index = parse_installation(&current, &installation)?;
+        eprintln!("apk-install: installation verified");
         if index.value["targetRulesetHash"] != RULE || index.value["runtimeProfileId"] != PROFILE { return Err(fail()); }
         let roles = read_role_map(&index)?;
+        eprintln!("apk-install: roles verified");
         let native = core_host::installed_directory()?;
         // sourceDir 由事件线程的 ApplicationInfo 提供，不能从安装清单或可写目录获取。
+        eprintln!("apk-install: native directory ready");
         let editor_apk = PathBuf::from(android_entry::editor_apk_source_blocking()?);
         if !editor_apk.is_absolute() { return Err(fail()); }
         let editor_dex_names: BTreeSet<String> = index.files.values().filter(|row|row.storage=="editor_dex")
@@ -279,9 +287,13 @@ impl AndroidInstallation {
         let mut staged = Staged { root, native, editor_apk, editor_dex_names, index, index_sha256: current.sha256, roles, credential,
             module: Arc::new(module), entry, assembler_hash, assembler_build: build };
         // 构建输入、身份和本进程实际映射必须属于同一代，失败不缓存、不开放加工。
+        eprintln!("apk-install: editor code verified");
         staged.cooker_build()?;
+        eprintln!("apk-install: cooker verified");
         staged.runtime_pair()?;
+        eprintln!("apk-install: runtime pair verified");
         staged.config_binding()?;
+        eprintln!("apk-install: config binding verified");
         staged.root = directory.publish()?;
         let staged = Arc::new(staged);
         let mut selected = SELECTED.get_or_init(|| Mutex::new(None)).lock().map_err(|_| fail())?;
