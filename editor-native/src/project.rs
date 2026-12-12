@@ -15,6 +15,13 @@ pub enum Action {
     /// Android：作业登记前失败时释放已固定的快照 consumer。
     #[cfg(target_os = "android")]
     ApkRelease(String),
+    /// Android：由 Core 会话核对原作业的完整发布状态，结果页收到确认后再调用系统。
+    #[cfg(target_os = "android")]
+    ApkAuthorizeOpen {
+        scope: ApkJobScope,
+        job: String,
+        result: mpsc::Sender<Result<(), String>>,
+    },
     Versions(crate::versions::Page),
     CompareVersion {
         project: String,
@@ -73,6 +80,14 @@ pub enum Action {
         scope: crate::map_draft_store::Scope,
         draft: crate::text_map::Draft,
     },
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ApkJobScope {
+    project: String,
+    branch: String,
+    directory: String,
 }
 
 /// 新建工程时由用户确认的游戏空间；对话给出的建议只用于预选。
@@ -372,6 +387,18 @@ impl Snapshot {
                 return Ok(String::new());
             }
             #[cfg(target_os = "android")]
+            Action::ApkAuthorizeOpen { scope, job, result } => {
+                let checked = if self.apk_job_scope().as_ref() == Some(&scope) {
+                    crate::apk_export::jobs::ApkJobs::validate_published_job(
+                        host, root, &scope.project, &scope.branch, &scope.directory, &job,
+                    )
+                } else {
+                    Err("SAF_JOB_SCOPE_MISMATCH".into())
+                };
+                let _ = result.send(checked);
+                return Ok(String::new());
+            }
+            #[cfg(target_os = "android")]
             Action::Apk(events) => {
                 let project = id.ok_or("PROJECT_REQUIRED")?;
                 if self.read_only {
@@ -662,6 +689,17 @@ impl Snapshot {
     }
 }
 
+#[cfg(target_os = "android")]
+impl Snapshot {
+    pub(crate) fn apk_job_scope(&self) -> Option<ApkJobScope> {
+        Some(ApkJobScope {
+            project: self.project_id.clone()?,
+            branch: self.branch_id.clone()?,
+            directory: self.directory.clone(),
+        })
+    }
+}
+
 fn string(value: &Value, key: &str) -> Result<String, String> {
     value[key]
         .as_str()
@@ -707,6 +745,10 @@ pub fn connect(
         let mut exporter = None;
         for action in commands {
             let inspecting = matches!(action, Action::InspectMap { .. });
+            #[cfg(target_os = "android")]
+            let refresh = !inspecting && !matches!(action, Action::ApkAuthorizeOpen { .. });
+            #[cfg(not(target_os = "android"))]
+            let refresh = !inspecting;
             let result = view.apply(
                 &mut host,
                 &root,
@@ -714,7 +756,7 @@ pub fn connect(
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 &mut exporter,
             );
-            let refresh_error = if result.is_ok() && !inspecting {
+            let refresh_error = if result.is_ok() && refresh {
                 view.refresh(&mut host, &root).err()
             } else {
                 None

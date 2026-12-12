@@ -319,10 +319,13 @@ impl Worker<'_> {
         // jobId 供 Android 私有日志关联目标；URI 不进入公开作业回执。
         let request = json!({"jobId":job_id,"effectId":effect,"attempt":attempt,"signedPath": signed_path.to_string_lossy(), "expectedSha256": signed["signedApkSha256"],
             "expectedBytes": signed["signedApkBytes"], "suggestedName": if suggested.is_empty() { "game.apk".to_owned() } else { suggested }});
+        let mut destination_observed = false;
         let outcome = (|| -> Result<Value> {
             let ticket = port.submit("publish", &request)?;
             need(ticket == effect, "SAF_EFFECT_CONFLICT")?;
             let reply = settle_ticket(port, &ticket)?;
+            // 同一错误码在建档前后都可能出现；有目标记录时必须保留原效果供核对。
+            destination_observed = reply["grantLocator"].is_string();
             public_publish_receipt(&ticket, &reply, signed)
         })();
         match outcome {
@@ -334,7 +337,7 @@ impl Worker<'_> {
             Err(code) => {
                 // 用户取消没有效果；提交后失败（SAF_CANCELLED 之外）按未知效果对账。
                 // 仅选择器取消或明确在创建前拒绝才是已知未执行；创建后异常保持 unknown。
-                let unknown = !matches!(code.as_str(), "SAF_CANCELLED" | "SAF_PICKER_BUSY" | "SAF_SOURCE_MISMATCH"
+                let unknown = destination_observed || !matches!(code.as_str(), "SAF_CANCELLED" | "SAF_PICKER_BUSY" | "SAF_SOURCE_MISMATCH"
                     | "SAF_JOURNAL_FAILED" | "SAF_UNAVAILABLE" | "SAF_REQUEST_INVALID" | "SAF_TREE_INVALID"
                     | "SAF_PROVIDER_UNSUPPORTED" | "SAF_TREE_PERMISSION_REQUIRED" | "SAF_TREE_SUBDIRECTORY_REQUIRED"
                     | "SAF_TREE_CREATE_UNSUPPORTED" | "SAF_NAME_EXISTS" | "SAF_TREE_LIMIT");

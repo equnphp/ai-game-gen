@@ -60,7 +60,7 @@ pub(crate) fn open(
                 publish: Default::default(),
                 apk: Default::default(),
                 #[cfg(target_os = "android")]
-                apk_open_ticket: None,
+                apk_open: None,
                 clip: Default::default(),
                 tuning: Default::default(),
                 imports: Default::default(),
@@ -160,7 +160,7 @@ struct Editor {
     /// APK 目标页的草稿、选项与后台导出作业进度。
     apk: crate::apk_panel::Panel,
     #[cfg(target_os = "android")]
-    apk_open_ticket: Option<(String, String)>,
+    apk_open: Option<workspace::PendingApkOpen>,
     /// 预告剪辑页的片段顺序、播放头与标题字幕。
     clip: clip_panel::ClipPanel,
     /// 试玩调参页的草稿、基准与审阅阶段。
@@ -277,6 +277,14 @@ impl Editor {
                 }
             }
             self.available = update.available;
+            #[cfg(target_os = "android")]
+            if self.view.apk_job_scope() != update.view.apk_job_scope() {
+                // 切换工程后丢弃旧的打开请求和结果页，仍运行的作业保留接收通道。
+                self.apk_open = None;
+                if !self.apk.running() {
+                    self.apk = Default::default();
+                }
+            }
             #[cfg(target_os = "android")]
             if self.view.project_id != update.view.project_id
                 || self.view.branch_id != update.view.branch_id

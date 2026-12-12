@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.provider.DocumentsContract;
-import android.provider.OpenableColumns;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -27,6 +26,7 @@ import java.util.concurrent.Executors;
  */
 final class ApkDocumentWriter {
     private static final int CREATE = 0x4750;
+    private static final int TREE_ENTRY_LIMIT = 100000;
     private static final long LIMIT = 268435456L;
     private static final String PENDING = "{\"status\":\"pending\"}";
     // 工单与在途选择器属于进程：Activity 在同一进程内重建后，选择器返回仍能找到原工单。
@@ -108,18 +108,6 @@ final class ApkDocumentWriter {
         if (name.codePointCount(0, name.length()) > 120) name = name.substring(0, name.offsetByCodePoints(0, 120));
         if (!name.endsWith(".apk")) name = name + ".apk";
         return name;
-    }
-
-    private static String displayName(Uri uri) {
-        try (android.database.Cursor cursor = activity.getContentResolver().query(
-                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
-                String name = cursor.getString(0);
-                if (name != null && !name.contains("content://")) return name;
-            }
-        } catch (RuntimeException ignored) { }
-        String last = uri.getLastPathSegment();
-        return last == null || last.contains("content://") ? "game.apk" : last;
     }
 
     /** 先持久化意图，再请用户选择本机可写目录。 */
@@ -261,12 +249,14 @@ final class ApkDocumentWriter {
                 int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
                 int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
                 while (cursor.moveToNext()) {
-                    if (existing.size() >= 100000) throw new IOException("SAF_TREE_LIMIT");
+                    if (existing.size() >= TREE_ENTRY_LIMIT) throw new IOException("SAF_TREE_LIMIT");
                     String previousId = cursor.getString(idColumn);
                     if (previousId == null || !existing.add(previousId)) throw new IOException("SAF_TREE_INVALID");
                     if (name.equals(cursor.getString(nameColumn))) throw new IOException("SAF_NAME_EXISTS");
                 }
             }
+            // 发布后的直属文档检查也受同一目录上限约束，已满目录不能再创建。
+            if (existing.size() >= TREE_ENTRY_LIMIT) throw new IOException("SAF_TREE_LIMIT");
             // 创建前持久化原 effect，进程中断不能按名称猜测结果。
             recordDestination(id, body, tree, null, "create_pending", flags);
             createAttempted = true;
@@ -277,7 +267,7 @@ final class ApkDocumentWriter {
             recordDestination(id, body, tree, created, "selected", flags);
             String createdId = DocumentsContract.getDocumentId(created);
             if (existing.contains(createdId)) throw new IOException("SAF_CREATE_EXISTING_DOCUMENT");
-            if (!DocumentsContract.isChildDocument(activity().getContentResolver(), directory, created)) throw new IOException("SAF_CREATE_OUTSIDE_TREE");
+            if (!containsDirectDocument(activity(), tree, created)) throw new IOException("SAF_CREATE_OUTSIDE_TREE");
             try (android.database.Cursor cursor = activity().getContentResolver().query(created,
                     new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
                 if (cursor == null || !cursor.moveToFirst()) throw new IOException("SAF_CREATE_UNKNOWN");
@@ -286,7 +276,7 @@ final class ApkDocumentWriter {
             recordDestination(id, body, tree, created, "owned", flags);
             body.put("treeScopeHash", "sha256:" + hex(MessageDigest.getInstance("SHA-256")
                     .digest(tree.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8))));
-            write(id, body, created);
+            write(id, body, created, name);
         } catch (Exception failure) {
             String message = failure instanceof SecurityException ? "SAF_AUTHORIZATION_EXPIRED" : failure instanceof IOException ? failure.getMessage() : null;
             String code = createAttempted && created == null ? "SAF_CREATE_UNKNOWN" :
@@ -455,12 +445,38 @@ final class ApkDocumentWriter {
         if (length != bytes || !("sha256:" + hex(hash.digest())).equals(sha)) throw new IOException("SAF_OPEN_CONTENT_CHANGED");
     }
 
+    // 查询同一提供方授权树的直属文档 ID，兼容 API 26–28，并排除同名或更深层文档。
+    private static boolean containsDirectDocument(Activity caller, Uri tree, Uri document) throws IOException {
+        if (!"content".equals(document.getScheme()) || tree.getAuthority() == null
+                || !tree.getAuthority().equals(document.getAuthority())) return false;
+        String expectedId = DocumentsContract.getDocumentId(document);
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+        try (android.database.Cursor cursor = caller.getContentResolver().query(children,
+                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID}, null, null, null)) {
+            if (cursor == null) throw new IOException("SAF_TREE_UNAVAILABLE");
+            int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int entries = 0;
+            boolean found = false;
+            while (cursor.moveToNext()) {
+                if (++entries > TREE_ENTRY_LIMIT) throw new IOException("SAF_TREE_LIMIT");
+                String id = cursor.getString(idColumn);
+                if (id == null) throw new IOException("SAF_TREE_INVALID");
+                if (expectedId.equals(id)) {
+                    if (found) throw new IOException("SAF_TREE_INVALID");
+                    found = true;
+                }
+            }
+            return found;
+        }
+    }
+
     private static void requireTreeGrant(Activity caller, Uri tree, Uri document) throws Exception {
         boolean granted = false;
         for (android.content.UriPermission grant : caller.getContentResolver().getPersistedUriPermissions()) {
-            if (tree.equals(grant.getUri()) && grant.isReadPermission() && grant.isWritePermission()) granted = true;
+            if (tree.equals(grant.getUri()) && grant.isReadPermission()) granted = true;
         }
-        if (!granted || !DocumentsContract.isChildDocument(caller.getContentResolver(), DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)), document)) throw new IOException("SAF_AUTHORIZATION_EXPIRED");
+        if (!granted) throw new IOException("SAF_AUTHORIZATION_EXPIRED");
+        if (!containsDirectDocument(caller, tree, document)) throw new IOException("SAF_DESTINATION_UNVERIFIED");
     }
 
     // 只按原 effect 和原 URI 对账；未取得 URI 时保持未知，绝不按名称搜索。
@@ -574,8 +590,7 @@ final class ApkDocumentWriter {
                 if (uri == null) return "historical_unavailable";
                 kind = "historical";
             }
-            int mode = "historical".equals(kind) ? Intent.FLAG_GRANT_READ_URI_PERMISSION :
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            int mode = Intent.FLAG_GRANT_READ_URI_PERMISSION;
             if (context.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), mode) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 return "authorization_expired";
             }
@@ -595,7 +610,7 @@ final class ApkDocumentWriter {
         TICKETS.put(id, failed(code, destination == null ? null : destination.toString()));
     }
 
-    private static void write(String id, JSONObject body, Uri uri) {
+    private static void write(String id, JSONObject body, Uri uri, String name) {
         try {
             Path signed = privateFile(activity(), body.getString("signedPath"));
             String expectedSha = body.getString("expectedSha256");
@@ -632,7 +647,8 @@ final class ApkDocumentWriter {
                 return;
             }
             markVerified(body.getString("jobId"), uri, sha, total);
-            JSONObject identity = new JSONObject().put("uri", uri.toString()).put("name", displayName(uri)).put("bytes", total);
+            // 文件名已在创建后向提供方核对；回执不从 URI 的文档 ID 推断名称。
+            JSONObject identity = new JSONObject().put("uri", uri.toString()).put("name", name).put("bytes", total);
             JSONObject reply = new JSONObject().put("ok", true)
                     .put("grantLocator", uri.toString())
                     .put("outputScopeHash", body.getString("treeScopeHash"))

@@ -20,6 +20,19 @@ use crate::{
 use uuid::Uuid;
 use eframe::egui::{self, RichText};
 
+#[cfg(target_os = "android")]
+pub(super) struct PendingApkOpen {
+    job: String,
+    scope: crate::project::ApkJobScope,
+    state: ApkOpenState,
+}
+
+#[cfg(target_os = "android")]
+enum ApkOpenState {
+    Checking(std::sync::mpsc::Receiver<Result<(), String>>),
+    Opening(String),
+}
+
 impl Editor {
     /// 示例工程之外的维度：含 scene3d 文档为 3D，其余按 2D。
     pub(super) fn project_dimension(&self) -> &'static str {
@@ -475,30 +488,54 @@ impl Editor {
             Some(crate::apk_panel::Intent::Refresh) => self.send(Action::ApkFacts),
             Some(crate::apk_panel::Intent::Release(consumer)) => self.send(Action::ApkRelease(consumer)),
             Some(crate::apk_panel::Intent::OpenDocument(job)) => {
-                // 一个待确认的打开动作只保留一个工单，避免连续点击重复调起系统。
-                if self.apk_open_ticket.is_none() {
-                    self.apk.set_open_failure(&job, None);
-                    match crate::android_entry::apk_export_open(&job) {
-                        Ok(ticket) => self.apk_open_ticket = Some((job, ticket)),
-                        Err(code) => self.apk.set_open_failure(&job, Some(code)),
-                    }
-                }
+                self.request_apk_open(job);
             }
             Some(crate::apk_panel::Intent::BackToSettings) | None => {}
         }
     }
 
-    /// 打开已验证产物的工单由宿主异步处理。仅把真实失败写到原作业结果页。
+    /// 先核对当前 Core 会话与原作业，点击和重复点击都只能产生一个待处理工单。
+    #[cfg(target_os = "android")]
+    fn request_apk_open(&mut self, job: String) {
+        if self.apk_open.is_some() || self.busy {
+            return;
+        }
+        let Some(scope) = self.view.apk_job_scope() else { return };
+        let (result, receive) = std::sync::mpsc::channel();
+        self.apk.set_open_failure(&job, None);
+        self.send(Action::ApkAuthorizeOpen { scope: scope.clone(), job: job.clone(), result });
+        self.apk_open = Some(PendingApkOpen { job, scope, state: ApkOpenState::Checking(receive) });
+    }
+
+    /// 只在同一范围核对成功后调用系统；迟到结果不得打开另一个工程的产物。
     #[cfg(target_os = "android")]
     pub(super) fn poll_apk_open(&mut self, ctx: &egui::Context) {
-        let Some((job, ticket)) = self.apk_open_ticket.take() else { return };
-        match crate::android_entry::apk_export_open_poll(&ticket) {
+        let Some(mut open) = self.apk_open.take() else { return };
+        if self.view.apk_job_scope().as_ref() != Some(&open.scope) {
+            return;
+        }
+        let status = match &open.state {
+            ApkOpenState::Checking(receive) => match receive.try_recv() {
+                Ok(Ok(())) => match crate::android_entry::apk_export_open(&open.job) {
+                    Ok(ticket) => {
+                        open.state = ApkOpenState::Opening(ticket);
+                        Ok(None)
+                    }
+                    Err(code) => Err(code),
+                },
+                Ok(Err(code)) => Err(code),
+                Err(std::sync::mpsc::TryRecvError::Empty) => Ok(None),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("APK_OPEN_UNAVAILABLE".into()),
+            },
+            ApkOpenState::Opening(ticket) => crate::android_entry::apk_export_open_poll(ticket),
+        };
+        match status {
             Ok(None) => {
-                self.apk_open_ticket = Some((job, ticket));
+                self.apk_open = Some(open);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             Ok(Some(())) => {}
-            Err(code) => self.apk.set_open_failure(&job, Some(code)),
+            Err(code) => self.apk.set_open_failure(&open.job, Some(code)),
         }
     }
 

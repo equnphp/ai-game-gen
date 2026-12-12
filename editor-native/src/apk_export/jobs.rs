@@ -3,8 +3,8 @@
 //! 顺序与回执字段按 wiring.json。每个阶段在原作业表记录 attempt、输入输出摘要与回执；重启后按原请求和已封存实物对账。
 use crate::job_store::{
     Result, digest, need, now,
-    journal::{Journal, only},
-    sqlite::SqliteApi,
+    journal::{Journal, only, directory_lease, node},
+    sqlite::{Sqlite, SqliteApi},
     uuid_text,
 };
 use crate::core_host::CoreHost;
@@ -143,6 +143,26 @@ pub fn valid_options(options: &Value) -> bool {
 }
 
 impl ApkJobs {
+    /// 只核指定已完成作业与当前会话；宿主打开前仍须核原文件授权和字节。
+    pub(crate) fn validate_published_job(host: &CoreHost, projects_root: &Path, project: &str, branch: &str, directory: &str, job: &str) -> Result<()> {
+        need(uuid_text(project) && uuid_text(branch) && uuid_text(job)
+            && !directory.is_empty() && !directory.contains(['/', '\\', '\0']), "INVALID_MESSAGE")?;
+        let projects = std::path::absolute(projects_root).map_err(|_| "PATH_UNSAFE")?;
+        let _projects = directory_lease(&projects)?;
+        let dir = projects.parent().ok_or("PATH_UNSAFE")?.join("local-jobs");
+        need(node(&dir, true)?, "NOT_FOUND")?;
+        let _dir = directory_lease(&dir)?;
+        let path = dir.join("jobs-v1.sqlite");
+        need(node(&path, false)?, "NOT_FOUND")?;
+        let api = SqliteApi::from_provider(host.sqlite_provider()?)?;
+        // 禁止初始化或迁移，读取期间不接管当前作业的单写者锁。
+        let db = Sqlite::open(api, &path, false, true)?;
+        let rows = db.query("SELECT j.snapshot_json FROM jobs j JOIN source_bindings b ON b.binding_id=j.binding_id JOIN job_stages p ON p.job_id=j.job_id AND p.stage_id='publish' WHERE j.job_id=? AND j.kind='game_export' AND j.profile_id=? AND j.principal_scope_id=? AND b.principal_scope_id=? AND b.workspace_id=? AND b.project_id=? AND b.branch_id=? AND b.directory_name=? AND b.state IN('active','awaiting_project_reopen') AND j.state='SUCCEEDED' AND p.state='SUCCEEDED'",
+            &[json!(job),json!(PROFILE),json!(PRINCIPAL),json!(PRINCIPAL),json!(WORKSPACE),json!(project),json!(branch),json!(directory)])?;
+        need(rows.len() == 1, "NOT_FOUND")?;
+        let snapshot: Value = serde_json::from_str(&text(&rows[0][0])?).map_err(|_| "JOB_STORE_CORRUPT")?;
+        need(valid_snapshot(&snapshot) && snapshot["projectId"] == project && snapshot["branchId"] == branch, "JOB_STORE_CORRUPT")
+    }
     pub fn open(host: &CoreHost, projects_root: &Path) -> Result<Self> {
         let projects = std::path::absolute(projects_root).map_err(|_| "PATH_UNSAFE".to_string())?;
         let provider = SqliteApi::from_provider(host.sqlite_provider()?)?;

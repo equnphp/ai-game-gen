@@ -268,6 +268,7 @@ fn run(
             "jobId": id,
             "outcome": outcome.as_ref().ok(),
             "error": outcome.as_ref().err(),
+            "recovery": jobs.job(&id)?.recovery,
             "stages": stages,
         }))
     })();

@@ -162,6 +162,8 @@ fn publish_recovery_checks_scope_effect_attempt_and_signed_receipts() {
         "options":options,"inputGrants":[],"outputScopeHash":format!("sha256:{}", "c".repeat(64))});
     let mut jobs = ApkJobs::open(&host, &projects).unwrap();
     let (job, retain) = jobs.claim(Uuid::new_v4(), &source, &snapshot, &options, &command).unwrap();
+    // 指定作业尚未完成发布时，不提供打开许可。
+    assert_eq!(rejected(|| ApkJobs::validate_published_job(&host, &projects, &source.project_id, &source.branch_id, &source.directory, &job)), "NOT_FOUND");
     jobs.retained(&job, &retain, &Uuid::new_v4().to_string()).unwrap();
     for stage in ["prepare", "compile", "project", "assemble"] {
         jobs.begin(&job, stage, "in").unwrap();
@@ -199,6 +201,17 @@ fn publish_recovery_checks_scope_effect_attempt_and_signed_receipts() {
     assert_eq!(reconcile_publish(&mut jobs, &job, &source.project_id, &source.branch_id, &port).unwrap()["status"], "verified");
     assert_eq!(jobs.stage(&job, "publish").unwrap().state, "SUCCEEDED");
     assert_eq!(jobs.job(&job).unwrap().state, "SUCCEEDED");
+
+    // 只读校验接受已结清原作业，并拒绝其它工程、分支、目录或作业。
+    ApkJobs::validate_published_job(&host, &projects, &source.project_id, &source.branch_id, &source.directory, &job).unwrap();
+    assert_eq!(rejected(|| ApkJobs::validate_published_job(&host, &projects, &Uuid::new_v4().to_string(), &source.branch_id, &source.directory, &job)), "NOT_FOUND");
+    assert_eq!(rejected(|| ApkJobs::validate_published_job(&host, &projects, &source.project_id, &Uuid::new_v4().to_string(), &source.directory, &job)), "NOT_FOUND");
+    assert_eq!(rejected(|| ApkJobs::validate_published_job(&host, &projects, &source.project_id, &source.branch_id, "other.ggproject", &job)), "NOT_FOUND");
+    assert_eq!(rejected(|| ApkJobs::validate_published_job(&host, &projects, &source.project_id, &source.branch_id, &source.directory, &Uuid::new_v4().to_string())), "NOT_FOUND");
+    let unused = root.join("empty-home").join("projects");
+    std::fs::create_dir_all(&unused).unwrap();
+    assert_eq!(rejected(|| ApkJobs::validate_published_job(&host, &unused, &source.project_id, &source.branch_id, &source.directory, &job)), "NOT_FOUND");
+    assert!(!root.join("empty-home").join("local-jobs").exists());
 
     // 正常成功与作业状态必须同事务结清；错 effect/attempt 不能推进，重复同回执幂等。
     let (normal, retain) = jobs.claim(Uuid::new_v4(), &source, &snapshot, &options, &command).unwrap();

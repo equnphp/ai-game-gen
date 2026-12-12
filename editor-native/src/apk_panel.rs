@@ -760,15 +760,19 @@ impl Panel {
                 ui.label(RichText::new(error).size(12.).color(design::RED));
             }
             ui.add_space(30.);
-            wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary);
+            if wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary) {
+                *intent = Some(Intent::OpenDocument(run.job.clone()));
+            }
             return;
         }
         self.failure(ui, copy, &run, intent);
     }
 
     fn failure(&mut self, ui: &mut egui::Ui, copy: Copy, run: &Run, intent: &mut Option<Intent>) {
-        let error = run.result.as_ref().and_then(|result| result.as_ref().err().cloned()).unwrap_or_default();
         let report = run.result.as_ref().and_then(|result| result.as_ref().ok()).cloned().unwrap_or(Value::Null);
+        let error = report["error"].as_str().or_else(|| {
+            run.result.as_ref()?.as_ref().err().map(String::as_str)
+        }).unwrap_or("");
         let failed: Vec<&Value> = report["stages"]
             .as_array()
             .map(|stages| stages.iter().filter(|row| row["state"] == "FAILED").collect())
@@ -777,6 +781,11 @@ impl Panel {
         ui.add_space(6.);
         property_row(ui, copy.t("apk.result.actual"), &format!("{} · {}", run_revision(run), short_job(&run.job)));
         ui.add_space(14.);
+        let mut actions = vec![("apk.result.log", ButtonKind::Primary)];
+        // 原发布可能已写出文件时，只保留本机日志入口，等待原作业核对。
+        if !publish_needs_reconciliation(&report) {
+            actions.push(("apk.result.fixAgain", ButtonKind::Default));
+        }
         let picked = state_card(
             ui,
             copy,
@@ -784,7 +793,7 @@ impl Panel {
             copy.t("apk.result.incomplete"),
             copy.t("apk.result.incompleteNote"),
             copy.t("apk.result.incompleteSub"),
-            &[("apk.result.log", ButtonKind::Primary), ("apk.result.fixAgain", ButtonKind::Default)],
+            &actions,
         );
         if picked == Some("apk.result.log") {
             self.log_open = !self.log_open;
@@ -829,7 +838,10 @@ impl Panel {
             }
         }
         ui.add_space(22.);
-        wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary);
+        // 无已确认产物时就地显示同一工单的本机说明。
+        if wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary) {
+            self.log_open = true;
+        }
     }
 
 }
@@ -860,6 +872,12 @@ pub(crate) fn is_publish_complete(report: &Value) -> bool {
         stages
             .iter()
             .any(|row| row["stage"] == "publish" && row["state"] == "SUCCEEDED" && row["receipt"].is_object())
+    })
+}
+
+fn publish_needs_reconciliation(report: &Value) -> bool {
+    report["recovery"] == "reconcile" || report["stages"].as_array().is_some_and(|stages| {
+        stages.iter().any(|row| row["stage"] == "publish" && row["state"] == "RUNNING")
     })
 }
 
@@ -1365,6 +1383,17 @@ mod tests {
         assert!(!is_publish_complete(&json!({"stages": [stage("SUCCEEDED", false)]})));
         assert!(!is_publish_complete(&json!({"stages": [{"stage": "verify", "state": "SUCCEEDED", "receipt": {}}]})));
         assert!(!is_publish_complete(&json!({})));
+    }
+
+    #[test]
+    fn apk_result_reserves_unknown_publish_for_reconciliation() {
+        assert!(publish_needs_reconciliation(&json!({"recovery":"reconcile"})));
+        assert!(publish_needs_reconciliation(&json!({"recovery":"none", "stages":[
+            {"stage":"publish", "state":"RUNNING"}
+        ]})));
+        assert!(!publish_needs_reconciliation(&json!({"recovery":"none", "stages":[
+            {"stage":"publish", "state":"FAILED"}
+        ]})));
     }
 
     #[test]
