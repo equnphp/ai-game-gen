@@ -1,0 +1,58 @@
+{
+  "schema": "gg-opencode-android-source-acquisition/1",
+  "upstream": {
+    "version": "1.3.14",
+    "commit": "cc50b778eb1dfb909b667af0d08d26ba88e8e529",
+    "archiveUrl": "https://codeload.github.com/anomalyco/opencode/tar.gz/cc50b778eb1dfb909b667af0d08d26ba88e8e529",
+    "archiveSha256": "86de01c1deff6eeab4c784e1d37da35de3aca414b2626744a8895b644949717c",
+    "lock": {
+      "path": "bun.lock",
+      "sha256": "ad40828f98eb7aec9b7103aa93d84a199e006f2f47f8678ad23d04b9045dc547"
+    },
+    "license": {
+      "path": "LICENSE",
+      "spdx": "MIT",
+      "sha256": "625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b"
+    }
+  },
+  "patches": [
+    {
+      "path": "patches/0001-gamegen-local-create-receipt.patch",
+      "sha256": "144632d83c5241aa7f886a88894e80b32836f7ea38d28f67c66a06e7468410fe",
+      "files": [
+        {
+          "path": "packages/opencode/migration/20260323234823_gamegen_offline_receipt/migration.sql",
+          "originalSha256": null,
+          "patchedSha256": "b3094b8b213d4073db11e9f6d4ca1409604d253579c7039a2770ccfc77fdd8b1"
+        },
+        {
+          "path": "packages/opencode/src/session/gamegen-offline.sql.ts",
+          "originalSha256": null,
+          "patchedSha256": "ef002e0599341d0f6e5c9f02e698876155b4463822ea5c63ef8ddb7e9b323506"
+        },
+        {
+          "path": "packages/opencode/src/session/gamegen-offline.ts",
+          "originalSha256": null,
+          "patchedSha256": "ac4eb6eb5a68523a08a0e47791a2610987625076a20c1f04e7fcdd2add4f5721"
+        },
+        {
+          "path": "packages/opencode/src/session/index.ts",
+          "originalSha256": "4119613fe37269e473fa0de9a2834100c659f0e7ff63067c1a72a8ddc5017e38",
+          "patchedSha256": "3bb8a9b6dac5695998f13bbc307c4a03aa6b07cd1b4bdafc7870be51c9a2a880"
+        },
+        {
+          "path": "packages/opencode/src/storage/db.ts",
+          "originalSha256": "705f65ca4ce7deb3e1b3741281ac717b58aae0205437a4f75a2c560f0534a66f",
+          "patchedSha256": "c65b1a0b50ea4695be052c12bea0d7d1793f47abc6b029b41639a7a506b35663"
+        }
+      ]
+    }
+  ],
+  "runtimeBuild": null,
+  "runtimeArtifactSha256": null,
+  "patchApplication": {
+    "gitConfig": {
+      "core.autocrlf": "false"
+    }
+  }
+}

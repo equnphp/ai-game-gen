@@ -1,0 +1,247 @@
+diff --git a/packages/opencode/migration/20260323234823_gamegen_offline_receipt/migration.sql b/packages/opencode/migration/20260323234823_gamegen_offline_receipt/migration.sql
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/migration/20260323234823_gamegen_offline_receipt/migration.sql
+@@ -0,0 +1,12 @@
++-- 受管 Android 每个物理库仅承载一个绑定槽，切换代次不得借用旧数据库。
++CREATE TABLE `gg_offline_store` (
++  `singleton` integer PRIMARY KEY NOT NULL CHECK (`singleton` = 1),
++  `binding` text NOT NULL
++) STRICT;
++--> statement-breakpoint
++CREATE TABLE `gg_offline_create` (
++  `request_id` text PRIMARY KEY NOT NULL,
++  `local_session_id` text NOT NULL UNIQUE,
++  `upstream_session_id` text NOT NULL UNIQUE REFERENCES `session`(`id`) ON DELETE RESTRICT,
++  `request_sha256` text NOT NULL
++) STRICT;
+diff --git a/packages/opencode/src/session/gamegen-offline.sql.ts b/packages/opencode/src/session/gamegen-offline.sql.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/gamegen-offline.sql.ts
+@@ -0,0 +1,20 @@
++import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
++import type { SessionID } from "./schema"
++import { SessionTable } from "./session.sql"
++
++// 稳定身份由该库唯一的槽记录持有，创建收据不记录短期 nonce/epoch。
++export const GameGenOfflineStore = sqliteTable("gg_offline_store", {
++  singleton: integer().primaryKey(),
++  binding: text().notNull(),
++})
++
++export const GameGenOfflineCreate = sqliteTable("gg_offline_create", {
++  request_id: text().primaryKey(),
++  local_session_id: text().notNull().unique(),
++  upstream_session_id: text()
++    .$type<SessionID>()
++    .notNull()
++    .unique()
++    .references(() => SessionTable.id, { onDelete: "restrict" }),
++  request_sha256: text().notNull(),
++})
+diff --git a/packages/opencode/src/session/gamegen-offline.ts b/packages/opencode/src/session/gamegen-offline.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/gamegen-offline.ts
+@@ -0,0 +1,120 @@
++import { createHash } from "node:crypto"
++import z from "zod"
++import { Instance } from "../project/instance"
++import { Database, eq } from "../storage/db"
++import { SyncEvent } from "../sync"
++import { Session } from "./index"
++import { GameGenOfflineCreate, GameGenOfflineStore } from "./gamegen-offline.sql"
++import { SessionTable } from "./session.sql"
++
++const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
++const atom = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/)
++const identity = z.strictObject({
++  localPrincipalId: uuid,
++  projectId: uuid,
++  serviceStoreId: uuid,
++  componentId: atom,
++  generation: atom,
++  runtimeBuild: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/),
++})
++const create = z.strictObject({ binding: identity, requestId: uuid, localSessionId: uuid })
++const lookup = z.strictObject({ binding: identity, targetRequestId: uuid, localSessionId: uuid })
++
++type Identity = z.infer<typeof identity>
++type Transaction = Database.TxOrDb
++
++export class GameGenOfflineConflict extends Error {
++  constructor() {
++    super("OPENCODE_IPC_CONFLICT")
++  }
++}
++
++// 数组字段次序固定，重连凭据不参与原创建摘要。
++function stableBinding(binding: Identity) {
++  return JSON.stringify([
++    "gg-opencode-android-store/1",
++    binding.localPrincipalId,
++    binding.projectId,
++    binding.serviceStoreId,
++    binding.componentId,
++    binding.generation,
++    binding.runtimeBuild,
++  ])
++}
++
++function checkStore(tx: Transaction, binding: string, allowInsert: boolean) {
++  const row = tx.select().from(GameGenOfflineStore).where(eq(GameGenOfflineStore.singleton, 1)).get()
++  if (row && row.binding !== binding) throw new GameGenOfflineConflict()
++  if (row || !allowInsert) return Boolean(row)
++  if (tx.insert(GameGenOfflineStore).values({ singleton: 1, binding }).run().changes !== 1) {
++    throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  }
++  return true
++}
++
++function receipt(tx: Transaction, requestId: string) {
++  return tx
++    .select({
++      localSessionId: GameGenOfflineCreate.local_session_id,
++      upstreamSessionId: SessionTable.id,
++      requestSha256: GameGenOfflineCreate.request_sha256,
++    })
++    .from(GameGenOfflineCreate)
++    .leftJoin(SessionTable, eq(SessionTable.id, GameGenOfflineCreate.upstream_session_id))
++    .where(eq(GameGenOfflineCreate.request_id, requestId))
++    .get()
++}
++
++/**
++ * 仅供完成 Binder 鉴权并打开受管存储的组件内部调用，固定复用当前实例。
++ * 真正的 Created 投影和原请求映射共用一笔 IMMEDIATE 事务。禁止从公共 HTTP 路由调用。
++ */
++export function createOfflineSession(raw: unknown) {
++  const { binding, requestId, localSessionId } = create.parse(raw)
++  const anchor = stableBinding(binding)
++  const digest = "sha256:" + createHash("sha256").update(JSON.stringify([anchor, requestId, localSessionId])).digest("hex")
++  const instance = Instance.current
++
++  return Database.freshImmediate((tx) => {
++    checkStore(tx, anchor, true)
++    const old = receipt(tx, requestId)
++    if (old) {
++      if (old.requestSha256 !== digest || old.localSessionId !== localSessionId) throw new GameGenOfflineConflict()
++      if (!old.upstreamSessionId) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++      return { localSessionId, upstreamSessionId: old.upstreamSessionId }
++    }
++    const occupied = tx
++      .select({ requestId: GameGenOfflineCreate.request_id })
++      .from(GameGenOfflineCreate)
++      .where(eq(GameGenOfflineCreate.local_session_id, localSessionId))
++      .get()
++    if (occupied) throw new GameGenOfflineConflict()
++
++    const info = Session.draft(instance.project.id, {
++      directory: instance.directory,
++      permission: [{ permission: "*", pattern: "*", action: "deny" }],
++    })
++    // 私有绑定仅写收据。原事件投影沿用上游格式，外层提交成功后才发布通知。
++    SyncEvent.run(Session.Event.Created, { sessionID: info.id, info })
++    const result = tx.insert(GameGenOfflineCreate).values({
++      request_id: requestId,
++      local_session_id: localSessionId,
++      upstream_session_id: info.id,
++      request_sha256: digest,
++    }).run()
++    if (result.changes !== 1) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++    return { localSessionId, upstreamSessionId: info.id }
++  })
++}
++
++// 重连接管只以原请求和同库真实会话为依据，缺任一证据即保留待确认。
++export function getOfflineCreateStatus(raw: unknown) {
++  const { binding, targetRequestId, localSessionId } = lookup.parse(raw)
++  return Database.use((tx) => {
++    const known = checkStore(tx, stableBinding(binding), false) ? receipt(tx, targetRequestId) : undefined
++    if (known?.localSessionId === localSessionId && known.upstreamSessionId) {
++      return { state: "known" as const, localSessionId, upstreamSessionId: known.upstreamSessionId }
++    }
++    return { state: "needs_confirmation" as const, localSessionId }
++  })
++}
+diff --git a/packages/opencode/src/session/index.ts b/packages/opencode/src/session/index.ts
+--- a/packages/opencode/src/session/index.ts
++++ b/packages/opencode/src/session/index.ts
+@@ -365,6 +365,32 @@
+ 
+   type Patch = z.infer<typeof Event.Updated.schema>["info"]
+ 
++  // 私有 Android 原子创建与上游入口共用会话构造。调用方负责落库和发布。
++  export function draft(projectID: ProjectID, input: {
++    id?: SessionID
++    title?: string
++    parentID?: SessionID
++    workspaceID?: WorkspaceID
++    directory: string
++    permission?: Permission.Ruleset
++  }): Info {
++    return {
++      id: SessionID.descending(input.id),
++      slug: Slug.create(),
++      version: Installation.VERSION,
++      projectID,
++      directory: input.directory,
++      workspaceID: input.workspaceID,
++      parentID: input.parentID,
++      title: input.title ?? createDefaultTitle(!!input.parentID),
++      permission: input.permission,
++      time: {
++        created: Date.now(),
++        updated: Date.now(),
++      },
++    }
++  }
++
+   const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
+     Effect.sync(() => Database.use(fn))
+ 
+@@ -384,21 +410,7 @@
+         permission?: Permission.Ruleset
+       }) {
+         const ctx = yield* InstanceState.context
+-        const result: Info = {
+-          id: SessionID.descending(input.id),
+-          slug: Slug.create(),
+-          version: Installation.VERSION,
+-          projectID: ctx.project.id,
+-          directory: input.directory,
+-          workspaceID: input.workspaceID,
+-          parentID: input.parentID,
+-          title: input.title ?? createDefaultTitle(!!input.parentID),
+-          permission: input.permission,
+-          time: {
+-            created: Date.now(),
+-            updated: Date.now(),
+-          },
+-        }
++        const result = draft(ctx.project.id, input)
+         log.info("created", result)
+ 
+         yield* Effect.sync(() => SyncEvent.run(Event.Created, { sessionID: result.id, info: result }))
+diff --git a/packages/opencode/src/storage/db.ts b/packages/opencode/src/storage/db.ts
+--- a/packages/opencode/src/storage/db.ts
++++ b/packages/opencode/src/storage/db.ts
+@@ -152,6 +152,17 @@
+ 
+   type NotPromise<T> = T extends Promise<any> ? never : T
+ 
++  // Android 私有创建必须拥有最外层物理事务，即使这里仅存在 Database.use 的普通连接也拒绝。
++  export function freshImmediate<T>(callback: (tx: TxOrDb) => NotPromise<T>): NotPromise<T> {
++    try {
++      ctx.use()
++    } catch (error) {
++      if (!(error instanceof Context.NotFound)) throw error
++      return transaction(callback, { behavior: "immediate" })
++    }
++    throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  }
++
+   export function transaction<T>(
+     callback: (tx: TxOrDb) => NotPromise<T>,
+     options?: {
