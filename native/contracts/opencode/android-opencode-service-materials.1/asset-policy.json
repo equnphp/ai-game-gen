@@ -1,0 +1,123 @@
+{
+  "format": "gg-android-opencode-development-asset-policy/1",
+  "channel": "development",
+  "abi": "arm64-v8a",
+  "prefix": "assets/opencode/",
+  "files": [
+    {
+      "role": "bootstrap",
+      "logicalName": "assets/opencode/bootstrap.cjs"
+    },
+    {
+      "role": "bundleReceipt",
+      "logicalName": "assets/opencode/bundle-receipt.json"
+    },
+    {
+      "role": "buildClosure",
+      "logicalName": "assets/opencode/closure.json"
+    },
+    {
+      "role": "installation",
+      "logicalName": "assets/opencode/installation.json"
+    },
+    {
+      "role": "licenseManifest",
+      "logicalName": "assets/opencode/licenses.json"
+    },
+    {
+      "role": "license.bun",
+      "logicalName": "assets/opencode/licenses/bun/LICENSE.md"
+    },
+    {
+      "role": "license.drizzle-orm",
+      "logicalName": "assets/opencode/licenses/drizzle-orm/LICENSE"
+    },
+    {
+      "role": "license.opencode",
+      "logicalName": "assets/opencode/licenses/opencode/LICENSE"
+    },
+    {
+      "role": "license.zod",
+      "logicalName": "assets/opencode/licenses/zod/LICENSE"
+    },
+    {
+      "role": "migrationManifest",
+      "logicalName": "assets/opencode/migrations.json"
+    },
+    {
+      "role": "nativeLoadClosure",
+      "logicalName": "assets/opencode/native-load.json"
+    },
+    {
+      "role": "offlinePackagesReceipt",
+      "logicalName": "assets/opencode/packages-receipt.json"
+    },
+    {
+      "role": "workerBundle",
+      "logicalName": "assets/opencode/runtime.cjs"
+    },
+    {
+      "role": "policy",
+      "logicalName": "assets/opencode/store-policy.json"
+    }
+  ],
+  "requiredNative": {
+    "logicalName": "lib/arm64-v8a/libgg_opencode_bun.so",
+    "bytes": 112897128,
+    "sha256": "sha256:1a0f8ebfc8c348bc3b9b00b515fd2247f9974dcf21b4337fbcd214fef595864e"
+  },
+  "pinnedFiles": [
+    {
+      "logicalName": "assets/opencode/bootstrap.cjs",
+      "bytes": 14667,
+      "sha256": "sha256:ffebc1da16280ce62ed418b9933d7e3fd1a73a6bd050b41ae4db1c532922f3c9"
+    },
+    {
+      "logicalName": "assets/opencode/licenses.json",
+      "bytes": 1812,
+      "sha256": "sha256:1f640a66c68612d633344903494349fe27196ca9da3c56369298efdd5b91f64c"
+    },
+    {
+      "logicalName": "assets/opencode/licenses/bun/LICENSE.md",
+      "bytes": 14778,
+      "sha256": "sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd"
+    },
+    {
+      "logicalName": "assets/opencode/licenses/drizzle-orm/LICENSE",
+      "bytes": 11357,
+      "sha256": "sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "logicalName": "assets/opencode/licenses/opencode/LICENSE",
+      "bytes": 1065,
+      "sha256": "sha256:625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b"
+    },
+    {
+      "logicalName": "assets/opencode/licenses/zod/LICENSE",
+      "bytes": 1072,
+      "sha256": "sha256:3f1189b28e3866e0d979968d466b78f813f76827cfdca1fbb124cc0a5c8841f8"
+    },
+    {
+      "logicalName": "assets/opencode/native-load.json",
+      "bytes": 1580,
+      "sha256": "sha256:3db7ee2263c05bba2c94e29cafc84e9592728a14f996423ef67091a4b230f405"
+    },
+    {
+      "logicalName": "assets/opencode/store-policy.json",
+      "bytes": 1398,
+      "sha256": "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763"
+    }
+  ],
+  "validationInputs": [
+    {
+      "name": "licenses.schema.json",
+      "bytes": 6722,
+      "sha256": "sha256:55cdc96121a5e2a9c3fce3f3bd62f846a4d0c9f31f3d8c463e52729a8184b6fc"
+    },
+    {
+      "name": "native-load.schema.json",
+      "bytes": 6817,
+      "sha256": "sha256:902072c53564aa75ed1a7c572ce535001f4db4ce316add36ad3511ee36b67766"
+    }
+  ]
+}

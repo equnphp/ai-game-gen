@@ -1,0 +1,298 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:android-opencode-development-native-load:1",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "gg-android-opencode-development-native-load/1"
+    },
+    "scope": {
+      "type": "string",
+      "const": "bun-pie-static-input"
+    },
+    "abi": {
+      "type": "string",
+      "const": "arm64-v8a"
+    },
+    "libc": {
+      "type": "string",
+      "const": "bionic"
+    },
+    "candidateMinSdk": {
+      "type": "integer",
+      "const": 28
+    },
+    "bunVersion": {
+      "type": "string",
+      "const": "1.4.5"
+    },
+    "archive": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "bun-linux-aarch64-android.zip"
+        },
+        "bytes": {
+          "type": "integer",
+          "const": 48952305
+        },
+        "sha256": {
+          "type": "string",
+          "const": "sha256:587471d26c8cc685debc5655cd5bf6d95d052a3b4a4956bdc922f8c6f1779396"
+        },
+        "member": {
+          "type": "string",
+          "const": "bun-linux-aarch64-android/bun"
+        }
+      },
+      "required": [
+        "name",
+        "bytes",
+        "sha256",
+        "member"
+      ],
+      "additionalProperties": false
+    },
+    "bunPie": {
+      "type": "object",
+      "properties": {
+        "logicalName": {
+          "type": "string",
+          "const": "lib/arm64-v8a/libgg_opencode_bun.so"
+        },
+        "bytes": {
+          "type": "integer",
+          "const": 112897128
+        },
+        "sha256": {
+          "type": "string",
+          "const": "sha256:1a0f8ebfc8c348bc3b9b00b515fd2247f9974dcf21b4337fbcd214fef595864e"
+        }
+      },
+      "required": [
+        "logicalName",
+        "bytes",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "elf": {
+      "type": "object",
+      "properties": {
+        "class": {
+          "type": "string",
+          "const": "ELF64"
+        },
+        "data": {
+          "type": "string",
+          "const": "little-endian"
+        },
+        "machine": {
+          "type": "string",
+          "const": "EM_AARCH64"
+        },
+        "type": {
+          "type": "string",
+          "const": "ET_DYN"
+        },
+        "pie": {
+          "type": "boolean",
+          "const": true
+        },
+        "interpreter": {
+          "type": "string",
+          "const": "/system/bin/linker64"
+        },
+        "dtNeeded": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            {
+              "type": "string",
+              "const": "libc.so"
+            },
+            {
+              "type": "string",
+              "const": "libdl.so"
+            },
+            {
+              "type": "string",
+              "const": "libm.so"
+            }
+          ],
+          "items": false
+        },
+        "loadAlignmentsBytes": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer",
+              "const": 16384
+            },
+            {
+              "type": "integer",
+              "const": 65536
+            }
+          ],
+          "items": false
+        },
+        "androidIdent": {
+          "type": "object",
+          "properties": {
+            "apiLevel": {
+              "type": "integer",
+              "const": 28
+            },
+            "ndkVersion": {
+              "type": "string",
+              "const": "r27c"
+            }
+          },
+          "required": [
+            "apiLevel",
+            "ndkVersion"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "class",
+        "data",
+        "machine",
+        "type",
+        "pie",
+        "interpreter",
+        "dtNeeded",
+        "loadAlignmentsBytes",
+        "androidIdent"
+      ],
+      "additionalProperties": false
+    },
+    "launch": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "const": "nativeLibraryDir"
+        },
+        "args": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            {
+              "type": "string",
+              "const": "--no-env-file"
+            },
+            {
+              "type": "string",
+              "const": "--eval"
+            },
+            {
+              "type": "string",
+              "const": "$bootstrap"
+            }
+          ],
+          "items": false
+        },
+        "environment": {
+          "type": "string",
+          "const": "empty"
+        },
+        "bootstrap": {
+          "type": "object",
+          "properties": {
+            "logicalName": {
+              "type": "string",
+              "const": "assets/opencode/bootstrap.cjs"
+            },
+            "bytes": {
+              "type": "integer",
+              "const": 14667
+            },
+            "sha256": {
+              "type": "string",
+              "const": "sha256:ffebc1da16280ce62ed418b9933d7e3fd1a73a6bd050b41ae4db1c532922f3c9"
+            }
+          },
+          "required": [
+            "logicalName",
+            "bytes",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        "bootstrapRequires": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "type": "string",
+              "const": "node:crypto"
+            },
+            {
+              "type": "string",
+              "const": "node:fs"
+            }
+          ],
+          "items": false
+        },
+        "bundleRequires": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "type": "string",
+              "const": "bun:sqlite"
+            },
+            {
+              "type": "string",
+              "const": "crypto"
+            }
+          ],
+          "items": false
+        },
+        "additionalPackagedNativeModules": {
+          "type": "array",
+          "maxItems": 0,
+          "items": false
+        }
+      },
+      "required": [
+        "directory",
+        "args",
+        "environment",
+        "bootstrap",
+        "bootstrapRequires",
+        "bundleRequires",
+        "additionalPackagedNativeModules"
+      ],
+      "additionalProperties": false
+    },
+    "runtimeEvidence": {
+      "type": "string",
+      "const": "separate-final-apk-receipt"
+    }
+  },
+  "required": [
+    "format",
+    "scope",
+    "abi",
+    "libc",
+    "candidateMinSdk",
+    "bunVersion",
+    "archive",
+    "bunPie",
+    "elf",
+    "launch",
+    "runtimeEvidence"
+  ],
+  "additionalProperties": false
+}

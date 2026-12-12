@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:android-opencode-development-licenses:1",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "gg-android-opencode-development-licenses/1"
+    },
+    "scope": {
+      "type": "string",
+      "const": "offline-worker-development"
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "prefixItems": [
+        {
+          "type": "object",
+          "properties": {
+            "component": {
+              "type": "string",
+              "const": "bun"
+            },
+            "version": {
+              "type": "string",
+              "const": "1.4.5"
+            },
+            "license": {
+              "type": "string",
+              "const": "upstream-license-and-notices"
+            },
+            "source": {
+              "type": "string",
+              "const": "https://raw.githubusercontent.com/oven-sh/bun/a7733435cf40429e3b35c36072769df2052b80f1/LICENSE.md"
+            },
+            "file": {
+              "type": "object",
+              "properties": {
+                "logicalName": {
+                  "type": "string",
+                  "const": "assets/opencode/licenses/bun/LICENSE.md"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "const": 14778
+                },
+                "sha256": {
+                  "type": "string",
+                  "const": "sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd"
+                }
+              },
+              "required": [
+                "logicalName",
+                "bytes",
+                "sha256"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "component",
+            "version",
+            "license",
+            "source",
+            "file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "component": {
+              "type": "string",
+              "const": "drizzle-orm"
+            },
+            "version": {
+              "type": "string",
+              "const": "1.0.0-beta.19-d95b7a4"
+            },
+            "license": {
+              "type": "string",
+              "const": "Apache-2.0"
+            },
+            "source": {
+              "type": "string",
+              "const": "https://raw.githubusercontent.com/drizzle-team/drizzle-orm/d95b7a4062046f7b7082baf0637d886a1fb1eb40/LICENSE"
+            },
+            "file": {
+              "type": "object",
+              "properties": {
+                "logicalName": {
+                  "type": "string",
+                  "const": "assets/opencode/licenses/drizzle-orm/LICENSE"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "const": 11357
+                },
+                "sha256": {
+                  "type": "string",
+                  "const": "sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+                }
+              },
+              "required": [
+                "logicalName",
+                "bytes",
+                "sha256"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "component",
+            "version",
+            "license",
+            "source",
+            "file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "component": {
+              "type": "string",
+              "const": "opencode"
+            },
+            "version": {
+              "type": "string",
+              "const": "1.3.14"
+            },
+            "license": {
+              "type": "string",
+              "const": "MIT"
+            },
+            "source": {
+              "type": "string",
+              "const": "https://raw.githubusercontent.com/anomalyco/opencode/cc50b778eb1dfb909b667af0d08d26ba88e8e529/LICENSE"
+            },
+            "file": {
+              "type": "object",
+              "properties": {
+                "logicalName": {
+                  "type": "string",
+                  "const": "assets/opencode/licenses/opencode/LICENSE"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "const": 1065
+                },
+                "sha256": {
+                  "type": "string",
+                  "const": "sha256:625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b"
+                }
+              },
+              "required": [
+                "logicalName",
+                "bytes",
+                "sha256"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "component",
+            "version",
+            "license",
+            "source",
+            "file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "component": {
+              "type": "string",
+              "const": "zod"
+            },
+            "version": {
+              "type": "string",
+              "const": "4.1.8"
+            },
+            "license": {
+              "type": "string",
+              "const": "MIT"
+            },
+            "source": {
+              "type": "string",
+              "const": "https://registry.npmjs.org/zod/-/zod-4.1.8.tgz#package/LICENSE"
+            },
+            "file": {
+              "type": "object",
+              "properties": {
+                "logicalName": {
+                  "type": "string",
+                  "const": "assets/opencode/licenses/zod/LICENSE"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "const": 1072
+                },
+                "sha256": {
+                  "type": "string",
+                  "const": "sha256:3f1189b28e3866e0d979968d466b78f813f76827cfdca1fbb124cc0a5c8841f8"
+                }
+              },
+              "required": [
+                "logicalName",
+                "bytes",
+                "sha256"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "component",
+            "version",
+            "license",
+            "source",
+            "file"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "items": false
+    }
+  },
+  "required": [
+    "format",
+    "scope",
+    "entries"
+  ],
+  "additionalProperties": false
+}

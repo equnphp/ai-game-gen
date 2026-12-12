@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:android-opencode-service-install:1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Installation"
+    },
+    {
+      "$ref": "#/$defs/SigningReceipt"
+    }
+  ],
+  "$defs": {
+    "InstalledBinding": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "gg-android-opencode-installed-binding/1"
+        },
+        "deployment": {
+          "enum": [
+            "preinstalled",
+            "standalone_offline"
+          ]
+        },
+        "packageName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"
+        },
+        "serviceClass": {
+          "const": "com.aimeta.gamegen.opencode.OfflineSessionService"
+        },
+        "signerSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "runtimeArtifactSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "binding": {
+          "$ref": "#/$defs/RuntimeBinding"
+        }
+      },
+      "required": [
+        "schema",
+        "deployment",
+        "packageName",
+        "serviceClass",
+        "signerSha256",
+        "runtimeArtifactSha256",
+        "binding"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "deployment": {
+              "const": "preinstalled"
+            },
+            "packageName": {
+              "const": "com.aimeta.gamegen"
+            }
+          }
+        },
+        {
+          "properties": {
+            "deployment": {
+              "const": "standalone_offline"
+            },
+            "packageName": {
+              "const": "com.aimeta.gamegen.opencode.offline"
+            }
+          }
+        }
+      ]
+    },
+    "Sha256": {
+      "type": "string",
+      "minLength": 71,
+      "maxLength": 71,
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "RuntimeBinding": {
+      "type": "object",
+      "properties": {
+        "componentId": {
+          "const": "opencode"
+        },
+        "generation": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "runtimeBuild": {
+          "type": "string",
+          "pattern": "^gg-oc-ap-1-[0-9a-f]{64}$"
+        },
+        "aidlSha256": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "const": "sha256:7cd706351f37f56ca8813e49a27c0cf028441ff1cdad9265e7723478a7e0afad"
+            }
+          ]
+        },
+        "openApiSha256": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "const": "sha256:05be7298de072704de1b1d1b7140dab4c42c51cc96be5493b97f576de82c677e"
+            }
+          ]
+        }
+      },
+      "required": [
+        "componentId",
+        "generation",
+        "runtimeBuild",
+        "aidlSha256",
+        "openApiSha256"
+      ],
+      "additionalProperties": false
+    },
+    "Materials": {
+      "type": "object",
+      "properties": {
+        "policyHash": {
+          "const": "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763"
+        },
+        "closureHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "migrationsHash": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "policyHash",
+        "closureHash",
+        "migrationsHash"
+      ],
+      "additionalProperties": false
+    },
+    "Installation": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "gg-android-opencode-service-install/1"
+        },
+        "channel": {
+          "enum": [
+            "development",
+            "release"
+          ]
+        },
+        "runtimeFilename": {
+          "const": "libgg_opencode_bun.so"
+        },
+        "installed": {
+          "$ref": "#/$defs/InstalledBinding"
+        },
+        "technical": {
+          "$ref": "#/$defs/Materials"
+        }
+      },
+      "required": [
+        "format",
+        "channel",
+        "runtimeFilename",
+        "installed",
+        "technical"
+      ],
+      "additionalProperties": false
+    },
+    "SigningReceipt": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "gg-android-opencode-signed-receipt/1"
+        },
+        "installationHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "apkSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "apkBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "versionCode": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "signerSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "manifestSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "signingReportSha256": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "format",
+        "installationHash",
+        "apkSha256",
+        "apkBytes",
+        "versionCode",
+        "signerSha256",
+        "manifestSha256",
+        "signingReportSha256"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

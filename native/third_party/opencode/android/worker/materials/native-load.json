@@ -1,0 +1,64 @@
+{
+  "format": "gg-android-opencode-development-native-load/1",
+  "scope": "bun-pie-static-input",
+  "abi": "arm64-v8a",
+  "libc": "bionic",
+  "candidateMinSdk": 28,
+  "bunVersion": "1.4.5",
+  "archive": {
+    "name": "bun-linux-aarch64-android.zip",
+    "bytes": 48952305,
+    "sha256": "sha256:587471d26c8cc685debc5655cd5bf6d95d052a3b4a4956bdc922f8c6f1779396",
+    "member": "bun-linux-aarch64-android/bun"
+  },
+  "bunPie": {
+    "logicalName": "lib/arm64-v8a/libgg_opencode_bun.so",
+    "bytes": 112897128,
+    "sha256": "sha256:1a0f8ebfc8c348bc3b9b00b515fd2247f9974dcf21b4337fbcd214fef595864e"
+  },
+  "elf": {
+    "class": "ELF64",
+    "data": "little-endian",
+    "machine": "EM_AARCH64",
+    "type": "ET_DYN",
+    "pie": true,
+    "interpreter": "/system/bin/linker64",
+    "dtNeeded": [
+      "libc.so",
+      "libdl.so",
+      "libm.so"
+    ],
+    "loadAlignmentsBytes": [
+      16384,
+      65536
+    ],
+    "androidIdent": {
+      "apiLevel": 28,
+      "ndkVersion": "r27c"
+    }
+  },
+  "launch": {
+    "directory": "nativeLibraryDir",
+    "args": [
+      "--no-env-file",
+      "--eval",
+      "$bootstrap"
+    ],
+    "environment": "empty",
+    "bootstrap": {
+      "logicalName": "assets/opencode/bootstrap.cjs",
+      "bytes": 14667,
+      "sha256": "sha256:ffebc1da16280ce62ed418b9933d7e3fd1a73a6bd050b41ae4db1c532922f3c9"
+    },
+    "bootstrapRequires": [
+      "node:crypto",
+      "node:fs"
+    ],
+    "bundleRequires": [
+      "bun:sqlite",
+      "crypto"
+    ],
+    "additionalPackagedNativeModules": []
+  },
+  "runtimeEvidence": "separate-final-apk-receipt"
+}
