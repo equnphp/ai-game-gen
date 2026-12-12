@@ -135,5 +135,10 @@
   "workerArchiveInputs": {
     "path": "worker/archive-inputs.json",
     "sha256": "b80617be55c12ae9d39c895c0167946f70f194638618802c37d28e9f2afd51e5"
+  },
+  "workerBootstrap": {
+    "path": "worker/bootstrap.cjs",
+    "bytes": 14667,
+    "sha256": "ffebc1da16280ce62ed418b9933d7e3fd1a73a6bd050b41ae4db1c532922f3c9"
   }
 }
