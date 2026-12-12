@@ -20,6 +20,14 @@ pub use turn::{StoredTurn, TurnIntent, TurnState};
 #[path = "opencode_session/android_wire.rs"]
 mod android_wire;
 pub use android_wire::*;
+#[cfg(target_os = "android")]
+#[path = "opencode_session/android_client.rs"]
+pub mod android_client;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_journal.rs"]
+mod android_journal;
+#[cfg(target_os = "android")]
+pub use android_journal::AndroidCreateJournal;
 
 #[path = "opencode_session/message_projection.rs"]
 mod message_projection;
