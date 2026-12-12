@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:android-opencode-pie-verify-store:1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/VerifyStore"
+    },
+    {
+      "$ref": "#/$defs/VerifyStoreReply"
+    },
+    {
+      "$ref": "#/$defs/VerifyStoreFailure"
+    }
+  ],
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "DbBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "localPrincipalId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "serviceStoreId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "componentId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "generation": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "runtimeBuild": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        }
+      },
+      "required": [
+        "localPrincipalId",
+        "projectId",
+        "serviceStoreId",
+        "componentId",
+        "generation",
+        "runtimeBuild"
+      ]
+    },
+    "Empty": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "none"
+        },
+        "bytes": {
+          "const": 0
+        },
+        "sha256": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "kind",
+        "bytes",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "Image": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "sqlite_image"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 8388608
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "kind",
+        "bytes",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "Seq": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "VerifyStore": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-pie-worker/1"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "baseGeneration": {
+          "$ref": "#/$defs/Seq"
+        },
+        "baseImageHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "requestHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "type": {
+          "const": "call"
+        },
+        "op": {
+          "const": "verifyStore"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "dbBinding": {
+              "$ref": "#/$defs/DbBinding"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          },
+          "required": [
+            "dbBinding",
+            "migrationsHash"
+          ],
+          "additionalProperties": false
+        },
+        "payload": {
+          "$ref": "#/$defs/Image"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "runEpoch",
+        "seq",
+        "requestId",
+        "bindingHash",
+        "baseGeneration",
+        "baseImageHash",
+        "requestHash",
+        "type",
+        "op",
+        "params",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "VerifyStoreReply": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-pie-worker/1"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "baseGeneration": {
+          "$ref": "#/$defs/Seq"
+        },
+        "baseImageHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "requestHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "type": {
+          "const": "reply"
+        },
+        "op": {
+          "const": "verifyStore"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "storeValid": {
+              "const": true
+            }
+          },
+          "required": [
+            "migrationsHash",
+            "storeValid"
+          ],
+          "additionalProperties": false
+        },
+        "payload": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "runEpoch",
+        "seq",
+        "requestId",
+        "bindingHash",
+        "baseGeneration",
+        "baseImageHash",
+        "requestHash",
+        "type",
+        "op",
+        "ok",
+        "data",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "VerifyStoreFailure": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-pie-worker/1"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "baseGeneration": {
+          "$ref": "#/$defs/Seq"
+        },
+        "baseImageHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "requestHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "type": {
+          "const": "reply"
+        },
+        "op": {
+          "const": "verifyStore"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "OPENCODE_IPC_INVALID_REQUEST",
+                "OPENCODE_IPC_SCOPE_MISMATCH",
+                "OPENCODE_IPC_STALE_EPOCH",
+                "OPENCODE_IPC_UNAVAILABLE",
+                "OPENCODE_IPC_BUSY",
+                "OPENCODE_IPC_TIMEOUT",
+                "OPENCODE_IPC_NOT_FOUND",
+                "OPENCODE_IPC_CONFLICT",
+                "OPENCODE_IPC_LIMIT",
+                "OPENCODE_WORKER_PROTOCOL",
+                "OPENCODE_DB_IMAGE_INVALID",
+                "OPENCODE_MIGRATION_MISMATCH"
+              ]
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "additionalProperties": false
+        },
+        "payload": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "runEpoch",
+        "seq",
+        "requestId",
+        "bindingHash",
+        "baseGeneration",
+        "baseImageHash",
+        "requestHash",
+        "type",
+        "op",
+        "ok",
+        "error",
+        "payload"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

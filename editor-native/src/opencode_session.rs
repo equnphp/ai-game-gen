@@ -34,6 +34,9 @@ pub mod android_image_store;
 #[cfg(any(target_os = "android", test))]
 #[path = "opencode_session/android_pie_wire.rs"]
 pub mod android_pie_wire;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_store_binder.rs"]
+pub mod android_store_binder;
 
 #[path = "opencode_session/message_projection.rs"]
 mod message_projection;

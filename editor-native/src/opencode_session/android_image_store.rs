@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 const DB_NAME: &str = "opencode-android-images-v1.sqlite";
 const APPLICATION_ID: i64 = 0x47474f49;
@@ -77,6 +78,12 @@ pub enum Intent<'a> {
     Create { local_session_id: &'a str },
 }
 
+enum CheckoutIntent {
+    Read,
+    Init,
+    Create(String),
+}
+
 /// 只由已鉴权的 Binder 连接创建。死亡通知与最终发布共用同一把锁。
 pub struct ActiveEpoch {
     id: String,
@@ -100,6 +107,11 @@ impl ActiveEpoch {
         }
     }
 
+    pub(super) fn require_active(&self) -> Result<()> {
+        drop(self.claim()?);
+        Ok(())
+    }
+
     fn claim(&self) -> Result<MutexGuard<'_, bool>> {
         let active = self.active.lock().map_err(|_| wire::UNAVAILABLE)?;
         if !*active {
@@ -112,9 +124,9 @@ impl ActiveEpoch {
 pub struct Checkout<'a> {
     store: &'a AndroidImageStore,
     _slot_lock: File,
-    intent: Intent<'a>,
-    request_id: &'a str,
-    request_hash: &'a str,
+    intent: CheckoutIntent,
+    request_id: String,
+    request_hash: String,
     epoch: &'a ActiveEpoch,
     generation: u64,
     image_hash: Option<String>,
@@ -130,10 +142,24 @@ pub struct ImageVerification {
 }
 
 pub struct Candidate<'a> {
+    pub phase: VerificationPhase,
     pub generation: u64,
     pub image_hash: &'a str,
     pub image: &'a [u8],
     pub migrations_hash: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerificationPhase {
+    Candidate,
+    Committed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CommittedHead {
+    pub generation: u64,
+    pub image_hash: String,
+    pub bytes: usize,
 }
 
 impl AndroidImageStore {
@@ -211,6 +237,52 @@ impl AndroidImageStore {
         &self.migrations_hash
     }
 
+    pub(super) fn db_binding(&self) -> Result<Value> {
+        // 这是宿主生成且持久绑定的六字段预像，外部 checkout 不可替换这些值。
+        let (_, principal, project, store, component, generation, build): (
+            &str,
+            &str,
+            &str,
+            &str,
+            &str,
+            &str,
+            &str,
+        ) = serde_json::from_str(&self.binding).map_err(|_| wire::UNAVAILABLE)?;
+        Ok(json!({
+            "localPrincipalId":principal,"projectId":project,"serviceStoreId":store,
+            "componentId":component,"generation":generation,"runtimeBuild":build,
+        }))
+    }
+
+    /// 只用于准备任务选择。正式领取槽锁后仍要重查代次并按原字节验证映像。
+    pub fn committed_head(&self) -> Result<Option<CommittedHead>> {
+        let rows = self.db.query(
+            "SELECT generation,image_hash,length(image) FROM image_store WHERE store_id=?",
+            &[json!(self.store_id)],
+        )?;
+        match rows.as_slice() {
+            [row] if row[0] == 0 && row[1].is_null() && row[2].is_null() => Ok(None),
+            [row] => {
+                let generation = positive_counter(&row[0])?;
+                let image_hash = row[1]
+                    .as_str()
+                    .filter(|hash| sha256(hash))
+                    .ok_or(wire::UNAVAILABLE)?;
+                let bytes = row[2]
+                    .as_u64()
+                    .and_then(|bytes| usize::try_from(bytes).ok())
+                    .filter(|bytes| (512..=MAX_IMAGE).contains(bytes))
+                    .ok_or(wire::UNAVAILABLE)?;
+                Ok(Some(CommittedHead {
+                    generation,
+                    image_hash: image_hash.into(),
+                    bytes,
+                }))
+            }
+            _ => Err(wire::UNAVAILABLE.into()),
+        }
+    }
+
     pub fn create_request_hash(&self, request_id: &str, local_session_id: &str) -> Result<String> {
         if !uuid_text(request_id) || !uuid_text(local_session_id) {
             return Err(wire::INVALID_REQUEST.into());
@@ -267,9 +339,9 @@ impl AndroidImageStore {
     /// 仅供可信宿主调用，Binder 的 UID、组件代次、限时和 epoch 须由调用方先核实。
     pub fn checkout<'a>(
         &'a self,
-        intent: Intent<'a>,
-        request_id: &'a str,
-        request_hash: &'a str,
+        intent: Intent<'_>,
+        request_id: &str,
+        request_hash: &str,
         epoch: &'a ActiveEpoch,
     ) -> Result<Checkout<'a>> {
         drop(epoch.claim()?);
@@ -302,26 +374,34 @@ impl AndroidImageStore {
         }
         let image = match &image_hash {
             None => Vec::new(),
-            Some(hash) => {
-                let image = self.db.read_blob_bounded(
-                    "SELECT image FROM image_store WHERE store_id=? AND generation=? AND image_hash=?",
-                    &[json!(self.store_id), json!(generation), json!(hash)], MAX_IMAGE,
-                )?.ok_or(wire::UNAVAILABLE)?;
-                validate_image(&image, hash)?;
-                image
-            }
+            Some(hash) => self.read_committed_image(generation, hash)?,
         };
         Ok(Checkout {
             store: self,
             _slot_lock: lock,
-            intent,
-            request_id,
-            request_hash,
+            intent: match intent {
+                Intent::Read => CheckoutIntent::Read,
+                Intent::Init => CheckoutIntent::Init,
+                Intent::Create { local_session_id } => {
+                    CheckoutIntent::Create(local_session_id.into())
+                }
+            },
+            request_id: request_id.into(),
+            request_hash: request_hash.into(),
             epoch,
             generation,
             image_hash,
             image,
         })
+    }
+
+    fn read_committed_image(&self, generation: u64, image_hash: &str) -> Result<Vec<u8>> {
+        let image = self.db.read_blob_bounded(
+            "SELECT image FROM image_store WHERE store_id=? AND generation=? AND image_hash=?",
+            &[json!(self.store_id), json!(generation), json!(image_hash)], MAX_IMAGE,
+        )?.ok_or(wire::UNAVAILABLE)?;
+        validate_image(&image, image_hash)?;
+        Ok(image)
     }
 
     fn head(&self, db: &Sqlite) -> Result<(u64, Option<String>)> {
@@ -359,15 +439,26 @@ impl Checkout<'_> {
         &self.image
     }
 
-    /// 消费单次写租约。verify 通过独立只读连接查候选，最终发布前重新取得当代授权。
+    pub(super) fn publication_scope(&self) -> (&str, &str, &str, &str) {
+        (
+            &self.request_id,
+            &self.request_hash,
+            self.store.binding_hash(),
+            self.store.migrations_hash(),
+        )
+    }
+
+    /// 先核候选，持久提交后再核真实落盘映像。后一次失败时保留原请求的持久结果。
     pub fn publish(
         self,
         image: &[u8],
         image_hash: &str,
-        verify: impl FnOnce(Candidate<'_>) -> Result<ImageVerification>,
+        deadline: Instant,
+        mut verify: impl FnMut(Candidate<'_>) -> Result<ImageVerification>,
     ) -> Result<Published> {
         drop(self.epoch.claim()?);
-        if matches!(self.intent, Intent::Read) {
+        check_deadline(deadline)?;
+        if matches!(self.intent, CheckoutIntent::Read) {
             return Err(wire::SCOPE_MISMATCH.into());
         }
         validate_image(image, image_hash)?;
@@ -376,22 +467,17 @@ impl Checkout<'_> {
             .checked_add(1)
             .filter(|value| i64::try_from(*value).is_ok())
             .ok_or(wire::LIMIT)?;
-        let verified = verify(Candidate {
+        let verified = verify_image(&mut verify, Candidate {
+            phase: VerificationPhase::Candidate,
             generation,
             image_hash,
             image,
             migrations_hash: &self.store.migrations_hash,
         })?;
-        if verified.generation != generation
-            || verified.image_hash != image_hash
-            || verified.migrations_hash != self.store.migrations_hash
-        {
-            return Err(wire::IDENTITY_MISMATCH.into());
-        }
-        match (self.intent, &verified.create_receipt) {
-            (Intent::Init, None) => {}
-            (Intent::Create { local_session_id }, Some(receipt))
-                if receipt.local_session_id == local_session_id
+        match (&self.intent, &verified.create_receipt) {
+            (CheckoutIntent::Init, None) => {}
+            (CheckoutIntent::Create(local_session_id), Some(receipt))
+                if &receipt.local_session_id == local_session_id
                     && receipt.original_request_hash == self.request_hash =>
             {
                 super::check_upstream_id(&receipt.upstream_session_id, "ses")?;
@@ -400,8 +486,10 @@ impl Checkout<'_> {
         }
         let receipt = verified.create_receipt;
         // 只在提交时持有代次锁，避免耗时验证挡住死亡通知。
-        let _active = self.epoch.claim()?;
+        let active = self.epoch.claim()?;
+        check_deadline(deadline)?;
         self.store.db.transaction(|db| {
+            check_deadline(deadline)?;
             let (current, current_hash) = self.store.head(db)?;
             if current != self.generation || current_hash != self.image_hash {
                 return Err(wire::CONFLICT.into());
@@ -434,13 +522,59 @@ impl Checkout<'_> {
             )?;
             Ok(())
         })?;
-        Ok(Published {
-            request_id: self.request_id.into(),
+        drop(active);
+        let expected = Published {
+            request_id: self.request_id.clone(),
             generation,
             image_hash: image_hash.into(),
             create_receipt: receipt,
-        })
+        };
+        check_deadline(deadline)?;
+        self.epoch.require_active()?;
+        // 槽锁仍在本租约中。直接按发布账本重新读取，避免复验时再次领取同一把锁。
+        let committed = self.store.published(&self.request_id, &self.request_hash)?
+            .filter(|row| row == &expected)
+            .ok_or(wire::UNAVAILABLE)?;
+        let image = self.store.read_committed_image(generation, image_hash)?;
+        check_deadline(deadline)?;
+        let readback = verify_image(&mut verify, Candidate {
+            phase: VerificationPhase::Committed,
+            generation,
+            image_hash,
+            image: &image,
+            migrations_hash: &self.store.migrations_hash,
+        })?;
+        if readback.create_receipt != committed.create_receipt {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        let _active = self.epoch.claim()?;
+        check_deadline(deadline)?;
+        Ok(committed)
     }
+}
+
+fn check_deadline(deadline: Instant) -> Result<()> {
+    if Instant::now() >= deadline {
+        return Err(wire::TIMEOUT.into());
+    }
+    Ok(())
+}
+
+fn verify_image(
+    verify: &mut impl FnMut(Candidate<'_>) -> Result<ImageVerification>,
+    candidate: Candidate<'_>,
+) -> Result<ImageVerification> {
+    let generation = candidate.generation;
+    let image_hash = candidate.image_hash;
+    let migrations_hash = candidate.migrations_hash;
+    let verified = verify(candidate)?;
+    if verified.generation != generation
+        || verified.image_hash != image_hash
+        || verified.migrations_hash != migrations_hash
+    {
+        return Err(wire::IDENTITY_MISMATCH.into());
+    }
+    Ok(verified)
 }
 
 fn sha256(value: &str) -> bool {
@@ -569,14 +703,31 @@ mod tests {
                 create_receipt,
             })
         };
-        assert_eq!(
-            lease
-                .publish(&image, &image_hash, |candidate| verified(candidate, None))
-                .unwrap()
-                .generation,
-            1
-        );
+        let deadline = || Instant::now() + std::time::Duration::from_secs(15);
+        use crate::opencode_session::android_store_binder::{Operation, Request, publish_image};
+        let ticket = json!({"leaseId":uid(),"requestHash":init_hash});
+        let request = Request::encode(Operation::Publish, &init, lease.epoch(), first.binding_hash(),
+            json!({"ticket":ticket,"candidateHash":image_hash,"candidateBytes":image.len(),
+                "migrationsHash":migrations,"baseGeneration":"0","baseImageHash":null,"createReceipt":null}))
+            .unwrap();
+        let request = Request::parse(Operation::Publish, &request).unwrap();
+        let mut checks = Vec::new();
+        let response = publish_image(lease, &ticket, &request, &image, deadline(), |raw, bytes, _| {
+            let verification = Request::parse(Operation::VerifyImage, raw)?;
+            checks.push((verification.params()["phase"].clone(), verification.params()["verifyId"].clone()));
+            assert_eq!(bytes, image.as_slice());
+            let mut data = verification.params().clone();
+            data.as_object_mut().unwrap().remove("bytes");
+            data["valid"] = json!(true);
+            verification.reply(data)
+        }).unwrap();
+        assert_eq!(request.verify_reply(&response).unwrap()["generation"], "1");
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0].0, "candidate");
+        assert_eq!(checks[1].0, "committed");
+        assert_ne!(checks[0].1, checks[1].1);
         drop(first);
+        check_read_preparation(&second, &image, &image_hash, &migrations);
 
         let request = uid();
         let local = uid();
@@ -595,7 +746,7 @@ mod tests {
         assert_eq!(lease.image(), image);
         assert_eq!(
             lease
-                .publish(&image, &image_hash, |candidate| {
+                .publish(&image, &image_hash, deadline(), |candidate| {
                     epoch.revoke();
                     verified(candidate, Some(receipt.clone()))
                 })
@@ -609,7 +760,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             lease
-                .publish(&image, &image_hash, |_| Err("rejected candidate".into()))
+                .publish(&image, &image_hash, deadline(), |_| Err("rejected candidate".into()))
                 .unwrap_err(),
             "rejected candidate"
         );
@@ -620,13 +771,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             lease
-                .publish(&image, &image_hash, |candidate| verified(
-                    candidate,
-                    Some(receipt.clone())
-                ))
-                .unwrap()
-                .generation,
-            2
+                .publish(&image, &image_hash, deadline(), |candidate| {
+                    if candidate.phase == VerificationPhase::Committed {
+                        return Err("rejected readback".into());
+                    }
+                    verified(candidate, Some(receipt.clone()))
+                })
+                .unwrap_err(),
+            "rejected readback"
         );
         drop(second);
         let reopened = open();
@@ -643,5 +795,103 @@ mod tests {
         let read = reopened.checkout(Intent::Read, &read_id, &read_hash, &epoch);
         // 在读租约期间保留请求和摘要，核新一代未被拒写覆盖。
         assert_eq!(read.unwrap().generation(), 2);
+    }
+
+    fn check_read_preparation(
+        store: &AndroidImageStore,
+        image: &[u8],
+        hash: &str,
+        migrations: &str,
+    ) {
+        use crate::opencode_session::android_store_binder::{
+            AttachAuthority, AttachIdentity, CallbackOrigin, Operation, ReadPreparation, Request,
+        };
+        use std::time::{Duration, Instant};
+
+        let uid = || Uuid::new_v4().to_string();
+        let host = CallbackOrigin {
+            uid: 10100,
+            android_user: 0,
+        };
+        let service = CallbackOrigin {
+            uid: 99015,
+            android_user: 0,
+        };
+        let (authority, bytes) = AttachAuthority::new(
+            AttachIdentity {
+                request_id: uid(),
+                epoch: uid(),
+                handshake_id: uid(),
+                binding_hash: store.binding_hash().into(),
+                challenge: "1a".repeat(32),
+                closure_hash: digest(b"fixture"),
+                migrations_hash: migrations.into(),
+            },
+            host,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        let attach = Request::parse(Operation::Attach, &bytes).unwrap();
+        authority
+            .confirm(
+                service,
+                &Request::encode(
+                    Operation::Confirm,
+                    attach.request_id(),
+                    attach.epoch(),
+                    attach.binding_hash(),
+                    attach.params().clone(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let mut data = attach.params().clone();
+        data["attached"] = json!(true);
+        authority
+            .finish_attach(&attach.reply(data).unwrap())
+            .unwrap();
+
+        let read_id = uid();
+        let patience = Instant::now() + Duration::from_secs(15);
+        let (mut preparation, bytes) =
+            ReadPreparation::start(&authority, store, &read_id, patience).unwrap();
+        assert!(
+            matches!(ReadPreparation::start(&authority, store, &uid(), patience), Err(code) if code == wire::BUSY)
+        );
+        let prepare = Request::parse(Operation::PrepareStore, &bytes).unwrap();
+        let encode = |op, params| {
+            Request::encode(op, &read_id, attach.epoch(), attach.binding_hash(), params).unwrap()
+        };
+        let query = encode(
+            Operation::Checkout,
+            json!({
+                "task":"verifyStore","mode":"read","requestHash":prepare.params()["requestHash"],
+            }),
+        );
+        assert!(
+            matches!(preparation.checkout(host, &query), Err(code) if code == wire::IDENTITY_MISMATCH)
+        );
+        let received = preparation.checkout(service, &query).unwrap();
+        assert_eq!(received.image, image);
+        let data = Request::parse(Operation::Checkout, &query)
+            .unwrap()
+            .verify_reply(&received.envelope)
+            .unwrap();
+        assert_eq!(data["sha256"], hash);
+        assert!(
+            matches!(preparation.checkout(service, &query), Err(code) if code == wire::CONFLICT)
+        );
+        let release = encode(
+            Operation::Release,
+            json!({"ticket":data["ticket"],"reason":"read_complete","observation":null}),
+        );
+        let reply = preparation.release(service, &release).unwrap();
+        assert_eq!(preparation.release(service, &release).unwrap(), reply);
+        let finished = prepare.reply(json!({
+            "task":"verifyStore","migrationsHash":migrations,"head":{"generation":"1","imageHash":hash},
+        })).unwrap();
+        let head = preparation.finish(&finished).unwrap();
+        assert_eq!(head.bytes, image.len());
+        assert_eq!(head.image_hash, hash);
     }
 }

@@ -16,6 +16,11 @@ const SCHEMA: &[u8] = include_bytes!(
     "../../../native/contracts/opencode/android-opencode-pie-store.1/worker.schema.json"
 );
 const SCHEMA_HASH: &str = "sha256:a2b8bf60ed2aaa825c9571d8d2150b488ba8664c35f3c584fba926c3d380e4c8";
+const VERIFY_STORE_SCHEMA: &[u8] = include_bytes!(
+    "../../../native/contracts/opencode/android-opencode-store-binder.1/verify-store.schema.json"
+);
+const VERIFY_STORE_HASH: &str =
+    "sha256:b521c68b95111627221e7310a8b38b7224752d0fa4cd9389745bba6b74e2236c";
 const ANCHOR: [&str; 8] = [
     "protocolVersion",
     "runEpoch",
@@ -27,6 +32,7 @@ const ANCHOR: [&str; 8] = [
     "requestHash",
 ];
 static VALIDATOR: OnceLock<Result<jsonschema::Validator>> = OnceLock::new();
+static VERIFY_STORE_VALIDATOR: OnceLock<Result<jsonschema::Validator>> = OnceLock::new();
 
 /// 由已验安装和当代连接供给。上层仍负责启动真正的已核 PIE 和选择实际 bundle 字节。
 pub struct WorkerIdentity {
@@ -40,6 +46,7 @@ pub struct WorkerWire {
     identity: WorkerIdentity,
     next: u64,
     closed: bool,
+    verify_store: bool,
 }
 
 /// 请求参量由上层从已授权的会话或持久映像租约构造。
@@ -59,7 +66,19 @@ impl WorkerWire {
             identity,
             next: 1,
             closed: false,
+            verify_store: false,
         }
+    }
+
+    /// 只在同代组件登记和宿主的固定存储策略一致时启用只读扩展。
+    pub fn with_store_policy(identity: WorkerIdentity, policy_hash: &str) -> Result<Self> {
+        if policy_hash != super::android_store_binder::POLICY_HASH {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        Ok(Self {
+            verify_store: true,
+            ..Self::new(identity)
+        })
     }
 
     pub fn boot(
@@ -106,6 +125,12 @@ impl WorkerWire {
     ) -> Result<Frame> {
         if self.closed || self.next < 2 {
             return Err(wire::STALE_EPOCH.into());
+        }
+        if call.op == "verifyStore" && !self.verify_store {
+            return Err(wire::UNAVAILABLE.into());
+        }
+        if i64::try_from(call.base_generation).is_err() {
+            return Err(wire::LIMIT.into());
         }
         if call.op == "readSession"
             && call.params["limit"]
@@ -183,7 +208,7 @@ impl WorkerWire {
         body: &[u8],
         check: impl FnOnce(&Value, &Frame) -> Result<()>,
     ) -> Result<Frame> {
-        let validator = validator()?;
+        let validator = validator(request["op"] == "verifyStore")?;
         if !validator.is_valid(&request) {
             return Err(wire::INVALID_REQUEST.into());
         }
@@ -242,6 +267,7 @@ fn check_call_reply(request: &Value, reply: &Frame) -> Result<()> {
     let data = &response["data"];
     match text(request, "op")? {
         "initStore" => echoed(params, data, &["toMigrationsHash"])?,
+        "verifyStore" => echoed(params, data, &["migrationsHash"])?,
         "createSession" => {
             echoed(params, data, &["localSessionId"])?;
             let expected = if data["outcome"] == "created" {
@@ -288,20 +314,28 @@ fn check_call_reply(request: &Value, reply: &Frame) -> Result<()> {
     Ok(())
 }
 
-fn validator() -> Result<&'static jsonschema::Validator> {
-    VALIDATOR
-        .get_or_init(|| {
-            if digest(SCHEMA) != SCHEMA_HASH {
-                return Err(wire::IDENTITY_MISMATCH.into());
-            }
-            let schema = serde_json::from_slice(SCHEMA).map_err(|_| wire::INVALID_REQUEST)?;
-            jsonschema::draft202012::options()
-                .with_retriever(wire::DenyRetriever)
-                .build(&schema)
-                .map_err(|_| wire::INVALID_REQUEST.into())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn validator(verify_store: bool) -> Result<&'static jsonschema::Validator> {
+    let (cell, bytes, hash) = if verify_store {
+        (
+            &VERIFY_STORE_VALIDATOR,
+            VERIFY_STORE_SCHEMA,
+            VERIFY_STORE_HASH,
+        )
+    } else {
+        (&VALIDATOR, SCHEMA, SCHEMA_HASH)
+    };
+    cell.get_or_init(|| {
+        if digest(bytes) != hash {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        let schema = serde_json::from_slice(bytes).map_err(|_| wire::INVALID_REQUEST)?;
+        jsonschema::draft202012::options()
+            .with_retriever(wire::DenyRetriever)
+            .build(&schema)
+            .map_err(|_| wire::INVALID_REQUEST.into())
+    })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 #[cfg(test)]

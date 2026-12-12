@@ -1,0 +1,57 @@
+diff --git a/packages/opencode/src/session/offline-image.ts b/packages/opencode/src/session/offline-image.ts
+--- a/packages/opencode/src/session/offline-image.ts
++++ b/packages/opencode/src/session/offline-image.ts
+@@ -1,7 +1,7 @@
+ import { Database } from "bun:sqlite"
+ import { drizzle } from "drizzle-orm/bun-sqlite"
+ import { createHash } from "node:crypto"
+-import { initialize, identity, createOffline, offlineStatus, verifyBoundSession } from "./offline-store"
++import { initialize, identity, createOffline, offlineStatus, verifyBoundSession, boundProject } from "./offline-store"
+ import { readLatestPage } from "./message-page-core"
+ import type { SessionID } from "./schema"
+ 
+@@ -72,13 +72,26 @@
+ /**
+  * 隔离 worker 的固定内存库入口。SQL 迁移由同代已核 bundle 内嵌，外面只传被授权的 SQLite 映像。
+  */
+-export function imageRuntime(migrations: readonly Migration[]) {
++export function imageRuntime(input: readonly Migration[]) {
++  const migrations = input.map((row) => ({ ...row }))
+   checkMigrations(migrations)
++  // 固定键顺序与 gg-json-v1 一致，SQL 摘要和长度均绑定生成时的实际迁移字节。
++  const migrationsHash = sha256(JSON.stringify({
++    entries: migrations.map((row, ordinal) => ({
++      name: row.name,
++      ordinal,
++      sqlBytes: Buffer.byteLength(row.sql, "utf8"),
++      sqlSha256: row.sha256,
++      timestampMs: String(row.timestamp),
++    })),
++    format: "gg-android-opencode-pie-migrations/1",
++  }))
+   const migrationSteps = migrations.map((row) => ({
+     sql: row.sql.split("--> statement-breakpoint"), folderMillis: row.timestamp,
+     bps: true, name: row.name, hash: row.sha256,
+   }))
+   return {
++    migrationsHash,
+     initStore(rawBinding: unknown) {
+       const client = new Database(":memory:")
+       try {
+@@ -124,5 +137,16 @@
+         client.close()
+       }
+     },
++    verifyStore(bytes: Uint8Array, rawBinding: unknown, expectedMigrationsHash: string) {
++      if (expectedMigrationsHash !== migrationsHash) throw new Error("OPENCODE_DB_IMAGE_INVALID")
++      const binding = identity.parse(rawBinding)
++      const client = openImage(bytes, true, migrations)
++      try {
++        boundProject(drizzle({ client }), binding)
++        return { storeValid: true as const, migrationsHash }
++      } finally {
++        client.close()
++      }
++    },
+   }
+ }

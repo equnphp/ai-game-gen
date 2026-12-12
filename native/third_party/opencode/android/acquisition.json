@@ -112,6 +112,17 @@
           "patchedSha256": "aa17e4b6b6329fcc51197a510f182144522d5ce7c1583ac15ededd497bad464d"
         }
       ]
+    },
+    {
+      "path": "patches/0003-gamegen-android-verify-store.patch",
+      "sha256": "e5e049aa520fefd691f8a562215423d8e96bc1f4cfd347edcb7f35ab09ff10fc",
+      "files": [
+        {
+          "path": "packages/opencode/src/session/offline-image.ts",
+          "originalSha256": "5f4e7fdec246379ba8905a73770750b58339a0662c34a80ca33538036ea8e590",
+          "patchedSha256": "806998d50f976d7dcd2408839d3a2192fd08806cdc3f781d0eeab9c6d93d61e8"
+        }
+      ]
     }
   ],
   "runtimeBuild": null,

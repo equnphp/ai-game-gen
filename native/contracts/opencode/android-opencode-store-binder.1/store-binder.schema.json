@@ -1,0 +1,1432 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:android-opencode-store-binder:1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/AttachRequest"
+    },
+    {
+      "$ref": "#/$defs/AttachReply"
+    },
+    {
+      "$ref": "#/$defs/ConfirmRequest"
+    },
+    {
+      "$ref": "#/$defs/ConfirmReply"
+    },
+    {
+      "$ref": "#/$defs/PrepareStoreRequest"
+    },
+    {
+      "$ref": "#/$defs/PrepareStoreReply"
+    },
+    {
+      "$ref": "#/$defs/VerifyImageRequest"
+    },
+    {
+      "$ref": "#/$defs/VerifyImageReply"
+    },
+    {
+      "$ref": "#/$defs/DetachRequest"
+    },
+    {
+      "$ref": "#/$defs/DetachReply"
+    },
+    {
+      "$ref": "#/$defs/CheckoutRequest"
+    },
+    {
+      "$ref": "#/$defs/CheckoutReply"
+    },
+    {
+      "$ref": "#/$defs/PublishRequest"
+    },
+    {
+      "$ref": "#/$defs/PublishReply"
+    },
+    {
+      "$ref": "#/$defs/ReleaseRequest"
+    },
+    {
+      "$ref": "#/$defs/ReleaseReply"
+    },
+    {
+      "$ref": "#/$defs/ErrorReply"
+    }
+  ],
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "UpstreamId": {
+      "type": "string",
+      "pattern": "^ses[A-Za-z0-9_-]{1,125}$"
+    },
+    "Nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Positive": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "Generation": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "ImageBytes": {
+      "type": "integer",
+      "minimum": 512,
+      "maximum": 8388608
+    },
+    "Task": {
+      "enum": [
+        "initStore",
+        "verifyStore",
+        "createSession",
+        "getCreateStatus",
+        "readSession"
+      ]
+    },
+    "Receipt": {
+      "type": "object",
+      "properties": {
+        "localSessionId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "upstreamSessionId": {
+          "$ref": "#/$defs/UpstreamId"
+        },
+        "originalRequestHash": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "localSessionId",
+        "upstreamSessionId",
+        "originalRequestHash"
+      ],
+      "additionalProperties": false
+    },
+    "Ticket": {
+      "type": "object",
+      "properties": {
+        "leaseId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "requestHash": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "leaseId",
+        "requestHash"
+      ],
+      "additionalProperties": false
+    },
+    "Committed": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/Positive"
+        },
+        "imageHash": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "generation",
+        "imageHash"
+      ],
+      "additionalProperties": false
+    },
+    "Known": {
+      "type": "object",
+      "properties": {
+        "targetRequestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "status": {
+          "const": "known"
+        },
+        "localSessionId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "upstreamSessionId": {
+          "$ref": "#/$defs/UpstreamId"
+        },
+        "originalRequestHash": {
+          "$ref": "#/$defs/Sha256"
+        }
+      },
+      "required": [
+        "targetRequestId",
+        "status",
+        "localSessionId",
+        "upstreamSessionId",
+        "originalRequestHash"
+      ],
+      "additionalProperties": false
+    },
+    "Absent": {
+      "type": "object",
+      "properties": {
+        "targetRequestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "status": {
+          "const": "needs_confirmation"
+        },
+        "localSessionId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "upstreamSessionId": {
+          "const": null
+        },
+        "originalRequestHash": {
+          "const": null
+        }
+      },
+      "required": [
+        "targetRequestId",
+        "status",
+        "localSessionId",
+        "upstreamSessionId",
+        "originalRequestHash"
+      ],
+      "additionalProperties": false
+    },
+    "AttachRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "attach"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "handshakeId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "challenge": {
+              "$ref": "#/$defs/Nonce"
+            },
+            "policyHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "closureHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          },
+          "required": [
+            "handshakeId",
+            "challenge",
+            "policyHash",
+            "closureHash",
+            "migrationsHash"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "AttachReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "attach"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "handshakeId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "challenge": {
+              "$ref": "#/$defs/Nonce"
+            },
+            "policyHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "closureHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "attached": {
+              "const": true
+            }
+          },
+          "required": [
+            "handshakeId",
+            "challenge",
+            "policyHash",
+            "closureHash",
+            "migrationsHash",
+            "attached"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "ConfirmRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "confirm"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "handshakeId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "challenge": {
+              "$ref": "#/$defs/Nonce"
+            },
+            "policyHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "closureHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          },
+          "required": [
+            "handshakeId",
+            "challenge",
+            "policyHash",
+            "closureHash",
+            "migrationsHash"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "ConfirmReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "confirm"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "challenge": {
+              "$ref": "#/$defs/Nonce"
+            },
+            "accepted": {
+              "const": true
+            }
+          },
+          "required": [
+            "challenge",
+            "accepted"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "PrepareStoreRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "prepareStore"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "enum": [
+                "initStore",
+                "verifyStore"
+              ]
+            },
+            "requestHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          },
+          "required": [
+            "task",
+            "requestHash"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "PrepareStoreReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "prepareStore"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "enum": [
+                "initStore",
+                "verifyStore"
+              ]
+            },
+            "head": {
+              "$ref": "#/$defs/Committed"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          },
+          "required": [
+            "task",
+            "head",
+            "migrationsHash"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "VerifyImageRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "verifyImage"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "phase": {
+              "enum": [
+                "candidate",
+                "committed"
+              ]
+            },
+            "verifyId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/Positive"
+            },
+            "imageHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "createReceipt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Receipt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bytes": {
+              "$ref": "#/$defs/ImageBytes"
+            }
+          },
+          "required": [
+            "ticket",
+            "phase",
+            "verifyId",
+            "generation",
+            "imageHash",
+            "migrationsHash",
+            "createReceipt",
+            "bytes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "VerifyImageReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "verifyImage"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "phase": {
+              "enum": [
+                "candidate",
+                "committed"
+              ]
+            },
+            "verifyId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/Positive"
+            },
+            "imageHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "createReceipt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Receipt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "valid": {
+              "const": true
+            }
+          },
+          "required": [
+            "ticket",
+            "phase",
+            "verifyId",
+            "generation",
+            "imageHash",
+            "migrationsHash",
+            "createReceipt",
+            "valid"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "DetachRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "detach"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "DetachReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "detach"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "detached": {
+              "const": true
+            }
+          },
+          "required": [
+            "detached"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "CheckoutRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "checkout"
+        },
+        "params": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "const": "initStore"
+                },
+                "mode": {
+                  "const": "write"
+                },
+                "requestHash": {
+                  "$ref": "#/$defs/Sha256"
+                }
+              },
+              "required": [
+                "task",
+                "mode",
+                "requestHash"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "const": "verifyStore"
+                },
+                "mode": {
+                  "const": "read"
+                },
+                "requestHash": {
+                  "$ref": "#/$defs/Sha256"
+                }
+              },
+              "required": [
+                "task",
+                "mode",
+                "requestHash"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "const": "createSession"
+                },
+                "mode": {
+                  "const": "write"
+                },
+                "requestHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "localSessionId": {
+                  "$ref": "#/$defs/Uuid"
+                }
+              },
+              "required": [
+                "task",
+                "mode",
+                "requestHash",
+                "localSessionId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "const": "getCreateStatus"
+                },
+                "mode": {
+                  "const": "read"
+                },
+                "requestHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "localSessionId": {
+                  "$ref": "#/$defs/Uuid"
+                },
+                "targetRequestId": {
+                  "$ref": "#/$defs/Uuid"
+                }
+              },
+              "required": [
+                "task",
+                "mode",
+                "requestHash",
+                "localSessionId",
+                "targetRequestId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "const": "readSession"
+                },
+                "mode": {
+                  "const": "read"
+                },
+                "requestHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "localSessionId": {
+                  "$ref": "#/$defs/Uuid"
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 256
+                }
+              },
+              "required": [
+                "task",
+                "mode",
+                "requestHash",
+                "localSessionId",
+                "limit"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "CheckoutReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "checkout"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "generation": {
+                  "const": "0"
+                },
+                "sha256": {
+                  "const": null
+                },
+                "bytes": {
+                  "const": 0
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "workerRequestHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "upstreamSessionId": {
+                  "const": null
+                }
+              },
+              "required": [
+                "ticket",
+                "generation",
+                "sha256",
+                "bytes",
+                "migrationsHash",
+                "workerRequestHash",
+                "upstreamSessionId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "sha256": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "bytes": {
+                  "$ref": "#/$defs/ImageBytes"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "workerRequestHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "upstreamSessionId": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UpstreamId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "ticket",
+                "generation",
+                "sha256",
+                "bytes",
+                "migrationsHash",
+                "workerRequestHash",
+                "upstreamSessionId"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "PublishRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "publish"
+        },
+        "params": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "candidateHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "candidateBytes": {
+                  "$ref": "#/$defs/ImageBytes"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "baseGeneration": {
+                  "const": "0"
+                },
+                "baseImageHash": {
+                  "const": null
+                },
+                "createReceipt": {
+                  "const": null
+                }
+              },
+              "required": [
+                "ticket",
+                "candidateHash",
+                "candidateBytes",
+                "migrationsHash",
+                "baseGeneration",
+                "baseImageHash",
+                "createReceipt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "candidateHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "candidateBytes": {
+                  "$ref": "#/$defs/ImageBytes"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "baseGeneration": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "baseImageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "createReceipt": {
+                  "$ref": "#/$defs/Receipt"
+                }
+              },
+              "required": [
+                "ticket",
+                "candidateHash",
+                "candidateBytes",
+                "migrationsHash",
+                "baseGeneration",
+                "baseImageHash",
+                "createReceipt"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "PublishReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "publish"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "generation": {
+              "$ref": "#/$defs/Positive"
+            },
+            "imageHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "createReceipt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Receipt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "ticket",
+            "generation",
+            "imageHash",
+            "createReceipt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "ReleaseRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "release"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "reason": {
+              "enum": [
+                "read_complete",
+                "abandon",
+                "finish"
+              ]
+            },
+            "observation": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/Known"
+                },
+                {
+                  "$ref": "#/$defs/Absent"
+                }
+              ]
+            }
+          },
+          "required": [
+            "ticket",
+            "reason",
+            "observation"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "ReleaseReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "op": {
+          "const": "release"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "released": {
+              "const": true
+            },
+            "state": {
+              "enum": [
+                null,
+                "known",
+                "needs_confirmation"
+              ]
+            }
+          },
+          "required": [
+            "ticket",
+            "released",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "ErrorReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-store-binder/1"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runEpoch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bindingHash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "op": {
+          "enum": [
+            "attach",
+            "confirm",
+            "prepareStore",
+            "verifyImage",
+            "detach",
+            "checkout",
+            "publish",
+            "release"
+          ]
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "OPENCODE_IPC_INVALID_REQUEST",
+                "OPENCODE_IPC_IDENTITY_MISMATCH",
+                "OPENCODE_IPC_SCOPE_MISMATCH",
+                "OPENCODE_IPC_STALE_EPOCH",
+                "OPENCODE_IPC_UNAVAILABLE",
+                "OPENCODE_IPC_BUSY",
+                "OPENCODE_IPC_TIMEOUT",
+                "OPENCODE_IPC_NOT_FOUND",
+                "OPENCODE_IPC_CONFLICT",
+                "OPENCODE_IPC_LIMIT"
+              ]
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "op",
+        "ok",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

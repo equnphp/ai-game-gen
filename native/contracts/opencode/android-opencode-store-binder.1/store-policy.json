@@ -1,0 +1,32 @@
+{
+  "schema": "gg-android-opencode-store-policy/1",
+  "action": "com.aimeta.gamegen.opencode.action.BIND_STORE_V1",
+  "controlDescriptor": "com.aimeta.gamegen.opencode.store.v1.IOpenCodeStoreControl",
+  "sessionDescriptor": "com.aimeta.gamegen.opencode.ipc.v1.IOpenCodeOfflineSession",
+  "callbackDescriptor": "com.aimeta.gamegen.opencode.store.v1.IOpenCodeImageStore",
+  "protocol": "gg-android-opencode-store-binder/1",
+  "sessionAidlSha256": "sha256:7cd706351f37f56ca8813e49a27c0cf028441ff1cdad9265e7723478a7e0afad",
+  "storeAidlOrder": [
+    "IOpenCodeStoreControl.aidl",
+    "IOpenCodeImageStore.aidl",
+    "OpenCodeCheckoutReply.aidl"
+  ],
+  "storeAidlSha256": "sha256:8e8a680b09f38f50eda63c9ccc387765ea6151114bc6ba4290b3ca5723b4adaa",
+  "storeSchemaSha256": "sha256:de6f09df248bf6eb7cb2f0a9de41938ed4f1184c94d265f98862d6d86075c45a",
+  "workerSchemaSha256": "sha256:a2b8bf60ed2aaa825c9571d8d2150b488ba8664c35f3c584fba926c3d380e4c8",
+  "verifyStoreSchemaSha256": "sha256:b521c68b95111627221e7310a8b38b7224752d0fa4cd9389745bba6b74e2236c",
+  "installedBindingSchema": "gg-android-opencode-installed-binding/1",
+  "maxEnvelopeBytes": 32768,
+  "maxImageBytes": 8388608,
+  "handshakeMs": 2000,
+  "healthMs": 2000,
+  "attachMs": 2000,
+  "prepareMs": 15000,
+  "operationMs": 15000,
+  "perStoreInFlight": 1,
+  "cjsHeader": "// @bun @bun-cjs\n",
+  "cjsRequires": [
+    "bun:sqlite",
+    "crypto"
+  ]
+}
