@@ -737,7 +737,7 @@ impl Panel {
                 property_row(ui, key, &value);
             }
             ui.add_space(14.);
-            let picked = state_card(
+            let picked = result_state_card(
                 ui,
                 copy,
                 Tone::Ok,
@@ -786,7 +786,7 @@ impl Panel {
         if !publish_needs_reconciliation(&report) {
             actions.push(("apk.result.fixAgain", ButtonKind::Default));
         }
-        let picked = state_card(
+        let picked = result_state_card(
             ui,
             copy,
             Tone::Error,
@@ -1138,12 +1138,72 @@ fn state_card(
     picked
 }
 
+/// 0057/0058 的结果面板共用白底、描边、状态条与内缩操作区。
+#[allow(clippy::too_many_arguments)]
+fn result_state_card(
+    ui: &mut egui::Ui,
+    copy: Copy,
+    tone: Tone,
+    title: &str,
+    note: &str,
+    sub: &str,
+    actions: &[(&'static str, ButtonKind)],
+) -> Option<&'static str> {
+    egui::Frame::new()
+        .fill(PAPER)
+        .stroke(Stroke::new(1., LINE))
+        .corner_radius(13)
+        .inner_margin(1)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 47.), egui::Sense::hover());
+            let (fill, icon_color) = if tone == Tone::Error {
+                (ERROR_CARD, egui::Color32::from_rgb(198, 69, 85))
+            } else {
+                (WARN_CARD, egui::Color32::from_rgb(157, 100, 29))
+            };
+            ui.painter().rect_filled(rect, 12, fill);
+            crate::icons::paint(
+                ui.painter(),
+                egui::Rect::from_min_size(rect.min + egui::vec2(14., 13.), egui::vec2(19., 19.)),
+                "产物状态提示", icon_color,
+            );
+            inline(ui, rect.shrink2(egui::vec2(0., 2.)), 42., title, 15., INK, true);
+
+            // 两段文字保留画板间隔，长文案换行后继续在同一块白底中排布。
+            let mut selected = None;
+            egui::Frame::new().inner_margin(egui::Margin { left: 17, right: 17, top: 13, bottom: 18 })
+                .show(ui, |ui| {
+                    ui.label(RichText::new(note).size(12.).color(INK));
+                    ui.add_space(18.);
+                    ui.label(RichText::new(sub).size(11.).color(SUBDUED));
+                    ui.add_space(22.);
+                    for (index, (key, kind)) in actions.iter().enumerate() {
+                        if index > 0 {
+                            ui.add_space(8.);
+                        }
+                        if apk_button(ui, copy.t(key), true, *kind, 42.) {
+                            selected = Some(*key);
+                        }
+                    }
+                });
+            selected
+        }).inner
+}
+
 /// 通栏按钮：高 44 px、圆角 8，占满当前宽度。
 /// 禁用态按设计稿的实色绘制：主要按钮 #E5EAF1 配白字，次要按钮白底描边配次要色文字。
 fn wide_button(ui: &mut egui::Ui, text: &str, enabled: bool, kind: ButtonKind) -> bool {
+    apk_button(ui, text, enabled, kind, 44.)
+}
+
+fn apk_button(ui: &mut egui::Ui, text: &str, enabled: bool, kind: ButtonKind, visible_height: f32) -> bool {
     let width = ui.available_width();
     let primary = kind == ButtonKind::Primary;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 44.), egui::Sense::click());
+    // 画板内操作可见高度为 42，保留 44 逻辑像素的完整触控区。
+    let (hit_rect, response) = ui.allocate_exact_size(egui::vec2(width, 44.), egui::Sense::click());
+    let rect = hit_rect.shrink2(egui::vec2(0., (44. - visible_height) / 2.));
     let painter = ui.painter();
     let (fill, ink) = match (primary, enabled) {
         (true, true) => (design::BLUE, PAPER),
@@ -1205,8 +1265,9 @@ fn info_card(ui: &mut egui::Ui, title: &str, note: &str) {
     let painter = ui.painter();
     painter.rect_filled(rect, 8, PAPER);
     painter.rect_stroke(rect, 8, Stroke::new(1., LINE), egui::StrokeKind::Inside);
-    crate::icons::paint(&painter, egui::Rect::from_min_size(egui::pos2(rect.left() + 14., rect.center().y - 9.5), egui::vec2(19., 19.)), "文件夹", INK);
-    let text = egui::Rect::from_min_max(egui::pos2(rect.left() + 43., rect.top()), egui::pos2(rect.right() - 9., rect.bottom()));
+    crate::icons::paint(painter, egui::Rect::from_min_size(rect.min + egui::vec2(12., 14.), egui::vec2(20., 20.)), "产物清单", SUBDUED);
+    crate::icons::paint(painter, egui::Rect::from_min_size(egui::pos2(rect.right() - 26., rect.top() + 19.), egui::vec2(15., 15.)), "产物详情箭头", SUBDUED);
+    let text = egui::Rect::from_min_max(egui::pos2(rect.left() + 43., rect.top()), egui::pos2(rect.right() - 30., rect.bottom()));
     inline(ui, egui::Rect::from_min_max(text.min, egui::pos2(text.right(), rect.center().y)), 0., title, 12., INK, true);
     inline(ui, egui::Rect::from_min_max(egui::pos2(text.left(), rect.center().y), text.max), 0., note, 11., SUBDUED, false);
 }
