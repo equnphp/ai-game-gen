@@ -20,6 +20,11 @@ android {
     compileSdk 36
     buildToolsVersion '36.0.0'
 
+    // 预置与独立部署共用同一份 AIDL，启用 Binder 接口生成。
+    buildFeatures {
+        aidl true
+    }
+
     defaultConfig {
         applicationId 'com.aimeta.gamegen'
         minSdk 26
