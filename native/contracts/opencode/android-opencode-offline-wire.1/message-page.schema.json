@@ -1,0 +1,1624 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Android OpenCode 1.3.14 offline message page",
+  "$comment": "Wire extension of gg-android-opencode-offline-session/1. Validate relational identities separately.",
+  "x-opencode-source": {
+    "sourceRevision": "cc50b778eb1dfb909b667af0d08d26ba88e8e529",
+    "openApiSha256": "sha256:05be7298de072704de1b1d1b7140dab4c42c51cc96be5493b97f576de82c677e",
+    "method": "GET",
+    "path": "/session/{sessionID}/message",
+    "status": 200
+  },
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "info": {
+        "$ref": "#/$defs/Message"
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Part"
+        }
+      }
+    },
+    "required": [
+      "info",
+      "parts"
+    ],
+    "additionalProperties": false
+  },
+  "maxItems": 256,
+  "$defs": {
+    "APIError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "APIError"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "statusCode": {
+              "type": "number"
+            },
+            "isRetryable": {
+              "type": "boolean"
+            },
+            "responseHeaders": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "responseBody": {
+              "type": "string"
+            },
+            "metadata": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "message",
+            "isRetryable"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "AgentPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "agent"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "start": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "end": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "value",
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "AssistantMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "const": "assistant"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "number"
+            },
+            "completed": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": false
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthError"
+            },
+            {
+              "$ref": "#/$defs/UnknownError"
+            },
+            {
+              "$ref": "#/$defs/MessageOutputLengthError"
+            },
+            {
+              "$ref": "#/$defs/MessageAbortedError"
+            },
+            {
+              "$ref": "#/$defs/StructuredOutputError"
+            },
+            {
+              "$ref": "#/$defs/ContextOverflowError"
+            },
+            {
+              "$ref": "#/$defs/APIError"
+            }
+          ]
+        },
+        "parentID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "modelID": {
+          "type": "string"
+        },
+        "providerID": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "path": {
+          "type": "object",
+          "properties": {
+            "cwd": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cwd",
+            "root"
+          ],
+          "additionalProperties": false
+        },
+        "summary": {
+          "type": "boolean"
+        },
+        "cost": {
+          "type": "number"
+        },
+        "tokens": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "number"
+            },
+            "input": {
+              "type": "number"
+            },
+            "output": {
+              "type": "number"
+            },
+            "reasoning": {
+              "type": "number"
+            },
+            "cache": {
+              "type": "object",
+              "properties": {
+                "read": {
+                  "type": "number"
+                },
+                "write": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "read",
+                "write"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "input",
+            "output",
+            "reasoning",
+            "cache"
+          ],
+          "additionalProperties": false
+        },
+        "structured": {},
+        "variant": {
+          "type": "string"
+        },
+        "finish": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "role",
+        "time",
+        "parentID",
+        "modelID",
+        "providerID",
+        "mode",
+        "agent",
+        "path",
+        "cost",
+        "tokens"
+      ],
+      "additionalProperties": false
+    },
+    "CompactionPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "compaction"
+        },
+        "auto": {
+          "type": "boolean"
+        },
+        "overflow": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "auto"
+      ],
+      "additionalProperties": false
+    },
+    "ContextOverflowError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "ContextOverflowError"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "responseBody": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "FileDiff": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        },
+        "additions": {
+          "type": "number"
+        },
+        "deletions": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "added",
+            "deleted",
+            "modified"
+          ]
+        }
+      },
+      "required": [
+        "file",
+        "before",
+        "after",
+        "additions",
+        "deletions"
+      ],
+      "additionalProperties": false
+    },
+    "FilePart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "file"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/FilePartSource"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "mime",
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "FilePartSource": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FileSource"
+        },
+        {
+          "$ref": "#/$defs/SymbolSource"
+        },
+        {
+          "$ref": "#/$defs/ResourceSource"
+        }
+      ]
+    },
+    "FilePartSourceText": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "end": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "value",
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "FileSource": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/FilePartSourceText"
+        },
+        "type": {
+          "type": "string",
+          "const": "file"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "type",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "JSONSchema": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "Message": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UserMessage"
+        },
+        {
+          "$ref": "#/$defs/AssistantMessage"
+        }
+      ]
+    },
+    "MessageAbortedError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "MessageAbortedError"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "MessageOutputLengthError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "MessageOutputLengthError"
+        },
+        "data": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "OutputFormat": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OutputFormatText"
+        },
+        {
+          "$ref": "#/$defs/OutputFormatJsonSchema"
+        }
+      ]
+    },
+    "OutputFormatJsonSchema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "json_schema"
+        },
+        "schema": {
+          "$ref": "#/$defs/JSONSchema"
+        },
+        "retryCount": {
+          "default": 2,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "type",
+        "schema"
+      ],
+      "additionalProperties": false
+    },
+    "OutputFormatText": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "text"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "Part": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TextPart"
+        },
+        {
+          "$ref": "#/$defs/SubtaskPart"
+        },
+        {
+          "$ref": "#/$defs/ReasoningPart"
+        },
+        {
+          "$ref": "#/$defs/FilePart"
+        },
+        {
+          "$ref": "#/$defs/ToolPart"
+        },
+        {
+          "$ref": "#/$defs/StepStartPart"
+        },
+        {
+          "$ref": "#/$defs/StepFinishPart"
+        },
+        {
+          "$ref": "#/$defs/SnapshotPart"
+        },
+        {
+          "$ref": "#/$defs/PatchPart"
+        },
+        {
+          "$ref": "#/$defs/AgentPart"
+        },
+        {
+          "$ref": "#/$defs/RetryPart"
+        },
+        {
+          "$ref": "#/$defs/CompactionPart"
+        }
+      ]
+    },
+    "PatchPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "patch"
+        },
+        "hash": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "hash",
+        "files"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderAuthError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "ProviderAuthError"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "providerID": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "providerID",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "Range": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "number"
+            },
+            "character": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "line",
+            "character"
+          ],
+          "additionalProperties": false
+        },
+        "end": {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "number"
+            },
+            "character": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "line",
+            "character"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "ReasoningPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "reasoning"
+        },
+        "text": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "text",
+        "time"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceSource": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/FilePartSourceText"
+        },
+        "type": {
+          "type": "string",
+          "const": "resource"
+        },
+        "clientName": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "type",
+        "clientName",
+        "uri"
+      ],
+      "additionalProperties": false
+    },
+    "RetryPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "retry"
+        },
+        "attempt": {
+          "type": "number"
+        },
+        "error": {
+          "$ref": "#/$defs/APIError"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "attempt",
+        "error",
+        "time"
+      ],
+      "additionalProperties": false
+    },
+    "SnapshotPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "snapshot"
+        },
+        "snapshot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "StepFinishPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "step-finish"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "cost": {
+          "type": "number"
+        },
+        "tokens": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "number"
+            },
+            "input": {
+              "type": "number"
+            },
+            "output": {
+              "type": "number"
+            },
+            "reasoning": {
+              "type": "number"
+            },
+            "cache": {
+              "type": "object",
+              "properties": {
+                "read": {
+                  "type": "number"
+                },
+                "write": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "read",
+                "write"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "input",
+            "output",
+            "reasoning",
+            "cache"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "reason",
+        "cost",
+        "tokens"
+      ],
+      "additionalProperties": false
+    },
+    "StepStartPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "step-start"
+        },
+        "snapshot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "StructuredOutputError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "StructuredOutputError"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "retries": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "message",
+            "retries"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "SubtaskPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "subtask"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "properties": {
+            "providerID": {
+              "type": "string"
+            },
+            "modelID": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "providerID",
+            "modelID"
+          ],
+          "additionalProperties": false
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "prompt",
+        "description",
+        "agent"
+      ],
+      "additionalProperties": false
+    },
+    "SymbolSource": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/FilePartSourceText"
+        },
+        "type": {
+          "type": "string",
+          "const": "symbol"
+        },
+        "path": {
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/Range"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "text",
+        "type",
+        "path",
+        "range",
+        "name",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "TextPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "text"
+        },
+        "text": {
+          "type": "string"
+        },
+        "synthetic": {
+          "type": "boolean"
+        },
+        "ignored": {
+          "type": "boolean"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start"
+          ],
+          "additionalProperties": false
+        },
+        "metadata": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "ToolPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "const": "tool"
+        },
+        "callID": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ToolState"
+        },
+        "metadata": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "callID",
+        "tool",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "ToolState": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolStatePending"
+        },
+        {
+          "$ref": "#/$defs/ToolStateRunning"
+        },
+        {
+          "$ref": "#/$defs/ToolStateCompleted"
+        },
+        {
+          "$ref": "#/$defs/ToolStateError"
+        }
+      ]
+    },
+    "ToolStateCompleted": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "completed"
+        },
+        "input": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "output": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            },
+            "compacted": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilePart"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "output",
+        "title",
+        "metadata",
+        "time"
+      ],
+      "additionalProperties": false
+    },
+    "ToolStateError": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "error"
+        },
+        "input": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "error": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "error",
+        "time"
+      ],
+      "additionalProperties": false
+    },
+    "ToolStatePending": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "pending"
+        },
+        "input": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "raw": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "raw"
+      ],
+      "additionalProperties": false
+    },
+    "ToolStateRunning": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "running"
+        },
+        "input": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "title": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "time"
+      ],
+      "additionalProperties": false
+    },
+    "UnknownError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "UnknownError"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "UserMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "sessionID": {
+          "type": "string",
+          "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "const": "user"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": false
+        },
+        "format": {
+          "$ref": "#/$defs/OutputFormat"
+        },
+        "summary": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "diffs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FileDiff"
+              }
+            }
+          },
+          "required": [
+            "diffs"
+          ],
+          "additionalProperties": false
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "properties": {
+            "providerID": {
+              "type": "string"
+            },
+            "modelID": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "providerID",
+            "modelID"
+          ],
+          "additionalProperties": false
+        },
+        "system": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "variant": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "role",
+        "time",
+        "agent",
+        "model"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

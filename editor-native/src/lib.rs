@@ -64,10 +64,11 @@ mod h5_process;
 mod h5_receipt;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod h5_save;
+pub mod agent_profile;
+pub mod opencode_agent;
 pub mod opencode_archive;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod opencode_install;
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod opencode_session;
 
 use core_host::CoreHost;

@@ -17,6 +17,8 @@ egui = "=0.37.0"
 winit = { version = "=0.30.13", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.145"
+# 仅用于 Android OpenCode 消息页的冻结 Draft 2020-12 校验；关闭网络与文件引用。
+jsonschema = { version = "=0.61.2", default-features = false }
 sha2 = "=0.10.9"
 uuid = { version = "=1.18.1", features = ["v4"] }
 unicode-width = "=0.2.3"
@@ -42,3 +44,7 @@ jni = "=0.22.4"
 roxmltree = "=0.21.2"
 libc = "=0.2.191"
 wgpu = { version = "=30.0.0", default-features = false, features = ["vulkan", "wgsl"] }
+
+[build-dependencies]
+# 构建期核对随源码消息 Schema 的原字节摘要。
+sha2 = "=0.10.9"

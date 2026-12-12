@@ -165,6 +165,11 @@ impl<'a> WindowsEndpoint<'a> {
         Ok(())
     }
 
+    /// 受管服务从同一已核端点构造 HTTP 请求，不重新解析或改变地址。
+    pub fn address(&self) -> SocketAddrV4 {
+        self.endpoint
+    }
+
     /// 建连前后核验；此方法不发送请求、Basic 凭据或其他字节。
     pub fn connect_verified(&self, deadline: Instant) -> Result<TcpStream> {
         remaining(deadline)?;

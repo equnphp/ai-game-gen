@@ -1,7 +1,7 @@
 //! 打开工程后的工作区：新设计稿的外壳（侧栏、工作区栏、页面内容）与导航。
 //! 已有页面（场景编辑、资源、工作流、发布）先嵌入工作区，新画板逐个接入；
 //! 尚未实现的页面如实说明，不用示例数据冒充结果。
-use super::{Action, Editor, Workspace};
+use super::{Action, Editor, OpenCodePending, Workspace};
 use crate::{
     chat_panel::{self, ChatFacts, ChatIntent, ChatMessage, ReadScope, Speaker},
     design::{self, ButtonKind, Tone},
@@ -696,15 +696,15 @@ impl Editor {
         });
     }
 
-    /// 对话创作页。当前没有模型服务：保持离线状态，用户的发言照常进入记录。
+    /// 对话入口先经过受管宿主；未提交时保留草稿，不以固定助手文案冒充模型结果。
     fn chat_page(&mut self, ui: &mut egui::Ui) {
+        self.poll_opencode();
         let copy = self.map_copy;
-        let offline = || ChatMessage {
-            speaker: Speaker::Assistant,
-            text: copy.t("chat.offline.assistant.1").to_owned(),
-        };
         if self.chat_messages.is_empty() {
-            self.chat_messages.push(offline());
+            self.chat_messages.push(ChatMessage {
+                speaker: Speaker::Assistant,
+                text: copy.t("chat.offline.assistant.1").to_owned(),
+            });
         }
         let revision = format!("r{}", self.view.head);
         let stages = Vec::new();
@@ -712,17 +712,140 @@ impl Editor {
             saved_revision: &revision,
             stages: &stages,
             confirm_enabled: false,
-            busy: self.busy,
+            busy: self.busy || self.opencode_pending.is_some(),
             read_scope: ReadScope::Project,
         };
         let intent = self.chat.show(ui, copy, &self.chat_messages, facts);
         if let Some(ChatIntent::Send(text)) = intent {
-            self.chat_messages.push(ChatMessage { speaker: Speaker::User, text });
-            self.chat_messages.push(offline());
+            self.start_opencode_turn(text);
         }
-        if !self.notice.is_empty() {
+        for text in [self.opencode_notice.as_ref().map(|(_, text)| text.as_str()),
+                     (!self.notice.is_empty()).then_some(self.notice.as_str())].into_iter().flatten() {
             ui.add_space(4.);
-            ui.label(RichText::new(&self.notice).size(12.).color(design::RED));
+            ui.label(RichText::new(text).size(12.).color(design::RED));
+        }
+        if let Some((code, _)) = &self.opencode_notice {
+            ui.monospace(code);
+        }
+    }
+
+    fn start_opencode_turn(&mut self, text: String) {
+        self.opencode_notice = None;
+        let Some(_) = self.view.project_id.as_deref().and_then(|value| Uuid::parse_str(value).ok()) else {
+            self.opencode_notice = Some(("PROJECT_REQUIRED".into(), self.map_copy.t("chat.error.component").into()));
+            self.chat.set_input(text);
+            return;
+        };
+        if self.opencode_pending.is_some() {
+            self.chat.set_input(text);
+            self.opencode_notice = Some(("OPENCODE_BUSY".into(), self.map_copy.t("pBusy").into()));
+            return;
+        }
+        if text.trim().is_empty() || text.len() > 4096 {
+            self.chat.set_input(text);
+            self.opencode_notice = Some(("OPENCODE_PROMPT_INVALID".into(), self.map_copy.t("chat.offline.assistant.1").into()));
+            return;
+        }
+        let local_session_id = self.opencode_local_session.unwrap_or_else(Uuid::new_v4);
+        self.submit_opencode(local_session_id, Some(text), true);
+    }
+
+    fn submit_opencode(&mut self, local_session_id: Uuid, text: Option<String>, creating: bool) {
+        self.opencode_notice = None;
+        let project = self.view.project_id.as_deref().and_then(|value| Uuid::parse_str(value).ok());
+        let request_id = Uuid::new_v4();
+        let method = if creating {
+            gamegen_editor_native::opencode_agent::Method::CreateSession { local_session_id }
+        } else {
+            gamegen_editor_native::opencode_agent::Method::SendMessage {
+                local_session_id,
+                text: text.clone().unwrap_or_default(),
+            }
+        };
+        let Some(project) = project else {
+            self.chat.set_input(text.unwrap_or_default());
+            self.opencode_notice = Some(("PROJECT_REQUIRED".into(), self.map_copy.t("chat.error.component").into()));
+            return;
+        };
+        let request = gamegen_editor_native::opencode_agent::Request { request_id, project_id: project, method };
+        let pending = OpenCodePending { local_session_id, request_id, text, creating };
+        let submitted = self.opencode.as_ref().map(|controller| controller.submit(request));
+        match submitted {
+            Some(Ok(())) => self.opencode_pending = Some(pending),
+            Some(Err(failure)) => {
+                self.chat.set_input(pending.text.unwrap_or_default());
+                self.show_opencode_failure(&failure);
+            }
+            None => {
+                self.chat.set_input(pending.text.unwrap_or_default());
+                self.show_opencode_failure(&gamegen_editor_native::opencode_agent::Failure::not_submitted("OPENCODE_HOST_UNAVAILABLE"));
+            }
+        }
+    }
+
+    fn show_opencode_failure(&mut self, failure: &gamegen_editor_native::opencode_agent::Failure) {
+        use gamegen_editor_native::opencode_agent::Submission;
+        self.chat.set_phase(if failure.outcome == Submission::NotSubmitted {
+            chat_panel::ChatPhase::Offline
+        } else {
+            chat_panel::ChatPhase::Unknown
+        });
+        self.opencode_notice = Some((failure.code.clone(), self.map_copy.t(failure.message_key()).into()));
+    }
+
+    pub(super) fn poll_opencode(&mut self) {
+        let project = self.view.project_id.as_deref().and_then(|value| Uuid::parse_str(value).ok());
+        if self.opencode_project != project {
+            self.opencode = None;
+            self.opencode_project = project;
+            self.opencode_capabilities = None;
+            self.opencode_local_session = None;
+            self.opencode_pending = None;
+            self.opencode_notice = None;
+        }
+        if project.is_some() && self.opencode.is_none() && self.place == shell::Place::Chat {
+            let Some(private_root) = self.projects_root.parent() else { return };
+            self.opencode = Some(gamegen_editor_native::opencode_agent::Controller::start(private_root.to_path_buf(), None));
+        }
+        let Some(controller) = self.opencode.as_mut() else { return };
+        for response in controller.poll() {
+            match response {
+                gamegen_editor_native::opencode_agent::Response::Capabilities(result) => {
+                    if matches!(&result, Ok(value) if value.runtime_ready && value.model_ready)
+                        && self.chat.phase() == chat_panel::ChatPhase::Offline {
+                        self.chat.set_phase(chat_panel::ChatPhase::Consult);
+                    }
+                    self.opencode_capabilities = Some(result);
+                }
+                gamegen_editor_native::opencode_agent::Response::Finished { request_id, result } => {
+                    let Some(pending) = self.opencode_pending.take_if(|value| value.request_id == request_id) else { continue };
+                    match result {
+                        Err(failure) => {
+                            if failure.outcome == gamegen_editor_native::opencode_agent::Submission::NotSubmitted {
+                                self.chat.set_input(pending.text.unwrap_or_default());
+                            }
+                            self.show_opencode_failure(&failure);
+                        }
+                        Ok(value) if value["ok"] == true => {
+                            self.opencode_local_session = Some(pending.local_session_id);
+                            if pending.creating && let Some(text) = pending.text {
+                                self.submit_opencode(pending.local_session_id, Some(text), false);
+                            } else {
+                                if let Some(text) = pending.text {
+                                    self.chat_messages.push(ChatMessage { speaker: Speaker::User, text });
+                                }
+                                self.chat.set_phase(chat_panel::ChatPhase::Consult);
+                                self.opencode_notice = None;
+                            }
+                        }
+                        Ok(_) => self.show_opencode_failure(&gamegen_editor_native::opencode_agent::Failure {
+                            code: "OPENCODE_REPLY_INVALID".into(),
+                            outcome: gamegen_editor_native::opencode_agent::Submission::SubmittedUnknown,
+                            retryable: false,
+                        }),
+                    }
+                }
+            }
         }
     }
 

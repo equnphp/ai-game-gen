@@ -12,7 +12,7 @@ use std::{
 };
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
-const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_HEADERS: usize = 16 * 1024;
 const DEFAULT_MESSAGE_LIMIT: u16 = 100;
 
@@ -117,7 +117,61 @@ impl<'a, S: VerifiedService> ReadOnlySessionClient<'a, S> {
         Ok(())
     }
 
-    fn get(&self, request: &Request, timeout: Duration) -> Result<Vec<u8>> {
+    /// 生命周期 POST 与 GET 使用同一端点、代次和凭据核验，响应仍须是 JSON。
+    pub(super) fn post(&self, request: &Request, timeout: Duration) -> Result<Vec<u8>> {
+        self.post_request(request, timeout, false)
+    }
+
+    /// prompt_async 只返回 204；该方法不读取或伪造 JSON 模型结果。
+    pub(super) fn post_no_content(&self, request: &Request, timeout: Duration) -> Result<()> {
+        self.post_request(request, timeout, true).map(|_| ())
+    }
+
+    fn post_request(
+        &self,
+        request: &Request,
+        timeout: Duration,
+        allow_204: bool,
+    ) -> Result<Vec<u8>> {
+        self.check_epoch()?;
+        let addr = self.service.address();
+        if addr.ip() != &Ipv4Addr::LOCALHOST || addr.port() == 0 {
+            return Err("OPENCODE_HTTP_ENDPOINT_INVALID".into());
+        }
+        let body = request.body().ok_or("OPENCODE_HTTP_ROUTE_DENIED")?;
+        if request.method() != Method::Post || body.is_empty() || body.len() > 65_536 {
+            return Err("OPENCODE_HTTP_ROUTE_DENIED".into());
+        }
+        let deadline = Instant::now() + timeout;
+        let stream = self.service.connect_verified(deadline)?;
+        let io_error = |_| "OPENCODE_HTTP_ENDPOINT_INVALID";
+        if stream.peer_addr().map_err(io_error)? != SocketAddr::V4(addr)
+            || !matches!(stream.local_addr().map_err(io_error)?, SocketAddr::V4(local)
+                if local.ip() == &Ipv4Addr::LOCALHOST)
+        {
+            return Err("OPENCODE_HTTP_ENDPOINT_INVALID".into());
+        }
+        self.check_epoch()?;
+        stream.set_nonblocking(false).map_err(http_io)?;
+        let token = self.service.basic_token();
+        if token.is_empty()
+            || token.len() > 1024
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        {
+            return Err("OPENCODE_HTTP_BASIC_INVALID".into());
+        }
+        let mut socket = DeadlineSocket { stream, deadline };
+        write!(socket,
+            "POST {} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Basic {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            request.relative_path(), body.len()).map_err(http_io)?;
+        socket.write_all(body).map_err(http_io)?;
+        let body = read_response(&mut BufReader::new(socket), allow_204)?;
+        self.check_epoch()?;
+        Ok(body)
+    }
+    pub(super) fn get(&self, request: &Request, timeout: Duration) -> Result<Vec<u8>> {
         self.check_epoch()?;
         let addr = self.service.address();
         if addr.ip() != &Ipv4Addr::LOCALHOST || addr.port() == 0 {
@@ -154,7 +208,7 @@ impl<'a, S: VerifiedService> ReadOnlySessionClient<'a, S> {
             request.relative_path(),
         )
         .map_err(http_io)?;
-        let body = read_response(&mut BufReader::new(socket))?;
+        let body = read_response(&mut BufReader::new(socket), false)?;
         self.check_epoch()?;
         Ok(body)
     }
@@ -202,7 +256,7 @@ fn http_io(error: io::Error) -> &'static str {
 }
 
 // 只接收 JSON 响应。分别限定首部、分块元数据和去帧后的字节数。
-fn read_response(input: &mut impl BufRead) -> Result<Vec<u8>> {
+fn read_response(input: &mut impl BufRead, allow_204: bool) -> Result<Vec<u8>> {
     let mut budget = MAX_HEADERS;
     let status = read_line(input, &mut budget)?;
     let mut words = status.splitn(3, ' ');
@@ -215,6 +269,7 @@ fn read_response(input: &mut impl BufRead) -> Result<Vec<u8>> {
         .and_then(|code| code.parse::<u16>().ok());
     match code {
         Some(200) => {}
+        Some(204) if allow_204 => {}
         Some(300..=399) => return Err("OPENCODE_HTTP_REDIRECT".into()),
         Some(401 | 403) => return Err("OPENCODE_HTTP_AUTH_REJECTED".into()),
         Some(404) => return Err("OPENCODE_HTTP_NOT_FOUND".into()),
@@ -262,8 +317,15 @@ fn read_response(input: &mut impl BufRead) -> Result<Vec<u8>> {
             json = true;
         }
     }
-    if !json || (chunked && length.is_some()) {
+    if (!json && code != Some(204)) || (chunked && length.is_some()) {
         return Err("OPENCODE_HTTP_INVALID_RESPONSE".into());
+    }
+    if code == Some(204) {
+        // 204 必须无消息体；任何非零长度、分块或尾随内容都不是已受理回执。
+        if chunked || length.is_some_and(|value| value != 0) {
+            return Err("OPENCODE_HTTP_INVALID_RESPONSE".into());
+        }
+        return Ok(Vec::new());
     }
     if chunked {
         return read_chunks(input);

@@ -332,6 +332,42 @@
     "Iniciar une nueva solicitud",
     "Lancer une nouvelle demande"
   ],
+  "chat.error.component": [
+    "OpenCode is not installed or enabled in GameGen.",
+    "GameGen 尚未安装或启用 OpenCode。",
+    "GameGen 尚未安裝或啟用 OpenCode。",
+    "GameGen に OpenCode がインストールまたは有効化されていません。",
+    "GameGen에 OpenCode를 설치하거나 사용 설정하지 않았습니다.",
+    "OpenCode no está instalado o activado en GameGen.",
+    "OpenCode n’est pas installé ou activé dans GameGen."
+  ],
+  "chat.error.isolation": [
+    "The isolated OpenCode service is unavailable on this device.",
+    "此设备上的 OpenCode 隔离服务不可用。",
+    "此裝置上的 OpenCode 隔離服務無法使用。",
+    "このデバイスでは OpenCode の分離サービスを利用できません。",
+    "이 기기에서는 OpenCode 격리 서비스를 사용할 수 없습니다.",
+    "El servicio aislado de OpenCode no está disponible en este dispositivo.",
+    "Le service isolé OpenCode est indisponible sur cet appareil."
+  ],
+  "chat.error.model": [
+    "No model is configured and available for GameGen.",
+    "GameGen 尚未配置可用模型。",
+    "GameGen 尚未設定可用模型。",
+    "GameGen で利用可能なモデルが設定されていません。",
+    "GameGen에 사용 가능한 모델이 설정되지 않았습니다.",
+    "No hay ningún modelo configurado y disponible para GameGen.",
+    "Aucun modèle configuré n’est disponible pour GameGen."
+  ],
+  "chat.error.ipc": [
+    "The on-device OpenCode service is unavailable.",
+    "本机 OpenCode 服务不可用。",
+    "本機 OpenCode 服務無法使用。",
+    "端末内の OpenCode サービスを利用できません。",
+    "기기 내 OpenCode 서비스를 사용할 수 없습니다.",
+    "El servicio OpenCode del dispositivo no está disponible.",
+    "Le service OpenCode de l’appareil est indisponible."
+  ],
   "chat.offline.pending": [
     "Local work is available",
     "保留本机路径",

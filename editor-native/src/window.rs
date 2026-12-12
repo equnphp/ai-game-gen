@@ -6,6 +6,7 @@ use crate::{
     workflow_panel,
 };
 use eframe::egui;
+use uuid::Uuid;
 use std::{path::PathBuf, sync::mpsc};
 
 #[cfg(not(target_os = "android"))]
@@ -54,6 +55,12 @@ pub(crate) fn open(
                 place: shell::Place::Scene,
                 chat: Default::default(),
                 chat_messages: Vec::new(),
+                opencode: None,
+                opencode_project: None,
+                opencode_capabilities: None,
+                opencode_local_session: None,
+                opencode_pending: None,
+                opencode_notice: None,
                 scene: Default::default(),
                 workflow: Default::default(),
                 capture: Default::default(),
@@ -145,6 +152,13 @@ struct Editor {
     place: shell::Place,
     chat: chat_panel::ChatPanel,
     chat_messages: Vec<chat_panel::ChatMessage>,
+    opencode: Option<gamegen_editor_native::opencode_agent::Controller>,
+    opencode_project: Option<Uuid>,
+    opencode_capabilities: Option<Result<gamegen_editor_native::opencode_agent::Capabilities,
+        gamegen_editor_native::opencode_agent::Failure>>,
+    opencode_local_session: Option<Uuid>,
+    opencode_pending: Option<OpenCodePending>,
+    opencode_notice: Option<(String, String)>,
     /// 3D 场景页的树选择、工具与变换草稿。
     scene: scene_panel::ScenePanel,
     /// 场景文档读取请求尚未回执时登记的文档 id，避免重复发起。
@@ -190,6 +204,14 @@ struct Editor {
     board_heading: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OpenCodePending {
+    local_session_id: Uuid,
+    request_id: Uuid,
+    text: Option<String>,
+    creating: bool,
+}
+
 impl Editor {
     fn send(&mut self, action: Action) {
         if self.busy {
@@ -231,6 +253,7 @@ impl Editor {
         self.view.selected.is_some() && self.draft != self.saved_name()
     }
     fn receive(&mut self) {
+        self.poll_opencode();
         while let Ok(update) = self.updates.try_recv() {
             if let Some(panel) = &mut self.versions {
                 panel.receive(&update.view, &update.result);

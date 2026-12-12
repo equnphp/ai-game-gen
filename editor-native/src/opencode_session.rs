@@ -6,12 +6,44 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+#[cfg(windows)]
 #[path = "opencode_session/journal.rs"]
 mod durable;
+#[cfg(windows)]
 pub use durable::{ServiceStoreBinding, SessionJournal, StoredSession};
 
+#[cfg(windows)]
+#[path = "opencode_session/turn.rs"]
+mod turn;
+#[cfg(windows)]
+pub use turn::{StoredTurn, TurnIntent, TurnState};
+#[path = "opencode_session/android_wire.rs"]
+mod android_wire;
+pub use android_wire::*;
+
+#[path = "opencode_session/message_projection.rs"]
+mod message_projection;
+pub use message_projection::{ProjectedMessage, ProjectionSpeaker};
+
+/// 将已通过会话归属校验的消息页投影为纯文本，不执行任何工具或富文本。
+pub fn project_messages(messages: &[Value]) -> Result<Vec<ProjectedMessage>> {
+    message_projection::project(messages)
+}
+
+#[cfg(windows)]
+#[path = "opencode_session/lifecycle.rs"]
+mod lifecycle;
+#[cfg(windows)]
+pub use lifecycle::{CreateOutcome, create_or_recover};
+#[cfg(windows)]
+#[path = "opencode_session/prompt.rs"]
+mod prompt;
+#[cfg(windows)]
+pub use prompt::{PromptPlan, prepare_prompt, start_prompt};
+#[cfg(windows)]
 #[path = "opencode_session/read_only.rs"]
 mod read_only;
+#[cfg(windows)]
 pub use read_only::{ReadOnlySessionClient, SessionLookup, VerifiedService};
 // Windows 端点核验只确认受管进程与 IPv4 TCP 四元组；隔离、安装代次和凭据由可信宿主负责。
 #[cfg(windows)]
@@ -19,6 +51,11 @@ pub use read_only::{ReadOnlySessionClient, SessionLookup, VerifiedService};
 mod windows_verified;
 #[cfg(windows)]
 pub use windows_verified::WindowsEndpoint;
+#[cfg(windows)]
+#[path = "opencode_session/windows_service.rs"]
+mod windows_service;
+#[cfg(windows)]
+pub use windows_service::WindowsVerifiedService;
 
 pub const OPENAPI_SHA256: &str =
     "sha256:05be7298de072704de1b1d1b7140dab4c42c51cc96be5493b97f576de82c677e";

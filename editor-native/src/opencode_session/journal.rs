@@ -21,7 +21,7 @@ use std::{
 };
 
 const DB_NAME: &str = "opencode-session-v1.sqlite";
-const DB_VERSION: i64 = 1;
+const DB_VERSION: i64 = 2;
 const APPLICATION_ID: i64 = 0x47474f43;
 const SCHEMA: &str = "
 CREATE TABLE service_store(
@@ -46,6 +46,19 @@ CREATE TABLE session_record(
 ) STRICT;
 CREATE INDEX sessions_by_store ON session_record(store_id, local_session_id);
 CREATE INDEX pending_by_store ON session_record(store_id, phase, local_session_id);
+";
+const TURN_SCHEMA: &str = "
+CREATE TABLE turn_record(
+    request_id TEXT PRIMARY KEY NOT NULL,
+    local_session_id TEXT NOT NULL REFERENCES session_record(local_session_id),
+    store_id TEXT NOT NULL REFERENCES service_store(store_id),
+    run_epoch TEXT NOT NULL REFERENCES run_epoch(epoch),
+    phase INTEGER NOT NULL CHECK(phase IN (0,1,2,3)),
+    record TEXT NOT NULL,
+    upstream_message_id TEXT NOT NULL,
+    UNIQUE(store_id, upstream_message_id)
+) STRICT;
+CREATE INDEX active_turns ON turn_record(store_id, local_session_id, phase);
 ";
 const SELECT_COLUMNS: &str = "SELECT local_session_id,request_id,run_epoch,phase,record,upstream_id
     FROM session_record WHERE store_id=?";
@@ -74,7 +87,7 @@ impl ServiceStoreBinding {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if ![
             &self.local_principal_id,
             &self.local_project_id,
@@ -113,10 +126,10 @@ pub struct StoredSession {
 
 /// 根目录由设备宿主提供并通过 ACL 与 service slot 分离。可用同一个根保存多个历史 store。
 pub struct SessionJournal {
-    db: Sqlite,
+    pub(super) db: Sqlite,
     _directory_leases: Vec<File>,
-    binding: ServiceStoreBinding,
-    run_epoch: Option<String>,
+    pub(super) binding: ServiceStoreBinding,
+    pub(super) run_epoch: Option<String>,
 }
 
 impl SessionJournal {
@@ -140,9 +153,18 @@ impl SessionJournal {
             match (application, version) {
                 (0, 0) if scalar(db, "SELECT COUNT(*) FROM sqlite_schema", &[])? == 0 => {
                     db.exec(SCHEMA)?;
+                    db.exec(TURN_SCHEMA)?;
                     db.exec(&format!(
                         "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={DB_VERSION};"
                     ))?;
+                }
+                (APPLICATION_ID, 1) => {
+                    // v1 只含会话表；在同一宿主私有库内增补轮次意图，不重写旧会话。
+                    if scalar(db, "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='turn_record'", &[])? != 0 {
+                        return Err("OPENCODE_JOURNAL_SCHEMA_MISMATCH".into());
+                    }
+                    db.exec(TURN_SCHEMA)?;
+                    db.exec("PRAGMA user_version=2;")?;
                 }
                 (APPLICATION_ID, DB_VERSION) => {}
                 _ => return Err("OPENCODE_JOURNAL_SCHEMA_MISMATCH".into()),
@@ -281,7 +303,7 @@ impl SessionJournal {
         })
     }
 
-    fn current_epoch<'a>(&'a self, db: &Sqlite) -> Result<&'a str> {
+    pub(super) fn current_epoch<'a>(&'a self, db: &Sqlite) -> Result<&'a str> {
         let epoch = self
             .run_epoch
             .as_deref()
@@ -447,11 +469,11 @@ fn upstream_id(state: &SessionState) -> Option<&str> {
     }
 }
 
-fn encode(value: &impl Serialize) -> Result<String> {
+pub(super) fn encode(value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|_| "OPENCODE_JOURNAL_CORRUPT".into())
 }
 
-fn scalar(db: &Sqlite, sql: &str, params: &[Value]) -> Result<i64> {
+pub(super) fn scalar(db: &Sqlite, sql: &str, params: &[Value]) -> Result<i64> {
     match db.query(sql, params)?.as_slice() {
         [row] if row.len() == 1 => row[0]
             .as_i64()
@@ -460,7 +482,7 @@ fn scalar(db: &Sqlite, sql: &str, params: &[Value]) -> Result<i64> {
     }
 }
 
-fn changed_one(db: &Sqlite) -> Result<()> {
+pub(super) fn changed_one(db: &Sqlite) -> Result<()> {
     if scalar(db, "SELECT changes()", &[])? != 1 {
         return Err("OPENCODE_JOURNAL_TRANSITION_CONFLICT".into());
     }
