@@ -474,12 +474,31 @@ impl Editor {
             }
             Some(crate::apk_panel::Intent::Refresh) => self.send(Action::ApkFacts),
             Some(crate::apk_panel::Intent::Release(consumer)) => self.send(Action::ApkRelease(consumer)),
-            Some(crate::apk_panel::Intent::OpenDocument(locator)) => {
-                if let Err(code) = crate::android_entry::apk_export_open(&locator) {
-                    self.notice = code;
+            Some(crate::apk_panel::Intent::OpenDocument(job)) => {
+                // 一个待确认的打开动作只保留一个工单，避免连续点击重复调起系统。
+                if self.apk_open_ticket.is_none() {
+                    self.apk.set_open_failure(&job, None);
+                    match crate::android_entry::apk_export_open(&job) {
+                        Ok(ticket) => self.apk_open_ticket = Some((job, ticket)),
+                        Err(code) => self.apk.set_open_failure(&job, Some(code)),
+                    }
                 }
             }
             Some(crate::apk_panel::Intent::BackToSettings) | None => {}
+        }
+    }
+
+    /// 打开已验证产物的工单由宿主异步处理。仅把真实失败写到原作业结果页。
+    #[cfg(target_os = "android")]
+    pub(super) fn poll_apk_open(&mut self, ctx: &egui::Context) {
+        let Some((job, ticket)) = self.apk_open_ticket.take() else { return };
+        match crate::android_entry::apk_export_open_poll(&ticket) {
+            Ok(None) => {
+                self.apk_open_ticket = Some((job, ticket));
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Ok(Some(())) => {}
+            Err(code) => self.apk.set_open_failure(&job, Some(code)),
         }
     }
 

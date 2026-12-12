@@ -59,6 +59,8 @@ pub(crate) fn open(
                 capture: Default::default(),
                 publish: Default::default(),
                 apk: Default::default(),
+                #[cfg(target_os = "android")]
+                apk_open_ticket: None,
                 clip: Default::default(),
                 tuning: Default::default(),
                 imports: Default::default(),
@@ -157,6 +159,8 @@ struct Editor {
     publish: publish_panel::PublishPanel,
     /// APK 目标页的草稿、选项与后台导出作业进度。
     apk: crate::apk_panel::Panel,
+    #[cfg(target_os = "android")]
+    apk_open_ticket: Option<(String, String)>,
     /// 预告剪辑页的片段顺序、播放头与标题字幕。
     clip: clip_panel::ClipPanel,
     /// 试玩调参页的草稿、基准与审阅阶段。
@@ -830,6 +834,8 @@ crate::android_entry::run_pending();
 self.receive();
         // APK 导出作业在独立线程运行；每帧取出阶段事件，未结束时持续重绘。
         self.apk.poll(ui.ctx());
+        #[cfg(target_os = "android")]
+        self.poll_apk_open(ui.ctx());
         if ui
             .ctx()
             .data(|d| d.get_temp::<usize>(egui::Id::unique("theme-locale")))

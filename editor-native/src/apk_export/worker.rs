@@ -88,6 +88,19 @@ fn settle_ticket(port: &dyn HostPort, ticket: &str) -> Result<Value> {
     }
 }
 
+// 对外只投影验收字段，宿主私有回复中的 URI 永远不能进入公开回执。
+fn public_publish_receipt(ticket: &str, reply: &Value, signed: &Value) -> Result<Value> {
+    if reply["ok"] != true { return Err(reply["code"].as_str().unwrap_or("PUBLISH_FAILED").to_owned()); }
+    if reply["readbackSha256"] != signed["signedApkSha256"] || reply["readbackBytes"] != signed["signedApkBytes"] {
+        return Err("SAF_READBACK_MISMATCH".into());
+    }
+    let name = reply["documentIdentity"]["name"].as_str().filter(|value| !value.contains("://"));
+    Ok(json!({"effectId": ticket, "outputScopeHash": reply["outputScopeHash"],
+        "documentIdentity": {"name": name, "bytes": reply["documentIdentity"]["bytes"]},
+        "expectedSha256": signed["signedApkSha256"], "expectedBytes": signed["signedApkBytes"],
+        "readbackSha256": reply["readbackSha256"], "readbackBytes": reply["readbackBytes"]}))
+}
+
 /// 冻结的导出配置文档：正文原字节须与来源闭包登记的 contentHash 一致。
 #[derive(Clone, Debug)]
 pub(crate) struct ExportDocument {
@@ -286,7 +299,13 @@ impl Worker<'_> {
     }
 
     fn publish(&mut self, job_id: &str, signed: &Value, port: &dyn HostPort) -> Result<Value> {
-        self.jobs.begin(job_id, "publish", &digest(signed["signedApkSha256"].as_str().unwrap_or_default().as_bytes()))?;
+        let attempt = self.jobs.begin(job_id, "publish", &digest(signed["signedApkSha256"].as_str().unwrap_or_default().as_bytes()))?;
+        let effect = uuid::Uuid::new_v4().to_string();
+        // 工单 ID 由作业先确定并持久化，任何宿主调用之前均不可产生外部效果。
+        if let Err(code) = self.jobs.bind_publish_effect(job_id, attempt, &effect, signed) {
+            self.jobs.fail(job_id, "publish", &json!([{"code":code,"severity":"error"}]), false)?;
+            return Err(code);
+        }
         let signed_path = self.slot(job_id, &format!("attempt-{}", self.jobs.stage(job_id, "sign")?.attempt)).join("signed.apk");
         // 系统选择器的默认文件名取自已签名的应用名与版本；只保留安全字符，最终名称由用户决定。
         let identity = self.jobs.stage(job_id, "sign")?.receipt.map(|receipt| receipt["apkIdentity"].clone()).unwrap_or(Value::Null);
@@ -297,37 +316,29 @@ impl Worker<'_> {
         );
         // 保留用户的多语言名称，去掉路径分隔符、控制符及常见文件名禁用字符。
         suggested.retain(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
-        let request = json!({"signedPath": signed_path.to_string_lossy(), "expectedSha256": signed["signedApkSha256"],
+        // jobId 供 Android 私有日志关联目标；URI 不进入公开作业回执。
+        let request = json!({"jobId":job_id,"effectId":effect,"attempt":attempt,"signedPath": signed_path.to_string_lossy(), "expectedSha256": signed["signedApkSha256"],
             "expectedBytes": signed["signedApkBytes"], "suggestedName": if suggested.is_empty() { "game.apk".to_owned() } else { suggested }});
-        // 目的地一经确定就随失败诊断保留：外部文档可能已部分或完整写出，恢复时据此对账。
-        let mut destination = Value::Null;
         let outcome = (|| -> Result<Value> {
             let ticket = port.submit("publish", &request)?;
+            need(ticket == effect, "SAF_EFFECT_CONFLICT")?;
             let reply = settle_ticket(port, &ticket)?;
-            if !reply["grantLocator"].as_str().unwrap_or_default().is_empty() {
-                destination = reply["grantLocator"].clone();
-            }
-            if reply["ok"] != true { return Err(reply["code"].as_str().unwrap_or("PUBLISH_FAILED").to_owned()); }
-            if reply["readbackSha256"] != signed["signedApkSha256"] || reply["readbackBytes"] != signed["signedApkBytes"] {
-                return Err("SAF_READBACK_MISMATCH".into());
-            }
-            Ok(json!({"effectId": ticket, "grantLocator": reply["grantLocator"], "outputScopeHash": reply["outputScopeHash"],
-                "documentIdentity": reply["documentIdentity"], "expectedSha256": signed["signedApkSha256"],
-                "expectedBytes": signed["signedApkBytes"], "readbackSha256": reply["readbackSha256"], "readbackBytes": reply["readbackBytes"]}))
+            public_publish_receipt(&ticket, &reply, signed)
         })();
         match outcome {
             Ok(receipt) => {
-                let hash = receipt["readbackSha256"].as_str().unwrap_or_default().to_owned();
-                self.jobs.finish(job_id, "publish", &hash, &receipt)?;
+                // 正常结清也以原 attempt/effect 为条件并与 job 状态同事务提交。
+                self.jobs.finish_publish_normal(job_id, attempt, &effect, signed, &receipt)?;
                 Ok(receipt)
             }
             Err(code) => {
                 // 用户取消没有效果；提交后失败（SAF_CANCELLED 之外）按未知效果对账。
-                let unknown = code != "SAF_CANCELLED";
-                let mut diagnostic = json!({"code": code, "severity": "error"});
-                if !destination.is_null() {
-                    diagnostic["grantLocator"] = destination;
-                }
+                // 仅选择器取消或明确在创建前拒绝才是已知未执行；创建后异常保持 unknown。
+                let unknown = !matches!(code.as_str(), "SAF_CANCELLED" | "SAF_PICKER_BUSY" | "SAF_SOURCE_MISMATCH"
+                    | "SAF_JOURNAL_FAILED" | "SAF_UNAVAILABLE" | "SAF_REQUEST_INVALID" | "SAF_TREE_INVALID"
+                    | "SAF_PROVIDER_UNSUPPORTED" | "SAF_TREE_PERMISSION_REQUIRED" | "SAF_TREE_SUBDIRECTORY_REQUIRED"
+                    | "SAF_TREE_CREATE_UNSUPPORTED" | "SAF_NAME_EXISTS" | "SAF_TREE_LIMIT");
+                let diagnostic = json!({"code": code, "severity": "error"});
                 self.jobs.fail(job_id, "publish", &json!([diagnostic]), unknown)?;
                 return Err(code);
             }
@@ -581,6 +592,23 @@ fn compile(&mut self, job_id: &str) -> Result<Compiled> {
     }
 }
 
+/// 在私有作业端按已绑定原 effect 对账；绝不按文件名创建、重发或认领。
+pub(crate) fn reconcile_publish(jobs: &mut ApkJobs, job_id: &str, project: &str, branch: &str, port: &dyn HostPort) -> Result<Value> {
+    let expected = jobs.publish_recovery(job_id, project, branch)?;
+    // 传输异常无法证明目标无变化；保留原 effect 并明确回报 unknown。
+    let unknown = |code: String| json!({"status":"unknown","code":code,"effectId":expected["effectId"],"attempt":expected["attempt"]});
+    let ticket = match port.submit("reconcile", &expected) { Ok(value) => value, Err(code) => return Ok(unknown(code)) };
+    let reply = match settle_ticket(port, &ticket) { Ok(value) => value, Err(code) => return Ok(unknown(code)) };
+    if reply["ok"] != true {
+        let code = reply["code"].as_str().unwrap_or("SAF_RECONCILE_UNAVAILABLE");
+        // 历史宿主可能仍以 intent 返回 NOT_ATTEMPTED；在完成原执行者 fencing 前一律按 unknown。
+        return Ok(json!({"status":"unknown","code":code,"effectId":expected["effectId"],"attempt":expected["attempt"]}));
+    }
+    jobs.finish_publish_recovery(job_id, project, branch, &expected, &reply)?;
+    Ok(json!({"status":"verified","effectId":expected["effectId"],"attempt":expected["attempt"],
+        "readbackSha256":expected["signedApkSha256"],"readbackBytes":expected["signedApkBytes"]}))
+}
+
 /// 按逻辑名提供已登记文件的只读来源；不按名字打开任何路径。
 struct MapSource {
     files: BTreeMap<String, Vec<u8>>,
@@ -651,7 +679,7 @@ impl CancelSource for NeverCancel {
 }
 #[cfg(test)]
 mod port_tests {
-    use super::{HostPort, Result, settle_ticket};
+    use super::{HostPort, Result, settle_ticket, public_publish_receipt};
     use serde_json::{Value, json};
     use std::sync::{
         Mutex,
@@ -700,5 +728,24 @@ mod port_tests {
             error: Mutex::new(Some("ANDROID_HOST_CALL_FAILED".into())),
         };
         assert_eq!(settle_ticket(&port, "ticket-1").unwrap_err(), "ANDROID_HOST_CALL_FAILED");
+    }
+
+    #[test]
+    fn publish_receipt_does_not_expose_uri_and_rejects_failed_readback() {
+        let signed = json!({"signedApkSha256":"sha256:abc", "signedApkBytes":3});
+        let private = json!({"ok":true,"grantLocator":"content://private/target",
+            "outputScopeHash":"sha256:scope", "documentIdentity":{"uri":"content://private/target","name":"game.apk","bytes":3},
+            "readbackSha256":"sha256:abc","readbackBytes":3});
+        let receipt = public_publish_receipt("ticket", &private, &signed).unwrap();
+        assert!(!receipt.to_string().contains("content://private/target"));
+        let mut hostile_name = private.clone();
+        hostile_name["documentIdentity"]["name"] = json!("content://private/target");
+        assert!(!public_publish_receipt("ticket", &hostile_name, &signed).unwrap().to_string().contains("content://private/target"));
+        let mut mismatch = private.clone();
+        mismatch["readbackBytes"] = json!(2);
+        assert_eq!(public_publish_receipt("ticket", &mismatch, &signed).unwrap_err(), "SAF_READBACK_MISMATCH");
+        mismatch["ok"] = json!(false);
+        mismatch["code"] = json!("SAF_CANCELLED");
+        assert_eq!(public_publish_receipt("ticket", &mismatch, &signed).unwrap_err(), "SAF_CANCELLED");
     }
 }

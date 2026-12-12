@@ -25,8 +25,13 @@ impl HostPort for AndroidHostPort {
             Some("pending") => Ok(None),
             Some("done") => reply.get("reply").filter(|value| value.is_object())
                 .cloned().map(Some).ok_or_else(|| "HOST_RESPONSE_INVALID".to_owned()),
-            Some("failed") => Err(reply.get("code").and_then(Value::as_str)
-                .unwrap_or("HOST_FAILED").to_owned()),
+            // 保留结构化失败供 worker 区分取消和未知效果；禁止直接写入公开回执。
+            Some("failed") => {
+                let mut result = reply;
+                let object = result.as_object_mut().ok_or("HOST_RESPONSE_INVALID")?;
+                object.insert("ok".into(), Value::Bool(false));
+                Ok(Some(result))
+            },
             _ => Err("HOST_RESPONSE_INVALID".to_owned()),
         }
     }

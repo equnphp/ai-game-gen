@@ -214,17 +214,29 @@ pub(crate) struct Panel {
     /// 登记前失败留下的快照 consumer，逐个请 Core 释放。
     release: Vec<String>,
     message: Option<String>,
+    #[cfg(target_os = "android")]
+    open_failure: Option<String>,
 }
 
 impl Panel {
+    #[cfg(target_os = "android")]
+    pub(crate) fn set_open_failure(&mut self, job: &str, code: Option<String>) {
+        // 作业改变后，旧工单的迟到失败不得显示到新结果。
+        if self.run.as_ref().is_some_and(|run| run.job == job) {
+            self.open_failure = code;
+        }
+    }
+
     /// 每帧取出后台作业的事件；作业未结束时持续重绘。
     pub(crate) fn poll(&mut self, ctx: &egui::Context) {
         let mut outcome = None;
         if let Some(receiver) = &self.receiver {
             loop {
                 match receiver.try_recv() {
-                    Ok(Event::Started { job }) => {
-                        self.run = Some(Run { job, stages: Vec::new(), result: None });
+                    Ok(Event::Started { job, revision }) => {
+                        self.run = Some(Run { job, revision: Some(revision), ..Run::default() });
+                        #[cfg(target_os = "android")]
+                        { self.open_failure = None; }
                     }
                     Ok(Event::Release { consumer }) => {
                         self.release.push(consumer);
@@ -255,7 +267,7 @@ impl Panel {
         if let Some((job, result)) = outcome {
             let failed = result.is_err();
             if job.is_empty() && self.run.is_none() {
-                self.run = Some(Run { job, stages: Vec::new(), result: Some(result.clone()) });
+                self.run = Some(Run { job, result: Some(result.clone()), ..Run::default() });
             } else if let Some(run) = self.run.as_mut().filter(|run| run.job == job || job.is_empty()) {
                 run.result = Some(result.clone());
             }
@@ -364,9 +376,9 @@ impl Panel {
                         ui.set_width(ui.available_width().max(0.));
                         ui.spacing_mut().item_spacing.y = 0.;
                         if self.result_open && self.run.as_ref().is_some_and(|run| run.result.is_some()) {
-                            self.result_page(ui, copy, view, &mut intent);
+                            self.result_page(ui, copy, &mut intent);
                         } else if self.receiver.is_some() {
-                            self.progress_page(ui, copy, view);
+                            self.progress_page(ui, copy);
                         } else {
                             self.settings_page(ui, copy, view, facts, busy, catalog, &mut intent);
                         }
@@ -648,7 +660,7 @@ impl Panel {
     }
 
     /// 构建进行中：七个阶段逐项显示真实状态，完成前不显示结果。
-    fn progress_page(&mut self, ui: &mut egui::Ui, copy: Copy, view: &Snapshot) {
+    fn progress_page(&mut self, ui: &mut egui::Ui, copy: Copy) {
         header(ui, copy.t("apk.build.title"), copy.t("apk.build.note"));
         ui.add_space(14.);
         let run = self.run.clone().unwrap_or_default();
@@ -667,18 +679,18 @@ impl Panel {
         property_row(
             ui,
             copy.t("apk.build.snapshot"),
-            &format!("r{} · {}", view.head, short_job(&run.job)),
+            &format!("{} · {}", run_revision(&run), short_job(&run.job)),
         );
         ui.add_space(30.);
         wide_button(ui, copy.t("apk.b.locate"), false, ButtonKind::Primary);
     }
 
     /// 产物详情：成功时列出目标、摘要与写出位置；失败时列出未完成阶段与诊断。
-    fn result_page(&mut self, ui: &mut egui::Ui, copy: Copy, view: &Snapshot, intent: &mut Option<Intent>) {
+    fn result_page(&mut self, ui: &mut egui::Ui, copy: Copy, intent: &mut Option<Intent>) {
         header(ui, copy.t("apk.result.title"), copy.t("apk.result.title"));
         let Some(run) = self.run.clone() else { return };
         let Ok(report) = run.result.clone().unwrap_or_else(|| Err("APK_RESULT_UNAVAILABLE".into())) else {
-            self.failure(ui, copy, view, &run, intent);
+            self.failure(ui, copy, &run, intent);
             return;
         };
         let publish = report["stages"]
@@ -693,13 +705,13 @@ impl Panel {
             .unwrap_or(Value::Null);
         let complete = is_publish_complete(&report);
         ui.add_space(14.);
-        // 摘要行：文件名与对应的工程修订。
-        let name = view.name.clone();
+        // 摘要绑定作业快照和宿主实际写出的文档，工程随后改名或编辑也不会改变回执。
+        let name = publish["documentIdentity"]["name"].as_str().unwrap_or("—");
         ui.add_space(3.);
-        ui.label(RichText::new(format!("{name}.apk")).size(12.).strong().color(INK));
+        ui.label(RichText::new(name).size(12.).strong().color(INK));
         ui.add_space(2.);
         ui.label(
-            RichText::new(format!("{} r{}", copy.t("apk.result.generated"), view.head))
+            RichText::new(format!("{} {}", copy.t("apk.result.generated"), run_revision(&run)))
                 .size(11.)
                 .color(SUBDUED),
         );
@@ -716,7 +728,7 @@ impl Panel {
                 (copy.t("apk.result.actual"), copy.t("apk.v.viewProject").to_owned()),
                 (copy.t("apk.result.bytes"), format!("{} B", publish["readbackBytes"].as_u64().unwrap_or_default())),
                 ("SHA-256", publish["readbackSha256"].as_str().unwrap_or("—").to_owned()),
-                (copy.t("apk.result.location"), publish["grantLocator"].as_str().unwrap_or("—").to_owned()),
+                (copy.t("apk.result.location"), publish["documentIdentity"]["name"].as_str().unwrap_or("—").to_owned()),
                 (copy.t("apk.result.certificate"), certificate.to_owned()),
             ];
             property_header(ui, copy, 5);
@@ -734,23 +746,27 @@ impl Panel {
                 copy.t("apk.result.completeSub"),
                 &[("apk.result.open", ButtonKind::Primary), ("apk.result.keepEditing", ButtonKind::Default)],
             );
-            if picked == Some("apk.result.open")
-                && let Some(locator) = publish["grantLocator"].as_str().filter(|v| !v.is_empty())
-            {
-                *intent = Some(Intent::OpenDocument(locator.to_owned()));
+            if picked == Some("apk.result.open") {
+                // 已验目标只由 Android 宿主解析，结果页只传当前持久作业 ID。
+                *intent = Some(Intent::OpenDocument(run.job.clone()));
             }
             if picked == Some("apk.result.keepEditing") {
                 self.result_open = false;
                 *intent = Some(Intent::BackToSettings);
             }
+            #[cfg(target_os = "android")]
+            if let Some(error) = self.open_failure.as_deref() {
+                ui.add_space(6.);
+                ui.label(RichText::new(error).size(12.).color(design::RED));
+            }
             ui.add_space(30.);
             wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary);
             return;
         }
-        self.failure(ui, copy, view, &run, intent);
+        self.failure(ui, copy, &run, intent);
     }
 
-    fn failure(&mut self, ui: &mut egui::Ui, copy: Copy, view: &Snapshot, run: &Run, intent: &mut Option<Intent>) {
+    fn failure(&mut self, ui: &mut egui::Ui, copy: Copy, run: &Run, intent: &mut Option<Intent>) {
         let error = run.result.as_ref().and_then(|result| result.as_ref().err().cloned()).unwrap_or_default();
         let report = run.result.as_ref().and_then(|result| result.as_ref().ok()).cloned().unwrap_or(Value::Null);
         let failed: Vec<&Value> = report["stages"]
@@ -759,7 +775,7 @@ impl Panel {
             .unwrap_or_default();
         property_header(ui, copy, 1);
         ui.add_space(6.);
-        property_row(ui, copy.t("apk.result.actual"), &format!("r{} · {}", view.head, short_job(&run.job)));
+        property_row(ui, copy.t("apk.result.actual"), &format!("{} · {}", run_revision(run), short_job(&run.job)));
         ui.add_space(14.);
         let picked = state_card(
             ui,
@@ -856,6 +872,10 @@ fn short_fingerprint(fingerprint: &str) -> String {
 
 fn short_job(job: &str) -> String {
     job.chars().take(8).collect()
+}
+
+fn run_revision(run: &Run) -> String {
+    run.revision.as_ref().map_or_else(|| "—".to_owned(), |revision| format!("r{revision}"))
 }
 
 fn muted(text: &str, size: f32) -> RichText {
@@ -1255,13 +1275,14 @@ mod tests {
         let (send, receive) = channel::<Event>();
         panel.receiver = Some(receive);
         let ctx = egui::Context::default();
-        let _ = send.send(Event::Started { job: "job-1".into() });
+        let _ = send.send(Event::Started { job: "job-1".into(), revision: "7".into() });
         let _ = send.send(Event::Stage { job: "job-1".into(), stage: "prepare", state: "RUNNING" });
         let _ = send.send(Event::Stage { job: "job-1".into(), stage: "prepare", state: "SUCCEEDED" });
         let _ = send.send(Event::Stage { job: "job-1".into(), stage: "compile", state: "RUNNING" });
         panel.poll(&ctx);
         assert!(panel.running());
         let run = panel.run.clone().unwrap();
+        assert_eq!(run_revision(&run), "r7");
         assert_eq!(run.stages, vec![("prepare", "SUCCEEDED"), ("compile", "RUNNING")]);
         let _ = send.send(Event::Finished { job: "job-1".into(), result: Ok(json!({"stages":[]})) });
         panel.poll(&ctx);
@@ -1448,7 +1469,7 @@ mod tests {
         let (send, receive) = channel::<Event>();
         panel.receiver = Some(receive);
         send.send(Event::Stage { job:"active".into(), stage:"prepare", state:"RUNNING" }).unwrap();
-        send.send(Event::Started { job:"active".into() }).unwrap();
+        send.send(Event::Started { job: "active".into(), revision: "7".into() }).unwrap();
         send.send(Event::Stage { job:"foreign".into(), stage:"compile", state:"FAILED" }).unwrap();
         send.send(Event::Stage { job:"active".into(), stage:"prepare", state:"SUCCEEDED" }).unwrap();
         panel.poll(&egui::Context::default());
@@ -1462,7 +1483,7 @@ mod tests {
         let mut panel = Panel::default();
         let (send, receive) = channel::<Event>();
         panel.receiver = Some(receive);
-        send.send(Event::Started { job:"active".into() }).unwrap();
+        send.send(Event::Started { job: "active".into(), revision: "7".into() }).unwrap();
         send.send(Event::Finished { job:"foreign".into(), result:Ok(json!({"stages":[]})) }).unwrap();
         panel.poll(&egui::Context::default());
         // 无关作业不能结束当前接收器，否则真实结果会被丢弃。
@@ -1480,7 +1501,7 @@ mod tests {
         let mut panel = Panel::default();
         let (send, receive) = channel::<Event>();
         panel.receiver = Some(receive);
-        send.send(Event::Started { job: "active".into() }).unwrap();
+        send.send(Event::Started { job: "active".into(), revision: "7".into() }).unwrap();
         drop(send);
         panel.poll(&egui::Context::default());
         // 发送端退出后不存在未来事件，不能无限拦截返回和切换工程。

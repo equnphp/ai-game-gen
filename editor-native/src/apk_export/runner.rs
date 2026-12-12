@@ -209,7 +209,10 @@ fn run(
             return;
         }
     };
-    let _ = events.send(Event::Started { job: id.clone() });
+    let _ = events.send(Event::Started {
+        job: id.clone(),
+        revision: snapshot["headRevision"].as_str().unwrap_or_default().to_owned(),
+    });
     job = Some(id.clone());
     let result = (|| -> Result<Value> {
         let mut worker = Worker::new(&host, &mut jobs, installation.clone(), slots, project_root)?;
@@ -228,7 +231,36 @@ fn run(
             .iter()
             .map(|(stage, _)| {
                 jobs.stage(&id, stage).map(|row| {
-                    json!({"stage": stage, "state": row.state, "diagnostics": row.diagnostics, "receipt": row.receipt})
+                    let mut receipt = row.receipt;
+                    let mut diagnostics = row.diagnostics;
+                    if *stage == "publish" {
+                        // 旧成功回执只在宿主私有桥登记真实 URI，公开投影不得携带它。
+                        if row.state == "SUCCEEDED" {
+                            if let Some(value) = receipt.as_ref() {
+                                if let (Some(uri), Some(sha), Some(bytes)) = (value["grantLocator"].as_str(), value["readbackSha256"].as_str(), value["readbackBytes"].as_u64()) {
+                                    let _ = crate::android_entry::apk_export_register_legacy(&id, uri, sha, bytes);
+                                }
+                            }
+                            let status = crate::android_entry::apk_export_destination_status(&id)
+                                .unwrap_or_else(|_| "unavailable".to_owned());
+                            if let Some(object) = receipt.as_mut().and_then(Value::as_object_mut) {
+                                object.remove("grantLocator");
+                                if let Some(identity) = object.get_mut("documentIdentity").and_then(Value::as_object_mut) {
+                                    identity.remove("uri");
+                                }
+                                object.insert("destinationState".into(), json!(status));
+                            }
+                        }
+                        if let Some(items) = diagnostics.as_array_mut() {
+                            for item in items {
+                                if let Some(object) = item.as_object_mut() { object.remove("grantLocator"); object.remove("uri"); }
+                            }
+                        }
+                    }
+                    // 历史回执的嵌套信息和诊断也可能携带真实 URI。
+                    redact_private(&mut diagnostics);
+                    if let Some(value) = receipt.as_mut() { redact_private(value); }
+                    json!({"stage": stage, "state": row.state, "diagnostics": diagnostics, "receipt": receipt})
                 })
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -240,4 +272,35 @@ fn run(
         }))
     })();
     let _ = events.send(Event::Finished { job: job.unwrap_or_default(), result });
+}
+
+fn redact_private(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.remove("grantLocator"); object.remove("uri");
+            for child in object.values_mut() { redact_private(child); }
+        }
+        Value::Array(items) => for child in items { redact_private(child); },
+        Value::String(text) if text.contains("content://") => *text = "[private]".into(),
+        _ => {}
+    }
+}
+
+/// 私有恢复入口：调用方须传当前活动工程和分支，后台轮询原 effect；不新建文档。
+pub(crate) fn reconcile_publish(host: &CoreHost, projects_root: &Path, project: &str, branch: &str, job: &str) -> Result<Value> {
+    let mut jobs = ApkJobs::open(host, projects_root)?;
+    super::worker::reconcile_publish(&mut jobs, job, project, branch, &AndroidHostPort)
+}
+
+#[cfg(test)]
+mod private_projection_tests {
+    use super::*;
+
+    #[test]
+    fn historical_stage_removes_nested_uri_without_losing_status() {
+        let mut value = json!({"grantLocator":"content://private/item", "documentIdentity":{"uri":"content://private/item", "name":"content://private/item"}, "destinationState":"historical", "diagnostics":[{"message":"content://private/item"}]});
+        redact_private(&mut value);
+        assert!(!value.to_string().contains("content://private/item"));
+        assert_eq!(value["destinationState"], "historical");
+    }
 }

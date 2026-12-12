@@ -144,6 +144,9 @@ enum ActivityMethod {
     ApkExportHost(String),
     ApkExportHostPoll,
     ApkExportOpen,
+    ApkExportRegisterLegacy,
+    ApkExportDestinationStatus,
+    ApkExportReconcile,
 }
 
 // 后台 worker 经事件线程提交工单，Java 方法只入队不执行耗时操作。
@@ -155,19 +158,57 @@ pub(crate) fn apk_export_host_poll(ticket: &str) -> Result<String, String> {
     apk_activity_call(ActivityMethod::ApkExportHostPoll, ticket)
 }
 
-/// 结果页“打开”：把已写出的文档交给系统。只接受选择器回执里的 content 地址。
-pub(crate) fn apk_export_open(locator: &str) -> Result<(), String> {
-    if locator.len() > 4096
-        || !locator.starts_with("content://")
-        || !locator.bytes().all(|b| (0x20..0x7f).contains(&b))
-    {
+/// 结果页“打开”：仅传作业 ID，目标 URI 在宿主私有日志中解析。
+pub(crate) fn apk_export_open(locator: &str) -> Result<String, String> {
+    if uuid::Uuid::parse_str(locator).is_err() {
         return Err("SAF_LOCATOR_INVALID".into());
     }
     match activity_call(ActivityMethod::ApkExportOpen, locator) {
-        Ok(ref reply) if reply == "ok" => Ok(()),
-        Ok(_) => Err("APK_OPEN_UNAVAILABLE".into()),
+        Ok(reply) => {
+            let value: serde_json::Value = serde_json::from_str(&reply).map_err(|_| "APK_OPEN_UNAVAILABLE")?;
+            let ticket = value["ticket"].as_str().ok_or("APK_OPEN_UNAVAILABLE")?;
+            uuid::Uuid::parse_str(ticket).map_err(|_| "APK_OPEN_UNAVAILABLE")?;
+            Ok(ticket.to_owned())
+        },
         Err(()) => Err("ANDROID_HOST_CALL_FAILED".into()),
     }
+}
+
+/// 打开是异步的：调用方必须保留工单并轮询，不能把受理当成已打开。
+pub(crate) fn apk_export_open_poll(ticket: &str) -> Result<Option<()>, String> {
+    if uuid::Uuid::parse_str(ticket).is_err() { return Err("HOST_TICKET_INVALID".into()); }
+    let raw = apk_export_host_poll(ticket)?;
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "HOST_RESPONSE_INVALID")?;
+    match value["status"].as_str() {
+        Some("pending") => Ok(None),
+        Some("done") if value["reply"]["ok"] == true => Ok(Some(())),
+        Some("failed") => Err(value["code"].as_str().unwrap_or("APK_OPEN_UNAVAILABLE").to_owned()),
+        _ => Err("HOST_RESPONSE_INVALID".into()),
+    }
+}
+
+/// 仅后台作业读取端可提交旧回执，UI 和公开结果不能持有真实 URI。
+pub(crate) fn apk_export_register_legacy(job: &str, uri: &str, sha: &str, bytes: u64) -> Result<String, String> {
+    if uuid::Uuid::parse_str(job).is_err() || !uri.starts_with("content://") || uri.len() > 8192 {
+        return Err("SAF_HISTORICAL_UNAVAILABLE".into());
+    }
+    let payload = serde_json::json!({"jobId":job,"uri":uri,"sha256":sha,"bytes":bytes}).to_string();
+    apk_activity_call(ActivityMethod::ApkExportRegisterLegacy, &payload)
+}
+
+pub(crate) fn apk_export_destination_status(job: &str) -> Result<String, String> {
+    if uuid::Uuid::parse_str(job).is_err() { return Err("SAF_LOCATOR_INVALID".into()); }
+    apk_activity_call(ActivityMethod::ApkExportDestinationStatus, job)
+}
+
+/// 仅传原作业、effect、attempt 和签后证据；工单结果经宿主私有轮询读取。
+pub(crate) fn apk_export_reconcile(request: &serde_json::Value) -> Result<String, String> {
+    let payload = serde_json::to_string(request).map_err(|_| "HOST_REQUEST_INVALID")?;
+    let raw = apk_activity_call(ActivityMethod::ApkExportReconcile, &payload)?;
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "HOST_RESPONSE_INVALID")?;
+    let ticket = value["ticket"].as_str().ok_or("HOST_RESPONSE_INVALID")?;
+    uuid::Uuid::parse_str(ticket).map_err(|_| "HOST_RESPONSE_INVALID")?;
+    Ok(ticket.to_owned())
 }
 
 // 只在事件线程取签名 APK 内的索引；后台作业使用随后固定的代次。
@@ -286,6 +327,9 @@ fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
                 }
                 ActivityMethod::ApkExportHostPoll => jni_str!("apkExportHostPoll"),
                 ActivityMethod::ApkExportOpen => jni_str!("apkExportOpen"),
+                ActivityMethod::ApkExportRegisterLegacy => jni_str!("apkExportRegisterLegacy"),
+                ActivityMethod::ApkExportDestinationStatus => jni_str!("apkExportDestinationStatus"),
+                ActivityMethod::ApkExportReconcile => jni_str!("apkExportReconcile"),
                 ActivityMethod::Text => jni_str!("editText"),
                 ActivityMethod::Signing => jni_str!("signingIdentity"),
                 ActivityMethod::StageApkExport => jni_str!("stageApkExport"),

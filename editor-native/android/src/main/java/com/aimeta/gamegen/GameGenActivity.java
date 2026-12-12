@@ -93,6 +93,7 @@ public final class GameGenActivity extends GameActivity {
     // 签名作业只在后台队列执行，事件线程只返回工单。
     public String apkExportHost(String method, String requestJson) {
         if ("publish".equals(method)) return apkDocuments.begin(this, requestJson);
+        if ("reconcile".equals(method)) return ApkDocumentWriter.beginReconcile(this, requestJson);
         return ApkExportHost.submit(getApplicationContext(), method, requestJson);
     }
 
@@ -101,25 +102,15 @@ public final class GameGenActivity extends GameActivity {
         return document != null ? document : ApkExportHost.poll(ticket);
     }
 
+    // 旧作业 URI 只由私有作业读取端登记到宿主，不进入结果页。
+    public String apkExportRegisterLegacy(String payload) { return ApkDocumentWriter.registerLegacy(payload); }
+    public String apkExportDestinationStatus(String jobId) { return ApkDocumentWriter.destinationStatus(this, jobId); }
+    public String apkExportReconcile(String request) { return ApkDocumentWriter.beginReconcile(this, request); }
+
     // 结果页“打开”：把已写出的文档交给系统安装器或可打开它的应用。
-    public String apkExportOpen(String locator) {
-        try {
-            android.net.Uri uri = android.net.Uri.parse(locator);
-            if (!"content".equals(uri.getScheme())) return "failed";
-            Intent open = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            // 没有应用能打开时如实返回失败；发起本身仍交给主线程。
-            if (open.resolveActivity(getPackageManager()) == null) return "unavailable";
-            runOnUiThread(() -> {
-                try {
-                    startActivity(open);
-                } catch (RuntimeException ignored) { }
-            });
-            return "ok";
-        } catch (RuntimeException failure) {
-            return "failed";
-        }
+    public String apkExportOpen(String jobId) {
+        // 只返回异步工单；读回验证和实际打开结果由工单轮询报告。
+        return ApkDocumentWriter.beginOpen(this, jobId);
     }
 
     // 仅返回系统安装的 base APK 来源，DEX 字节仍由 Rust 只读核验。

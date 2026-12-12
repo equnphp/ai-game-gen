@@ -308,6 +308,116 @@ impl ApkJobs {
         })
     }
 
+    // 在发布效果产生之前，把原 attempt、effect 和已验签字节绑定到同一持久阶段。
+    pub(crate) fn bind_publish_effect(&mut self, job_id: &str, attempt: i64, effect: &str, signed: &Value) -> Result<()> {
+        need(uuid_text(effect) && attempt > 0, "INVALID_MESSAGE")?;
+        let sign = self.stage(job_id, "sign")?;
+        let verify = self.stage(job_id, "verify")?;
+        let sign_receipt = sign.receipt.ok_or("NOT_READY")?;
+        let verify_receipt = verify.receipt.ok_or("NOT_READY")?;
+        let sha = signed["signedApkSha256"].as_str().ok_or("NOT_READY")?;
+        let bytes = signed["signedApkBytes"].as_u64().filter(|n| *n > 0 && *n <= 268_435_456).ok_or("NOT_READY")?;
+        need(sha.len() == 71 && sha.starts_with("sha256:") && sha[7..].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "INVALID_MESSAGE")?;
+        need(sign.state == "SUCCEEDED" && verify.state == "SUCCEEDED" && sign.output_hash.as_deref() == Some(sha)
+            && verify.output_hash.as_deref() == Some(sha) && sign_receipt["signedApkSha256"] == sha
+            && sign_receipt["signedApkBytes"] == bytes && verify_receipt["signedApkSha256"] == sha
+            && verify_receipt["signedApkBytes"] == bytes, "SAF_SIGNED_MISMATCH")?;
+        let intent = json!({"schema":"gg-apk-private-publish-intent/1", "effectId":effect,
+            "attempt":attempt, "signedApkSha256":sha, "signedApkBytes":bytes});
+        let db = &self.journal.db;
+        db.transaction(|db| {
+            db.run("UPDATE job_stages SET receipt_json=? WHERE job_id=? AND stage_id='publish' AND state='RUNNING' AND attempt=? AND input_hash=? AND receipt_json IS NULL",
+                &[json!(intent.to_string()), json!(job_id), json!(attempt), json!(digest(sha.as_bytes()))])?;
+            need(only(db, "SELECT changes()", &[])?.as_i64() == Some(1), "SAF_EFFECT_CONFLICT")
+        })
+    }
+
+    // 只允许活动工程和分支读取原 effect；历史无绑定记录时绝不猜测或新建。
+    pub(crate) fn publish_recovery(&self, job_id: &str, project: &str, branch: &str) -> Result<Value> {
+        need(uuid_text(job_id) && uuid_text(project) && uuid_text(branch), "INVALID_MESSAGE")?;
+        let rows = self.journal.db.query("SELECT j.snapshot_json FROM jobs j JOIN source_bindings b ON b.binding_id=j.binding_id WHERE j.job_id=? AND j.kind='game_export' AND j.profile_id=? AND j.principal_scope_id=? AND b.principal_scope_id=? AND b.workspace_id=? AND b.project_id=? AND b.branch_id=? AND b.state='active'",
+            &[json!(job_id), json!(PROFILE), json!(PRINCIPAL), json!(PRINCIPAL), json!(WORKSPACE), json!(project), json!(branch)])?;
+        need(rows.len() == 1, "SAF_JOB_SCOPE_MISMATCH")?;
+        let snapshot: Value = serde_json::from_str(&text(&rows[0][0])?).map_err(|_| "JOB_STORE_CORRUPT")?;
+        need(snapshot["projectId"] == project && snapshot["branchId"] == branch, "SAF_JOB_SCOPE_MISMATCH")?;
+        let publish = self.stage(job_id, "publish")?;
+        need(matches!(publish.state.as_str(), "RUNNING" | "FAILED"), "NOT_READY")?;
+        let intent = publish.receipt.ok_or("SAF_EFFECT_UNBOUND")?;
+        let effect = intent["effectId"].as_str().filter(|v| uuid_text(v)).ok_or("SAF_EFFECT_UNBOUND")?;
+        let sha = intent["signedApkSha256"].as_str().ok_or("SAF_EFFECT_UNBOUND")?;
+        let bytes = intent["signedApkBytes"].as_u64().filter(|n| *n > 0 && *n <= 268_435_456).ok_or("SAF_EFFECT_UNBOUND")?;
+        need(sha.len() == 71 && sha.starts_with("sha256:") && sha[7..].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "SAF_EFFECT_UNBOUND")?;
+        need(intent["schema"] == "gg-apk-private-publish-intent/1" && intent["attempt"] == publish.attempt
+            && publish.input_hash.as_deref() == Some(digest(sha.as_bytes()).as_str()), "SAF_EFFECT_UNBOUND")?;
+        let sign = self.stage(job_id, "sign")?;
+        let verify = self.stage(job_id, "verify")?;
+        let s = sign.receipt.ok_or("NOT_READY")?;
+        let v = verify.receipt.ok_or("NOT_READY")?;
+        need(sign.state == "SUCCEEDED" && verify.state == "SUCCEEDED" && sign.output_hash.as_deref() == Some(sha)
+            && verify.output_hash.as_deref() == Some(sha) && s["signedApkSha256"] == sha
+            && s["signedApkBytes"] == bytes && v["signedApkSha256"] == sha && v["signedApkBytes"] == bytes,
+            "SAF_SIGNED_MISMATCH")?;
+        Ok(json!({"jobId":job_id,"effectId":effect,"attempt":publish.attempt,"signedApkSha256":sha,"signedApkBytes":bytes}))
+    }
+
+    // 正常成功与对账共用原 effect 的事务结清；重复相同成功只读原回执。
+    pub(crate) fn finish_publish_normal(&mut self, job_id: &str, attempt: i64, effect: &str, signed: &Value, receipt: &Value) -> Result<()> {
+        let job = self.job(job_id)?;
+        let project = job.snapshot["projectId"].as_str().ok_or("JOB_STORE_CORRUPT")?;
+        let branch = job.snapshot["branchId"].as_str().ok_or("JOB_STORE_CORRUPT")?;
+        let stage = self.stage(job_id, "publish")?;
+        if stage.state == "SUCCEEDED" {
+            let rows = self.journal.db.query("SELECT 1 FROM jobs j JOIN source_bindings b ON b.binding_id=j.binding_id WHERE j.job_id=? AND j.kind='game_export' AND j.profile_id=? AND j.principal_scope_id=? AND b.principal_scope_id=? AND b.workspace_id=? AND b.project_id=? AND b.branch_id=? AND b.state='active'",
+                &[json!(job_id),json!(PROFILE),json!(PRINCIPAL),json!(PRINCIPAL),json!(WORKSPACE),json!(project),json!(branch)])?;
+            need(rows.len() == 1 && job.state == "SUCCEEDED" && stage.attempt == attempt
+                && receipt["effectId"] == effect && stage.receipt.as_ref() == Some(receipt)
+                && receipt["readbackSha256"] == signed["signedApkSha256"]
+                && receipt["readbackBytes"] == signed["signedApkBytes"], "SAF_EFFECT_CONFLICT")?;
+            return Ok(());
+        }
+        let expected = match self.publish_recovery(job_id, project, branch) {
+            Ok(value) => value,
+            Err(code) if code == "NOT_READY" && self.stage(job_id, "publish")?.state == "SUCCEEDED" => {
+                return self.finish_publish_normal(job_id, attempt, effect, signed, receipt);
+            }
+            Err(code) => return Err(code),
+        };
+        need(expected["attempt"] == attempt && expected["effectId"] == effect
+            && expected["signedApkSha256"] == signed["signedApkSha256"]
+            && expected["signedApkBytes"] == signed["signedApkBytes"] && receipt["effectId"] == effect,
+            "SAF_EFFECT_CONFLICT")?;
+        let reply = json!({"ok":true,"state":"verified","effectId":effect,"attempt":attempt,
+            "readbackSha256":receipt["readbackSha256"],"readbackBytes":receipt["readbackBytes"],
+            "outputScopeHash":receipt["outputScopeHash"],"documentIdentity":receipt["documentIdentity"]});
+        match self.finish_publish_recovery(job_id, project, branch, &expected, &reply) {
+            Err(code) if code == "NOT_READY" && self.stage(job_id, "publish")?.state == "SUCCEEDED" =>
+                self.finish_publish_normal(job_id, attempt, effect, signed, receipt),
+            result => result,
+        }
+    }
+
+    // 对账结果与当前原 effect 完全一致时，才在同一事务结清发布阶段与作业。
+    pub(crate) fn finish_publish_recovery(&mut self, job_id: &str, project: &str, branch: &str, expected: &Value, reply: &Value) -> Result<()> {
+        need(reply["ok"] == true && reply["state"] == "verified" && reply["effectId"] == expected["effectId"]
+            && reply["attempt"] == expected["attempt"] && reply["readbackSha256"] == expected["signedApkSha256"]
+            && reply["readbackBytes"] == expected["signedApkBytes"], "SAF_RECONCILE_MISMATCH")?;
+        let hash = expected["signedApkSha256"].as_str().ok_or("SAF_RECONCILE_MISMATCH")?;
+        let scope = reply["outputScopeHash"].as_str().ok_or("SAF_RECONCILE_MISMATCH")?;
+        need(scope.len() == 71 && scope.starts_with("sha256:") && scope[7..].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "SAF_RECONCILE_MISMATCH")?;
+        let name = reply["documentIdentity"]["name"].as_str().filter(|n| !n.contains("://")).ok_or("SAF_RECONCILE_MISMATCH")?;
+        need(reply["documentIdentity"]["bytes"] == expected["signedApkBytes"], "SAF_RECONCILE_MISMATCH")?;
+        let receipt = json!({"effectId":expected["effectId"],"outputScopeHash":scope,"documentIdentity":{"name":name,"bytes":expected["signedApkBytes"]},
+            "expectedSha256":hash,"expectedBytes":expected["signedApkBytes"],"readbackSha256":hash,"readbackBytes":expected["signedApkBytes"]});
+        let db = &self.journal.db;
+        db.transaction(|db| {
+            need(&self.publish_recovery(job_id, project, branch)? == expected, "SAF_EFFECT_CONFLICT")?;
+            db.run("UPDATE job_stages SET state='SUCCEEDED',output_hash=?,receipt_json=?,diagnostics_json='[]' WHERE job_id=? AND stage_id='publish' AND state IN('RUNNING','FAILED') AND attempt=?",
+                &[json!(hash), json!(receipt.to_string()), json!(job_id), expected["attempt"].clone()])?;
+            need(only(db, "SELECT changes()", &[])?.as_i64() == Some(1), "SAF_EFFECT_CONFLICT")?;
+            db.run("UPDATE jobs SET state='SUCCEEDED',phase='terminal',recovery='none',updated_at_ms=? WHERE job_id=?", &[json!(now()),json!(job_id)])
+        })
+    }
+
     /// 保留快照完成：登记 Core 返回的 consumer，之后才允许进入 execute。保留请求号以登记时的那一个为准。
     pub fn retained(&mut self, job_id: &str, retain_request_id: &str, consumer_id: &str) -> Result<()> {
         need(uuid_text(consumer_id) && uuid_text(retain_request_id), "INVALID_MESSAGE")?;

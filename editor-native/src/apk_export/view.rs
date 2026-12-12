@@ -7,7 +7,7 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     /// 作业已登记、快照已固定，开始执行阶段。
-    Started { job: String },
+    Started { job: String, revision: String },
     Stage { job: String, stage: &'static str, state: &'static str },
     /// 快照已固定但作业未能登记：窗口线程请 Core 释放这个 consumer。
     Release { consumer: String },
@@ -19,6 +19,8 @@ pub(crate) enum Event {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Run {
     pub job: String,
+    /// 与导出作业绑定的快照修订，登记前失败时没有此值。
+    pub revision: Option<String>,
     pub stages: Vec<(&'static str, &'static str)>,
     pub result: Option<Result<Value>>,
 }
