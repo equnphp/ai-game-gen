@@ -1,0 +1,1059 @@
+diff --git a/packages/opencode/src/permission/index.ts b/packages/opencode/src/permission/index.ts
+--- a/packages/opencode/src/permission/index.ts
++++ b/packages/opencode/src/permission/index.ts
+@@ -1,3 +1,4 @@
++import { Action as actionSchema, Rule as ruleSchema, Ruleset as rulesetSchema } from "./rules"
+ import { Bus } from "@/bus"
+ import { BusEvent } from "@/bus/bus-event"
+ import { Config } from "@/config/config"
+@@ -19,25 +20,13 @@
+ export namespace Permission {
+   const log = Log.create({ service: "permission" })
+ 
+-  export const Action = z.enum(["allow", "deny", "ask"]).meta({
+-    ref: "PermissionAction",
+-  })
++  export const Action = actionSchema
+   export type Action = z.infer<typeof Action>
+ 
+-  export const Rule = z
+-    .object({
+-      permission: z.string(),
+-      pattern: z.string(),
+-      action: Action,
+-    })
+-    .meta({
+-      ref: "PermissionRule",
+-    })
++  export const Rule = ruleSchema
+   export type Rule = z.infer<typeof Rule>
+ 
+-  export const Ruleset = Rule.array().meta({
+-    ref: "PermissionRuleset",
+-  })
++  export const Ruleset = rulesetSchema
+   export type Ruleset = z.infer<typeof Ruleset>
+ 
+   export const Request = z
+diff --git a/packages/opencode/src/permission/rules.ts b/packages/opencode/src/permission/rules.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/permission/rules.ts
+@@ -0,0 +1,23 @@
++import z from "zod"
++
++// 规则数据定义不依赖授权服务或文件系统。
++export const Action = z.enum(["allow", "deny", "ask"]).meta({
++  ref: "PermissionAction",
++})
++export type Action = z.infer<typeof Action>
++
++export const Rule = z
++  .object({
++    permission: z.string(),
++    pattern: z.string(),
++    action: Action,
++  })
++  .meta({
++    ref: "PermissionRule",
++  })
++export type Rule = z.infer<typeof Rule>
++
++export const Ruleset = Rule.array().meta({
++  ref: "PermissionRuleset",
++})
++export type Ruleset = z.infer<typeof Ruleset>
+diff --git a/packages/opencode/src/session/created-core.ts b/packages/opencode/src/session/created-core.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/created-core.ts
+@@ -0,0 +1,168 @@
++import z from "zod"
++import type { Database } from "../storage/db"
++import { Identifier } from "../id/id"
++import { Slug } from "../../../util/src/slug"
++import { FileDiff } from "../snapshot/file-diff"
++import { Ruleset } from "../permission/rules"
++import type { ProjectID } from "../project/schema"
++import type { WorkspaceID } from "../control-plane/schema"
++import type { SessionID, MessageID, PartID } from "./schema"
++import { SessionTable } from "./session.sql"
++
++// 普通 Session 和受管 Android worker 使用同一会话定义和落库投影。
++const parentTitlePrefix = "New session - "
++const childTitlePrefix = "Child session - "
++
++function createDefaultTitle(isChild = false) {
++  return (isChild ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString()
++}
++
++export function isDefaultTitle(title: string) {
++  return new RegExp(
++    `^(${parentTitlePrefix}|${childTitlePrefix})\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
++  ).test(title)
++}
++
++type SessionRow = typeof SessionTable.$inferSelect
++
++export function fromRow(row: SessionRow): Info {
++  const summary =
++    row.summary_additions !== null || row.summary_deletions !== null || row.summary_files !== null
++      ? {
++          additions: row.summary_additions ?? 0,
++          deletions: row.summary_deletions ?? 0,
++          files: row.summary_files ?? 0,
++          diffs: row.summary_diffs ?? undefined,
++        }
++      : undefined
++  const share = row.share_url ? { url: row.share_url } : undefined
++  const revert = row.revert ?? undefined
++  return {
++    id: row.id,
++    slug: row.slug,
++    projectID: row.project_id,
++    workspaceID: row.workspace_id ?? undefined,
++    directory: row.directory,
++    parentID: row.parent_id ?? undefined,
++    title: row.title,
++    version: row.version,
++    summary,
++    share,
++    revert,
++    permission: row.permission ?? undefined,
++    time: {
++      created: row.time_created,
++      updated: row.time_updated,
++      compacting: row.time_compacting ?? undefined,
++      archived: row.time_archived ?? undefined,
++    },
++  }
++}
++
++export function toRow(info: Info) {
++  return {
++    id: info.id,
++    project_id: info.projectID,
++    workspace_id: info.workspaceID,
++    parent_id: info.parentID,
++    slug: info.slug,
++    directory: info.directory,
++    title: info.title,
++    version: info.version,
++    share_url: info.share?.url,
++    summary_additions: info.summary?.additions,
++    summary_deletions: info.summary?.deletions,
++    summary_files: info.summary?.files,
++    summary_diffs: info.summary?.diffs,
++    revert: info.revert ?? null,
++    permission: info.permission,
++    time_created: info.time.created,
++    time_updated: info.time.updated,
++    time_compacting: info.time.compacting,
++    time_archived: info.time.archived,
++  }
++}
++
++export const Info = z
++  .object({
++    id: Identifier.schema("session").pipe(z.custom<SessionID>()),
++    slug: z.string(),
++    projectID: z.string().pipe(z.custom<ProjectID>()),
++    workspaceID: Identifier.schema("workspace").pipe(z.custom<WorkspaceID>()).optional(),
++    directory: z.string(),
++    parentID: Identifier.schema("session").pipe(z.custom<SessionID>()).optional(),
++    summary: z
++      .object({
++        additions: z.number(),
++        deletions: z.number(),
++        files: z.number(),
++        diffs: FileDiff.array().optional(),
++      })
++      .optional(),
++    share: z
++      .object({
++        url: z.string(),
++      })
++      .optional(),
++    title: z.string(),
++    version: z.string(),
++    time: z.object({
++      created: z.number(),
++      updated: z.number(),
++      compacting: z.number().optional(),
++      archived: z.number().optional(),
++    }),
++    permission: Ruleset.optional(),
++    revert: z
++      .object({
++        messageID: Identifier.schema("message").pipe(z.custom<MessageID>()),
++        partID: Identifier.schema("part").pipe(z.custom<PartID>()).optional(),
++        snapshot: z.string().optional(),
++        diff: z.string().optional(),
++      })
++      .optional(),
++  })
++  .meta({
++    ref: "Session",
++  })
++export type Info = z.output<typeof Info>
++
++// 私有 Android 原子创建与上游入口共用会话构造。调用方负责落库和发布。
++export function draft(version: string, projectID: ProjectID, input: {
++  id?: SessionID
++  title?: string
++  parentID?: SessionID
++  workspaceID?: WorkspaceID
++  directory: string
++  permission?: Ruleset
++}): Info {
++  return {
++    id: Identifier.descending("session", input.id) as SessionID,
++    slug: Slug.create(),
++    version: version,
++    projectID,
++    directory: input.directory,
++    workspaceID: input.workspaceID,
++    parentID: input.parentID,
++    title: input.title ?? createDefaultTitle(!!input.parentID),
++    permission: input.permission,
++    time: {
++      created: Date.now(),
++      updated: Date.now(),
++    },
++  }
++}
++
++export const CreatedV1 = {
++  type: "session.created",
++  version: 1,
++  aggregate: "sessionID",
++  schema: z.object({
++    sessionID: Identifier.schema("session").pipe(z.custom<SessionID>()),
++    info: Info,
++  }),
++} as const
++
++export function projectSessionCreated(db: Database.TxOrDb, data: z.output<typeof CreatedV1.schema>) {
++  db.insert(SessionTable).values(toRow(data.info)).run()
++}
+diff --git a/packages/opencode/src/session/gamegen-offline.ts b/packages/opencode/src/session/gamegen-offline.ts
+--- a/packages/opencode/src/session/gamegen-offline.ts
++++ b/packages/opencode/src/session/gamegen-offline.ts
+@@ -1,120 +1,29 @@
+-import { createHash } from "node:crypto"
+-import z from "zod"
+ import { Instance } from "../project/instance"
+-import { Database, eq } from "../storage/db"
++import { Database } from "../storage/db"
+ import { SyncEvent } from "../sync"
+ import { Session } from "./index"
+-import { GameGenOfflineCreate, GameGenOfflineStore } from "./gamegen-offline.sql"
+-import { SessionTable } from "./session.sql"
++import { checkStore, create, offlineStatus, persistCreate, stableBinding } from "./offline-store"
+ 
+-const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+-const atom = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/)
+-const identity = z.strictObject({
+-  localPrincipalId: uuid,
+-  projectId: uuid,
+-  serviceStoreId: uuid,
+-  componentId: atom,
+-  generation: atom,
+-  runtimeBuild: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/),
+-})
+-const create = z.strictObject({ binding: identity, requestId: uuid, localSessionId: uuid })
+-const lookup = z.strictObject({ binding: identity, targetRequestId: uuid, localSessionId: uuid })
++export { GameGenOfflineConflict } from "./offline-store"
+ 
+-type Identity = z.infer<typeof identity>
+-type Transaction = Database.TxOrDb
+-
+-export class GameGenOfflineConflict extends Error {
+-  constructor() {
+-    super("OPENCODE_IPC_CONFLICT")
+-  }
+-}
+-
+-// 数组字段次序固定，重连凭据不参与原创建摘要。
+-function stableBinding(binding: Identity) {
+-  return JSON.stringify([
+-    "gg-opencode-android-store/1",
+-    binding.localPrincipalId,
+-    binding.projectId,
+-    binding.serviceStoreId,
+-    binding.componentId,
+-    binding.generation,
+-    binding.runtimeBuild,
+-  ])
+-}
+-
+-function checkStore(tx: Transaction, binding: string, allowInsert: boolean) {
+-  const row = tx.select().from(GameGenOfflineStore).where(eq(GameGenOfflineStore.singleton, 1)).get()
+-  if (row && row.binding !== binding) throw new GameGenOfflineConflict()
+-  if (row || !allowInsert) return Boolean(row)
+-  if (tx.insert(GameGenOfflineStore).values({ singleton: 1, binding }).run().changes !== 1) {
+-    throw new Error("OPENCODE_IPC_UNAVAILABLE")
+-  }
+-  return true
+-}
+-
+-function receipt(tx: Transaction, requestId: string) {
+-  return tx
+-    .select({
+-      localSessionId: GameGenOfflineCreate.local_session_id,
+-      upstreamSessionId: SessionTable.id,
+-      requestSha256: GameGenOfflineCreate.request_sha256,
+-    })
+-    .from(GameGenOfflineCreate)
+-    .leftJoin(SessionTable, eq(SessionTable.id, GameGenOfflineCreate.upstream_session_id))
+-    .where(eq(GameGenOfflineCreate.request_id, requestId))
+-    .get()
+-}
+-
+-/**
+- * 仅供完成 Binder 鉴权并打开受管存储的组件内部调用，固定复用当前实例。
+- * 真正的 Created 投影和原请求映射共用一笔 IMMEDIATE 事务。禁止从公共 HTTP 路由调用。
+- */
++// 既有私有入口保留真实上游事件通知，普通 HTTP 路由仍走 Session.create。
+ export function createOfflineSession(raw: unknown) {
+-  const { binding, requestId, localSessionId } = create.parse(raw)
+-  const anchor = stableBinding(binding)
+-  const digest = "sha256:" + createHash("sha256").update(JSON.stringify([anchor, requestId, localSessionId])).digest("hex")
++  const input = create.parse(raw)
+   const instance = Instance.current
+-
+   return Database.freshImmediate((tx) => {
+-    checkStore(tx, anchor, true)
+-    const old = receipt(tx, requestId)
+-    if (old) {
+-      if (old.requestSha256 !== digest || old.localSessionId !== localSessionId) throw new GameGenOfflineConflict()
+-      if (!old.upstreamSessionId) throw new Error("OPENCODE_IPC_UNAVAILABLE")
+-      return { localSessionId, upstreamSessionId: old.upstreamSessionId }
+-    }
+-    const occupied = tx
+-      .select({ requestId: GameGenOfflineCreate.request_id })
+-      .from(GameGenOfflineCreate)
+-      .where(eq(GameGenOfflineCreate.local_session_id, localSessionId))
+-      .get()
+-    if (occupied) throw new GameGenOfflineConflict()
+-
+-    const info = Session.draft(instance.project.id, {
++    checkStore(tx, stableBinding(input.binding), true)
++    const result = persistCreate(tx, input, instance.project.id, () => Session.draft(instance.project.id, {
+       directory: instance.directory,
+       permission: [{ permission: "*", pattern: "*", action: "deny" }],
+-    })
+-    // 私有绑定仅写收据。原事件投影沿用上游格式，外层提交成功后才发布通知。
+-    SyncEvent.run(Session.Event.Created, { sessionID: info.id, info })
+-    const result = tx.insert(GameGenOfflineCreate).values({
+-      request_id: requestId,
+-      local_session_id: localSessionId,
+-      upstream_session_id: info.id,
+-      request_sha256: digest,
+-    }).run()
+-    if (result.changes !== 1) throw new Error("OPENCODE_IPC_UNAVAILABLE")
+-    return { localSessionId, upstreamSessionId: info.id }
++    }), (info) => SyncEvent.run(Session.Event.Created, { sessionID: info.id, info }))
++    return { localSessionId: result.localSessionId, upstreamSessionId: result.upstreamSessionId }
+   })
+ }
+ 
+-// 重连接管只以原请求和同库真实会话为依据，缺任一证据即保留待确认。
+ export function getOfflineCreateStatus(raw: unknown) {
+-  const { binding, targetRequestId, localSessionId } = lookup.parse(raw)
+-  return Database.use((tx) => {
+-    const known = checkStore(tx, stableBinding(binding), false) ? receipt(tx, targetRequestId) : undefined
+-    if (known?.localSessionId === localSessionId && known.upstreamSessionId) {
+-      return { state: "known" as const, localSessionId, upstreamSessionId: known.upstreamSessionId }
+-    }
+-    return { state: "needs_confirmation" as const, localSessionId }
+-  })
++  const projectID = Instance.project.id
++  const result = Database.use((tx) => offlineStatus(tx, raw, projectID))
++  return result.status === "known"
++    ? { state: "known" as const, localSessionId: result.localSessionId, upstreamSessionId: result.upstreamSessionId }
++    : { state: "needs_confirmation" as const, localSessionId: result.localSessionId }
+ }
+diff --git a/packages/opencode/src/session/index.ts b/packages/opencode/src/session/index.ts
+--- a/packages/opencode/src/session/index.ts
++++ b/packages/opencode/src/session/index.ts
+@@ -1,4 +1,4 @@
+-import { Slug } from "@opencode-ai/util/slug"
++import * as created from "./created-core"
+ import path from "path"
+ import { BusEvent } from "@/bus/bus-event"
+ import { Bus } from "@/bus"
+@@ -39,78 +39,9 @@
+ export namespace Session {
+   const log = Log.create({ service: "session" })
+ 
+-  const parentTitlePrefix = "New session - "
+-  const childTitlePrefix = "Child session - "
+-
+-  function createDefaultTitle(isChild = false) {
+-    return (isChild ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString()
+-  }
+-
+-  export function isDefaultTitle(title: string) {
+-    return new RegExp(
+-      `^(${parentTitlePrefix}|${childTitlePrefix})\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
+-    ).test(title)
+-  }
+-
+-  type SessionRow = typeof SessionTable.$inferSelect
+-
+-  export function fromRow(row: SessionRow): Info {
+-    const summary =
+-      row.summary_additions !== null || row.summary_deletions !== null || row.summary_files !== null
+-        ? {
+-            additions: row.summary_additions ?? 0,
+-            deletions: row.summary_deletions ?? 0,
+-            files: row.summary_files ?? 0,
+-            diffs: row.summary_diffs ?? undefined,
+-          }
+-        : undefined
+-    const share = row.share_url ? { url: row.share_url } : undefined
+-    const revert = row.revert ?? undefined
+-    return {
+-      id: row.id,
+-      slug: row.slug,
+-      projectID: row.project_id,
+-      workspaceID: row.workspace_id ?? undefined,
+-      directory: row.directory,
+-      parentID: row.parent_id ?? undefined,
+-      title: row.title,
+-      version: row.version,
+-      summary,
+-      share,
+-      revert,
+-      permission: row.permission ?? undefined,
+-      time: {
+-        created: row.time_created,
+-        updated: row.time_updated,
+-        compacting: row.time_compacting ?? undefined,
+-        archived: row.time_archived ?? undefined,
+-      },
+-    }
+-  }
+-
+-  export function toRow(info: Info) {
+-    return {
+-      id: info.id,
+-      project_id: info.projectID,
+-      workspace_id: info.workspaceID,
+-      parent_id: info.parentID,
+-      slug: info.slug,
+-      directory: info.directory,
+-      title: info.title,
+-      version: info.version,
+-      share_url: info.share?.url,
+-      summary_additions: info.summary?.additions,
+-      summary_deletions: info.summary?.deletions,
+-      summary_files: info.summary?.files,
+-      summary_diffs: info.summary?.diffs,
+-      revert: info.revert ?? null,
+-      permission: info.permission,
+-      time_created: info.time.created,
+-      time_updated: info.time.updated,
+-      time_compacting: info.time.compacting,
+-      time_archived: info.time.archived,
+-    }
+-  }
++  export const isDefaultTitle = created.isDefaultTitle
++  export const fromRow = created.fromRow
++  export const toRow = created.toRow
+ 
+   function getForkedTitle(title: string): string {
+     const match = title.match(/^(.+) \(fork #(\d+)\)$/)
+@@ -122,49 +53,8 @@
+     return `${title} (fork #1)`
+   }
+ 
+-  export const Info = z
+-    .object({
+-      id: SessionID.zod,
+-      slug: z.string(),
+-      projectID: ProjectID.zod,
+-      workspaceID: WorkspaceID.zod.optional(),
+-      directory: z.string(),
+-      parentID: SessionID.zod.optional(),
+-      summary: z
+-        .object({
+-          additions: z.number(),
+-          deletions: z.number(),
+-          files: z.number(),
+-          diffs: Snapshot.FileDiff.array().optional(),
+-        })
+-        .optional(),
+-      share: z
+-        .object({
+-          url: z.string(),
+-        })
+-        .optional(),
+-      title: z.string(),
+-      version: z.string(),
+-      time: z.object({
+-        created: z.number(),
+-        updated: z.number(),
+-        compacting: z.number().optional(),
+-        archived: z.number().optional(),
+-      }),
+-      permission: Permission.Ruleset.optional(),
+-      revert: z
+-        .object({
+-          messageID: MessageID.zod,
+-          partID: PartID.zod.optional(),
+-          snapshot: z.string().optional(),
+-          diff: z.string().optional(),
+-        })
+-        .optional(),
+-    })
+-    .meta({
+-      ref: "Session",
+-    })
+-  export type Info = z.output<typeof Info>
++  export const Info = created.Info
++  export type Info = created.Info
+ 
+   export const ProjectInfo = z
+     .object({
+@@ -185,15 +75,7 @@
+   export type GlobalInfo = z.output<typeof GlobalInfo>
+ 
+   export const Event = {
+-    Created: SyncEvent.define({
+-      type: "session.created",
+-      version: 1,
+-      aggregate: "sessionID",
+-      schema: z.object({
+-        sessionID: SessionID.zod,
+-        info: Info,
+-      }),
+-    }),
++    Created: SyncEvent.define(created.CreatedV1),
+     Updated: SyncEvent.define({
+       type: "session.updated",
+       version: 1,
+@@ -365,30 +247,8 @@
+ 
+   type Patch = z.infer<typeof Event.Updated.schema>["info"]
+ 
+-  // 私有 Android 原子创建与上游入口共用会话构造。调用方负责落库和发布。
+-  export function draft(projectID: ProjectID, input: {
+-    id?: SessionID
+-    title?: string
+-    parentID?: SessionID
+-    workspaceID?: WorkspaceID
+-    directory: string
+-    permission?: Permission.Ruleset
+-  }): Info {
+-    return {
+-      id: SessionID.descending(input.id),
+-      slug: Slug.create(),
+-      version: Installation.VERSION,
+-      projectID,
+-      directory: input.directory,
+-      workspaceID: input.workspaceID,
+-      parentID: input.parentID,
+-      title: input.title ?? createDefaultTitle(!!input.parentID),
+-      permission: input.permission,
+-      time: {
+-        created: Date.now(),
+-        updated: Date.now(),
+-      },
+-    }
++  export function draft(projectID: ProjectID, input: Parameters<typeof created.draft>[2]): Info {
++    return created.draft(Installation.VERSION, projectID, input)
+   }
+ 
+   const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
+diff --git a/packages/opencode/src/session/message-page-core.ts b/packages/opencode/src/session/message-page-core.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/message-page-core.ts
+@@ -0,0 +1,39 @@
++import { desc, eq, inArray } from "drizzle-orm"
++import type { MessageV2 } from "./message-v2"
++import type { Database } from "../storage/db"
++import type { SessionID } from "./schema"
++import { SessionTable, MessageTable, PartTable } from "./session.sql"
++
++export function messageInfo(row: typeof MessageTable.$inferSelect): MessageV2.Info {
++  return { ...row.data, id: row.id, sessionID: row.session_id } as MessageV2.Info
++}
++
++export function messagePart(row: typeof PartTable.$inferSelect): MessageV2.Part {
++  return {
++    ...row.data, id: row.id, sessionID: row.session_id, messageID: row.message_id,
++  } as MessageV2.Part
++}
++
++// 会话身份从 SQLite 列覆盖 JSON 数据。与上游分页和 Android 只读路径共用。
++export function hydrateMessageRows(db: Database.TxOrDb, rows: (typeof MessageTable.$inferSelect)[]) {
++  if (rows.length === 0) return []
++  const partRows = db.select().from(PartTable)
++    .where(inArray(PartTable.message_id, rows.map((row) => row.id)))
++    .orderBy(PartTable.message_id, PartTable.id).all()
++  const byMessage = new Map<string, MessageV2.Part[]>()
++  for (const row of partRows) {
++    const list = byMessage.get(row.message_id)
++    if (list) list.push(messagePart(row))
++    else byMessage.set(row.message_id, [messagePart(row)])
++  }
++  return rows.map((row) => ({ info: messageInfo(row), parts: byMessage.get(row.id) ?? [] }))
++}
++
++export function readLatestPage(db: Database.TxOrDb, sessionID: SessionID, limit: number) {
++  if (!Number.isInteger(limit) || limit < 1 || limit > 256) throw new Error("OPENCODE_IPC_LIMIT")
++  const exists = db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.id, sessionID)).get()
++  if (!exists) throw new Error("OPENCODE_IPC_NOT_FOUND")
++  const rows = db.select().from(MessageTable).where(eq(MessageTable.session_id, sessionID))
++    .orderBy(desc(MessageTable.time_created), desc(MessageTable.id)).limit(limit).all()
++  return hydrateMessageRows(db, rows).reverse()
++}
+diff --git a/packages/opencode/src/session/message-v2.ts b/packages/opencode/src/session/message-v2.ts
+--- a/packages/opencode/src/session/message-v2.ts
++++ b/packages/opencode/src/session/message-v2.ts
+@@ -1,3 +1,4 @@
++import { hydrateMessageRows, messageInfo, messagePart } from "./message-page-core"
+ import { BusEvent } from "@/bus/bus-event"
+ import { SessionID, MessageID, PartID } from "./schema"
+ import z from "zod"
+@@ -6,7 +7,7 @@
+ import { LSP } from "../lsp"
+ import { Snapshot } from "@/snapshot"
+ import { SyncEvent } from "../sync"
+-import { Database, NotFoundError, and, desc, eq, inArray, lt, or } from "@/storage/db"
++import { Database, NotFoundError, and, desc, eq, lt, or } from "@/storage/db"
+ import { MessageTable, PartTable, SessionTable } from "./session.sql"
+ import { ProviderError } from "@/provider/error"
+ import { iife } from "@/util/iife"
+@@ -526,20 +527,8 @@
+     },
+   }
+ 
+-  const info = (row: typeof MessageTable.$inferSelect) =>
+-    ({
+-      ...row.data,
+-      id: row.id,
+-      sessionID: row.session_id,
+-    }) as MessageV2.Info
+-
+-  const part = (row: typeof PartTable.$inferSelect) =>
+-    ({
+-      ...row.data,
+-      id: row.id,
+-      sessionID: row.session_id,
+-      messageID: row.message_id,
+-    }) as MessageV2.Part
++  const info = messageInfo
++  const part = messagePart
+ 
+   const older = (row: Cursor) =>
+     or(
+@@ -548,29 +537,8 @@
+     )
+ 
+   function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
+-    const ids = rows.map((row) => row.id)
+-    const partByMessage = new Map<string, MessageV2.Part[]>()
+-    if (ids.length > 0) {
+-      const partRows = Database.use((db) =>
+-        db
+-          .select()
+-          .from(PartTable)
+-          .where(inArray(PartTable.message_id, ids))
+-          .orderBy(PartTable.message_id, PartTable.id)
+-          .all(),
+-      )
+-      for (const row of partRows) {
+-        const next = part(row)
+-        const list = partByMessage.get(row.message_id)
+-        if (list) list.push(next)
+-        else partByMessage.set(row.message_id, [next])
+-      }
+-    }
+-
+-    return rows.map((row) => ({
+-      info: info(row),
+-      parts: partByMessage.get(row.id) ?? [],
+-    }))
++    if (rows.length === 0) return []
++    return Database.use((db) => hydrateMessageRows(db, rows))
+   }
+ 
+   export const toModelMessagesEffect = Effect.fnUntraced(function* (
+diff --git a/packages/opencode/src/session/offline-image.ts b/packages/opencode/src/session/offline-image.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/offline-image.ts
+@@ -0,0 +1,128 @@
++import { Database } from "bun:sqlite"
++import { drizzle } from "drizzle-orm/bun-sqlite"
++import { createHash } from "node:crypto"
++import { initialize, identity, createOffline, offlineStatus, verifyBoundSession } from "./offline-store"
++import { readLatestPage } from "./message-page-core"
++import type { SessionID } from "./schema"
++
++const maxImage = 8 * 1024 * 1024
++export type Migration = Readonly<{ name: string; timestamp: number; sql: string; sha256: string }>
++type JournalRow = { name: string; created_at: number; hash: string }
++
++function sha256(bytes: string | Uint8Array) {
++  return "sha256:" + createHash("sha256").update(bytes).digest("hex")
++}
++
++function checkMigrations(migrations: readonly Migration[]) {
++  let previous = 0
++  const names = new Set<string>()
++  if (migrations.length === 0) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  for (const row of migrations) {
++    const match = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})_[a-z0-9_-]+$/.exec(row.name)
++    if (!match || names.has(row.name) || row.timestamp <= previous
++      || row.timestamp !== Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6])
++      || !row.sql.trim() || sha256(row.sql) !== row.sha256
++    ) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++    names.add(row.name)
++    previous = row.timestamp
++  }
++}
++
++function checkJournal(client: Database, migrations: readonly Migration[]) {
++  const rows = client.query<JournalRow, []>(
++    "SELECT name, created_at, hash FROM __drizzle_migrations ORDER BY created_at, id",
++  ).all()
++  if (rows.length !== migrations.length || rows.some((row, index) =>
++    row.name !== migrations[index].name || row.created_at !== migrations[index].timestamp
++    || row.hash !== migrations[index].sha256
++  )) throw new Error("OPENCODE_DB_IMAGE_INVALID")
++}
++
++function checkImage(bytes: Uint8Array) {
++  if (bytes.length > maxImage) throw new Error("OPENCODE_IPC_LIMIT")
++  if (
++    bytes.length < 512 || !Buffer.from(bytes.subarray(0, 16)).equals(Buffer.from("SQLite format 3\0"))
++    || bytes[18] !== 1 || bytes[19] !== 1
++  ) throw new Error("OPENCODE_DB_IMAGE_INVALID")
++}
++
++function writeImage(client: Database) {
++  if (client.inTransaction) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  const bytes = client.serialize("main")
++  checkImage(bytes)
++  return bytes
++}
++
++function openImage(bytes: Uint8Array, readonly: boolean, migrations: readonly Migration[]) {
++  checkImage(bytes)
++  const client = Database.deserialize(bytes, { readonly })
++  try {
++    if (readonly) client.run("PRAGMA query_only=ON")
++    else client.run("PRAGMA journal_mode=MEMORY")
++    client.run("PRAGMA temp_store=MEMORY")
++    client.run("PRAGMA foreign_keys=ON")
++    checkJournal(client, migrations)
++    return client
++  } catch (error) {
++    client.close()
++    throw error
++  }
++}
++
++/**
++ * 隔离 worker 的固定内存库入口。SQL 迁移由同代已核 bundle 内嵌，外面只传被授权的 SQLite 映像。
++ */
++export function imageRuntime(migrations: readonly Migration[]) {
++  checkMigrations(migrations)
++  const migrationSteps = migrations.map((row) => ({
++    sql: row.sql.split("--> statement-breakpoint"), folderMillis: row.timestamp,
++    bps: true, name: row.name, hash: row.sha256,
++  }))
++  return {
++    initStore(rawBinding: unknown) {
++      const client = new Database(":memory:")
++      try {
++        client.run("PRAGMA journal_mode=MEMORY")
++        client.run("PRAGMA temp_store=MEMORY")
++        client.run("PRAGMA foreign_keys=ON")
++        const db = drizzle({ client })
++        // 用已锁 Drizzle 同步 SQLite 迁移器，不经过自动查找迁移目录的包装入口。
++        db.dialect.migrate(migrationSteps, db.session, undefined)
++        checkJournal(client, migrations)
++        db.transaction((tx) => initialize(tx, rawBinding), { behavior: "immediate" })
++        return writeImage(client)
++      } finally {
++        client.close()
++      }
++    },
++    createSession(bytes: Uint8Array, input: unknown) {
++      const client = openImage(bytes, false, migrations)
++      try {
++        const db = drizzle({ client })
++        const receipt = db.transaction((tx) => createOffline(tx, input), { behavior: "immediate" })
++        return { receipt, image: receipt.outcome === "created" ? writeImage(client) : null }
++      } finally {
++        client.close()
++      }
++    },
++    readSession(bytes: Uint8Array, rawBinding: unknown, id: SessionID, limit: number) {
++      const binding = identity.parse(rawBinding)
++      const client = openImage(bytes, true, migrations)
++      try {
++        const db = drizzle({ client })
++        verifyBoundSession(db, binding, id)
++        return readLatestPage(db, id, limit)
++      } finally {
++        client.close()
++      }
++    },
++    getCreateStatus(bytes: Uint8Array, input: unknown) {
++      const client = openImage(bytes, true, migrations)
++      try {
++        return offlineStatus(drizzle({ client }), input)
++      } finally {
++        client.close()
++      }
++    },
++  }
++}
+diff --git a/packages/opencode/src/session/offline-store.ts b/packages/opencode/src/session/offline-store.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/offline-store.ts
+@@ -0,0 +1,168 @@
++import { createHash } from "node:crypto"
++import { eq } from "drizzle-orm"
++import z from "zod"
++import type { Database } from "../storage/db"
++import type { ProjectID } from "../project/schema"
++import type { SessionID } from "./schema"
++import { ProjectTable } from "../project/project.sql"
++import { CreatedV1, draft, projectSessionCreated, type Info } from "./created-core"
++import { GameGenOfflineCreate, GameGenOfflineStore } from "./gamegen-offline.sql"
++import { SessionTable } from "./session.sql"
++
++const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
++const atom = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/)
++export const identity = z.strictObject({
++  localPrincipalId: uuid,
++  projectId: uuid,
++  serviceStoreId: uuid,
++  componentId: atom,
++  generation: atom,
++  runtimeBuild: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/),
++})
++export const create = z.strictObject({ binding: identity, requestId: uuid, localSessionId: uuid })
++export const lookup = z.strictObject({ binding: identity, targetRequestId: uuid, localSessionId: uuid })
++type Identity = z.infer<typeof identity>
++type Transaction = Database.TxOrDb
++
++export class GameGenOfflineConflict extends Error {
++  constructor() { super("OPENCODE_IPC_CONFLICT") }
++}
++
++export function stableBinding(binding: Identity) {
++  return JSON.stringify([
++    "gg-opencode-android-store/1", binding.localPrincipalId, binding.projectId, binding.serviceStoreId,
++    binding.componentId, binding.generation, binding.runtimeBuild,
++  ])
++}
++
++export function requestHash(anchor: string, requestId: string, localSessionId: string) {
++  return "sha256:" + createHash("sha256").update(JSON.stringify([anchor, requestId, localSessionId])).digest("hex")
++}
++
++export function checkStore(tx: Transaction, binding: string, allowInsert: boolean) {
++  const row = tx.select().from(GameGenOfflineStore).where(eq(GameGenOfflineStore.singleton, 1)).get()
++  if (row && row.binding !== binding) throw new GameGenOfflineConflict()
++  if (row || !allowInsert) return Boolean(row)
++  if (tx.insert(GameGenOfflineStore).values({ singleton: 1, binding }).run().changes !== 1) {
++    throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  }
++  return true
++}
++
++function receipt(tx: Transaction, requestId: string) {
++  return tx.select({
++    localSessionId: GameGenOfflineCreate.local_session_id,
++    upstreamSessionId: SessionTable.id,
++    requestSha256: GameGenOfflineCreate.request_sha256,
++    projectID: SessionTable.project_id,
++  }).from(GameGenOfflineCreate)
++    .leftJoin(SessionTable, eq(SessionTable.id, GameGenOfflineCreate.upstream_session_id))
++    .where(eq(GameGenOfflineCreate.request_id, requestId)).get()
++}
++
++// 只在已经执行固定迁移的权威空槽内初始化，虚拟路径不对应实际目录。
++export function initialize(tx: Transaction, raw: unknown) {
++  const binding = identity.parse(raw)
++  if (checkStore(tx, stableBinding(binding), false) || tx.select().from(ProjectTable).limit(1).get()) {
++    throw new GameGenOfflineConflict()
++  }
++  checkStore(tx, stableBinding(binding), true)
++  const result = tx.insert(ProjectTable).values({
++    id: binding.projectId as ProjectID,
++    worktree: virtualRoot(binding),
++    sandboxes: [],
++  }).run()
++  if (result.changes !== 1) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++}
++
++function virtualRoot(binding: Identity) {
++  return "/gamegen-opencode/" + binding.serviceStoreId
++}
++
++export function boundProject(tx: Transaction, binding: Identity): ProjectID {
++  if (!checkStore(tx, stableBinding(binding), false)) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  const project = tx.select().from(ProjectTable).where(eq(ProjectTable.id, binding.projectId as ProjectID)).get()
++  if (!project || project.worktree !== virtualRoot(binding) || project.sandboxes.length !== 0) {
++    throw new GameGenOfflineConflict()
++  }
++  return project.id
++}
++
++// 调用方持有物理 IMMEDIATE 事务，投影写入和原请求映射使用同一 tx。
++export function persistCreate(
++  tx: Transaction, raw: unknown, projectID: ProjectID, make: () => Info,
++  project: (info: Info) => void,
++) {
++  const { binding, requestId, localSessionId } = create.parse(raw)
++  const anchor = stableBinding(binding)
++  const digest = requestHash(anchor, requestId, localSessionId)
++  if (!checkStore(tx, anchor, false)) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  const old = receipt(tx, requestId)
++  if (old) {
++    if (old.requestSha256 !== digest || old.localSessionId !== localSessionId) throw new GameGenOfflineConflict()
++    if (!old.upstreamSessionId || old.projectID !== projectID) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++    return { localSessionId, upstreamSessionId: old.upstreamSessionId, outcome: "existing" as const }
++  }
++  const occupied = tx.select({ requestId: GameGenOfflineCreate.request_id })
++    .from(GameGenOfflineCreate).where(eq(GameGenOfflineCreate.local_session_id, localSessionId)).get()
++  if (occupied) throw new GameGenOfflineConflict()
++  const info = make()
++  if (info.projectID !== projectID) throw new GameGenOfflineConflict()
++  project(info)
++  const result = tx.insert(GameGenOfflineCreate).values({
++    request_id: requestId, local_session_id: localSessionId,
++    upstream_session_id: info.id, request_sha256: digest,
++  }).run()
++  if (result.changes !== 1) throw new Error("OPENCODE_IPC_UNAVAILABLE")
++  return { localSessionId, upstreamSessionId: info.id, outcome: "created" as const }
++}
++
++export function createOffline(tx: Transaction, raw: unknown) {
++  const input = create.parse(raw)
++  const projectID = boundProject(tx, input.binding)
++  return persistCreate(tx, input, projectID, () => draft("1.3.14", projectID, {
++    directory: virtualRoot(input.binding),
++    permission: [{ permission: "*", pattern: "*", action: "deny" }],
++  }), (info) => {
++    const event = CreatedV1.schema.parse({ sessionID: info.id, info })
++    if (event.sessionID !== event.info.id || event.info.projectID !== projectID) throw new GameGenOfflineConflict()
++    projectSessionCreated(tx, event)
++  })
++}
++
++export function offlineStatus(tx: Transaction, raw: unknown, projectID?: ProjectID) {
++  const { binding, targetRequestId, localSessionId } = lookup.parse(raw)
++  const anchor = stableBinding(binding)
++  const known = checkStore(tx, anchor, false) ? receipt(tx, targetRequestId) : undefined
++  if (
++    known?.localSessionId === localSessionId && known.upstreamSessionId &&
++    known.projectID === (projectID ?? binding.projectId) &&
++    known.requestSha256 === requestHash(anchor, targetRequestId, localSessionId)
++  ) {
++    return {
++      targetRequestId, status: "known" as const, localSessionId,
++      upstreamSessionId: known.upstreamSessionId, originalRequestHash: known.requestSha256,
++    }
++  }
++  return {
++    targetRequestId, status: "needs_confirmation" as const, localSessionId,
++    upstreamSessionId: null, originalRequestHash: null,
++  }
++}
++
++export function verifyBoundSession(tx: Transaction, binding: Identity, id: SessionID) {
++  const project = boundProject(tx, binding)
++  const row = tx.select({
++    projectID: SessionTable.project_id,
++    requestID: GameGenOfflineCreate.request_id,
++    requestHash: GameGenOfflineCreate.request_sha256,
++    localID: GameGenOfflineCreate.local_session_id,
++  }).from(SessionTable)
++    .innerJoin(GameGenOfflineCreate, eq(GameGenOfflineCreate.upstream_session_id, SessionTable.id))
++    .where(eq(SessionTable.id, id)).get()
++  if (!row || row.projectID !== project
++    || row.requestHash !== requestHash(stableBinding(binding), row.requestID, row.localID)
++  ) {
++    throw new Error("OPENCODE_IPC_NOT_FOUND")
++  }
++}
+diff --git a/packages/opencode/src/session/projectors.ts b/packages/opencode/src/session/projectors.ts
+--- a/packages/opencode/src/session/projectors.ts
++++ b/packages/opencode/src/session/projectors.ts
+@@ -1,3 +1,4 @@
++import { projectSessionCreated } from "./created-core"
+ import { NotFoundError, eq, and } from "../storage/db"
+ import { SyncEvent } from "@/sync"
+ import { Session } from "./index"
+@@ -62,9 +63,7 @@
+ }
+ 
+ export default [
+-  SyncEvent.project(Session.Event.Created, (db, data) => {
+-    db.insert(SessionTable).values(Session.toRow(data.info)).run()
+-  }),
++  SyncEvent.project(Session.Event.Created, projectSessionCreated),
+ 
+   SyncEvent.project(Session.Event.Updated, (db, data) => {
+     const info = data.info
+diff --git a/packages/opencode/src/snapshot/file-diff.ts b/packages/opencode/src/snapshot/file-diff.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/snapshot/file-diff.ts
+@@ -0,0 +1,16 @@
++import z from "zod"
++
++// 作者快照和受管会话共享同一个纯字段 Schema。
++export const FileDiff = z
++  .object({
++    file: z.string(),
++    before: z.string(),
++    after: z.string(),
++    additions: z.number(),
++    deletions: z.number(),
++    status: z.enum(["added", "deleted", "modified"]).optional(),
++  })
++  .meta({
++    ref: "FileDiff",
++  })
++export type FileDiff = z.infer<typeof FileDiff>
+diff --git a/packages/opencode/src/snapshot/index.ts b/packages/opencode/src/snapshot/index.ts
+--- a/packages/opencode/src/snapshot/index.ts
++++ b/packages/opencode/src/snapshot/index.ts
+@@ -1,3 +1,4 @@
++import { FileDiff as fileDiffSchema } from "./file-diff"
+ import { NodeFileSystem, NodePath } from "@effect/platform-node"
+ import { Cause, Duration, Effect, Layer, Schedule, Semaphore, ServiceMap, Stream } from "effect"
+ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
+@@ -19,18 +20,7 @@
+   })
+   export type Patch = z.infer<typeof Patch>
+ 
+-  export const FileDiff = z
+-    .object({
+-      file: z.string(),
+-      before: z.string(),
+-      after: z.string(),
+-      additions: z.number(),
+-      deletions: z.number(),
+-      status: z.enum(["added", "deleted", "modified"]).optional(),
+-    })
+-    .meta({
+-      ref: "FileDiff",
+-    })
++  export const FileDiff = fileDiffSchema
+   export type FileDiff = z.infer<typeof FileDiff>
+ 
+   const log = Log.create({ service: "snapshot" })

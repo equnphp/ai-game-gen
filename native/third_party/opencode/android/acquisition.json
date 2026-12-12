@@ -46,6 +46,72 @@
           "patchedSha256": "c65b1a0b50ea4695be052c12bea0d7d1793f47abc6b029b41639a7a506b35663"
         }
       ]
+    },
+    {
+      "path": "patches/0002-gamegen-android-worker-leaves.patch",
+      "sha256": "233822fe01f5c5eed6dbeacfc6eefed2cfe78fcb6d91dac2fd5160f171ed8403",
+      "files": [
+        {
+          "path": "packages/opencode/src/permission/index.ts",
+          "originalSha256": "03b5359c6f617465d7567d0c31d5c363ac0c5dec78dc408cfb293c814c6a9d61",
+          "patchedSha256": "f9daf3f632b19226de24796654ad45d98377bc5300233f734354548a2af3d5df"
+        },
+        {
+          "path": "packages/opencode/src/permission/rules.ts",
+          "originalSha256": null,
+          "patchedSha256": "31c9bc7f2713ac9d41628e306b97edaaf5e17f8c2b3f32ee20f98bf2c5a4b706"
+        },
+        {
+          "path": "packages/opencode/src/session/created-core.ts",
+          "originalSha256": null,
+          "patchedSha256": "5c5b0f62138a797f3c4e6f4ca7e05ee6b31c487c71b55b3a5bd07640a30f8dc3"
+        },
+        {
+          "path": "packages/opencode/src/session/gamegen-offline.ts",
+          "originalSha256": "ac4eb6eb5a68523a08a0e47791a2610987625076a20c1f04e7fcdd2add4f5721",
+          "patchedSha256": "26ebcea762867ba3c9057f3c1b536870ce597d9b2d1e80fd0457141a2fdfc6b4"
+        },
+        {
+          "path": "packages/opencode/src/session/index.ts",
+          "originalSha256": "3bb8a9b6dac5695998f13bbc307c4a03aa6b07cd1b4bdafc7870be51c9a2a880",
+          "patchedSha256": "d3dadf01f1d56954f9defde711b554e959178be617fa626a88749f560c6f894f"
+        },
+        {
+          "path": "packages/opencode/src/session/message-page-core.ts",
+          "originalSha256": null,
+          "patchedSha256": "de397f7460ddcfb0814aa923bb209e49f6dd0caadb856a4c91cd1d2282e02dbe"
+        },
+        {
+          "path": "packages/opencode/src/session/message-v2.ts",
+          "originalSha256": "91a5053aeaaa3e417ebeb524b62b11e98967023d2a4b91e43f88f9db25988ff8",
+          "patchedSha256": "7a4137af74163ac34bf1a65ab471447bc28e706a1d92508732ea0f8c5a0a17df"
+        },
+        {
+          "path": "packages/opencode/src/session/offline-image.ts",
+          "originalSha256": null,
+          "patchedSha256": "5f4e7fdec246379ba8905a73770750b58339a0662c34a80ca33538036ea8e590"
+        },
+        {
+          "path": "packages/opencode/src/session/offline-store.ts",
+          "originalSha256": null,
+          "patchedSha256": "4387c99b8e06957169f4aebfa567f31cfb828855f7ce08e9824b2fc07594c722"
+        },
+        {
+          "path": "packages/opencode/src/session/projectors.ts",
+          "originalSha256": "c221853a183e75132a89c714579e7ebd0dfc5cf1af377c2a6cd5d80457ca903f",
+          "patchedSha256": "549222f77132486ce59a7ba21be5d8c40597c660e7d191c5d8ecd12b0042880e"
+        },
+        {
+          "path": "packages/opencode/src/snapshot/file-diff.ts",
+          "originalSha256": null,
+          "patchedSha256": "cd16fcdacd174da47c5f5e2d97d979f5d55d81b63c7f2edcc4a23f3574ff56c1"
+        },
+        {
+          "path": "packages/opencode/src/snapshot/index.ts",
+          "originalSha256": "a6dd878184a8d83cede07a7ac252dcb23810b09d080eddb659aad8f9f324795a",
+          "patchedSha256": "aa17e4b6b6329fcc51197a510f182144522d5ce7c1583ac15ededd497bad464d"
+        }
+      ]
     }
   ],
   "runtimeBuild": null,
@@ -54,5 +120,9 @@
     "gitConfig": {
       "core.autocrlf": "false"
     }
+  },
+  "workerArchiveInputs": {
+    "path": "worker/archive-inputs.json",
+    "sha256": "b80617be55c12ae9d39c895c0167946f70f194638618802c37d28e9f2afd51e5"
   }
 }

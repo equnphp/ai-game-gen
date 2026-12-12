@@ -1,0 +1,69 @@
+{
+  "format": "gg-android-opencode-worker-archive-inputs/1",
+  "workspaceSource": {
+    "upstreamVersion": "1.3.14",
+    "upstreamCommit": "cc50b778eb1dfb909b667af0d08d26ba88e8e529",
+    "upstreamLockSha256": "sha256:ad40828f98eb7aec9b7103aa93d84a199e006f2f47f8678ad23d04b9045dc547"
+  },
+  "materialization": {
+    "mode": "verified_registry_archive_projection",
+    "bunInstall": false,
+    "packageJsonRewrite": false,
+    "networkDuringBuild": false,
+    "lockAuthority": "archive-inputs.json",
+    "buildBunVersion": "1.3.11",
+    "androidBunVersion": "1.4.5"
+  },
+  "archives": [
+    {
+      "package": "drizzle-orm",
+      "version": "1.0.0-beta.19-d95b7a4",
+      "origin": "https://registry.npmjs.org/drizzle-orm/-/drizzle-orm-1.0.0-beta.19-d95b7a4.tgz",
+      "name": "drizzle-orm-1.0.0-beta.19-d95b7a4.tgz",
+      "archiveBytes": 2701313,
+      "sha256": "sha256:6443f59d8f90a2194dacc6475f8c992ee353acbfe9f1db5a6bb02b327d0bbba6",
+      "integrity": "sha512-bZZKKeoRKrMVU6zKTscjrSH0+WNb1WEi3N0Jl4wEyQ7aQpTgHzdYY6IJQ1P0M74HuSJVeX4UpkFB/S6dtqLEJg==",
+      "mount": "node_modules/drizzle-orm",
+      "entryImports": [
+        "drizzle-orm",
+        "drizzle-orm/bun-sqlite",
+        "drizzle-orm/bun-sqlite/migrator",
+        "drizzle-orm/sqlite-core"
+      ]
+    },
+    {
+      "package": "zod",
+      "version": "4.1.8",
+      "origin": "https://registry.npmjs.org/zod/-/zod-4.1.8.tgz",
+      "name": "zod-4.1.8.tgz",
+      "archiveBytes": 639838,
+      "sha256": "sha256:193e3a33dc66d679d522c40e6a5138788646d3c6a5039d0c5c2b3bede83b6635",
+      "integrity": "sha512-5R1P+WwQqmmMIEACyzSvo4JXHY5WiAFHRMg+zBZKgKS+Q1viRa0C1hmUKtHltoIFKtIdki3pRxkmpP74jnNYHQ==",
+      "mount": "node_modules/zod",
+      "entryImports": [
+        "zod"
+      ]
+    }
+  ],
+  "excludedPeers": [
+    "@types/mssql",
+    "mssql",
+    "tedious",
+    "@types/node"
+  ],
+  "graphEvidence": {
+    "tool": "Bun.build",
+    "target": "bun",
+    "format": "cjs",
+    "packages": "bundle",
+    "allowUnresolved": [],
+    "env": "disable",
+    "splitting": false,
+    "metafile": true
+  },
+  "state": {
+    "archiveInputsVerified": true,
+    "workerBundleVerified": false,
+    "workerClosureAccepted": false
+  }
+}
