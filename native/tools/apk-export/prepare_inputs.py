@@ -122,14 +122,19 @@ def main():
     add('assets/game/host/apk-touch-core.js', 'apk_asset', args.touch_core)
     add('classes.dex', 'apk_asset', args.player_shell_dir / 'classes.dex')
     add('templates/manifest-model.json', 'apk_asset', args.player_shell_dir / 'manifest-model.json')
-    for directory_name, apk_name, file_name in [
-        ('drawable', 'drawable', 'player_icon_mark.xml'),
-        ('mipmap-anydpi-v26', 'mipmap-anydpi-v26', 'player_icon.xml'),
-        *[(f'mipmap-{size}', f'mipmap-{size}-v4', 'player_icon.png')
-          for size in ('mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi')],
-    ]:
-        add('res/' + apk_name + '/' + file_name, 'apk_asset',
-            args.player_shell_dir / 'resource-model' / directory_name / file_name)
+    # 安装代次使用同次 AAPT2 编译产物，resource-model 里的 XML 是给壳工具重编的源文件。
+    compiled = parse_json(args.player_shell_dir / 'shell-receipt.json').get('compiledResources')
+    player_resources = {
+        'res/drawable/player_icon_mark.xml', 'res/mipmap-anydpi-v26/player_icon.xml',
+        *(f'res/mipmap-{size}-v4/player_icon.png' for size in ('mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi')),
+    }
+    if not isinstance(compiled, dict) or set(compiled) != player_resources:
+        fail('PLAYER_SHELL_COMPILED_RESOURCES_REQUIRED: rerun prepare-shell')
+    for logical in sorted(player_resources):
+        path = file_path(args.player_shell_dir / 'apk-resources' / logical)
+        if compiled[logical] != {'bytes': path.stat().st_size, 'sha256': sha(path)}:
+            fail('PLAYER_SHELL_RESOURCE_HASH_MISMATCH: ' + logical)
+        add(logical, 'apk_asset', path)
 
     # 许可清单必须逐逻辑文件给来源及许可；notice 原件同样显式提供，不能默认归属。
     licenses = parse_json(args.licenses)

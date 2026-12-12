@@ -213,6 +213,12 @@ def main():
         return blobs[path]
     for path in [CORE,ARTIFACT,ASSEMBLER,EDITOR]: need(path,'native_library')
     for path in [INPUTS,COOK_BINDING,COOK_INPUTS,PAIR,JS,WASM,INDEX,BOOT,TCORE,THOST,TEMPLATE,RULEFILE,MANIFEST,'classes.dex',*RESOURCES]: need(path,'apk_asset')
+    # 外部构建输入也必须提供 Android 二进制 XML，避免装入运行时组装器必然拒绝的材料。
+    for path in RESOURCES:
+        if path.endswith('.xml'):
+            binary_xml = need(path)
+            if len(binary_xml) < 8 or struct.unpack_from('<HHI', binary_xml) != (3, 8, len(binary_xml)):
+                fail('PLAYER_RESOURCE_BINARY_XML_REQUIRED: ' + path)
     if digest(need(RULEFILE)) != RULE: fail('RULESET_MISMATCH')
     licenses=sorted(k for k in rows if k.startswith('assets/licenses/'))
     install_licenses=sorted(k for k in rows if k.startswith('provenance/licenses/'))

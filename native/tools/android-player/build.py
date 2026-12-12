@@ -44,6 +44,12 @@ ANDROIDX_DIGEST = {
     "androidx.core:core:1.13.1": "sha256:2c27de199535675005553066597a4b20fa1eea7c228ab4ef6b32b5fe39ca1f59",
 }
 ICON_DENSITIES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+ICON_RESOURCE_IDS = {
+    "color/player_icon_background": "0x7f010000",
+    "drawable/player_icon_mark": "0x7f020000",
+    "mipmap/player_icon": "0x7f030000",
+    "string/player_label": "0x7f040000",
+}
 ET.register_namespace("android", ANDROID)
 
 
@@ -312,19 +318,29 @@ def check_identity(package, version, version_name, label):
         )
 
 
+def link_resources(tools, stage, resources, manifest, *, assets=None, stable_ids=None):
+    compiled = stage / "resources.zip"
+    execute([tools.aapt2, "compile", "--dir", resources, "-o", compiled])
+    base = stage / "base.zip"
+    options = []
+    if assets is not None:
+        options.extend(("-A", assets))
+    if stable_ids is not None:
+        options.extend(("--stable-ids", stable_ids))
+    execute([
+        tools.aapt2, "link", "-I", tools.platform, "--manifest", manifest, *options,
+        "--min-sdk-version", str(MIN_SDK), "--target-sdk-version", str(SDK_VERSION),
+        "-o", base, compiled,
+    ])
+    return base
+
+
 def build_unsigned(tools, stage, dex, assets, args):
     manifest = stage / "AndroidManifest.xml"
     manifest_file(manifest, args.package, args.version_code, args.version_name, args.build_type == "debug")
     resources = stage / "res"
     player_values(resources / "values/base.xml", args.label)
-    compiled = stage / "resources.zip"
-    execute([tools.aapt2, "compile", "--dir", resources, "-o", compiled])
-    base = stage / "base.zip"
-    execute([
-        tools.aapt2, "link", "-I", tools.platform, "--manifest", manifest, "-A", assets,
-        "--min-sdk-version", str(MIN_SDK), "--target-sdk-version", str(SDK_VERSION),
-        "-o", base, compiled,
-    ])
+    base = link_resources(tools, stage, resources, manifest, assets=assets)
     unsigned = stage / "unsigned.apk"
     with ZipFile(base) as old, ZipFile(unsigned, "w") as target:
         for member in old.infolist():
@@ -531,6 +547,26 @@ def prepare_shell(args):
         dex, shell = build_shell(sdk, args.webkit_aar, args.core_aar, stage)
         resources = stage / "resource-model"
         icon_resources(resources, "GameGen Player")
+        # 组装器自行生成资源表，编译后的 adaptive 图标须引用与它相同的固定资源 ID。
+        package = "org.gamegen.player"
+        manifest = stage / "AndroidManifest.xml"
+        manifest_file(manifest, package, 1, "1.0", False)
+        stable_ids = stage / "stable-ids.txt"
+        stable_ids.write_text("".join(f"{package}:{name} = {value}\n" for name, value in ICON_RESOURCE_IDS.items()),
+                              encoding="utf-8")
+        linked = link_resources(sdk, stage, resources, manifest, stable_ids=stable_ids)
+        report = execute([sdk.aapt2, "dump", "resources", linked])
+        observed_ids = {name: value for value, name in re.findall(r"(?m)^\s*resource (0x[0-9a-f]{8}) (\S+)", report)}
+        check(observed_ids == ICON_RESOURCE_IDS, "玩家壳资源 ID 与组装器资源表不匹配")
+        apk_resources = stage / "apk-resources"
+        names = {"res/drawable/player_icon_mark.xml", "res/mipmap-anydpi-v26/player_icon.xml"}
+        names.update(f"res/mipmap-{density}-v4/player_icon.png" for density in ICON_DENSITIES)
+        with ZipFile(linked) as archive:
+            check({name for name in archive.namelist() if name.startswith("res/")} == names, "玩家壳编译资源集合不同")
+            for name in sorted(names):
+                target = apk_resources / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.read(name))
         manifest_bytes = encode(manifest_model())
         shell["resources"] = {
             p.relative_to(resources).as_posix(): descriptor(p)
@@ -538,11 +574,14 @@ def prepare_shell(args):
         }
         shell["license"] = descriptor(stage / "androidx-apache-license.txt")
         shell["manifestModel"] = {"bytes": len(manifest_bytes), "sha256": digest(manifest_bytes)}
+        shell["compiledResources"] = {name: descriptor(apk_resources / name) for name in sorted(names)}
+        shell["resourceCompiler"] = {"toolFiles": sdk.describe(("aapt2", "platform")), "resourceIds": ICON_RESOURCE_IDS}
         # 供受控组装器取固定 DEX、资源原件和构建身份。目录从不存在的路径排他创建。
         output.mkdir()
         shutil.copyfile(dex, output / "classes.dex")
         shutil.copyfile(stage / "androidx-apache-license.txt", output / "androidx-apache-license.txt")
         shutil.copytree(resources, output / "resource-model")
+        shutil.copytree(apk_resources, output / "apk-resources")
         (output / "manifest-model.json").write_bytes(manifest_bytes)
         (output / "shell-receipt.json").write_bytes(encode(shell))
         print(encode(shell).decode())
