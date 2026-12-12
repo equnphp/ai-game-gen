@@ -1,0 +1,252 @@
+{
+  "format": "gg-android-player-private-abi-contract/1",
+  "abi": "gg_android_player_private/1",
+  "abiVersion": 65536,
+  "callConvention": "extern_C_platform_default",
+  "layout": "natural_alignment",
+  "symbolVisibility": "only_private_module_boundary",
+  "modelSchema": "gg-android-player-assembly-input/1",
+  "receiptSchema": "gg-android-player-assembly-receipt/1",
+  "entrypoints": [
+    {
+      "symbol": "gg_android_player_private_assemble_v1",
+      "returnType": "gg_apk_status",
+      "arguments": [
+        [
+          "request",
+          "const gg_apk_request_v1*"
+        ],
+        [
+          "result",
+          "gg_apk_result_v1*"
+        ]
+      ]
+    }
+  ],
+  "structures": {
+    "gg_apk_callbacks_v1": [
+      [
+        "abi_version",
+        "uint32_t"
+      ],
+      [
+        "struct_size",
+        "uint32_t"
+      ],
+      [
+        "context",
+        "void*"
+      ],
+      [
+        "read",
+        "gg_apk_read_fn"
+      ],
+      [
+        "write",
+        "gg_apk_write_fn"
+      ],
+      [
+        "cancelled",
+        "gg_apk_cancel_fn"
+      ]
+    ],
+    "gg_apk_request_v1": [
+      [
+        "abi_version",
+        "uint32_t"
+      ],
+      [
+        "struct_size",
+        "uint32_t"
+      ],
+      [
+        "model_bytes",
+        "const uint8_t*"
+      ],
+      [
+        "model_length",
+        "uint64_t"
+      ],
+      [
+        "model_sha256",
+        "uint8_t[32]"
+      ],
+      [
+        "input_budget",
+        "uint64_t"
+      ],
+      [
+        "output_budget",
+        "uint64_t"
+      ],
+      [
+        "callbacks",
+        "const gg_apk_callbacks_v1*"
+      ]
+    ],
+    "gg_apk_result_v1": [
+      [
+        "abi_version",
+        "uint32_t"
+      ],
+      [
+        "struct_size",
+        "uint32_t"
+      ],
+      [
+        "status",
+        "gg_apk_status"
+      ],
+      [
+        "stage",
+        "gg_apk_stage"
+      ],
+      [
+        "bytes_written",
+        "uint64_t"
+      ],
+      [
+        "files_written",
+        "uint64_t"
+      ],
+      [
+        "output_sha256",
+        "uint8_t[32]"
+      ],
+      [
+        "output_may_exist",
+        "uint32_t"
+      ],
+      [
+        "reserved",
+        "uint32_t"
+      ]
+    ]
+  },
+  "callbacks": {
+    "gg_apk_read_fn": {
+      "returnType": "int32_t",
+      "arguments": [
+        [
+          "context",
+          "void*"
+        ],
+        [
+          "name",
+          "const char*"
+        ],
+        [
+          "name_bytes",
+          "size_t"
+        ],
+        [
+          "offset",
+          "uint64_t"
+        ],
+        [
+          "buffer",
+          "uint8_t*"
+        ],
+        [
+          "capacity",
+          "size_t"
+        ],
+        [
+          "read_bytes",
+          "size_t*"
+        ],
+        [
+          "file_size",
+          "uint64_t*"
+        ]
+      ],
+      "returns": {
+        "GG_APK_READ_OK": 0,
+        "GG_APK_READ_NOT_FOUND": 1,
+        "GG_APK_READ_ERROR": 2
+      }
+    },
+    "gg_apk_write_fn": {
+      "returnType": "int32_t",
+      "arguments": [
+        [
+          "context",
+          "void*"
+        ],
+        [
+          "bytes",
+          "const uint8_t*"
+        ],
+        [
+          "length",
+          "size_t"
+        ],
+        [
+          "accepted_bytes",
+          "size_t*"
+        ]
+      ],
+      "returns": "zero_on_success_nonzero_on_failure_both_report_accepted_bytes"
+    },
+    "gg_apk_cancel_fn": {
+      "returnType": "int32_t",
+      "arguments": [
+        [
+          "context",
+          "void*"
+        ]
+      ],
+      "returns": "zero_to_continue_nonzero_to_cancel"
+    }
+  },
+  "status": {
+    "GG_APK_OK": 0,
+    "GG_APK_ABI_INVALID": 1,
+    "GG_APK_ARGUMENT_INVALID": 2,
+    "GG_APK_MODEL_HASH_MISMATCH": 3,
+    "GG_APK_MODEL_INVALID": 4,
+    "GG_APK_INPUT_MISSING": 5,
+    "GG_APK_INPUT_READ_FAILED": 6,
+    "GG_APK_INPUT_HASH_MISMATCH": 7,
+    "GG_APK_INPUT_BUDGET_EXCEEDED": 8,
+    "GG_APK_OUTPUT_BUDGET_EXCEEDED": 9,
+    "GG_APK_OUTPUT_WRITE_FAILED": 10,
+    "GG_APK_CANCELLED": 11,
+    "GG_APK_ASSEMBLY_FAILED": 12,
+    "GG_APK_OUT_OF_MEMORY": 13,
+    "GG_APK_INTERNAL_ERROR": 14
+  },
+  "limits": {
+    "modelBytes": 67108864,
+    "inputPayloadBytes": 268435456,
+    "unsignedZipBytes": 268435456,
+    "zipEntries": 65535,
+    "chunkBytes": 65536,
+    "logicalNameBytes": 512
+  },
+  "installation": {
+    "schema": "gg-apk-offline-installation/1",
+    "role": "assembler",
+    "logicalName": "apk-unsigned-assembler",
+    "roleSchema": "assembler-contract.schema.json#/$defs/installationRole",
+    "modules": {
+      "android-arm64": "lib/arm64-v8a/libgg_android_player_assembler.so",
+      "windows-x64": "native/windows-x64/gg_android_player_assembler.dll"
+    }
+  },
+  "activation": "build_and_binary_and_abi_and_source_bound",
+  "header": {
+    "path": "native/artifact/android_player/package_c.h",
+    "sha256": "sha256:2381d292e13cb1102c2fe0ba5794eded4e5fc473af09b0953c7c37fa70d1b6f0",
+    "priorCommentRevisionSha256": "sha256:787411d056359f52aed773ec4bbf7215483c494cb3ebd04079514e25909e56bf"
+  },
+  "stages": {
+    "GG_APK_STAGE_INIT": 0,
+    "GG_APK_STAGE_MODEL": 1,
+    "GG_APK_STAGE_READ": 2,
+    "GG_APK_STAGE_ASSEMBLE": 3,
+    "GG_APK_STAGE_WRITE": 4,
+    "GG_APK_STAGE_DONE": 5
+  },
+  "acceptedHeaderIsAuthoritative": true
+}

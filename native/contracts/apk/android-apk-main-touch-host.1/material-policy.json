@@ -1,0 +1,84 @@
+{
+  "format": "gg-apk-main-touch-material-policy/1",
+  "routeId": "gg-apk-webview-main-touch.dev.1",
+  "channel": "development",
+  "installation": "gg-apk-offline-installation/1",
+  "componentId": "apk-webview-offline/1",
+  "outerProfileId": "apk-webview-v1",
+  "targetRulesetHash": "sha256:6c40be7e921b411820671aa36b3a899390b3531f9aa7b6d81452d585cff0a046",
+  "parentFullRulesetHash": "sha256:475c064af83dd45a7659b831939ffaa23a7f68df8044b5577d6bb65a0ba542b5",
+  "runtimeProfileId": "gg-wasm32-apk-main-touch-dev-1",
+  "runtimePort": "1.1",
+  "gameAbi": "1.1",
+  "bridge": {
+    "id": "gg-game-touch/1",
+    "expectedProbe": 1,
+    "exports": [
+      "gg_game_touch_bridge",
+      "gg_game_touch_frame",
+      "gg_game_touch_pointers",
+      "gg_game_touch_cancel"
+    ]
+  },
+  "roles": {
+    "touchHost": {
+      "bindingPath": "provenance/apk-touch-host.binding.json",
+      "files": [
+        "assets/game/host/apk-touch-core.js",
+        "assets/game/host/apk-touch-host.js"
+      ]
+    },
+    "bootstrap": {
+      "files": [
+        "assets/game/index.html",
+        "assets/game/host/apk-player-bootstrap.js"
+      ],
+      "configTemplate": "templates/apk-main-touch-game-config.template.json",
+      "configOutput": "assets/game/game-config.json"
+    },
+    "runtimeJS": "assets/game/runtime/game-runtime.js",
+    "runtimeWasm": "assets/game/runtime/game-runtime.wasm",
+    "runtimePair": "provenance/apk-game-runtime.pair.json"
+  },
+  "gameInventory": "assets/game/file-manifest.json",
+  "pageScriptOrder": [
+    "runtime/game-runtime.js",
+    "host/apk-touch-core.js",
+    "host/apk-touch-host.js",
+    "host/apk-player-bootstrap.js"
+  ],
+  "fileMime": {
+    "text/html": [
+      "assets/game/index.html"
+    ],
+    "text/javascript": [
+      "assets/game/host/apk-touch-core.js",
+      "assets/game/host/apk-touch-host.js",
+      "assets/game/host/apk-player-bootstrap.js",
+      "assets/game/runtime/game-runtime.js"
+    ],
+    "application/wasm": [
+      "assets/game/runtime/game-runtime.wasm"
+    ],
+    "application/json": [
+      "assets/game/game-config.json"
+    ]
+  },
+  "input": {
+    "players": [
+      0
+    ],
+    "source": "primary_viewport_only",
+    "controls": [
+      "primary/pressed",
+      "primary/position/x",
+      "primary/position/y"
+    ],
+    "perPumpMaxBatches": 1,
+    "maxBatchEvents": 64,
+    "maxPacketBytes": 262144,
+    "blockVirtualControlCode": "APK_TOUCH_VIRTUAL_CONTROL_UNSUPPORTED",
+    "blockPrimaryPathCode": "APK_TOUCH_PRIMARY_REQUIRED"
+  },
+  "execution_status": "not_run"
+}

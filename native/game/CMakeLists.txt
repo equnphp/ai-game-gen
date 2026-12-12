@@ -202,8 +202,8 @@ if(GG_WEBAUDIO_PCM)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GG_ACQUIRED_ARCHIVES})
 endif()
 if(GG_APK_MAIN_TOUCH)
-  # 架构侧的规则预像与材料策略不在 identity.inputs 内；它们变化时必须重算触控预像。
-  set(GG_APK_TOUCH_CONTRACT "${CMAKE_CURRENT_SOURCE_DIR}/../architecture/full-local-v1/packages/android-apk-main-touch-host.1")
+  # 监听实际读取的机器合同；规则或策略变化时必须重算触控预像。
+  set(GG_APK_TOUCH_CONTRACT "${CMAKE_CURRENT_SOURCE_DIR}/../contracts/apk/android-apk-main-touch-host.1")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${GG_APK_TOUCH_CONTRACT}/apk-main-touch-ruleset.preimage.json" "${GG_APK_TOUCH_CONTRACT}/material-policy.json")
   string(JSON GG_TOUCH_LIB_COUNT LENGTH "${GG_INVENTORY}" identity touchDevelopmentInputs systemLibraries)

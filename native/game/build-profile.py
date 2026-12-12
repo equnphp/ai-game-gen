@@ -67,8 +67,8 @@ APK_TOUCH_HOST_ROLES = {
     "hostLibrary": "game/apk-host-library.js",
     "runtimeWrapper": "game/wrap-runtime.py",
 }
-# 规则预像与材料策略属于架构交接，不在 native/ 内；缺失即无法核对声明摘要，构建拒绝。
-APK_TOUCH_CONTRACT_DIR = "architecture/full-local-v1/packages/android-apk-main-touch-host.1"
+# 规则预像与材料策略使用仓库内机器合同；缺失或摘要不符时构建拒绝。
+APK_TOUCH_CONTRACT_DIR = "native/contracts/apk/android-apk-main-touch-host.1"
 WEBAUDIO_SOURCE_INPUTS = (
     "game/wasm-toolchain-profile.webaudio-dev.json", "engine/animation-plan.schema.json",
     "engine/animation-track-registry.json", *WEBAUDIO_HOST_INPUTS,

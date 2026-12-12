@@ -146,7 +146,7 @@ def check_generation_schema(installation, schema_path=None):
     # 同代打包不信任目录自报；独立复用受固定摘要保护的 Schema 检查。
     repo = Path(__file__).resolve().parents[2]
     generator_path = repo / "native/tools/apk-export/build_generation.py"
-    schema_path = schema_path or repo / "architecture/full-local-v1/packages/android-apk-editor-export.1/apk-offline-installation.android-main-touch.schema.json"
+    schema_path = schema_path or repo / "native/contracts/apk/android-apk-editor-export.1/apk-offline-installation.android-main-touch.schema.json"
     spec = importlib.util.spec_from_file_location("gamegen_apk_generation_check", generator_path)
     if spec is None or spec.loader is None:
         raise ValueError("APK 安装 Schema 检查器缺失")
@@ -298,7 +298,7 @@ def collect_apk_export(source, assembler, staged_native, destination, schema_pat
     cooker_inputs = (asset_root / cooker_inputs_path).read_bytes()
     cooker = _unique_json(cooker_raw)
     cook_input_value = _unique_json(cooker_inputs)
-    schema_directory = schema_path.parent if schema_path else Path(__file__).resolve().parents[2] / "architecture/full-local-v1/packages/android-apk-editor-export.1"
+    schema_directory = schema_path.parent if schema_path else Path(__file__).resolve().parents[2] / "native/contracts/apk/android-apk-editor-export.1"
     cooker_schema_raw = (schema_directory / "cooker-binding.schema.json").read_bytes()
     if "sha256:" + hashlib.sha256(cooker_schema_raw).hexdigest() != verifier.COOKER_SCHEMA_SHA256:
         raise ValueError("APK 加工器 Schema 摘要不符")

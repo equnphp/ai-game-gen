@@ -10,8 +10,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SCHEMA = ROOT / 'architecture/full-local-v1/packages/android-apk-editor-export.1/apk-offline-installation.android-main-touch.schema.json'
-ABI = ROOT / 'architecture/full-local-v1/packages/android-apk-assembler-private-abi.1/abi-v1.json'
+SCHEMA = ROOT / 'native/contracts/apk/android-apk-editor-export.1/apk-offline-installation.android-main-touch.schema.json'
+ABI = ROOT / 'native/contracts/apk/android-apk-assembler-private-abi.1/abi-v1.json'
 CONTRACT = ABI.with_name('assembler-contract.schema.json')
 HEADER = ROOT / 'native/artifact/android_player/package_c.h'
 CORE = ROOT / 'native/artifact/h5/touch-host.template/touch-host.core.js'

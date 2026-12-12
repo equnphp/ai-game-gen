@@ -1,0 +1,414 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:apk:editor-export-machine:1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/androidIdentity"
+    },
+    {
+      "$ref": "#/$defs/androidBinding"
+    },
+    {
+      "$ref": "#/$defs/buildInputs"
+    },
+    {
+      "$ref": "#/$defs/androidInstallationIndex"
+    }
+  ],
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "bytes",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "androidIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "hostPlatform",
+        "mode",
+        "recipeId",
+        "variant",
+        "buildInputsSha256",
+        "producer"
+      ],
+      "properties": {
+        "format": {
+          "const": "gg-apk-png-cooker-identity/1"
+        },
+        "hostPlatform": {
+          "const": "android-arm64"
+        },
+        "mode": {
+          "const": "rust_static_in_editor"
+        },
+        "recipeId": {
+          "const": "gg-image-rgba8-1"
+        },
+        "variant": {
+          "const": "png-rgba8-whole-noresize-1"
+        },
+        "buildInputsSha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "bytes",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "const": "lib/arm64-v8a/libgamegen_editor_native.so"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
+      }
+    },
+    "androidBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "generation",
+        "cookerBuild",
+        "buildInputs",
+        "identity"
+      ],
+      "properties": {
+        "schema": {
+          "const": "gg-apk-png-cooker-binding/1"
+        },
+        "generation": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+          "not": { "pattern": "\\.\\." }
+        },
+        "cookerBuild": {
+          "$ref": "#/$defs/hash"
+        },
+        "buildInputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "bytes",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "const": "provenance/apk-png-cooker.build-inputs.json"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        "identity": {
+          "$ref": "#/$defs/androidIdentity"
+        }
+      }
+    },
+    "buildInputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "target",
+        "crate",
+        "recipeId",
+        "variant",
+        "cargoManifest",
+        "cargoLock",
+        "sourceFiles",
+        "toolFiles",
+        "packages",
+        "rustcActions",
+        "linkActions"
+      ],
+      "properties": {
+        "schema": {
+          "const": "gg-apk-png-cooker-build-inputs/1"
+        },
+        "target": {
+          "const": "aarch64-linux-android"
+        },
+        "crate": {
+          "const": "gg-image-cooker"
+        },
+        "recipeId": {
+          "const": "gg-image-rgba8-1"
+        },
+        "variant": {
+          "const": "png-rgba8-whole-noresize-1"
+        },
+        "cargoManifest": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "bytes",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "const": "editor-native/Cargo.toml"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        "cargoLock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "bytes",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "const": "editor-native/Cargo.lock"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        "sourceFiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/file"
+          },
+          "minItems": 1
+        },
+        "toolFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "version",
+              "file"
+            ],
+            "properties": {
+              "role": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "file": {
+                "$ref": "#/$defs/file"
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "version",
+              "source",
+              "checksum",
+              "features",
+              "sourceFilesHash"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "checksum": {
+                "$ref": "#/$defs/hash"
+              },
+              "features": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 0
+              },
+              "sourceFilesHash": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "rustcActions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "output",
+              "tool",
+              "argv",
+              "inputClosureSha256"
+            ],
+            "properties": {
+              "output": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tool": {
+                "type": "string",
+                "minLength": 1
+              },
+              "argv": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              },
+              "inputClosureSha256": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "linkActions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "output",
+              "tool",
+              "argv",
+              "inputClosureSha256"
+            ],
+            "properties": {
+              "output": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tool": {
+                "type": "string",
+                "minLength": 1
+              },
+              "argv": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              },
+              "inputClosureSha256": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "androidInstallationIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "generation",
+        "installation"
+      ],
+      "properties": {
+        "schema": {
+          "const": "gg-android-bundled-apk-export-index/1"
+        },
+        "generation": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+          "not": { "pattern": "\\.\\." }
+        },
+        "installation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "assetPath",
+            "bytes",
+            "sha256"
+          ],
+          "properties": {
+            "assetPath": {
+              "type": "string",
+              "pattern": "^apk-export/generations/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/installation\\.json$",
+              "not": { "pattern": "^apk-export/generations/[^/]*\\.\\." }
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
+      }
+    }
+  }
+}

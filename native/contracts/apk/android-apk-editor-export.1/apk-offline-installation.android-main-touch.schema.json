@@ -1,0 +1,1080 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:apk:offline-installation:1:android-main-touch",
+  "title": "gg-apk-offline-installation/1 Android arm64 main-touch development",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "componentId",
+    "hostPlatform",
+    "channel",
+    "generation",
+    "routeId",
+    "targetRulesetHash",
+    "acceptedSnapshotRegistries",
+    "runtimeProfileId",
+    "runtimeProfileHash",
+    "runtimeBuild",
+    "runtimePairHash",
+    "roles",
+    "files"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gg-apk-offline-installation/1"
+    },
+    "componentId": {
+      "const": "apk-webview-offline/1"
+    },
+    "hostPlatform": {
+      "const": "android-arm64"
+    },
+    "channel": {
+      "const": "development"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+      "not": { "pattern": "\\.\\." }
+    },
+    "routeId": {
+      "const": "gg-apk-webview-main-touch.dev.1"
+    },
+    "targetRulesetHash": {
+      "const": "sha256:6c40be7e921b411820671aa36b3a899390b3531f9aa7b6d81452d585cff0a046"
+    },
+    "acceptedSnapshotRegistries": {
+      "const": [
+        "sha256:854f7925b882ed6c1c4b2ec20a6bd5964d325f04e114eca9b2373738803ebbec"
+      ]
+    },
+    "runtimeProfileId": {
+      "const": "gg-wasm32-apk-main-touch-dev-1"
+    },
+    "runtimeProfileHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "runtimeBuild": {
+      "type": "string",
+      "pattern": "^gg-game-abi1\\.1-[0-9a-f]{16}$"
+    },
+    "runtimePairHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceReader",
+        "gameCompiler",
+        "assembler",
+        "cooker",
+        "signerAdapter",
+        "verifier",
+        "playerDex",
+        "manifestModel",
+        "resourceModel",
+        "defaultIcons",
+        "bootstrap",
+        "touchHost",
+        "runtimeJS",
+        "runtimeWasm",
+        "runtimePair",
+        "targetRuleset",
+        "licenses"
+      ],
+      "properties": {
+        "sourceReader": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "modulePath",
+            "abi",
+            "protocol",
+            "build"
+          ],
+          "properties": {
+            "modulePath": {
+              "const": "lib/arm64-v8a/libggcore.so"
+            },
+            "abi": {
+              "const": "1.0"
+            },
+            "protocol": {
+              "const": "1.1"
+            },
+            "build": {
+              "type": "string",
+              "pattern": "^gg-native-[0-9a-f]{64}$"
+            }
+          }
+        },
+        "gameCompiler": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "modulePath",
+            "build",
+            "bind",
+            "submit"
+          ],
+          "properties": {
+            "modulePath": {
+              "const": "lib/arm64-v8a/libggartifact.so"
+            },
+            "build": {
+              "type": "string",
+              "pattern": "^gg-compiler-1-[0-9a-f]{64}$"
+            },
+            "bind": {
+              "const": "ggapk_bind_v2"
+            },
+            "submit": {
+              "const": "ggapk_submit_v1"
+            }
+          }
+        },
+        "assembler": {
+          "$ref": "#/$defs/assembler"
+        },
+        "cooker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bindingPath",
+            "buildInputsPath",
+            "producerPath",
+            "cookerBuild"
+          ],
+          "properties": {
+            "bindingPath": {
+              "const": "provenance/apk-png-cooker.binding.json"
+            },
+            "buildInputsPath": {
+              "const": "provenance/apk-png-cooker.build-inputs.json"
+            },
+            "producerPath": {
+              "const": "lib/arm64-v8a/libgamegen_editor_native.so"
+            },
+            "cookerBuild": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "signerAdapter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "abi",
+            "entry",
+            "build",
+            "dexFiles"
+          ],
+          "properties": {
+            "abi": {
+              "const": "gg-apk-android-signer/1"
+            },
+            "entry": {
+              "const": "com.aimeta.gamegen.signer.AndroidApkSigner"
+            },
+            "build": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "dexFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^editor-code/classes(?:[2-9]|[1-9][0-9]+)?\\.dex$"
+              },
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true
+            }
+          }
+        },
+        "verifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "abi",
+            "entry",
+            "build",
+            "dexFiles"
+          ],
+          "properties": {
+            "abi": {
+              "const": "gg-apk-android-verifier/1"
+            },
+            "entry": {
+              "const": "com.aimeta.gamegen.signer.ApkV2Signer"
+            },
+            "build": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "dexFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^editor-code/classes(?:[2-9]|[1-9][0-9]+)?\\.dex$"
+              },
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true
+            }
+          }
+        },
+        "playerDex": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "const": "classes.dex"
+            }
+          }
+        },
+        "manifestModel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "const": "templates/manifest-model.json"
+            }
+          }
+        },
+        "resourceModel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files"
+          ],
+          "properties": {
+            "files": {
+              "const": [
+                "res/drawable/player_icon_mark.xml",
+                "res/mipmap-anydpi-v26/player_icon.xml",
+                "res/mipmap-hdpi-v4/player_icon.png",
+                "res/mipmap-mdpi-v4/player_icon.png",
+                "res/mipmap-xhdpi-v4/player_icon.png",
+                "res/mipmap-xxhdpi-v4/player_icon.png",
+                "res/mipmap-xxxhdpi-v4/player_icon.png"
+              ]
+            }
+          }
+        },
+        "defaultIcons": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files"
+          ],
+          "properties": {
+            "files": {
+              "const": [
+                "res/drawable/player_icon_mark.xml",
+                "res/mipmap-anydpi-v26/player_icon.xml",
+                "res/mipmap-hdpi-v4/player_icon.png",
+                "res/mipmap-mdpi-v4/player_icon.png",
+                "res/mipmap-xhdpi-v4/player_icon.png",
+                "res/mipmap-xxhdpi-v4/player_icon.png",
+                "res/mipmap-xxxhdpi-v4/player_icon.png"
+              ]
+            }
+          }
+        },
+        "bootstrap": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entryPath",
+            "scriptPath",
+            "configTemplatePath"
+          ],
+          "properties": {
+            "entryPath": {
+              "const": "assets/game/index.html"
+            },
+            "scriptPath": {
+              "const": "assets/game/host/apk-player-bootstrap.js"
+            },
+            "configTemplatePath": {
+              "const": "templates/apk-main-touch-game-config.template.json"
+            }
+          }
+        },
+        "touchHost": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bindingPath",
+            "files"
+          ],
+          "properties": {
+            "bindingPath": {
+              "const": "provenance/apk-touch-host.binding.json"
+            },
+            "files": {
+              "const": [
+                "assets/game/host/apk-touch-core.js",
+                "assets/game/host/apk-touch-host.js"
+              ]
+            }
+          }
+        },
+        "runtimeJS": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "const": "assets/game/runtime/game-runtime.js"
+            }
+          }
+        },
+        "runtimeWasm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "const": "assets/game/runtime/game-runtime.wasm"
+            }
+          }
+        },
+        "runtimePair": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "const": "provenance/apk-game-runtime.pair.json"
+            }
+          }
+        },
+        "targetRuleset": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "const": "provenance/ruleset.json"
+            }
+          }
+        },
+        "licenses": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "playerFiles",
+            "installationFiles"
+          ],
+          "properties": {
+            "playerFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^assets/licenses/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+              },
+              "minItems": 1,
+              "maxItems": 256,
+              "uniqueItems": true
+            },
+            "installationFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^provenance/licenses/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+              },
+              "minItems": 0,
+              "maxItems": 256,
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/assetFile"
+          },
+          {
+            "$ref": "#/$defs/nativeFile"
+          },
+          {
+            "$ref": "#/$defs/editorDexFile"
+          }
+        ]
+      },
+      "minItems": 28,
+      "maxItems": 1024,
+      "uniqueItems": true,
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "assets/game/host/apk-player-bootstrap.js"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "assets/game/host/apk-touch-core.js"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "assets/game/host/apk-touch-host.js"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "assets/game/index.html"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "assets/game/runtime/game-runtime.js"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "assets/game/runtime/game-runtime.wasm"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "classes.dex"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "provenance/apk-assembler.build-inputs.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "provenance/apk-game-runtime.pair.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "provenance/apk-png-cooker.binding.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "provenance/apk-png-cooker.build-inputs.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "provenance/apk-touch-host.binding.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "provenance/ruleset.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "res/drawable/player_icon_mark.xml"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "res/mipmap-anydpi-v26/player_icon.xml"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "res/mipmap-hdpi-v4/player_icon.png"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "res/mipmap-mdpi-v4/player_icon.png"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "res/mipmap-xhdpi-v4/player_icon.png"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "res/mipmap-xxhdpi-v4/player_icon.png"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "res/mipmap-xxxhdpi-v4/player_icon.png"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "templates/apk-main-touch-game-config.template.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "templates/manifest-model.json"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "lib/arm64-v8a/libggcore.so"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "lib/arm64-v8a/libggartifact.so"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "lib/arm64-v8a/libgg_android_player_assembler.so"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "const": "lib/arm64-v8a/libgamegen_editor_native.so"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "storage"
+            ],
+            "properties": {
+              "storage": {
+                "const": "editor_dex"
+              }
+            }
+          },
+          "minContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "pattern": "^assets/licenses/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+              }
+            }
+          },
+          "minContains": 1
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "license": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "noticePath"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "noticePath": {
+          "type": "string",
+          "maxLength": 512,
+          "anyOf": [
+            {
+              "pattern": "^assets/licenses/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+            },
+            {
+              "pattern": "^provenance/licenses/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+            }
+          ]
+        }
+      }
+    },
+    "assembler": {
+      "type": "object",
+      "properties": {
+        "logicalName": {
+          "const": "apk-unsigned-assembler"
+        },
+        "abi": {
+          "const": "gg_android_player_private/1"
+        },
+        "build": {
+          "type": "string",
+          "pattern": "^gg-apk-asm-1-[0-9a-f]{64}$"
+        },
+        "modulePath": {
+          "const": "lib/arm64-v8a/libgg_android_player_assembler.so"
+        },
+        "modelSchema": {
+          "const": "gg-android-player-assembly-input/1"
+        },
+        "receiptSchema": {
+          "const": "gg-android-player-assembly-receipt/1"
+        },
+        "contractSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "headerSha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "logicalName",
+        "abi",
+        "build",
+        "modulePath",
+        "modelSchema",
+        "receiptSchema",
+        "contractSha256",
+        "headerSha256"
+      ],
+      "additionalProperties": false
+    },
+    "assetFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "storage",
+        "bytes",
+        "sha256",
+        "provider",
+        "license"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 512,
+          "anyOf": [
+            {
+              "enum": [
+                "assets/game/host/apk-player-bootstrap.js",
+                "assets/game/host/apk-touch-core.js",
+                "assets/game/host/apk-touch-host.js",
+                "assets/game/index.html",
+                "assets/game/runtime/game-runtime.js",
+                "assets/game/runtime/game-runtime.wasm",
+                "classes.dex",
+                "provenance/apk-assembler.build-inputs.json",
+                "provenance/apk-game-runtime.pair.json",
+                "provenance/apk-png-cooker.binding.json",
+                "provenance/apk-png-cooker.build-inputs.json",
+                "provenance/apk-touch-host.binding.json",
+                "provenance/ruleset.json",
+                "res/drawable/player_icon_mark.xml",
+                "res/mipmap-anydpi-v26/player_icon.xml",
+                "res/mipmap-hdpi-v4/player_icon.png",
+                "res/mipmap-mdpi-v4/player_icon.png",
+                "res/mipmap-xhdpi-v4/player_icon.png",
+                "res/mipmap-xxhdpi-v4/player_icon.png",
+                "res/mipmap-xxxhdpi-v4/player_icon.png",
+                "templates/apk-main-touch-game-config.template.json",
+                "templates/manifest-model.json"
+              ]
+            },
+            {
+              "pattern": "^assets/licenses/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+            },
+            {
+              "pattern": "^provenance/licenses/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+            }
+          ]
+        },
+        "storage": {
+          "const": "apk_asset"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "provider": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "license": {
+          "$ref": "#/$defs/license"
+        }
+      }
+    },
+    "nativeFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "storage",
+        "bytes",
+        "sha256",
+        "provider",
+        "license"
+      ],
+      "properties": {
+        "path": {
+          "enum": [
+            "lib/arm64-v8a/libggcore.so",
+            "lib/arm64-v8a/libggartifact.so",
+            "lib/arm64-v8a/libgg_android_player_assembler.so",
+            "lib/arm64-v8a/libgamegen_editor_native.so"
+          ]
+        },
+        "storage": {
+          "const": "native_library"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "provider": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "license": {
+          "$ref": "#/$defs/license"
+        }
+      }
+    },
+    "editorDexFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "storage",
+        "bytes",
+        "sha256",
+        "provider",
+        "license"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^editor-code/classes(?:[2-9]|[1-9][0-9]+)?\\.dex$"
+        },
+        "storage": {
+          "const": "editor_dex"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "provider": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "license": {
+          "$ref": "#/$defs/license"
+        }
+      }
+    }
+  }
+}

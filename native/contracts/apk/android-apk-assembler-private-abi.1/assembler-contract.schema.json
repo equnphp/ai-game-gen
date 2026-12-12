@@ -1,0 +1,484 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:apk:assembler-contract:1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/assemblyInput"
+    },
+    {
+      "$ref": "#/$defs/receipt"
+    },
+    {
+      "$ref": "#/$defs/installationRole"
+    },
+    {
+      "$ref": "#/$defs/buildInputs"
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "file": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 268435456
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "path",
+        "bytes",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "manifest": {
+      "type": "object",
+      "properties": {
+        "applicationId": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+$",
+          "maxLength": 127
+        },
+        "versionCode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "versionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32767
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32767
+        },
+        "orientation": {
+          "enum": [
+            "auto",
+            "portrait",
+            "landscape"
+          ]
+        },
+        "debuggable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "applicationId",
+        "versionCode",
+        "versionName",
+        "label",
+        "orientation",
+        "debuggable"
+      ],
+      "additionalProperties": false
+    },
+    "assemblyInput": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "gg-android-player-assembly-input/1"
+        },
+        "manifest": {
+          "$ref": "#/$defs/manifest"
+        },
+        "dex": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$",
+              "const": "classes.dex"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 112,
+              "maximum": 268435456
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "path",
+            "bytes",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        "resources": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?(?:/[-_A-Za-z0-9](?:[-_.A-Za-z0-9]*[-_A-Za-z0-9])?)*$",
+                "enum": [
+                  "res/drawable/player_icon_mark.xml",
+                  "res/mipmap-anydpi-v26/player_icon.xml",
+                  "res/mipmap-mdpi-v4/player_icon.png",
+                  "res/mipmap-hdpi-v4/player_icon.png",
+                  "res/mipmap-xhdpi-v4/player_icon.png",
+                  "res/mipmap-xxhdpi-v4/player_icon.png",
+                  "res/mipmap-xxxhdpi-v4/player_icon.png"
+                ]
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 268435456
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "path",
+              "bytes",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "allOf": [
+            {
+              "contains": {
+                "properties": {
+                  "path": {
+                    "const": "res/drawable/player_icon_mark.xml"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "path": {
+                    "const": "res/mipmap-anydpi-v26/player_icon.xml"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "path": {
+                    "const": "res/mipmap-mdpi-v4/player_icon.png"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "path": {
+                    "const": "res/mipmap-hdpi-v4/player_icon.png"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "path": {
+                    "const": "res/mipmap-xhdpi-v4/player_icon.png"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "path": {
+                    "const": "res/mipmap-xxhdpi-v4/player_icon.png"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "properties": {
+                  "path": {
+                    "const": "res/mipmap-xxxhdpi-v4/player_icon.png"
+                  }
+                }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "assets": {
+          "type": "array",
+          "maxItems": 65525,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/file"
+              },
+              {
+                "properties": {
+                  "path": {
+                    "pattern": "^assets/(game|licenses)/"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "manifest",
+        "dex",
+        "resources",
+        "assets"
+      ],
+      "additionalProperties": false
+    },
+    "receipt": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "gg-android-player-assembly-receipt/1"
+        },
+        "abi": {
+          "const": "gg_android_player_private/1"
+        },
+        "assemblerBuild": {
+          "type": "string",
+          "pattern": "^gg-apk-asm-1-[0-9a-f]{64}$"
+        },
+        "assemblerModuleSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "inputModelSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "unsignedApkSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "unsignedApkBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 268435456
+        },
+        "zipEntryCount": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 65535
+        }
+      },
+      "required": [
+        "schema",
+        "abi",
+        "assemblerBuild",
+        "assemblerModuleSha256",
+        "inputModelSha256",
+        "unsignedApkSha256",
+        "unsignedApkBytes",
+        "zipEntryCount"
+      ],
+      "additionalProperties": false
+    },
+    "installationRole": {
+      "type": "object",
+      "properties": {
+        "logicalName": {
+          "const": "apk-unsigned-assembler"
+        },
+        "abi": {
+          "const": "gg_android_player_private/1"
+        },
+        "build": {
+          "type": "string",
+          "pattern": "^gg-apk-asm-1-[0-9a-f]{64}$"
+        },
+        "modulePath": {
+          "enum": [
+            "lib/arm64-v8a/libgg_android_player_assembler.so",
+            "native/windows-x64/gg_android_player_assembler.dll"
+          ]
+        },
+        "modelSchema": {
+          "const": "gg-android-player-assembly-input/1"
+        },
+        "receiptSchema": {
+          "const": "gg-android-player-assembly-receipt/1"
+        },
+        "contractSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "headerSha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "logicalName",
+        "abi",
+        "build",
+        "modulePath",
+        "modelSchema",
+        "receiptSchema",
+        "contractSha256",
+        "headerSha256"
+      ],
+      "additionalProperties": false
+    },
+    "buildInputs": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "gg-apk-assembler-build-inputs/1"
+        },
+        "hostPlatform": {
+          "enum": [
+            "android-arm64",
+            "windows-x64"
+          ]
+        },
+        "targetTriple": {
+          "type": "string",
+          "minLength": 1
+        },
+        "abiContractSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "contractSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sourceFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "path",
+              "bytes",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "role",
+              "version",
+              "sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "output": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "type": "string",
+                "minLength": 1
+              },
+              "argv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 0
+              },
+              "inputClosureSha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "output",
+              "role",
+              "argv",
+              "inputClosureSha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "schema",
+        "hostPlatform",
+        "targetTriple",
+        "abiContractSha256",
+        "contractSha256",
+        "sourceFiles",
+        "tools",
+        "actions"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

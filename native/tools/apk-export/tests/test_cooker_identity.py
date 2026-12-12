@@ -65,7 +65,7 @@ class CookerIdentityTests(unittest.TestCase):
         self.assertEqual(doc["cookerBuild"], identity.digest(identity.canonical(doc["identity"])))
         self.assertEqual(model["rustcActions"][0]["inputClosureSha256"], model["linkActions"][0]["inputClosureSha256"])
         self.assertEqual(model["linkActions"][0]["argv"], self.link_argv)
-        schema_path = MODULE.parents[3] / "architecture/full-local-v1/packages/android-apk-editor-export.1/cooker-binding.schema.json"
+        schema_path = MODULE.parents[3] / "native/contracts/apk/android-apk-editor-export.1/cooker-binding.schema.json"
         try:
             import jsonschema
         except ImportError:
