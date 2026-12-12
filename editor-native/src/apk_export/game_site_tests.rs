@@ -62,7 +62,7 @@ fn projection_is_complete_and_deterministic() {
     assert_eq!(a.file_manifest_hash,hash(&a.files["assets/game/file-manifest.json"]));
     assert_eq!(a.assembly_model_hash,hash(&a.model));
     assert_eq!(a.config["touchHost"],f.binding); assert!(a.config["wasm"]["bytes"].is_u64());
-    assert_eq!(a.config["artifact"]["bytes"],f.manifest.len()+f.blocks[0].1.len());
+    assert_eq!(a.config["artifact"]["bytes"],(f.manifest.len()+f.blocks[0].1.len()).to_string());
     let inventory:Value=serde_json::from_slice(&a.files["assets/game/file-manifest.json"]).unwrap();
     let rows=inventory["files"].as_array().unwrap(); assert_eq!(rows.len()+1,a.files.len());
     for row in rows { let path=format!("assets/game/{}",row["path"].as_str().unwrap()); let bytes=&a.files[&path];

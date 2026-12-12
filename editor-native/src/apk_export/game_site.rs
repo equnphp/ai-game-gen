@@ -277,11 +277,12 @@ pub(crate) fn build(input: &GameSiteInput<'_>) -> Result<GameSite, String> {
         add(&mut files,&format!("assets/game/{p}"),b)?;
     }
     let mut template=std::str::from_utf8(mats.config_template).map_err(|_|err())?.to_owned();
-    let numeric=[("artifactBytes",input.artifact_bytes),("wasmBytes",input.runtime.wasm.len() as u64),("manifestBytes",input.manifest.len() as u64)];
+    // 文件读取使用数值长度，RuntimePort 的 ArtifactRef.bytes 则是十进制字符串。
+    let numeric=[("wasmBytes",input.runtime.wasm.len() as u64),("manifestBytes",input.manifest.len() as u64)];
     for (key,value) in numeric { template=template.replace(&format!("\"{{{{{key}}}}}\""),&value.to_string()); }
     let wasm_hash=hash(input.runtime.wasm);
     let pair_hash=hash(input.runtime.pair_bytes);
-    let replacements=[("artifactId",input.artifact_id),("manifestHash",manifest_hash.as_str()),
+    let replacements=[("artifactId",input.artifact_id),("artifactBytes",obj(artifact,"bytes")?),("manifestHash",manifest_hash.as_str()),
         ("runtimeProfileHash",input.runtime.profile_hash),("runtimeBuild",input.runtime.build),
         ("wasmSha256",wasm_hash.as_str()),("runtimePairHash",pair_hash.as_str()),
         ("generation",obj(binding,"generation")?),("touchHostBindingSha256",obj(binding,"touchHostBindingSha256")?)];
