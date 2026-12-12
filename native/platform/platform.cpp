@@ -15,6 +15,9 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/syscall.h>
+#ifdef __ANDROID__
+#include <linux/fs.h>
+#endif
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -310,10 +313,11 @@ std::string file_hash(const std::string& path, const std::function<void()>& chec
     return digest.finish();
 }
 namespace {
-void durable_bytes(const std::filesystem::path& target,std::string_view bytes) {
+void durable_bytes(const std::filesystem::path& target,std::string_view bytes,bool& created) {
 #ifdef _WIN32
     HANDLE file=CreateFileW(target.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     require(file!=INVALID_HANDLE_VALUE,"IO_ERROR");
+    created=true;
     try {
         std::size_t offset=0;
         while(offset<bytes.size()) {DWORD written=0;const auto size=static_cast<DWORD>(std::min<std::size_t>(1048576,bytes.size()-offset));
@@ -322,6 +326,7 @@ void durable_bytes(const std::filesystem::path& target,std::string_view bytes) {
     } catch(...) {CloseHandle(file);throw;}
 #else
     const int fd=open(target.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);require(fd>=0,"IO_ERROR");
+    created=true;
     try {
         std::size_t offset=0;
         while(offset<bytes.size()) {const auto written=::write(fd,bytes.data()+offset,bytes.size()-offset);
@@ -330,12 +335,21 @@ void durable_bytes(const std::filesystem::path& target,std::string_view bytes) {
     } catch(...) {::close(fd);throw;}
 #endif
 }
-void publish_file(const std::filesystem::path& from,const std::filesystem::path& to) {
+void publish_file(const std::filesystem::path& from,const std::filesystem::path& to,bool& published) {
 #ifdef _WIN32
     require(MoveFileExW(from.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH),"IO_ERROR");
+    published=true;
+#else
+#ifdef __ANDROID__
+    // Android 禁止应用数据文件创建硬链接。用不覆盖重命名发布，保留随后同步目录的要求。
+    require(syscall(SYS_renameat2,AT_FDCWD,from.c_str(),AT_FDCWD,to.c_str(),RENAME_NOREPLACE)==0,"IO_ERROR");
+    published=true;
 #else
     // link是不覆盖发布；所有目标在同一受管目录，随后同步目录项。
-    require(link(from.c_str(),to.c_str())==0,"IO_ERROR");require(unlink(from.c_str())==0,"IO_ERROR");
+    require(link(from.c_str(),to.c_str())==0,"IO_ERROR");
+    published=true;
+    require(unlink(from.c_str())==0,"IO_ERROR");
+#endif
     const int dir=open(to.parent_path().c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);require(dir>=0,"IO_ERROR");
     const int status=fsync(dir);::close(dir);require(status==0,"IO_ERROR");
 #endif
@@ -343,10 +357,14 @@ void publish_file(const std::filesystem::path& from,const std::filesystem::path&
 }
 class ArtifactOutput::Impl {
 public:
+    struct OwnedOutput {
+        std::filesystem::path partial,target;
+        bool created=false,published=false;
+    };
     RootGrant root;
     std::filesystem::path path;
     std::shared_ptr<Directory> directory,blocks;
-    std::vector<std::filesystem::path> owned;
+    std::vector<OwnedOutput> owned;
     std::set<std::string> hashes;
     std::string source_result_hash;
     std::uint64_t total=0;
@@ -359,15 +377,21 @@ public:
     }
     ~Impl() {
         if(ready)return;
-        // 不递归删除，不枚举外部文件；只清理自己登记的确定路径与空目录。
-        for(auto entry=owned.rbegin();entry!=owned.rend();++entry){std::error_code ignored;std::filesystem::remove(*entry,ignored);}
+        // 只清理已由本作业创建或发布的文件。遇到同名文件时，保留原文件。
+        for(auto entry=owned.rbegin();entry!=owned.rend();++entry) {
+            std::error_code ignored;
+            if(entry->published)std::filesystem::remove(entry->target,ignored);
+            if(entry->created)std::filesystem::remove(entry->partial,ignored);
+        }
         blocks.reset();directory.reset();std::error_code ignored;std::filesystem::remove(path/"blocks",ignored);std::filesystem::remove(path,ignored);
     }
     void write(const std::filesystem::path& target,std::string_view bytes) {
         require(!ready,"ARTIFACT_ALREADY_READY");directory->verify();blocks->verify();
         const auto partial=std::filesystem::path(target.native()+native_path(".partial").native());
-        // 在写入前登记，异常时也清除本任务产生的partial；目标目录由本实例独占新建。
-        owned.push_back(partial);owned.push_back(target);durable_bytes(partial,bytes);publish_file(partial,target);total+=bytes.size();
+        auto& entry=owned.emplace_back(OwnedOutput{partial,target});
+        durable_bytes(entry.partial,bytes,entry.created);
+        publish_file(entry.partial,entry.target,entry.published);
+        total+=bytes.size();
     }
 };
 ArtifactOutput::ArtifactOutput(const std::string& root,const std::string& id):impl_(std::make_unique<Impl>(root,id)){}
