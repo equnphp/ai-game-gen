@@ -293,6 +293,25 @@ impl Panel {
         self.receiver.is_some()
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn showing_result(&self) -> bool {
+        self.result_open && self.run.as_ref().is_some_and(|run| run.result.is_some())
+    }
+
+    /// 手机结果页用本次作业自己的滚动位置，打开结果时不会继承导出设置的滚动条。
+    #[cfg(target_os = "android")]
+    pub(crate) fn show_phone_result(&mut self, ui: &mut egui::Ui, copy: Copy) -> Option<Intent> {
+        let job = self.run.as_ref()?.job.clone();
+        let mut intent = None;
+        egui::ScrollArea::vertical().id_salt(("phone-apk-result", job)).auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.;
+                self.result_page(ui, copy, &mut intent);
+            });
+        intent
+    }
+
     /// 系统返回先收起页面内的展开项：结果页回到目标设置、收起选项与签名确认；作业运行中保留当前页。
     pub(crate) fn dismiss_overlay(&mut self) -> bool {
         if self.running() {
@@ -704,28 +723,30 @@ impl Panel {
             .map(|row| row["receipt"].clone())
             .unwrap_or(Value::Null);
         let complete = is_publish_complete(&report);
-        ui.add_space(14.);
-        // 摘要绑定作业快照和宿主实际写出的文档，工程随后改名或编辑也不会改变回执。
-        let name = publish["documentIdentity"]["name"].as_str().unwrap_or("—");
-        ui.add_space(3.);
-        ui.label(RichText::new(name).size(12.).strong().color(INK));
-        ui.add_space(2.);
-        ui.label(
-            RichText::new(format!("{} {}", copy.t("apk.result.generated"), run_revision(&run)))
-                .size(11.)
-                .color(SUBDUED),
-        );
-        ui.add_space(12.);
-        info_card(ui, copy.t("apk.result.manifest"), copy.t("apk.result.manifestNote"));
-        ui.add_space(9.);
-        info_card(ui, copy.t("apk.result.resources"), copy.t("apk.result.resourcesNote"));
-        ui.add_space(9.);
-        info_card(ui, copy.t("apk.result.runtime"), copy.t("apk.result.runtimeNote"));
+        ui.add_space(17.);
+        // 本地工作区摘要只显示本次快照与实际写出的文件。选择器取消时没有可读回的文件项。
+        egui::Frame::new().fill(PAPER).stroke(Stroke::new(1., LINE)).corner_radius(11)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(copy.t("pWorkspace")).size(15.).strong().color(INK));
+                ui.add_space(17.);
+                if let Some(name) = publish["documentIdentity"]["name"].as_str().filter(|_| complete) {
+                    let note = format!("{} {}", copy.t("apk.result.generated"), run_revision(&run));
+                    info_card(ui, name, &note, true);
+                    ui.add_space(9.);
+                }
+                info_card(ui, copy.t("apk.result.manifest"), copy.t("apk.result.manifestNote"), false);
+                ui.add_space(9.);
+                info_card(ui, copy.t("apk.result.resources"), copy.t("apk.result.resourcesNote"), false);
+                ui.add_space(9.);
+                info_card(ui, copy.t("apk.result.runtime"), copy.t("apk.result.runtimeNote"), false);
+            });
         ui.add_space(14.);
         if complete {
             let certificate = publish["certificateSha256"].as_str().or(verify["certificateSha256"].as_str()).unwrap_or("—");
             let rows = [
-                (copy.t("apk.result.actual"), copy.t("apk.v.viewProject").to_owned()),
+                (copy.t("apk.result.actual"), "APK".to_owned()),
                 (copy.t("apk.result.bytes"), format!("{} B", publish["readbackBytes"].as_u64().unwrap_or_default())),
                 ("SHA-256", publish["readbackSha256"].as_str().unwrap_or("—").to_owned()),
                 (copy.t("apk.result.location"), publish["documentIdentity"]["name"].as_str().unwrap_or("—").to_owned()),
@@ -779,7 +800,7 @@ impl Panel {
             .unwrap_or_default();
         property_header(ui, copy, 1);
         ui.add_space(6.);
-        property_row(ui, copy.t("apk.result.actual"), &format!("{} · {}", run_revision(run), short_job(&run.job)));
+        property_row(ui, copy.t("apk.result.actual"), "APK");
         ui.add_space(14.);
         let mut actions = vec![("apk.result.log", ButtonKind::Primary)];
         // 原发布可能已写出文件时，只保留本机日志入口，等待原作业核对。
@@ -1260,12 +1281,17 @@ fn stage_card(ui: &mut egui::Ui, copy: Copy, title: &str, state: &str) {
 }
 
 /// 信息卡：57 px 高，左侧 19 px 图标，标题 12 px 加粗，说明 11 px。
-fn info_card(ui: &mut egui::Ui, title: &str, note: &str) {
+fn info_card(ui: &mut egui::Ui, title: &str, note: &str, selected: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 57.), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 8, PAPER);
+    let (fill, icon_color) = if selected {
+        (egui::Color32::from_rgb(237, 244, 255), design::BLUE)
+    } else {
+        (PAPER, SUBDUED)
+    };
+    painter.rect_filled(rect, 8, fill);
     painter.rect_stroke(rect, 8, Stroke::new(1., LINE), egui::StrokeKind::Inside);
-    crate::icons::paint(painter, egui::Rect::from_min_size(rect.min + egui::vec2(12., 14.), egui::vec2(20., 20.)), "产物清单", SUBDUED);
+    crate::icons::paint(painter, egui::Rect::from_min_size(rect.min + egui::vec2(12., 14.), egui::vec2(20., 20.)), "产物清单", icon_color);
     crate::icons::paint(painter, egui::Rect::from_min_size(egui::pos2(rect.right() - 26., rect.top() + 19.), egui::vec2(15., 15.)), "产物详情箭头", SUBDUED);
     let text = egui::Rect::from_min_max(egui::pos2(rect.left() + 43., rect.top()), egui::pos2(rect.right() - 30., rect.bottom()));
     inline(ui, egui::Rect::from_min_max(text.min, egui::pos2(text.right(), rect.center().y)), 0., title, 12., INK, true);

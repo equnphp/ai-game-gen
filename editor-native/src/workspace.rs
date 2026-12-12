@@ -121,6 +121,11 @@ impl Editor {
     }
 
     pub(super) fn show_workspace(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "android")]
+        if self.place == Place::Publish && self.apk.showing_result() {
+            self.apk_phone_result(ui);
+            return;
+        }
         let copy = self.map_copy;
         // 样式表在 780px 以下把侧栏收成顶部导航条。
         let narrow = ui.available_width() < 780.;
@@ -468,10 +473,56 @@ impl Editor {
 
     /// Android 的 2D 发布页：APK 独立目标设置、构建预检与产物详情；数据取本机事实与真实作业事件。
     #[cfg(target_os = "android")]
+    fn apk_phone_result(&mut self, ui: &mut egui::Ui) {
+        use super::project_home::phone_home::{icon_button, phone_destinations};
+        let copy = self.map_copy;
+        let glyphs = self.phone_glyphs(ui);
+        let available = !self.busy;
+        // 0055–0058 沿原手机工程外壳；系统栏尺寸仍由 Android 的安全区负责。
+        egui::Panel::top("apk-result-project-bar").exact_size(70.)
+            .frame(egui::Frame::NONE.fill(design::PAPER).inner_margin(6))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.horizontal_centered(|ui| {
+                    if icon_button(ui, glyphs, 0, copy.t("aBack"), available) {
+                        self.apk.dismiss_overlay();
+                    }
+                    let width = (ui.available_width() - 92.).max(0.);
+                    let title = egui::Label::new(RichText::new(&self.view.name).size(17.).strong().color(design::INK)).truncate();
+                    ui.add_sized([width, 44.], title);
+                    if icon_button(ui, glyphs, 1, copy.t("hTitle"), available) {
+                        self.open_versions();
+                    }
+                    if icon_button(ui, glyphs, 2, copy.t("pPreferences"), available) {
+                        self.components = Some(Default::default());
+                    }
+                });
+            });
+        let destination = phone_destinations(ui, copy, glyphs, "apk-result-destinations", [available; 5]);
+        let panel = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(design::CANVAS).inner_margin(egui::Margin::symmetric(16, 10)))
+            .show(ui, |ui| self.apk.show_phone_result(ui, copy));
+        self.apply_apk_intent(panel.inner);
+        match destination {
+            Some(0) => self.go(Place::Chat, ui.ctx()),
+            Some(1) => self.go(Place::Scene, ui.ctx()),
+            Some(2) => self.go(Place::Workflow, ui.ctx()),
+            Some(3) => self.go(Place::Imports, ui.ctx()),
+            Some(4) => { self.apk.dismiss_overlay(); }
+            _ => {}
+        }
+    }
+
+    #[cfg(target_os = "android")]
     fn apk_publish_page(&mut self, ui: &mut egui::Ui) {
         self.apk.sync(&self.view.apk);
         let facts = self.view.apk.clone();
         let intent = self.apk.show(ui, self.map_copy, &self.view, &facts, self.busy, self.view.exports.as_deref());
+        self.apply_apk_intent(intent);
+    }
+
+    #[cfg(target_os = "android")]
+    fn apply_apk_intent(&mut self, intent: Option<crate::apk_panel::Intent>) {
         match intent {
             Some(crate::apk_panel::Intent::Save { project, revision, doc, operations, request_id }) => self.send(
                 Action::WriteDocument { project, revision, target: doc, operations, request_id },

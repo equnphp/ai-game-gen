@@ -19,7 +19,7 @@ fn glyph(ui: &egui::Ui, texture: egui::TextureId, index: usize, center: egui::Po
     );
 }
 
-fn icon_button(
+pub(in crate::window) fn icon_button(
     ui: &mut egui::Ui,
     glyphs: egui::TextureId,
     index: usize,
@@ -41,10 +41,43 @@ fn icon_button(
     .inner
 }
 
+/// 复用手机画板的五个目的地、图标和 48 px 触控条。
+pub(in crate::window) fn phone_destinations(
+    ui: &mut egui::Ui,
+    copy: crate::map_copy::Copy,
+    glyphs: egui::TextureId,
+    id: &'static str,
+    enabled: [bool; 5],
+) -> Option<usize> {
+    egui::Panel::bottom(id)
+        .exact_size(48.)
+        .frame(egui::Frame::NONE.fill(Color32::WHITE))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            let width = ui.available_width() / 5.;
+            ui.horizontal(|ui| {
+                let mut picked = None;
+                for (index, label) in ["navChat", "mScene", "navGraph", "navAssets", "mMore"].into_iter().enumerate() {
+                    let tint = if index == 4 { BLUE } else { MUTED };
+                    let (rect, response) = ui.allocate_exact_size(vec2(width, 48.), egui::Sense::click());
+                    glyph(ui, glyphs, index + 3, pos2(rect.center().x, rect.top() + 22.), tint);
+                    ui.painter().text(pos2(rect.center().x, rect.top() + 39.), Align2::CENTER_CENTER,
+                        copy.t(label), FontId::proportional(11.), tint);
+                    response.widget_info(|| egui::WidgetInfo::selected(
+                        egui::Role::Button, enabled[index], index == 4, copy.t(label),
+                    ));
+                    if enabled[index] && response.clicked() {
+                        picked = Some(index);
+                    }
+                }
+                picked
+            }).inner
+        }).inner
+}
+
 impl Editor {
-    pub(super) fn phone_home(&mut self, ui: &mut egui::Ui) {
-        let c = self.map_copy;
-        let glyphs = self
+    pub(in crate::window) fn phone_glyphs(&mut self, ui: &egui::Ui) -> egui::TextureId {
+        self
             .phone_icons
             .get_or_insert_with(|| {
                 let mask = include_bytes!("map_assets/手机工作台导航.alpha");
@@ -55,7 +88,12 @@ impl Editor {
                     egui::TextureOptions::LINEAR,
                 )
             })
-            .id();
+            .id()
+    }
+
+    pub(super) fn phone_home(&mut self, ui: &mut egui::Ui) {
+        let c = self.map_copy;
+        let glyphs = self.phone_glyphs(ui);
         let selected = self
             .view
             .projects
@@ -85,55 +123,13 @@ impl Editor {
                     });
                 });
             });
-        egui::Panel::bottom("phone-destinations")
-            .exact_size(48.)
-            .frame(egui::Frame::NONE.fill(Color32::WHITE))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 0.;
-                let width = ui.available_width() / 5.;
-                ui.horizontal(|ui| {
-                    for (index, label) in ["navChat", "mScene", "navGraph", "navAssets", "mMore"]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let enabled = index == 4 || ((1..=3).contains(&index) && can_open);
-                        let tint = if index == 4 { BLUE } else { MUTED };
-                        let (rect, response) =
-                            ui.allocate_exact_size(vec2(width, 48.), egui::Sense::click());
-                        glyph(
-                            ui,
-                            glyphs,
-                            index + 3,
-                            pos2(rect.center().x, rect.top() + 22.),
-                            tint,
-                        );
-                        ui.painter().text(
-                            pos2(rect.center().x, rect.top() + 39.),
-                            Align2::CENTER_CENTER,
-                            c.t(label),
-                            FontId::proportional(11.),
-                            tint,
-                        );
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::Button,
-                                enabled,
-                                index == 4,
-                                c.t(label),
-                            )
-                        });
-                        if enabled && response.clicked() {
-                            match index {
-                                1 => route = Some(Target::Project),
-                                2 => route = Some(Target::Graph),
-                                3 => route = Some(Target::Assets),
-                                4 => self.home_details = !self.home_details,
-                                _ => {}
-                            }
-                        }
-                    }
-                });
-            });
+        match phone_destinations(ui, c, glyphs, "phone-destinations", [false, can_open, can_open, can_open, true]) {
+            Some(1) => route = Some(Target::Project),
+            Some(2) => route = Some(Target::Graph),
+            Some(3) => route = Some(Target::Assets),
+            Some(4) => self.home_details = !self.home_details,
+            _ => {}
+        }
         if !self.home_details && !self.show_project_create {
             egui::Panel::bottom("phone-open")
                 .frame(egui::Frame::NONE.fill(CANVAS).inner_margin(egui::Margin {

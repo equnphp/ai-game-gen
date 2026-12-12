@@ -3,7 +3,7 @@ use super::{Action, Editor, Workspace, map_copy, map_workspace};
 use eframe::egui::{self, Color32, RichText};
 #[cfg(target_os = "android")]
 #[path = "phone_home.rs"]
-mod phone_home;
+pub(super) mod phone_home;
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {
