@@ -71,6 +71,13 @@ pub struct Published {
     pub create_receipt: Option<CreateReceipt>,
 }
 
+/// 成功回执出库后，外层事务仍持有槽锁直到远端结果核验结束。
+#[derive(Debug)]
+pub struct Publication {
+    pub committed: Published,
+    _slot_lock: File,
+}
+
 #[derive(Clone, Copy)]
 pub enum Intent<'a> {
     Read,
@@ -455,7 +462,7 @@ impl Checkout<'_> {
         image_hash: &str,
         deadline: Instant,
         mut verify: impl FnMut(Candidate<'_>) -> Result<ImageVerification>,
-    ) -> Result<Published> {
+    ) -> Result<Publication> {
         drop(self.epoch.claim()?);
         check_deadline(deadline)?;
         if matches!(self.intent, CheckoutIntent::Read) {
@@ -549,7 +556,10 @@ impl Checkout<'_> {
         }
         let _active = self.epoch.claim()?;
         check_deadline(deadline)?;
-        Ok(committed)
+        Ok(Publication {
+            committed,
+            _slot_lock: self._slot_lock,
+        })
     }
 }
 
@@ -630,6 +640,10 @@ fn scalar(db: &Sqlite, sql: &str) -> Result<i64> {
 mod tests {
     use super::*;
     use crate::opencode_session::{AIDL_SHA256, Deployment, OPENAPI_SHA256, RuntimeBinding};
+    use crate::opencode_session::android_store_binder::{
+        AttachAuthority, AttachIdentity, CallbackOrigin, InitPreparation, Operation,
+        ReadPreparation, Request,
+    };
     use uuid::Uuid;
 
     #[test]
@@ -704,15 +718,26 @@ mod tests {
             })
         };
         let deadline = || Instant::now() + std::time::Duration::from_secs(15);
-        use crate::opencode_session::android_store_binder::{Operation, Request, publish_image};
-        let ticket = json!({"leaseId":uid(),"requestHash":init_hash});
-        let request = Request::encode(Operation::Publish, &init, lease.epoch(), first.binding_hash(),
+        drop(lease);
+        let (authority, service, host, attach) = attach_store(&first, &migrations);
+        let (mut ready, request) = InitPreparation::start(&authority, &first, &init, deadline()).unwrap();
+        let prepare = Request::parse(Operation::PrepareStore, &request).unwrap();
+        let encode = |op, params| {
+            Request::encode(op, &init, attach.epoch(), attach.binding_hash(), params).unwrap()
+        };
+        let checkout = encode(Operation::Checkout,
+            json!({"task":"initStore","mode":"write","requestHash":prepare.params()["requestHash"]}));
+        assert!(matches!(ready.checkout(host, &checkout), Err(code) if code == wire::IDENTITY_MISMATCH));
+        let raw = ready.checkout(service, &checkout).unwrap();
+        let checked_out = Request::parse(Operation::Checkout, &checkout).unwrap().verify_reply(&raw).unwrap();
+        let ticket = &checked_out["ticket"];
+        assert_eq!(checked_out["bytes"], 0);
+        assert!(matches!(ready.checkout(service, &checkout), Err(code) if code == wire::CONFLICT));
+        let request = encode(Operation::Publish,
             json!({"ticket":ticket,"candidateHash":image_hash,"candidateBytes":image.len(),
-                "migrationsHash":migrations,"baseGeneration":"0","baseImageHash":null,"createReceipt":null}))
-            .unwrap();
-        let request = Request::parse(Operation::Publish, &request).unwrap();
+                "migrationsHash":migrations,"baseGeneration":"0","baseImageHash":null,"createReceipt":null}));
         let mut checks = Vec::new();
-        let response = publish_image(lease, &ticket, &request, &image, deadline(), |raw, bytes, _| {
+        let response = ready.publish(service, &request, &image, |raw, bytes, _| {
             let verification = Request::parse(Operation::VerifyImage, raw)?;
             checks.push((verification.params()["phase"].clone(), verification.params()["verifyId"].clone()));
             assert_eq!(bytes, image.as_slice());
@@ -721,11 +746,28 @@ mod tests {
             data["valid"] = json!(true);
             verification.reply(data)
         }).unwrap();
-        assert_eq!(request.verify_reply(&response).unwrap()["generation"], "1");
+        let published = Request::parse(Operation::Publish, &request).unwrap().verify_reply(&response).unwrap();
+        assert_eq!(published["generation"], "1");
         assert_eq!(checks.len(), 2);
         assert_eq!(checks[0].0, "candidate");
         assert_eq!(checks[1].0, "committed");
         assert_ne!(checks[0].1, checks[1].1);
+        assert!(matches!(second.checkout(Intent::Read, &init, &init_hash, &epoch), Err(code) if code == wire::BUSY));
+        assert!(matches!(
+            ready.publish(service, &request, &image, |_, _, _| panic!("重复发布不得复验")),
+            Err(code) if code == wire::CONFLICT
+        ));
+        let release = encode(Operation::Release, json!({"ticket":ticket,"reason":"finish","observation":null}));
+        let released = ready.release(service, &release).unwrap();
+        assert_eq!(ready.release(service, &release).unwrap(), released);
+        let finished = prepare.reply(json!({
+            "task":"initStore","migrationsHash":migrations,"head":{"generation":"1","imageHash":image_hash},
+        })).unwrap();
+        assert_eq!(ready.finish(&finished).unwrap().generation, 1);
+        assert!(matches!(
+            InitPreparation::start(&authority, &first, &uid(), deadline()),
+            Err(code) if code == wire::CONFLICT
+        ));
         drop(first);
         check_read_preparation(&second, &image, &image_hash, &migrations);
 
@@ -797,15 +839,8 @@ mod tests {
         assert_eq!(read.unwrap().generation(), 2);
     }
 
-    fn check_read_preparation(
-        store: &AndroidImageStore,
-        image: &[u8],
-        hash: &str,
-        migrations: &str,
-    ) {
-        use crate::opencode_session::android_store_binder::{
-            AttachAuthority, AttachIdentity, CallbackOrigin, Operation, ReadPreparation, Request,
-        };
+    fn attach_store(store: &AndroidImageStore, migrations: &str)
+        -> (AttachAuthority, CallbackOrigin, CallbackOrigin, Request) {
         use std::time::{Duration, Instant};
 
         let uid = || Uuid::new_v4().to_string();
@@ -850,7 +885,13 @@ mod tests {
         authority
             .finish_attach(&attach.reply(data).unwrap())
             .unwrap();
+        (authority, service, host, attach)
+    }
 
+    fn check_read_preparation(store: &AndroidImageStore, image: &[u8], hash: &str, migrations: &str) {
+        use std::time::Duration;
+        let (authority, service, host, attach) = attach_store(store, migrations);
+        let uid = || Uuid::new_v4().to_string();
         let read_id = uid();
         let patience = Instant::now() + Duration::from_secs(15);
         let (mut preparation, bytes) =

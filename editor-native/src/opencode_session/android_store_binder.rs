@@ -5,11 +5,11 @@ mod attach;
 pub use attach::{AttachAuthority, AttachIdentity, CallbackOrigin};
 #[path = "android_store_prepare.rs"]
 mod prepare;
-pub use prepare::{ReadPreparation, ReadSnapshot};
+pub use prepare::{InitPreparation, ReadPreparation, ReadSnapshot};
 
 use super::{
     Result,
-    android_image_store::{Checkout, CreateReceipt, ImageVerification, VerificationPhase},
+    android_image_store::{Checkout, CreateReceipt, ImageVerification, Publication, VerificationPhase},
     android_wire as wire,
 };
 use crate::core_host;
@@ -149,7 +149,7 @@ pub fn publish_image(
     image: &[u8],
     deadline: Instant,
     mut transport: impl FnMut(&[u8], &[u8], Instant) -> Result<Vec<u8>>,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, Publication)> {
     let (request_id, request_hash, binding_hash, migrations_hash) = lease.publication_scope();
     let params = request.params();
     if request.operation() != Operation::Publish
@@ -207,10 +207,11 @@ pub fn publish_image(
             create_receipt: verified_receipt,
         })
     })?;
-    request.reply(json!({
-        "ticket":ticket, "generation":published.generation.to_string(),
-        "imageHash":published.image_hash, "createReceipt":receipt,
-    }))
+    let envelope = request.reply(json!({
+        "ticket":ticket, "generation":published.committed.generation.to_string(),
+        "imageHash":published.committed.image_hash, "createReceipt":receipt,
+    }))?;
+    Ok((envelope, published))
 }
 
 /// 同一授权计算 requestHash 和 workerRequestHash 时复用的规范预像。
