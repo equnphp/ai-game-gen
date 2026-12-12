@@ -5,8 +5,10 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import posixpath
 import re
 import shutil
+import stat
 import struct
 import tempfile
 from zipfile import ZipFile
@@ -27,6 +29,13 @@ APK_ABI_PATH = f"lib/{NDK_ABI}"
 ELF_HEADER_BYTES = 64
 PAGE_BYTES = 16_384
 ASSEMBLER_NAME = "libgg_android_player_assembler.so"
+OPENCODE_ASSET_PREFIX = "assets/opencode/"
+OPENCODE_BUN_PATH = f"{APK_ABI_PATH}/libgg_opencode_bun.so"
+OPENCODE_POLICY_PATH = (
+    Path(__file__).resolve().parents[2] / "native/contracts/opencode"
+    / "android-opencode-service-materials.1/asset-policy.json"
+)
+OPENCODE_POLICY_SHA256 = "sha256:4c741226010c0c90c1b13d78db85b2f1e4f159f76c16f05f0a15d6303fd2d819"
 
 
 def check_assembler_exports(path):
@@ -476,12 +485,65 @@ def stage(args):
         staging.rename(args.output)
 
 
+def check_opencode_apk_assets(apk, expected):
+    # 历史无组件构建要求整组缺席。按原成员名拒绝归一化前后的别名与特殊文件。
+    expected_files = {name for name in expected if name.startswith(OPENCODE_ASSET_PREFIX)}
+    if expected_files or OPENCODE_BUN_PATH in expected:
+        raw = OPENCODE_POLICY_PATH.read_bytes()
+        if "sha256:" + hashlib.sha256(raw).hexdigest() != OPENCODE_POLICY_SHA256:
+            raise ValueError("OpenCode 开发资产策略摘要不符")
+        policy = _unique_json(raw)
+        if expected_files != {entry["logicalName"] for entry in policy["files"]}:
+            raise ValueError("OpenCode 暂存资产不符合开发资产固定集合")
+        for entry in [policy["requiredNative"], *policy["pinnedFiles"]]:
+            if expected.get(entry["logicalName"]) != {"bytes": entry["bytes"], "sha256": entry["sha256"]}:
+                raise ValueError(f"OpenCode 暂存摘要与固定材料不符：{entry['logicalName']}")
+    expected_dirs = {
+        f"{parent.as_posix()}/"
+        for name in expected_files for parent in Path(name).parents
+        if parent.as_posix().startswith(OPENCODE_ASSET_PREFIX.rstrip("/"))
+    }
+    seen = set()
+    found = set()
+    for member in apk.infolist():
+        name = member.orig_filename
+        lower = name.replace("\\", "/").casefold()
+        normalized = posixpath.normpath("/" + lower.lstrip("/")).lstrip("/")
+        kind = stat.S_IFMT(member.external_attr >> 16) if member.create_system == 3 else 0
+        if normalized == OPENCODE_BUN_PATH:
+            if (name != OPENCODE_BUN_PATH or name in seen or name not in expected
+                    or kind not in (0, stat.S_IFREG)):
+                raise ValueError("APK OpenCode 原生运行物路径或类型无效")
+            seen.add(name)
+            continue
+        root = OPENCODE_ASSET_PREFIX.rstrip("/")
+        if not (lower == root or lower.startswith(OPENCODE_ASSET_PREFIX)
+                or normalized == root or normalized.startswith(OPENCODE_ASSET_PREFIX)):
+            continue
+        if (member.filename != name or name in seen
+                or kind not in (0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG)):
+            raise ValueError("APK OpenCode 成员重复、含无效路径或为特殊文件")
+        seen.add(name)
+        if member.is_dir():
+            if name not in expected_dirs or member.file_size != 0:
+                raise ValueError("APK OpenCode 目录不在允许集合中")
+        elif name not in expected_files:
+            raise ValueError(f"APK 含未登记的 OpenCode 资产：{name}")
+        else:
+            found.add(name)
+    if found != expected_files:
+        raise ValueError("APK 缺少登记的 OpenCode 资产")
+    if OPENCODE_BUN_PATH in expected and OPENCODE_BUN_PATH not in seen:
+        raise ValueError("APK 缺少登记的 OpenCode 原生运行物")
+
+
 def read_apk(args):
     # 读回五份库和清单，防止 AGP 默认 strip 或依赖引入额外 ABI。
     receipt = json.loads((args.stage / "staged-inputs.json").read_text(encoding="utf-8"))
     expected = receipt["files"]
     check_libcxx_digest(expected[f"{APK_ABI_PATH}/{LIBCXX_NAME}"])
     with ZipFile(args.apk) as apk:
+        check_opencode_apk_assets(apk, expected)
         names = apk.namelist()
         libraries = [name for name in names if name.startswith("lib/") and name.endswith(".so")]
         expected_libs = {path for path in expected if path.startswith("lib/")}
