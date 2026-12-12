@@ -347,12 +347,18 @@ impl Sqlite {
     }
     pub fn run_blob(&self, sql: &str, params: &[Value], at: usize, bytes: &[u8]) -> Result<()> {
         // 原Core请求保留原始UTF8字节；不经JSON字符串或Base64二次序列化改变请求hash。
+        self.run_blob_bounded(sql, params, at, bytes, 2097152)
+    }
+    pub(crate) fn run_blob_bounded(
+        &self, sql: &str, params: &[Value], at: usize, bytes: &[u8], limit: usize,
+    ) -> Result<()> {
         need(
             at > 0
                 && at <= params.len()
                 && params[at - 1].is_null()
                 && !bytes.is_empty()
-                && bytes.len() <= 2097152,
+                && bytes.len() <= limit
+                && i32::try_from(bytes.len()).is_ok(),
             "JOB_STORE_ERROR",
         )?;
         let statement = self.prepare(sql, params)?;
@@ -372,6 +378,11 @@ impl Sqlite {
         need(status == 101, "JOB_STORE_ERROR")
     }
     pub fn read_blob(&self, sql: &str, params: &[Value]) -> Result<Option<Vec<u8>>> {
+        self.read_blob_bounded(sql, params, 2097152)
+    }
+    pub(crate) fn read_blob_bounded(
+        &self, sql: &str, params: &[Value], limit: usize,
+    ) -> Result<Option<Vec<u8>>> {
         let statement = self.prepare(sql, params)?;
         need(
             unsafe { (self.api.columns)(statement.raw) } == 1,
@@ -387,7 +398,7 @@ impl Sqlite {
             "JOB_STORE_CORRUPT",
         )?;
         let size = unsafe { (self.api.column_bytes)(statement.raw, 0) };
-        need(size > 0 && size <= 2097152, "JOB_STORE_CORRUPT")?;
+        need(size > 0 && (size as usize) <= limit, "JOB_STORE_CORRUPT")?;
         let data = unsafe { (self.api.column_blob)(statement.raw, 0) };
         need(!data.is_null(), "JOB_STORE_CORRUPT")?;
         // 先复制再step/finalize；SQLite列指针不越过statement生命周期。

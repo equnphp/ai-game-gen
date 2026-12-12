@@ -658,7 +658,7 @@ fn validate_runtime_binding(binding: &RuntimeBinding) -> Result<(), String> {
     Ok(())
 }
 
-struct DenyRetriever;
+pub(super) struct DenyRetriever;
 impl Retrieve for DenyRetriever {
     fn retrieve(
         &self,

@@ -28,6 +28,12 @@ pub mod android_client;
 mod android_journal;
 #[cfg(target_os = "android")]
 pub use android_journal::AndroidCreateJournal;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_image_store.rs"]
+pub mod android_image_store;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_pie_wire.rs"]
+pub mod android_pie_wire;
 
 #[path = "opencode_session/message_projection.rs"]
 mod message_projection;
