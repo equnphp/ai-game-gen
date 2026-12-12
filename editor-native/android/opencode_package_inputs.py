@@ -1,0 +1,163 @@
+"""独立验收 OpenCode 预置开发组件的实际输入和安装身份。"""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import stat
+
+from jsonschema import Draft202012Validator
+
+
+_CONTRACTS = Path(__file__).resolve().parents[2] / "native/contracts/opencode"
+_MATERIALS = _CONTRACTS / "android-opencode-service-materials.1"
+_INSTALL_SCHEMA = _CONTRACTS / "android-opencode-service-install.1/service-install.schema.json"
+_WORKER_SCHEMA = _CONTRACTS / "android-opencode-pie-store.1/worker.schema.json"
+_INSTALL_SCHEMA_SHA = "sha256:2d487b3ae12a4a81cb8033a789be82f73e8f1583701e4c528dcb9006b6509793"
+_WORKER_SCHEMA_SHA = "sha256:a2b8bf60ed2aaa825c9571d8d2150b488ba8664c35f3c584fba926c3d380e4c8"
+_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+_CLOSURE_ROLES = (
+    "bunPie", "bootstrap", "workerBundle", "bundleReceipt", "offlinePackagesReceipt",
+    "nativeLoadClosure", "migrationManifest", "licenseManifest",
+)
+_ACQUISITION = {
+    "minSdk": 28,
+    "opencodeArchiveHash": "sha256:86de01c1deff6eeab4c784e1d37da35de3aca414b2626744a8895b644949717c",
+    "sourceBunLockHash": "sha256:ad40828f98eb7aec9b7103aa93d84a199e006f2f47f8678ad23d04b9045dc547",
+    "bunArchiveHash": "sha256:587471d26c8cc685debc5655cd5bf6d95d052a3b4a4956bdc922f8c6f1779396",
+    "workerSchemaHash": _WORKER_SCHEMA_SHA,
+}
+_INPUT_LIMIT = 32 * 1024 * 1024
+_JSON_LIMIT = 1024 * 1024
+
+
+def _hash(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _canonical_hash(value):
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return _hash(raw)
+
+
+def _read_json(path, parse, expected_sha=None):
+    with path.open("rb") as stream:
+        raw = stream.read(_JSON_LIMIT + 1)
+    if not raw or len(raw) > _JSON_LIMIT or (expected_sha is not None and _hash(raw) != expected_sha):
+        raise ValueError("OpenCode 机器输入为空、超限或与原字节摘要不符")
+    return parse(raw)
+
+
+def _validate(schema, value, definition=None):
+    if definition is not None:
+        schema = {"$defs": schema["$defs"], "$ref": "#/$defs/" + definition}
+    problem = next(Draft202012Validator(schema).iter_errors(value), None)
+    if problem is not None:
+        raise ValueError(f"OpenCode 机器输入格式不符，字段 {'/'.join(map(str, problem.absolute_path))}")
+
+
+def _is_link(info):
+    # Windows junction 与 POSIX 链接均须在遍历前拒绝。
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _inventory(root, names):
+    directories = {p.as_posix() for name in names for p in Path(name).parents}
+    pending = [root]
+    found = {}
+    while pending:
+        directory = pending.pop()
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or _is_link(info):
+            raise ValueError("OpenCode 输入树包含不受支持的目录类型")
+        for entry in directory.iterdir():
+            name = entry.relative_to(root).as_posix()
+            info = entry.lstat()
+            if _is_link(info):
+                raise ValueError(f"OpenCode 输入包含链接：{name}")
+            if stat.S_ISDIR(info.st_mode) and name in directories:
+                pending.append(entry)
+            elif stat.S_ISREG(info.st_mode) and name in names:
+                found[name] = entry
+            else:
+                raise ValueError(f"OpenCode 含未登记文件或路径别名：{name}")
+    if set(found) != names:
+        raise ValueError("OpenCode 输入树未覆盖固定文件集合")
+    return found
+
+
+def collect_component(root, installation_sha, asset_policy, parse, file_digest):
+    """返回已核资产与源路径。调用者复制后须重新比对实际字节，再发布暂存目录。"""
+    if not root.is_absolute() or not _HASH.fullmatch(installation_sha):
+        raise ValueError("须提供绝对 OpenCode 开发组件路径和独立的安装行 SHA-256")
+    install_schema = _read_json(_INSTALL_SCHEMA, parse, _INSTALL_SCHEMA_SHA)
+    worker_schema = _read_json(_WORKER_SCHEMA, parse, _WORKER_SCHEMA_SHA)
+    roles = {entry["role"]: entry["logicalName"] for entry in asset_policy["files"]}
+    roles["bunPie"] = asset_policy["requiredNative"]["logicalName"]
+    paths = _inventory(root, set(roles.values()))
+    files = {}
+    for name, source in paths.items():
+        limit = asset_policy["requiredNative"]["bytes"] if name == roles["bunPie"] else _INPUT_LIMIT
+        size = source.stat().st_size
+        if not 0 < size <= limit:
+            raise ValueError(f"OpenCode 文件长度越界：{name}")
+        with source.open("rb") as stream:
+            actual = file_digest(stream)
+        if size != actual["bytes"]:
+            raise ValueError(f"OpenCode 文件校验期间发生改变：{name}")
+        files[name] = actual
+    for pinned in [asset_policy["requiredNative"], *asset_policy["pinnedFiles"]]:
+        if files[pinned["logicalName"]] != {"bytes": pinned["bytes"], "sha256": pinned["sha256"]}:
+            raise ValueError(f"OpenCode 固定资产与原字节不一致：{pinned['logicalName']}")
+    installation = _read_json(paths[roles["installation"]], parse, installation_sha)
+    _validate(install_schema, installation, "Installation")
+    installed = installation["installed"]
+    if installation["channel"] != "development" or installed["deployment"] != "preinstalled":
+        raise ValueError("当前打包入口只接受 OpenCode 预置开发档")
+
+    closure = _read_json(paths[roles["buildClosure"]], parse, files[roles["buildClosure"]]["sha256"])
+    _validate(worker_schema, closure, "BuildClosure")
+    if any(closure[key] != expected for key, expected in _ACQUISITION.items()):
+        raise ValueError("OpenCode 构建闭包与固定来源不一致")
+    for role in _CLOSURE_ROLES:
+        name = roles[role]
+        if closure[role] != {"logicalName": name, **files[name]}:
+            raise ValueError(f"OpenCode 构建闭包文件身份不一致：{role}")
+    schemas = {record["name"]: record["sha256"] for record in asset_policy["validationInputs"]}
+    for role, schema_name in (("licenseManifest", "licenses.schema.json"), ("nativeLoadClosure", "native-load.schema.json")):
+        schema = _read_json(_MATERIALS / schema_name, parse, schemas[schema_name])
+        document = _read_json(paths[roles[role]], parse, files[roles[role]]["sha256"])
+        _validate(schema, document)
+        if role == "licenseManifest":
+            for entry in document["entries"]:
+                row = entry["file"]
+                if files.get(row["logicalName"]) != {"bytes": row["bytes"], "sha256": row["sha256"]}:
+                    raise ValueError("OpenCode 许可索引与真实原件不一致")
+        elif document["bunPie"] != closure["bunPie"]:
+            raise ValueError("OpenCode 原生装载材料与原始 PIE 不一致")
+    migrations = _read_json(paths[roles["migrationManifest"]], parse, files[roles["migrationManifest"]]["sha256"])
+    _validate(worker_schema, migrations, "MigrationManifest")
+    technical = {
+        "policyHash": files[roles["policy"]]["sha256"],
+        "closureHash": _canonical_hash(closure),
+        "migrationsHash": _canonical_hash(migrations),
+    }
+    without_build = {key: value for key, value in closure.items() if key != "runtimeBuild"}
+    build = "gg-oc-ap-1-" + _canonical_hash({
+        "closure": without_build, "policyHash": technical["policyHash"],
+    }).removeprefix("sha256:")
+    generation = _canonical_hash({
+        "channel": installation["channel"], "deployment": installed["deployment"],
+        "packageName": installed["packageName"], "serviceClass": installed["serviceClass"],
+        "componentId": installed["binding"]["componentId"], "signerSha256": installed["signerSha256"],
+        "technical": technical,
+    }).removeprefix("sha256:")
+    binding = installed["binding"]
+    if (installation["technical"] != technical or binding["generation"] != generation
+            or closure["runtimeBuild"] != build or binding["runtimeBuild"] != build
+            or binding["openApiSha256"] != closure["openApiHash"]
+            or installed["runtimeArtifactSha256"] != files[roles["bunPie"]]["sha256"]):
+        raise ValueError("OpenCode 安装原字节、构建代次或技术摘要不一致")
+    return paths, files

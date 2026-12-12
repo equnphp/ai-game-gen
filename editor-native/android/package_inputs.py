@@ -444,6 +444,10 @@ def stage(args):
         if not args.apk_assembler.is_absolute() or not args.apk_export_generation.is_absolute() or args.apk_assembler.name != ASSEMBLER_NAME:
             raise ValueError("APK 代次和组装器须使用绝对路径且组装器名称固定")
         sources[ASSEMBLER_NAME] = (args.apk_assembler, None)
+    opencode_component = getattr(args, "opencode_component", None)
+    opencode_sha = getattr(args, "opencode_installation_sha256", None)
+    if bool(opencode_component) != bool(opencode_sha):
+        raise ValueError("OpenCode 开发组件和独立安装行 SHA-256 须同时提供")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -481,18 +485,40 @@ def stage(args):
             generated, dex = collect_apk_export(args.apk_export_generation, lib / ASSEMBLER_NAME, lib, staging, args.apk_export_schema)
             files.update(generated)
             receipt["editorDex"] = dex
+        if opencode_component:
+            from opencode_package_inputs import collect_component
+
+            policy = load_opencode_asset_policy()
+            paths, component_files = collect_component(
+                opencode_component, opencode_sha, policy, _unique_json, digest
+            )
+            for name, source in paths.items():
+                dest = lib / source.name if name == OPENCODE_BUN_PATH else staging / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, dest)
+                with dest.open("rb") as stream:
+                    if digest(stream) != component_files[name]:
+                        raise ValueError(f"OpenCode 暂存写入与验收原字节不符：{name}")
+                if name == OPENCODE_BUN_PATH:
+                    alignments[name] = check_aarch64(dest)
+            files.update(component_files)
+            receipt["opencodeInstallationSha256"] = opencode_sha
         (staging / "staged-inputs.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         staging.rename(args.output)
+
+
+def load_opencode_asset_policy():
+    raw = OPENCODE_POLICY_PATH.read_bytes()
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != OPENCODE_POLICY_SHA256:
+        raise ValueError("OpenCode 开发资产策略摘要不符")
+    return _unique_json(raw)
 
 
 def check_opencode_apk_assets(apk, expected):
     # 历史无组件构建要求整组缺席。按原成员名拒绝归一化前后的别名与特殊文件。
     expected_files = {name for name in expected if name.startswith(OPENCODE_ASSET_PREFIX)}
     if expected_files or OPENCODE_BUN_PATH in expected:
-        raw = OPENCODE_POLICY_PATH.read_bytes()
-        if "sha256:" + hashlib.sha256(raw).hexdigest() != OPENCODE_POLICY_SHA256:
-            raise ValueError("OpenCode 开发资产策略摘要不符")
-        policy = _unique_json(raw)
+        policy = load_opencode_asset_policy()
         if expected_files != {entry["logicalName"] for entry in policy["files"]}:
             raise ValueError("OpenCode 暂存资产不符合开发资产固定集合")
         for entry in [policy["requiredNative"], *policy["pinnedFiles"]]:
@@ -555,6 +581,22 @@ def read_apk(args):
             with apk.open(name) as stream:
                 if digest(stream) != info:
                     raise ValueError(f"APK 条目与验证输入不符：{name}")
+        if OPENCODE_BUN_PATH in expected:
+            from opencode_package_inputs import collect_component
+
+            opencode_sha = receipt.get("opencodeInstallationSha256")
+            if not opencode_sha:
+                raise ValueError("OpenCode APK 缺独立安装行 SHA-256")
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name in expected:
+                    if name == OPENCODE_BUN_PATH or name.startswith(OPENCODE_ASSET_PREFIX):
+                        target = root / name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with apk.open(name) as source, target.open("xb") as output:
+                            shutil.copyfileobj(source, output)
+                collect_component(root, opencode_sha, load_opencode_asset_policy(), _unique_json, digest)
+                check_aarch64(root / OPENCODE_BUN_PATH)
         if "editorDex" in receipt:
             expected_assets = {name for name in expected if name.startswith("assets/apk-export/")}
             observed_assets = [name for name in names if name.startswith("assets/apk-export/") and not name.endswith("/")]
@@ -588,6 +630,8 @@ def main():
     stage_parser.add_argument("--apk-export-generation", type=Path)
     stage_parser.add_argument("--apk-assembler", type=Path)
     stage_parser.add_argument("--apk-export-schema", type=Path)
+    stage_parser.add_argument("--opencode-component", type=Path)
+    stage_parser.add_argument("--opencode-installation-sha256")
     stage_parser.set_defaults(run=stage)
     verify_parser = commands.add_parser("verify")
     for key in ("apk", "stage"):
