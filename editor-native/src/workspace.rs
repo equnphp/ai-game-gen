@@ -480,7 +480,8 @@ impl Editor {
         let available = !self.busy;
         // 0055–0058 沿原手机工程外壳；系统栏尺寸仍由 Android 的安全区负责。
         egui::Panel::top("apk-result-project-bar").exact_size(70.)
-            .frame(egui::Frame::NONE.fill(design::PAPER).inner_margin(6))
+            .frame(egui::Frame::NONE.fill(design::PAPER)
+                .inner_margin(egui::Margin { left: 6, right: 10, top: 6, bottom: 6 }))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.horizontal_centered(|ui| {
@@ -488,8 +489,13 @@ impl Editor {
                         self.apk.dismiss_overlay();
                     }
                     let width = (ui.available_width() - 92.).max(0.);
-                    let title = egui::Label::new(RichText::new(&self.view.name).size(17.).strong().color(design::INK)).truncate();
-                    ui.add_sized([width, 44.], title);
+                    // 工程名在画板上从返回按钮右侧起排，缩窄时为两个末端操作保留空间。
+                    let (rect, title) = ui.allocate_exact_size(egui::vec2(width, 44.), egui::Sense::hover());
+                    let project = &self.view.name;
+                    let text = shell::line(ui, project, |name| RichText::new(name).size(17.).strong().color(design::INK), width);
+                    let origin = egui::pos2(rect.left(), rect.center().y - text.size().y / 2.);
+                    shell::paint_line(ui.painter(), egui::Rect::from_min_size(origin, text.size()), &text);
+                    title.on_hover_text(project);
                     if icon_button(ui, glyphs, 1, copy.t("hTitle"), available) {
                         self.open_versions();
                     }

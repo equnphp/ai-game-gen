@@ -303,11 +303,32 @@ impl Panel {
     pub(crate) fn show_phone_result(&mut self, ui: &mut egui::Ui, copy: Copy) -> Option<Intent> {
         let job = self.run.as_ref()?.job.clone();
         let mut intent = None;
+        // 竖屏画板的状态卡独立于上半部滚动区；短屏仍让同一结果整体滚动。
+        let anchored = ui.available_height() >= 590. && ui.available_height() > ui.available_width();
+        if anchored {
+            let report = self.run.as_ref().and_then(|run| run.result.as_ref()?.as_ref().ok());
+            let complete = report.is_some_and(is_publish_complete);
+            let needs_reconciliation = report.is_some_and(publish_needs_reconciliation);
+            egui::Panel::bottom("phone-apk-result-state")
+                .frame(egui::Frame::NONE.fill(design::CANVAS))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    if complete {
+                        self.success_actions(ui, copy, &job, &mut intent);
+                    } else {
+                        self.failure_actions(ui, copy, needs_reconciliation, &mut intent);
+                    }
+                    // 0057/0058 的通栏按钮与状态面板底部空白相接，实际按钮的触控区彼此不重叠。
+                    ui.add_space(-9.);
+                    self.result_footer(ui, copy, &job, complete, &mut intent);
+                    ui.add_space(15.);
+                });
+        }
         egui::ScrollArea::vertical().id_salt(("phone-apk-result", job)).auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.;
-                self.result_page(ui, copy, &mut intent);
+                self.result_page(ui, copy, anchored, &mut intent);
             });
         intent
     }
@@ -395,7 +416,7 @@ impl Panel {
                         ui.set_width(ui.available_width().max(0.));
                         ui.spacing_mut().item_spacing.y = 0.;
                         if self.result_open && self.run.as_ref().is_some_and(|run| run.result.is_some()) {
-                            self.result_page(ui, copy, &mut intent);
+                            self.result_page(ui, copy, false, &mut intent);
                         } else if self.receiver.is_some() {
                             self.progress_page(ui, copy);
                         } else {
@@ -705,11 +726,13 @@ impl Panel {
     }
 
     /// 产物详情：成功时列出目标、摘要与写出位置；失败时列出未完成阶段与诊断。
-    fn result_page(&mut self, ui: &mut egui::Ui, copy: Copy, intent: &mut Option<Intent>) {
-        header(ui, copy.t("apk.result.title"), copy.t("apk.result.title"));
+    fn result_page(&mut self, ui: &mut egui::Ui, copy: Copy, anchored: bool, intent: &mut Option<Intent>) {
+        ui.label(RichText::new(copy.t("apk.result.title")).size(20.).strong().color(INK));
+        ui.add_space(8.);
+        ui.label(muted(copy.t("apk.result.title"), 11.));
         let Some(run) = self.run.clone() else { return };
         let Ok(report) = run.result.clone().unwrap_or_else(|| Err("APK_RESULT_UNAVAILABLE".into())) else {
-            self.failure(ui, copy, &run, intent);
+            self.failure(ui, copy, &run, anchored, intent);
             return;
         };
         let publish = report["stages"]
@@ -723,14 +746,15 @@ impl Panel {
             .map(|row| row["receipt"].clone())
             .unwrap_or(Value::Null);
         let complete = is_publish_complete(&report);
-        ui.add_space(17.);
+        ui.add_space(21.);
         // 本地工作区摘要只显示本次快照与实际写出的文件。选择器取消时没有可读回的文件项。
         egui::Frame::new().fill(PAPER).stroke(Stroke::new(1., LINE)).corner_radius(11)
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(copy.t("pWorkspace")).size(15.).strong().color(INK));
-                ui.add_space(17.);
+                // 画板的文件卡位置固定于工作区标题下方，生产界面保留该间隔与真实产物内容。
+                ui.add_space(45.);
                 if let Some(name) = publish["documentIdentity"]["name"].as_str().filter(|_| complete) {
                     let note = format!("{} {}", copy.t("apk.result.generated"), run_revision(&run));
                     info_card(ui, name, &note, true);
@@ -757,54 +781,40 @@ impl Panel {
             for (key, value) in rows {
                 property_row(ui, key, &value);
             }
-            ui.add_space(14.);
-            let picked = result_state_card(
-                ui,
-                copy,
-                Tone::Ok,
-                copy.t("apk.result.complete"),
-                copy.t("apk.result.completeNote"),
-                copy.t("apk.result.completeSub"),
-                &[("apk.result.open", ButtonKind::Primary), ("apk.result.keepEditing", ButtonKind::Default)],
-            );
-            if picked == Some("apk.result.open") {
-                // 已验目标只由 Android 宿主解析，结果页只传当前持久作业 ID。
-                *intent = Some(Intent::OpenDocument(run.job.clone()));
-            }
-            if picked == Some("apk.result.keepEditing") {
-                self.result_open = false;
-                *intent = Some(Intent::BackToSettings);
-            }
-            #[cfg(target_os = "android")]
-            if let Some(error) = self.open_failure.as_deref() {
-                ui.add_space(6.);
-                ui.label(RichText::new(error).size(12.).color(design::RED));
-            }
-            ui.add_space(30.);
-            if wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary) {
-                *intent = Some(Intent::OpenDocument(run.job.clone()));
+            if !anchored {
+                ui.add_space(14.);
+                self.success_actions(ui, copy, &run.job, intent);
+                ui.add_space(30.);
+                self.result_footer(ui, copy, &run.job, true, intent);
             }
             return;
         }
-        self.failure(ui, copy, &run, intent);
+        self.failure(ui, copy, &run, anchored, intent);
     }
 
-    fn failure(&mut self, ui: &mut egui::Ui, copy: Copy, run: &Run, intent: &mut Option<Intent>) {
-        let report = run.result.as_ref().and_then(|result| result.as_ref().ok()).cloned().unwrap_or(Value::Null);
-        let error = report["error"].as_str().or_else(|| {
-            run.result.as_ref()?.as_ref().err().map(String::as_str)
-        }).unwrap_or("");
-        let failed: Vec<&Value> = report["stages"]
-            .as_array()
-            .map(|stages| stages.iter().filter(|row| row["state"] == "FAILED").collect())
-            .unwrap_or_default();
-        property_header(ui, copy, 1);
-        ui.add_space(6.);
-        property_row(ui, copy.t("apk.result.actual"), "APK");
-        ui.add_space(14.);
+    fn success_actions(&mut self, ui: &mut egui::Ui, copy: Copy, job: &str, intent: &mut Option<Intent>) {
+        let picked = result_state_card(ui, copy, Tone::Ok, copy.t("apk.result.complete"),
+            copy.t("apk.result.completeNote"), copy.t("apk.result.completeSub"),
+            &[("apk.result.open", ButtonKind::Primary), ("apk.result.keepEditing", ButtonKind::Default)]);
+        if picked == Some("apk.result.open") {
+            // 已验目标只由 Android 宿主解析，结果页只传当前持久作业 ID。
+            *intent = Some(Intent::OpenDocument(job.to_owned()));
+        }
+        if picked == Some("apk.result.keepEditing") {
+            self.result_open = false;
+            *intent = Some(Intent::BackToSettings);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(error) = self.open_failure.as_deref() {
+            ui.add_space(6.);
+            ui.label(RichText::new(error).size(12.).color(design::RED));
+        }
+    }
+
+    fn failure_actions(&mut self, ui: &mut egui::Ui, copy: Copy, needs_reconciliation: bool, intent: &mut Option<Intent>) {
         let mut actions = vec![("apk.result.log", ButtonKind::Primary)];
         // 原发布可能已写出文件时，只保留本机日志入口，等待原作业核对。
-        if !publish_needs_reconciliation(&report) {
+        if !needs_reconciliation {
             actions.push(("apk.result.fixAgain", ButtonKind::Default));
         }
         let picked = result_state_card(
@@ -824,8 +834,39 @@ impl Panel {
             self.log_open = false;
             *intent = Some(Intent::BackToSettings);
         }
+    }
+
+    fn result_footer(&mut self, ui: &mut egui::Ui, copy: Copy, job: &str, complete: bool, intent: &mut Option<Intent>) {
+        if wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary) {
+            if complete {
+                *intent = Some(Intent::OpenDocument(job.to_owned()));
+            } else {
+                self.log_open = true;
+            }
+        }
+    }
+
+    fn failure(&mut self, ui: &mut egui::Ui, copy: Copy, run: &Run, anchored: bool, intent: &mut Option<Intent>) {
+        let report = run.result.as_ref().and_then(|result| result.as_ref().ok()).cloned().unwrap_or(Value::Null);
+        let error = report["error"].as_str().or_else(|| {
+            run.result.as_ref()?.as_ref().err().map(String::as_str)
+        }).unwrap_or("");
+        let failed: Vec<&Value> = report["stages"].as_array()
+            .map(|stages| stages.iter().filter(|row| row["state"] == "FAILED").collect())
+            .unwrap_or_default();
+        property_header(ui, copy, 1);
+        ui.add_space(6.);
+        property_row(ui, copy.t("apk.result.actual"), "APK");
+        if !anchored {
+            ui.add_space(14.);
+            self.failure_actions(ui, copy, publish_needs_reconciliation(&report), intent);
+        }
         ui.add_space(8.);
-        ui.label(RichText::new(error).size(12.).color(design::RED));
+        if !error.is_empty() && !failed.iter().any(|stage| stage["diagnostics"].as_array().is_some_and(|items| {
+            items.iter().any(|item| item["code"] == error)
+        })) {
+            ui.label(RichText::new(error).size(12.).color(design::RED));
+        }
         // 阻断项逐条显示错误码与位置，让用户知道要修复哪个对象或资源。
         for stage in &failed {
             let Some(items) = stage["diagnostics"].as_array() else { continue };
@@ -858,10 +899,9 @@ impl Panel {
                 ui.add_space(8.);
             }
         }
-        ui.add_space(22.);
-        // 无已确认产物时就地显示同一工单的本机说明。
-        if wide_button(ui, copy.t("apk.result.openLocal"), true, ButtonKind::Primary) {
-            self.log_open = true;
+        if !anchored {
+            ui.add_space(22.);
+            self.result_footer(ui, copy, &run.job, false, intent);
         }
     }
 
@@ -1194,12 +1234,12 @@ fn result_state_card(
 
             // 两段文字保留画板间隔，长文案换行后继续在同一块白底中排布。
             let mut selected = None;
-            egui::Frame::new().inner_margin(egui::Margin { left: 17, right: 17, top: 13, bottom: 18 })
+            egui::Frame::new().inner_margin(egui::Margin { left: 17, right: 17, top: 16, bottom: 18 })
                 .show(ui, |ui| {
                     ui.label(RichText::new(note).size(12.).color(INK));
-                    ui.add_space(18.);
+                    ui.add_space(23.);
                     ui.label(RichText::new(sub).size(11.).color(SUBDUED));
-                    ui.add_space(22.);
+                    ui.add_space(26.);
                     for (index, (key, kind)) in actions.iter().enumerate() {
                         if index > 0 {
                             ui.add_space(8.);
@@ -1285,7 +1325,7 @@ fn info_card(ui: &mut egui::Ui, title: &str, note: &str, selected: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 57.), egui::Sense::hover());
     let painter = ui.painter();
     let (fill, icon_color) = if selected {
-        (egui::Color32::from_rgb(237, 244, 255), design::BLUE)
+        (design::SOFT, design::BLUE)
     } else {
         (PAPER, SUBDUED)
     };
