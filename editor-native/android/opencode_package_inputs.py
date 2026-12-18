@@ -1,6 +1,7 @@
 """独立验收 OpenCode 预置开发组件的实际输入和安装身份。"""
 
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -29,6 +30,7 @@ _ACQUISITION = {
 }
 _INPUT_LIMIT = 32 * 1024 * 1024
 _JSON_LIMIT = 1024 * 1024
+_DRIZZLE_PATH = _CONTRACTS.parents[1] / "third_party/opencode/android/worker/drizzle_policy.py"
 
 
 def _hash(raw):
@@ -40,12 +42,22 @@ def _canonical_hash(value):
     return _hash(raw)
 
 
-def _read_json(path, parse, expected_sha=None):
+def _read_json(path, parse, expected_sha=None, limit=_JSON_LIMIT):
     with path.open("rb") as stream:
-        raw = stream.read(_JSON_LIMIT + 1)
-    if not raw or len(raw) > _JSON_LIMIT or (expected_sha is not None and _hash(raw) != expected_sha):
+        raw = stream.read(limit + 1)
+    if not raw or len(raw) > limit or (expected_sha is not None and _hash(raw) != expected_sha):
         raise ValueError("OpenCode 机器输入为空、超限或与原字节摘要不符")
     return parse(raw)
+
+
+def _drizzle_policy():
+    # 最终打包器执行仓库内同一精确图校验，但不读取构建临时目录或 APK 自报策略。
+    spec = importlib.util.spec_from_file_location("gg_opencode_drizzle_policy", _DRIZZLE_PATH)
+    if spec is None or spec.loader is None:
+        raise ValueError("无法加载 dev-2 校验模块")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _validate(schema, value, definition=None):
@@ -111,6 +123,18 @@ def collect_component(root, installation_sha, asset_policy, parse, file_digest):
     for pinned in [asset_policy["requiredNative"], *asset_policy["pinnedFiles"]]:
         if files[pinned["logicalName"]] != {"bytes": pinned["bytes"], "sha256": pinned["sha256"]}:
             raise ValueError(f"OpenCode 固定资产与原字节不一致：{pinned['logicalName']}")
+    bundle_receipt = _read_json(paths[roles["bundleReceipt"]], parse, files[roles["bundleReceipt"]]["sha256"], 32 * 1024 * 1024)
+    packages_receipt = _read_json(paths[roles["offlinePackagesReceipt"]], parse, files[roles["offlinePackagesReceipt"]]["sha256"], 32 * 1024 * 1024)
+    selected_policy = bundle_receipt.get("drizzleProfile")
+    if selected_policy is not None or "drizzleGraph" in bundle_receipt:
+        drizzle = _drizzle_policy()
+        policy_raw, policy = drizzle.load_policy()
+        with paths[roles["workerBundle"]].open("rb") as stream:
+            worker_bundle = stream.read(32 * 1024 * 1024 + 1)
+        drizzle.verify_receipts(policy, policy_raw, bundle_receipt, packages_receipt, worker_bundle)
+        expected_bundle = {key: policy["output"][key] for key in ("logicalName", "bytes", "sha256")}
+    elif "drizzleProfile" in packages_receipt:
+        raise ValueError("OpenCode 两份回执的策略代次不一致")
     installation = _read_json(paths[roles["installation"]], parse, installation_sha)
     _validate(install_schema, installation, "Installation")
     installed = installation["installed"]
@@ -121,6 +145,8 @@ def collect_component(root, installation_sha, asset_policy, parse, file_digest):
     _validate(worker_schema, closure, "BuildClosure")
     if any(closure[key] != expected for key, expected in _ACQUISITION.items()):
         raise ValueError("OpenCode 构建闭包与固定来源不一致")
+    if selected_policy is not None and closure["workerBundle"] != expected_bundle:
+        raise ValueError("OpenCode BuildClosure 未绑定 dev-2 实际 CJS")
     for role in _CLOSURE_ROLES:
         name = roles[role]
         if closure[role] != {"logicalName": name, **files[name]}:

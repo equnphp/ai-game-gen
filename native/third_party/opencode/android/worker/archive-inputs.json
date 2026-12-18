@@ -28,7 +28,9 @@
         "drizzle-orm",
         "drizzle-orm/bun-sqlite",
         "drizzle-orm/bun-sqlite/migrator",
-        "drizzle-orm/sqlite-core"
+        "drizzle-orm/sqlite-core",
+        "drizzle-orm/sql/expressions/conditions",
+        "drizzle-orm/sql/expressions/select"
       ]
     },
     {

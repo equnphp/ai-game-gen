@@ -16,6 +16,8 @@ import sys
 import tarfile
 import tempfile
 
+from drizzle_policy import PolicyError, identity as policy_identity, load_policy, verify_graph, verify_receipts
+
 
 WORKER = Path(__file__).resolve().parent
 VERSION = "1.3.11"
@@ -405,6 +407,34 @@ def enforce_adapter_policy(graph, evidence, bundle):
         raise BuildError(f"实际图包含非 Bun SQLite 模块 ({len(rows)} 个，输出 {detail['bytesInOutput']} 字节)，见 private/rejected.json")
 
 
+def verify_dev2_inputs(policy, *, acquisition_raw, source, lock, manifest, manifest_raw,
+                       patches, packages, bun_raw, entry, glue, bootstrap, migrations_raw):
+    # 在 Bun 启动前核对完整来源；任一输入不符都不得回退到其它策略。
+    expected = policy["inputs"]
+    need(expected["upstreamCommit"] == COMMIT, "dev-2 上游提交不符")
+    actual = {
+        "sourceAcquisition": identity("acquisition.json", acquisition_raw),
+        "sourceBunLock": identity("bun.lock", lock),
+        "upstreamArchive": identity(expected["upstreamArchive"]["logicalName"], source),
+        "archiveInputs": identity("archive-inputs.json", manifest_raw),
+        "bun": {**identity("build-tool/bun", bun_raw), "version": VERSION},
+        "entry": identity("private/entry.ts", entry),
+        "buildScript": identity("private/build.ts", glue),
+        "bootstrap": identity("assets/opencode/bootstrap.cjs", bootstrap),
+    }
+    for key, value in actual.items():
+        need(value == expected[key], f"dev-2 构建输入不符: {key}")
+    need(expected["bun"]["version"] == VERSION
+         and manifest["materialization"]["androidBunVersion"] == expected["androidBun"]
+         and GRAPH == expected["options"] and sha(migrations_raw) == expected["migrationsHash"],
+         "dev-2 工具、选项或迁移身份不符")
+    patch_rows = [{key: value for key, value in row.items() if key != "files"} for row in patches]
+    need(patch_rows == expected["patches"], "dev-2 补丁序列不符")
+    npm_rows = [{"package": name, "version": package["version"], "sha256": package["archive"]["sha256"]}
+                for name, package in packages.items()]
+    need(npm_rows == expected["npm"], "dev-2 双归档身份不符")
+
+
 def build_in_slot(args, output, work):
     env = environment(work)
     bun = str(args.bun.resolve(strict=True))
@@ -447,6 +477,13 @@ def build_in_slot(args, output, work):
     glue = build_glue().encode("utf-8")
     write(work / "build.ts", glue)
     write(work / "bunfig.toml", b'[install]\nauto = "disable"\n')
+    selected_policy = None
+    if args.drizzle_profile == "dev-2":
+        # 只有受控入口显式选档后才读取固定策略，默认 strict 不改变旧行为。
+        selected_policy = load_policy()
+        verify_dev2_inputs(selected_policy[1], acquisition_raw=acquisition_raw, source=source, lock=lock,
+                           manifest=manifest, manifest_raw=manifest_raw, patches=patches, packages=packages,
+                           bun_raw=bun_raw, entry=entry, glue=glue, bootstrap=bootstrap, migrations_raw=migrations_raw)
     result = subprocess_result([bun, "run", "--no-install", "--no-env-file", "--config=bunfig.toml", "build.ts"],
                                work, env)
     evidence = output / "private"
@@ -470,6 +507,9 @@ def build_in_slot(args, output, work):
     info = {"channel": "development", "bun": {**identity("build-tool/bun", bun_raw), "version": VERSION},
             "options": GRAPH, "exitCode": result.returncode, "bundle": bundle_item,
             "rawMetafile": identity("private/metafile.json", raw_meta), "graph": identity("private/graph.json", graph_raw)}
+    if selected_policy is not None:
+        info["drizzleProfile"] = selected_policy[1]["profileId"]
+        info["drizzlePolicy"] = policy_identity("contracts/opencode/android-opencode-drizzle-graph.2/graph-policy.json", selected_policy[0])
     pkg_rows = []
     for name, package_evidence in packages.items():
         mount = f"node_modules/{name}/"
@@ -480,33 +520,46 @@ def build_in_slot(args, output, work):
                                   "archiveInputs": identity("archive-inputs.json", manifest_raw),
                                   "sourceBunLock": identity("bun.lock", lock), "archives": pkg_rows,
                                   "developmentLicenseManifest": licenses})
-    bundle_receipt = canonical({"format": "gg-android-opencode-worker-bundle-receipt/1", **info,
-                                "builder": identity("build_bundle.py", Path(__file__).read_bytes()),
-                                "sourceAcquisition": identity("acquisition.json", acquisition_raw),
-                                "upstreamArchive": identity(f"opencode-{COMMIT}.tar.gz", source),
-                                "sourceBunLock": identity("bun.lock", lock),
-                                "upstreamLicense": identity("LICENSE", license_raw),
-                                "git": {**identity("build-tool/git", git_raw),
-                                        "version": run([git, "--version"], work, env).decode().strip()},
-                                "python": {**identity("build-tool/python", Path(sys.executable).read_bytes()),
-                                           "version": sys.version.split()[0]},
-                                "patches": patches, "entry": identity("private/entry.ts", entry),
-                                "buildScript": identity("private/build.ts", glue),
-                                "offlinePackagesReceipt": identity(ASSETS + "packages-receipt.json", packages_receipt),
-                                "bootstrap": identity(ASSETS + "bootstrap.cjs", bootstrap),
-                                "migrationManifest": identity(ASSETS + "migrations.json", migrations_raw),
-                                "migrationsHash": sha(migrations_raw)})
+    bundle_document = {"format": "gg-android-opencode-worker-bundle-receipt/1", **info,
+                       "builder": identity("build_bundle.py", Path(__file__).read_bytes()),
+                       "sourceAcquisition": identity("acquisition.json", acquisition_raw),
+                       "upstreamArchive": identity(f"opencode-{COMMIT}.tar.gz", source),
+                       "sourceBunLock": identity("bun.lock", lock),
+                       "upstreamLicense": identity("LICENSE", license_raw),
+                       "git": {**identity("build-tool/git", git_raw),
+                               "version": run([git, "--version"], work, env).decode().strip()},
+                       "python": {**identity("build-tool/python", Path(sys.executable).read_bytes()),
+                                  "version": sys.version.split()[0]},
+                       "patches": patches, "entry": identity("private/entry.ts", entry),
+                       "buildScript": identity("private/build.ts", glue),
+                       "offlinePackagesReceipt": identity(ASSETS + "packages-receipt.json", packages_receipt),
+                       "bootstrap": identity(ASSETS + "bootstrap.cjs", bootstrap),
+                       "migrationManifest": identity(ASSETS + "migrations.json", migrations_raw),
+                       "migrationsHash": sha(migrations_raw)}
+    if selected_policy is not None:
+        # 最终打包器从组件回执重读完整图，不依赖构建临时目录或通过标记。
+        bundle_document["drizzleGraph"] = graph
+    bundle_receipt = canonical(bundle_document)
     try:
-        enforce_adapter_policy(graph, evidence, bundle)
-    except BuildError:
+        if selected_policy is None:
+            enforce_adapter_policy(graph, evidence, bundle)
+        else:
+            policy_raw, policy = selected_policy
+            verify_receipts(policy, policy_raw, parse(bundle_receipt), parse(packages_receipt), bundle,
+                            graph_raw, bundle_receipt, packages_receipt)
+    except (BuildError, PolicyError):
         # 失败证据保留实际构建和归档的原始身份，显式标为拒绝，不进入 staging 文件集合。
+        code = "DRIZZLE_PROFILE_MISMATCH" if selected_policy is not None else "FORBIDDEN_DATABASE_ADAPTER"
         for name, raw in (("bundle", bundle_receipt), ("packages", packages_receipt)):
-            record = {"status": "rejected", "code": "FORBIDDEN_DATABASE_ADAPTER", "evidence": parse(raw)}
+            record = {"status": "rejected", "code": code, "evidence": parse(raw)}
             write(evidence / f"{name}-rejected.receipt.json", canonical(record))
         raise
     manifest_hash = write_stage_inputs(output, bundle, bundle_receipt, packages_receipt, migrations_raw)
-    print(canonical({"workerManifestSha256": manifest_hash, "migrationsHash": sha(migrations_raw),
-                     "channel": "development", "workerClosureAccepted": False}).decode())
+    result = {"workerManifestSha256": manifest_hash, "migrationsHash": sha(migrations_raw),
+              "channel": "development", "workerClosureAccepted": False}
+    if args.drizzle_profile != "strict":
+        result["drizzleProfile"] = args.drizzle_profile
+    print(canonical(result).decode())
 
 
 def write_stage_inputs(output, bundle, bundle_receipt, packages_receipt, migrations_raw):
@@ -548,6 +601,8 @@ def main():
     parser.add_argument("--git", default=shutil.which("git"), help="本机 Git 程序")
     parser.add_argument("--scratch-root", type=Path, help="无祖先依赖或解析配置的私有临时目录，默认系统临时目录")
     parser.add_argument("--output", type=Path, required=True, help="必须不存在的私有候选目录")
+    parser.add_argument("--drizzle-profile", choices=("strict", "dev-2"), default="strict",
+                        help="严格拒绝或显式选用已冻结的 dev-2 精确图；失败不回退")
     args = parser.parse_args()
     try:
         need(args.git is not None, "缺少 Git")

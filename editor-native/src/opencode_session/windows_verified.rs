@@ -4,6 +4,10 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, target_arch = "x86_64"))]
+#[path = "windows_verified_system_tests.rs"]
+mod system_tests;
+
 #[cfg(test)]
 #[path = "windows_verified_tests.rs"]
 mod tests;

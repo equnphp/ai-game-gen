@@ -11,6 +11,8 @@ import zipfile
 
 from jsonschema import Draft202012Validator
 
+from drizzle_policy import load_policy, verify_receipts
+
 
 WORKER = Path(__file__).resolve().parent
 CONTRACTS = WORKER.parents[3] / "contracts" / "opencode"
@@ -28,6 +30,7 @@ OPENAPI_SHA = "sha256:05be7298de072704de1b1d1b7140dab4c42c51cc96be5493b97f576de8
 AIDL_SHA = "sha256:7cd706351f37f56ca8813e49a27c0cf028441ff1cdad9265e7723478a7e0afad"
 HASH = re.compile(r"sha256:[a-f0-9]{64}")
 CHUNK = 1024 * 1024
+DOCUMENT_LIMIT = 32 * CHUNK
 
 
 def canonical(value):
@@ -61,6 +64,16 @@ def load_json(path, sha256):
     if digest(raw) != sha256:
         raise ValueError("固定机器输入摘要不一致")
     return unique_json(raw)
+
+
+def load_document(path, limit=DOCUMENT_LIMIT):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("缺少 OpenCode 回执或规范图")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if not raw or len(raw) > limit:
+        raise ValueError("OpenCode 回执或规范图为空或超限")
+    return unique_json(raw), raw
 
 
 def validate_definition(schema, label, value):
@@ -173,6 +186,34 @@ def write_component(args):
         [logical_names[role] for role in dynamic],
         args.worker_manifest_sha256,
     )
+    # staging 按回执显式选档；旧 strict 组件保持原路径，dev-2 才读取新策略。
+    bundle_receipt, bundle_receipt_raw = load_document(args.worker_output / "bundle-receipt.json")
+    packages_receipt, packages_receipt_raw = load_document(args.worker_output / "packages-receipt.json")
+    receipt_pins = None
+    if bundle_receipt.get("drizzleProfile") is not None or "drizzleGraph" in bundle_receipt:
+        from drizzle_policy import PROFILE_ID
+        if bundle_receipt.get("drizzleProfile") != PROFILE_ID:
+            raise ValueError("未知 OpenCode 依赖图策略，禁止回退或混用")
+        graph_policy_raw, graph_policy = load_policy()
+        with (args.worker_output / "runtime.cjs").open("rb") as stream:
+            worker_bundle = stream.read(32 * CHUNK + 1)
+        _, graph_raw = load_document(args.worker_output / "private/graph.json")
+        receipt_pins = verify_receipts(graph_policy, graph_policy_raw, bundle_receipt, packages_receipt,
+                                       worker_bundle, graph_raw, bundle_receipt_raw, packages_receipt_raw)
+        expected_dynamic = {
+            logical_names["workerBundle"]: {key: graph_policy["output"][key] for key in ("logicalName", "bytes", "sha256")},
+            logical_names["bundleReceipt"]: receipt_pins["bundleReceipt"],
+            logical_names["offlinePackagesReceipt"]: receipt_pins["packagesReceipt"],
+        }
+        for name, expected_item in expected_dynamic.items():
+            if dynamic_pins[name] != expected_item:
+                raise ValueError(f"worker 输入清单与 dev-2 实物不一致：{name}")
+        if bundle_receipt["offlinePackagesReceipt"] != expected_dynamic[logical_names["offlinePackagesReceipt"]]:
+            raise ValueError("bundle 回执没有绑定当前依赖收据")
+        if bundle_receipt["migrationManifest"] != dynamic_pins[logical_names["migrationManifest"]]:
+            raise ValueError("bundle 回执没有绑定当前迁移清单")
+    elif "drizzleProfile" in packages_receipt:
+        raise ValueError("依赖收据与 bundle 的策略代次不一致")
     expected = pins | dynamic_pins
     if not HASH.fullmatch(args.dev_signer_sha256):
         raise ValueError("须提供预先登记的开发签名证书 DER 摘要")

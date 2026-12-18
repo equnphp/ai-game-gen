@@ -1,0 +1,1236 @@
+{
+  "format": "gg-android-opencode-drizzle-graph-policy/1",
+  "profileId": "gg-android-opencode-drizzle-relations-dev-2",
+  "channel": "development",
+  "abi": "arm64-v8a",
+  "capability": "offline-session-v1",
+  "inputs": {
+    "upstreamCommit": "cc50b778eb1dfb909b667af0d08d26ba88e8e529",
+    "sourceAcquisition": {
+      "bytes": 6148,
+      "logicalName": "acquisition.json",
+      "sha256": "sha256:a9ba3bdb9408658b7da5a73817d26683cffc05b6ce83eea65ea30e030565834c"
+    },
+    "sourceBunLock": {
+      "bytes": 843693,
+      "logicalName": "bun.lock",
+      "sha256": "sha256:ad40828f98eb7aec9b7103aa93d84a199e006f2f47f8678ad23d04b9045dc547"
+    },
+    "upstreamArchive": {
+      "bytes": 58279476,
+      "logicalName": "opencode-cc50b778eb1dfb909b667af0d08d26ba88e8e529.tar.gz",
+      "sha256": "sha256:86de01c1deff6eeab4c784e1d37da35de3aca414b2626744a8895b644949717c"
+    },
+    "patches": [
+      {
+        "logicalName": "patches/0001-gamegen-local-create-receipt.patch",
+        "bytes": 9936,
+        "sha256": "sha256:144632d83c5241aa7f886a88894e80b32836f7ea38d28f67c66a06e7468410fe"
+      },
+      {
+        "logicalName": "patches/0002-gamegen-android-worker-leaves.patch",
+        "bytes": 40211,
+        "sha256": "sha256:ed4d1381bd9d1e1a38e0ed43d6636d734edd48d202aac0a989b91304d9792fa0"
+      },
+      {
+        "logicalName": "patches/0003-gamegen-android-verify-store.patch",
+        "bytes": 2378,
+        "sha256": "sha256:e5e049aa520fefd691f8a562215423d8e96bc1f4cfd347edcb7f35ab09ff10fc"
+      }
+    ],
+    "archiveInputs": {
+      "bytes": 2283,
+      "logicalName": "archive-inputs.json",
+      "sha256": "sha256:b41ef7685db22e2d82843384c0167c4f05eaa5ff717d447846e54e4b496d2233"
+    },
+    "npm": [
+      {
+        "package": "drizzle-orm",
+        "version": "1.0.0-beta.19-d95b7a4",
+        "sha256": "sha256:6443f59d8f90a2194dacc6475f8c992ee353acbfe9f1db5a6bb02b327d0bbba6"
+      },
+      {
+        "package": "zod",
+        "version": "4.1.8",
+        "sha256": "sha256:193e3a33dc66d679d522c40e6a5138788646d3c6a5039d0c5c2b3bede83b6635"
+      }
+    ],
+    "bun": {
+      "bytes": 115416576,
+      "logicalName": "build-tool/bun",
+      "sha256": "sha256:a8e83a6ff04ddc8e66b9262e6d49052cfae3a8a29276627c3d530af4af238c45",
+      "version": "1.3.11"
+    },
+    "androidBun": "1.4.5",
+    "options": {
+      "allowUnresolved": [],
+      "env": "disable",
+      "format": "cjs",
+      "metafile": true,
+      "packages": "bundle",
+      "splitting": false,
+      "target": "bun"
+    },
+    "entry": {
+      "bytes": 8476,
+      "logicalName": "private/entry.ts",
+      "sha256": "sha256:44d25c4e5e7d84879551d93dfebf66f7d5cd76fddcab22b108cb743dd9f3b54f"
+    },
+    "buildScript": {
+      "bytes": 566,
+      "logicalName": "private/build.ts",
+      "sha256": "sha256:6e204361af291a9e4e45991a232da81c982c3c43c45f245b2d04a81329541be1"
+    },
+    "bootstrap": {
+      "bytes": 14667,
+      "logicalName": "assets/opencode/bootstrap.cjs",
+      "sha256": "sha256:ffebc1da16280ce62ed418b9933d7e3fd1a73a6bd050b41ae4db1c532922f3c9"
+    },
+    "migrationsHash": "sha256:7176e3ce093fbd90cdd412a567ea7be37fe37d68bd43348888098d4a0c0e95c4"
+  },
+  "graph": {
+    "bytes": 123606,
+    "logicalName": "private/graph.json",
+    "sha256": "sha256:605f4a6d9207f8f6a5494c215e7bb1b408d029519a359636df04654696329989",
+    "format": "gg-android-opencode-worker-graph/1",
+    "inputCount": 183,
+    "importCount": 585,
+    "outputBuiltins": [
+      "bun:sqlite",
+      "crypto"
+    ]
+  },
+  "output": {
+    "bytes": 682446,
+    "logicalName": "assets/opencode/runtime.cjs",
+    "sha256": "sha256:c83315958ef5f8d7a752881fe6ede70fcbba448c8d7e54aa05757e3874769ab1",
+    "exports": [
+      "runtime"
+    ],
+    "externalImports": []
+  },
+  "drizzleRelations": {
+    "inputs": [
+      {
+        "bytes": 1830,
+        "bytesInOutput": 497,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "sha256": "sha256:81e5389e07d3662c33561faeaad42808e7f024c9e53f52baae54e3aaec1cd9c8"
+      },
+      {
+        "bytes": 2080,
+        "bytesInOutput": 1702,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/bigint.js",
+        "sha256": "sha256:a2cda217197a53cba5f93a96bfdd16e0647e4048c70b98379b82656d604de4ab"
+      },
+      {
+        "bytes": 1621,
+        "bytesInOutput": 1293,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/bigserial.js",
+        "sha256": "sha256:5663d58a9b8dfa47b7371849eefa88f9f2e65a9305d91759fbcc8a7713acd918"
+      },
+      {
+        "bytes": 676,
+        "bytesInOutput": 430,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/boolean.js",
+        "sha256": "sha256:87d2ba71dcdd9e80815c849ec83a5eba40d463552d36ffd312c65698cf22b25e"
+      },
+      {
+        "bytes": 1134,
+        "bytesInOutput": 866,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/char.js",
+        "sha256": "sha256:6b14f965516452c6df601736b811f8c1083a8a8d02fe9bc581b5b7242adee528"
+      },
+      {
+        "bytes": 638,
+        "bytesInOutput": 407,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/cidr.js",
+        "sha256": "sha256:9210c27990de0f7d98143dfe91447171de3dd01f600fee284f6594886b1d549d"
+      },
+      {
+        "bytes": 8131,
+        "bytesInOutput": 4353,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/common.js",
+        "sha256": "sha256:f15b1e4b42590cb7c16429609fdada12f7a3bf1abf1b1b9bf5cb43d4dbeeea9c"
+      },
+      {
+        "bytes": 3140,
+        "bytesInOutput": 2892,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/custom.js",
+        "sha256": "sha256:f8446a67b5641158301a612b77a4973a2c012f46e994bda5229f01311173a592"
+      },
+      {
+        "bytes": 538,
+        "bytesInOutput": 170,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/date.common.js",
+        "sha256": "sha256:1d8be5f6dbaed2ae490d4f546fc2f7db0e3a1671a7e7e814d7147eb0024d0988"
+      },
+      {
+        "bytes": 1720,
+        "bytesInOutput": 1408,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/date.js",
+        "sha256": "sha256:bb629a31ac59cc913ecd8cd0176231e7d5a0a05f91f730371264f31638c5dbf9"
+      },
+      {
+        "bytes": 911,
+        "bytesInOutput": 635,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/double-precision.js",
+        "sha256": "sha256:a00b97a5a3a4b3ffbcc2138f2f5b8d5ef03e5a55118c7cbde030e2e148b57cf1"
+      },
+      {
+        "bytes": 638,
+        "bytesInOutput": 407,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/inet.js",
+        "sha256": "sha256:9b66f59d505de49e94a110623eae88fe9da79b0bc4d5e605b804c1fb112c16e2"
+      },
+      {
+        "bytes": 1282,
+        "bytesInOutput": 911,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/int.common.js",
+        "sha256": "sha256:ace8c27bd44361782de9d80069bf3fa3fe7db1a6485e046c905831a50482613f"
+      },
+      {
+        "bytes": 833,
+        "bytesInOutput": 563,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/integer.js",
+        "sha256": "sha256:f9a6c3cad6f3a346c4d62db8482e6f7d53167afe4425205f2cc6c5534584fd9f"
+      },
+      {
+        "bytes": 1142,
+        "bytesInOutput": 847,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/interval.js",
+        "sha256": "sha256:4242e911c10c179f1a48bad43a8fc434a6ac77432d4c3bdbdf57d6bb7da7ca34"
+      },
+      {
+        "bytes": 906,
+        "bytesInOutput": 713,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/json.js",
+        "sha256": "sha256:ae2bd2bddd4ae1b5a1e140f2fecac341c98a8d6e63cc17753f121b39272e77c3"
+      },
+      {
+        "bytes": 920,
+        "bytesInOutput": 722,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/jsonb.js",
+        "sha256": "sha256:d9489db502a87be5bdac82c1aad62825dd0b4ec24de2e75a8f96ab8233750a3e"
+      },
+      {
+        "bytes": 1779,
+        "bytesInOutput": 1503,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/line.js",
+        "sha256": "sha256:4ccb9c88be1a6f4fd55a54534ae161e5d59e3601507b9b75dafb94504e4a3945"
+      },
+      {
+        "bytes": 683,
+        "bytesInOutput": 437,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/macaddr.js",
+        "sha256": "sha256:9e0fce387e093cd83e7aa58d9f667e7a1c994b99d9e024931175ba5c65cc8a95"
+      },
+      {
+        "bytes": 698,
+        "bytesInOutput": 447,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/macaddr8.js",
+        "sha256": "sha256:a63ef3db6f8c3a7d22fa6d9425e4fd565ccab53061c89cde7b825dccda922d61"
+      },
+      {
+        "bytes": 3571,
+        "bytesInOutput": 3318,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/numeric.js",
+        "sha256": "sha256:07dbbf519112f88d661d9ad4254b504f9ad93c61f95703f42fb50d229803a775"
+      },
+      {
+        "bytes": 1899,
+        "bytesInOutput": 1610,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/point.js",
+        "sha256": "sha256:659582195742eeb029ca36cfe9050a670f2c3f3d6b16b07a276b314abdbe640b"
+      },
+      {
+        "bytes": 2087,
+        "bytesInOutput": 1721,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/geometry.js",
+        "sha256": "sha256:9c9f1059bb6b278b5020367d16514ea27ebadf8b9fa2ce35c5686e5fb55075ab"
+      },
+      {
+        "bytes": 1120,
+        "bytesInOutput": 1042,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/utils.js",
+        "sha256": "sha256:8792fe9a88c73d29d3d38d8552de44a2e0f4d69d23fd484341b3e2c43923a920"
+      },
+      {
+        "bytes": 849,
+        "bytesInOutput": 637,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/real.js",
+        "sha256": "sha256:6c639de538062ddecc8a5f8f7b166b4e5cb7e1b5b5dd9683148cdcf048979560"
+      },
+      {
+        "bytes": 730,
+        "bytesInOutput": 493,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/serial.js",
+        "sha256": "sha256:1ca5de6ed2dd9c0c75fe830b8e1a2b4f80f187ea2f3be64b71bcac4078afd662"
+      },
+      {
+        "bytes": 838,
+        "bytesInOutput": 562,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/smallint.js",
+        "sha256": "sha256:862d2f1b8117133d352f7d7e9f5b58c3e21d33d00b7e76aafbe4181d53c64ebf"
+      },
+      {
+        "bytes": 800,
+        "bytesInOutput": 538,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/smallserial.js",
+        "sha256": "sha256:d2937c2d53e5f5f66c1090ff69ee025e774f8a680ff783d0766bb9d9459103d5"
+      },
+      {
+        "bytes": 977,
+        "bytesInOutput": 700,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/text.js",
+        "sha256": "sha256:b5bd15c2f6014f2a1262ad3d74d8f469f4ffeb61430f65a94b9600d85eb1c244"
+      },
+      {
+        "bytes": 1278,
+        "bytesInOutput": 973,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/time.js",
+        "sha256": "sha256:7f6c26fe79e8cc3ebdfd98ed8e4b231caed97771d301782a2e0d1a723af747e7"
+      },
+      {
+        "bytes": 2830,
+        "bytesInOutput": 2527,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/timestamp.js",
+        "sha256": "sha256:6976e8701b49b6b1dfc1617639ed83ab8bb4a60378678f5fc44d4338d5856acf"
+      },
+      {
+        "bytes": 818,
+        "bytesInOutput": 480,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/uuid.js",
+        "sha256": "sha256:8f82a7273efb12b1ab3246d02f0de305dfe992ab8fa506ef5b2022eac0f28e10"
+      },
+      {
+        "bytes": 1081,
+        "bytesInOutput": 793,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/varchar.js",
+        "sha256": "sha256:c498d277c30db789e459303c3e5107fa8b2e713af354be798734020afe85c4d6"
+      },
+      {
+        "bytes": 948,
+        "bytesInOutput": 628,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/vector_extension/bit.js",
+        "sha256": "sha256:4235fd9edaab7880e9474c52a87542bbcb9925ee359bef1f99ea912db15dda88"
+      },
+      {
+        "bytes": 1120,
+        "bytesInOutput": 800,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/vector_extension/halfvec.js",
+        "sha256": "sha256:0954d7f140208af035d8adc4197214c4fa384acc4c8a43acdd0c11536ca293a6"
+      },
+      {
+        "bytes": 1015,
+        "bytesInOutput": 676,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/vector_extension/sparsevec.js",
+        "sha256": "sha256:90a303bf0a9e22bfdb4f4ea66a12d54422f0d8a457efc158571a8e34687531d8"
+      },
+      {
+        "bytes": 1075,
+        "bytesInOutput": 766,
+        "logicalName": "node_modules/drizzle-orm/pg-core/columns/vector_extension/vector.js",
+        "sha256": "sha256:232c1bd1685145ef22c5e3c9397da5792cfbd087d465c42e3852875d028e0e33"
+      },
+      {
+        "bytes": 1966,
+        "bytesInOutput": 1558,
+        "logicalName": "node_modules/drizzle-orm/pg-core/foreign-keys.js",
+        "sha256": "sha256:e89c3e2f24e6c3fd10ae11b109479410a646aa89670ef36afcb689be38c61744"
+      },
+      {
+        "bytes": 1073,
+        "bytesInOutput": 662,
+        "logicalName": "node_modules/drizzle-orm/pg-core/primary-keys.js",
+        "sha256": "sha256:35204313df3aa11791862507c6bb78cd0f9205c9caeef891a15397a27e518372"
+      },
+      {
+        "bytes": 2824,
+        "bytesInOutput": 2046,
+        "logicalName": "node_modules/drizzle-orm/pg-core/table.js",
+        "sha256": "sha256:95574d06cba39183fc741474a361d123b15195a5acb236c6d0c19ebacc650c1a"
+      },
+      {
+        "bytes": 1899,
+        "bytesInOutput": 1913,
+        "logicalName": "node_modules/drizzle-orm/pg-core/utils/array.js",
+        "sha256": "sha256:42a8d974040295dbfbd4d9efaa5be72138c5ba7bb7bda8ac772db61ac366576f"
+      }
+    ],
+    "bytesInOutput": 45646,
+    "inputCount": 41,
+    "relationsImporters": [
+      {
+        "from": "node_modules/drizzle-orm/bun-sqlite/driver.js",
+        "kind": "bundled",
+        "specifier": "../_relations.js",
+        "target": "node_modules/drizzle-orm/_relations.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/sqlite-core/dialect.js",
+        "kind": "bundled",
+        "specifier": "../_relations.js",
+        "target": "node_modules/drizzle-orm/_relations.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/sqlite-core/query-builders/_query.js",
+        "kind": "bundled",
+        "specifier": "../../_relations.js",
+        "target": "node_modules/drizzle-orm/_relations.js"
+      }
+    ],
+    "incomingEdges": [
+      {
+        "from": "node_modules/drizzle-orm/_relations.js",
+        "kind": "bundled",
+        "specifier": "./pg-core/primary-keys.js",
+        "target": "node_modules/drizzle-orm/pg-core/primary-keys.js"
+      }
+    ],
+    "internalEdges": [
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./bigint.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/bigint.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./bigserial.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/bigserial.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./boolean.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/boolean.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./char.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/char.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./cidr.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/cidr.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./custom.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/custom.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./date.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/date.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./double-precision.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/double-precision.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./inet.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/inet.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./integer.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/integer.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./interval.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/interval.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./json.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/json.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./jsonb.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/jsonb.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./line.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/line.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./macaddr.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/macaddr.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./macaddr8.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/macaddr8.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./numeric.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/numeric.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./point.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/point.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./postgis_extension/geometry.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/geometry.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./real.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/real.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./serial.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/serial.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./smallint.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/smallint.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./smallserial.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/smallserial.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./text.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/text.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./time.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/time.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./timestamp.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/timestamp.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./uuid.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/uuid.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./varchar.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/varchar.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./vector_extension/bit.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/vector_extension/bit.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./vector_extension/halfvec.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/vector_extension/halfvec.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./vector_extension/sparsevec.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/vector_extension/sparsevec.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/all.js",
+        "kind": "bundled",
+        "specifier": "./vector_extension/vector.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/vector_extension/vector.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/bigint.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/bigint.js",
+        "kind": "bundled",
+        "specifier": "./int.common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/int.common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/bigserial.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/boolean.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/char.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/cidr.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/common.js",
+        "kind": "bundled",
+        "specifier": "../foreign-keys.js",
+        "target": "node_modules/drizzle-orm/pg-core/foreign-keys.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/common.js",
+        "kind": "bundled",
+        "specifier": "../utils/array.js",
+        "target": "node_modules/drizzle-orm/pg-core/utils/array.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/custom.js",
+        "kind": "bundled",
+        "specifier": "../utils/array.js",
+        "target": "node_modules/drizzle-orm/pg-core/utils/array.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/custom.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/date.common.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/date.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/date.js",
+        "kind": "bundled",
+        "specifier": "./date.common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/date.common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/double-precision.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/inet.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/int.common.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/integer.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/integer.js",
+        "kind": "bundled",
+        "specifier": "./int.common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/int.common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/interval.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/json.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/jsonb.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/line.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/macaddr.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/macaddr8.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/numeric.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/point.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/geometry.js",
+        "kind": "bundled",
+        "specifier": "../common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/geometry.js",
+        "kind": "bundled",
+        "specifier": "./utils.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/real.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/serial.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/smallint.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/smallint.js",
+        "kind": "bundled",
+        "specifier": "./int.common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/int.common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/smallserial.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/text.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/time.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/time.js",
+        "kind": "bundled",
+        "specifier": "./date.common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/date.common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/timestamp.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/timestamp.js",
+        "kind": "bundled",
+        "specifier": "./date.common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/date.common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/uuid.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/varchar.js",
+        "kind": "bundled",
+        "specifier": "./common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/bit.js",
+        "kind": "bundled",
+        "specifier": "../common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/halfvec.js",
+        "kind": "bundled",
+        "specifier": "../common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/sparsevec.js",
+        "kind": "bundled",
+        "specifier": "../common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/vector.js",
+        "kind": "bundled",
+        "specifier": "../common.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/common.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/primary-keys.js",
+        "kind": "bundled",
+        "specifier": "./table.js",
+        "target": "node_modules/drizzle-orm/pg-core/table.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/table.js",
+        "kind": "bundled",
+        "specifier": "./columns/all.js",
+        "target": "node_modules/drizzle-orm/pg-core/columns/all.js"
+      }
+    ],
+    "outgoingEdges": [
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/bigint.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/bigint.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/bigserial.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/bigserial.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/boolean.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/char.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/char.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/cidr.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/common.js",
+        "kind": "bundled",
+        "specifier": "../../column.js",
+        "target": "node_modules/drizzle-orm/column.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/common.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/common.js",
+        "kind": "bundled",
+        "specifier": "../../tracing-utils.js",
+        "target": "node_modules/drizzle-orm/tracing-utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/custom.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/custom.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/date.common.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/date.common.js",
+        "kind": "bundled",
+        "specifier": "../../sql/sql.js",
+        "target": "node_modules/drizzle-orm/sql/sql.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/date.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/date.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/double-precision.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/inet.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/int.common.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/integer.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/interval.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/interval.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/json.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/jsonb.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/line.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/line.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/macaddr.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/macaddr8.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/numeric.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/numeric.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/point.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/point.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/geometry.js",
+        "kind": "bundled",
+        "specifier": "../../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/postgis_extension/geometry.js",
+        "kind": "bundled",
+        "specifier": "../../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/real.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/serial.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/smallint.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/smallserial.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/text.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/text.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/time.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/time.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/timestamp.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/timestamp.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/uuid.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/uuid.js",
+        "kind": "bundled",
+        "specifier": "../../sql/sql.js",
+        "target": "node_modules/drizzle-orm/sql/sql.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/varchar.js",
+        "kind": "bundled",
+        "specifier": "../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/varchar.js",
+        "kind": "bundled",
+        "specifier": "../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/bit.js",
+        "kind": "bundled",
+        "specifier": "../../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/bit.js",
+        "kind": "bundled",
+        "specifier": "../../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/halfvec.js",
+        "kind": "bundled",
+        "specifier": "../../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/halfvec.js",
+        "kind": "bundled",
+        "specifier": "../../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/sparsevec.js",
+        "kind": "bundled",
+        "specifier": "../../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/sparsevec.js",
+        "kind": "bundled",
+        "specifier": "../../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/vector.js",
+        "kind": "bundled",
+        "specifier": "../../../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/columns/vector_extension/vector.js",
+        "kind": "bundled",
+        "specifier": "../../../utils.js",
+        "target": "node_modules/drizzle-orm/utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/foreign-keys.js",
+        "kind": "bundled",
+        "specifier": "../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/foreign-keys.js",
+        "kind": "bundled",
+        "specifier": "../table.utils.js",
+        "target": "node_modules/drizzle-orm/table.utils.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/primary-keys.js",
+        "kind": "bundled",
+        "specifier": "../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/table.js",
+        "kind": "bundled",
+        "specifier": "../entity.js",
+        "target": "node_modules/drizzle-orm/entity.js"
+      },
+      {
+        "from": "node_modules/drizzle-orm/pg-core/table.js",
+        "kind": "bundled",
+        "specifier": "../table.js",
+        "target": "node_modules/drizzle-orm/table.js"
+      }
+    ]
+  }
+}

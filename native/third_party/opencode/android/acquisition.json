@@ -49,7 +49,7 @@
     },
     {
       "path": "patches/0002-gamegen-android-worker-leaves.patch",
-      "sha256": "233822fe01f5c5eed6dbeacfc6eefed2cfe78fcb6d91dac2fd5160f171ed8403",
+      "sha256": "ed4d1381bd9d1e1a38e0ed43d6636d734edd48d202aac0a989b91304d9792fa0",
       "files": [
         {
           "path": "packages/opencode/src/permission/index.ts",
@@ -79,7 +79,7 @@
         {
           "path": "packages/opencode/src/session/message-page-core.ts",
           "originalSha256": null,
-          "patchedSha256": "de397f7460ddcfb0814aa923bb209e49f6dd0caadb856a4c91cd1d2282e02dbe"
+          "patchedSha256": "fd1c13a004895b8b666ef1fa46d7692dbdf068a2bfb0e1affac045e92a9884b2"
         },
         {
           "path": "packages/opencode/src/session/message-v2.ts",
@@ -94,7 +94,7 @@
         {
           "path": "packages/opencode/src/session/offline-store.ts",
           "originalSha256": null,
-          "patchedSha256": "4387c99b8e06957169f4aebfa567f31cfb828855f7ce08e9824b2fc07594c722"
+          "patchedSha256": "682832e6b30011bacdff8623dceb1abfa2149867f67c06895a27b12f28f56e35"
         },
         {
           "path": "packages/opencode/src/session/projectors.ts",
@@ -134,7 +134,7 @@
   },
   "workerArchiveInputs": {
     "path": "worker/archive-inputs.json",
-    "sha256": "b80617be55c12ae9d39c895c0167946f70f194638618802c37d28e9f2afd51e5"
+    "sha256": "b41ef7685db22e2d82843384c0167c4f05eaa5ff717d447846e54e4b496d2233"
   },
   "workerBootstrap": {
     "path": "worker/bootstrap.cjs",
