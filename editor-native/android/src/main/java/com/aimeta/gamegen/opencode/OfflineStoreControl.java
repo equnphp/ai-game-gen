@@ -101,7 +101,7 @@ public final class OfflineStoreControl {
         }
 
         @Override public byte[] attach(IOpenCodeOfflineSession session, byte[] request, IOpenCodeImageStore store) {
-            return control(() -> attach(session, request, store));
+            return control(() -> OfflineStoreControl.this.attach(session, request, store));
         }
 
         @Override public byte[] prepareStore(byte[] request) {
@@ -113,7 +113,7 @@ public final class OfflineStoreControl {
         }
 
         @Override public byte[] detach(byte[] request) {
-            return control(() -> detach(request));
+            return control(() -> OfflineStoreControl.this.detach(request));
         }
     }
 
