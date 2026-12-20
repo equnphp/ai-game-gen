@@ -41,6 +41,9 @@ pub mod android_store_binder;
 #[path = "opencode_session/android_turn_broker_wire.rs"]
 pub mod android_turn_broker_wire;
 #[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_host_plan.rs"]
+pub mod android_host_plan;
+#[cfg(any(target_os = "android", test))]
 #[path = "opencode_session/android_scope_store.rs"]
 pub mod android_scope_store;
 #[cfg(any(target_os = "android", test))]
