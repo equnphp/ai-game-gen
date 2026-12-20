@@ -138,7 +138,7 @@ public final class OfflineStoreControl {
                 && "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763".equals(text(params, "policyHash"))
                 && text(params, "challenge").matches("[0-9a-f]{64}"), SCOPE);
         require(store.asBinder() != null && callbackDescriptor(store), MISMATCH);
-        byte[] confirm = storeEnvelope("confirm", requestId, epoch, bindingHash, true, new LinkedHashMap<>(params));
+        byte[] confirm = storeRequestEnvelope("confirm", requestId, epoch, bindingHash, new LinkedHashMap<>(params));
         Map<String, Object> data;
         try { data = storeData(store.confirm(confirm), "confirm", requestId, epoch, bindingHash); }
         catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
@@ -477,7 +477,7 @@ public final class OfflineStoreControl {
             params.put("mode", mode);
             params.put("requestHash", hash);
             if (local != null) params.put("localSessionId", local);
-            byte[] raw = storeEnvelope("checkout", requestId, epoch, bindingHash, true, params);
+            byte[] raw = storeRequestEnvelope("checkout", requestId, epoch, bindingHash, params);
             OpenCodeCheckoutReply reply;
             try { reply = callback.checkout(raw); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
@@ -510,7 +510,12 @@ public final class OfflineStoreControl {
             candidateGeneration = "initStore".equals(task) ? "1" : Long.toString(Long.parseLong(headGeneration) + 1);
             candidateHash = hash;
             candidateReceipt = receipt;
+            // committed 复验必须对账本次创建的原请求与本地会话，不能沿用空字段。
+            candidateRequestId = requestId;
+            candidateLocalSessionId = receipt == null ? null : text(receipt, "localSessionId");
             candidateBytes = image.length;
+            // 每轮发布重新走 candidate→committed；上一轮已提交映像不能预授权本轮候选。
+            verificationPhase = null;
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("ticket", ticket);
             params.put("candidateHash", hash);
@@ -519,7 +524,7 @@ public final class OfflineStoreControl {
             params.put("baseGeneration", headGeneration);
             params.put("baseImageHash", headHash);
             params.put("createReceipt", receipt);
-            byte[] raw = storeEnvelope("publish", requestId, epoch, bindingHash, true, params);
+            byte[] raw = storeRequestEnvelope("publish", requestId, epoch, bindingHash, params);
             Map<String, Object> data;
             try { data = storeData(callback.publish(raw, pipe(image)), "publish", requestId, epoch, bindingHash); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
@@ -535,7 +540,7 @@ public final class OfflineStoreControl {
             params.put("ticket", ticket);
             params.put("reason", reason);
             params.put("observation", observation);
-            byte[] raw = storeEnvelope("release", requestId, epoch, bindingHash, true, params);
+            byte[] raw = storeRequestEnvelope("release", requestId, epoch, bindingHash, params);
             Map<String, Object> data;
             try { data = storeData(callback.release(raw), "release", requestId, epoch, bindingHash); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
@@ -689,7 +694,10 @@ public final class OfflineStoreControl {
         if (raw == null || raw.length == 0 || raw.length > MAX_ENVELOPE) throw new IOException(INVALID);
         for (byte b : raw) if (b == 0) throw new IOException(INVALID);
         Map<String, Object> value = OfflineWorkerSession.readObject(raw);
-        require(value.keySet().equals(new java.util.HashSet<>(Arrays.asList(keys))), INVALID);
+        java.util.Set<String> expected = new java.util.HashSet<>(Arrays.asList(keys));
+        expected.add("protocol");
+        expected.add("op");
+        require(value.keySet().equals(expected), INVALID);
         require(PROTOCOL.equals(value.get("protocol")) && op.equals(value.get("op")), INVALID);
         return value;
     }
@@ -698,7 +706,9 @@ public final class OfflineStoreControl {
         if (raw == null || raw.length == 0 || raw.length > MAX_ENVELOPE) throw new IOException(INVALID);
         for (byte b : raw) if (b == 0) throw new IOException(INVALID);
         Map<String, Object> value = OfflineWorkerSession.readObject(raw);
-        require(value.keySet().equals(new java.util.HashSet<>(Arrays.asList(keys))), INVALID);
+        java.util.Set<String> expected = new java.util.HashSet<>(Arrays.asList(keys));
+        expected.add("protocol");
+        require(value.keySet().equals(expected), INVALID);
         return value;
     }
 
@@ -708,6 +718,17 @@ public final class OfflineStoreControl {
                 && requestId.equals(text(value, "requestId")) && epoch.equals(text(value, "runEpoch"))
                 && bindingHash.equals(text(value, "bindingHash")) && Boolean.TRUE.equals(value.get("ok")), MISMATCH);
         return strings(value.get("data"));
+    }
+
+    private static byte[] storeRequestEnvelope(String op, String requestId, String epoch, String bindingHash, Map<String, Object> params) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("protocol", PROTOCOL);
+        value.put("op", op);
+        value.put("requestId", requestId);
+        value.put("runEpoch", epoch);
+        value.put("bindingHash", bindingHash);
+        value.put("params", params);
+        return encode(value);
     }
 
     private static byte[] storeEnvelope(String op, String requestId, String epoch, String bindingHash, boolean ok, Map<String, Object> data) {

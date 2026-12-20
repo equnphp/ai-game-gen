@@ -85,7 +85,8 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
                 require(attached.getBoolean("ok"), "attach rejected " + attached);
                 callback.dbBinding = dbBinding(binding, principal, project, store);
                 JSONObject initParams = new JSONObject();
-                initParams.put("dbBinding", callback.dbBinding);
+                // 显式转换嵌套对象，避免 Android JSONObject 把 Map 序列化成 Java 字符串。
+                initParams.put("dbBinding", new JSONObject(callback.dbBinding));
                 initParams.put("toMigrationsHash", callback.migrationsHash);
                 String initHash = hash("initStore", bindingHash, initParams);
                 JSONObject prepare = storeRequest("prepareStore", UUID.randomUUID().toString(), epoch, bindingHash,
@@ -278,7 +279,8 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("op", op);
         value.put("bindingHash", bindingHash);
-        value.put("params", params);
+        // JSONObject 只用于测试端组装；先转为基础集合，避免把 Android JSON 包装类型传入规范化器。
+        value.put("params", OfflineWorkerSession.readObject(params.toString().getBytes(StandardCharsets.UTF_8)));
         return OfflineWorkerSession.digest(OfflineWorkerSession.canonical(value).getBytes(StandardCharsets.UTF_8));
     }
 
