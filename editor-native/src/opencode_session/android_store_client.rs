@@ -312,7 +312,7 @@ impl AndroidStoreSession {
             &self.queue,
             deadline,
             |transport| transport.call(4, &request, deadline),
-            |call| business_read_callback(&mut operation, &self.transport, call),
+            |call| business_read_callback(&mut operation, call),
         )?;
         if reply.fd.is_some() {
             return Err(wire::INVALID_REQUEST.into());
@@ -382,7 +382,7 @@ impl AndroidStoreSession {
             &self.queue,
             deadline,
             |transport| transport.call(3, &request, deadline),
-            |call| business_read_callback(&mut operation, &self.transport, call),
+            |call| business_read_callback(&mut operation, call),
         ).map_err(|error| format!("read-exchange:{error}"))?;
         let bound = wire::read_request(&request)?;
         let outcome = wire::check_reply(&reply.envelope, &bound)?;
@@ -578,7 +578,6 @@ fn create_callback(
 
 fn business_read_callback(
     operation: &mut ReadOperation<'_>,
-    transport: &Arc<BinderTransport>,
     call: &mut CallbackInvocation,
 ) -> Result<CallbackReply> {
     match call.operation() {

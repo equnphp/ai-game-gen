@@ -5,7 +5,10 @@ use super::{
     android_store_client::connect_store,
     android_wire::{HandshakeScope, self as wire},
 };
-use crate::core_host::CoreHost;
+use crate::{
+    core_host::CoreHost,
+    opencode_agent::{AgentHost, Method, Request, android::AndroidAgentHost},
+};
 use jni::{
     EnvUnowned,
     objects::{JByteArray, JClass, JObject, JString},
@@ -29,6 +32,7 @@ fn run(
     crate::android_entry::initialize_for_instrumentation(manifest, projects.clone())?;
     let host = AndroidBinderHost::from_context(vm, context)?;
     let core = CoreHost::open_installed(&projects)?;
+    let project_uuid = uuid::Uuid::parse_str(&project).map_err(|error| error.to_string())?;
     let scope = HandshakeScope {
         local_principal_id: principal,
         project_id: project,
@@ -62,13 +66,46 @@ fn run(
     if head.generation != 2 {
         return Err("OPENCODE_CREATE_GENERATION_MISMATCH".into());
     }
+    let identity_hash = crate::job_store::digest(session.identity().as_bytes());
+    drop(session);
+    drop(core);
+
+    let mut agent = AndroidAgentHost::new(host, projects, private_root, scope)?;
+    let capabilities = agent.capabilities().map_err(|error| error.code)?;
+    if !capabilities.runtime_ready {
+        return Err("OPENCODE_AGENT_RUNTIME_UNAVAILABLE".into());
+    }
+    if capabilities.model_ready {
+        return Err("OPENCODE_AGENT_MODEL_UNEXPECTEDLY_READY".into());
+    }
+    let agent_local = uuid::Uuid::new_v4();
+    let create = Request {
+        request_id: uuid::Uuid::new_v4(),
+        project_id: project_uuid,
+        method: Method::CreateSession { local_session_id: agent_local },
+    };
+    let created = agent.invoke(&create).map_err(|error| format!("agent-create:{}", error.code))?;
+    if created["ok"] != true || created["data"]["localSessionId"] != agent_local.to_string() {
+        return Err("OPENCODE_AGENT_CREATE_INVALID".into());
+    }
+    let read = Request {
+        request_id: uuid::Uuid::new_v4(),
+        project_id: project_uuid,
+        method: Method::ReadSession { local_session_id: agent_local, limit: 100 },
+    };
+    let result = agent.invoke(&read).map_err(|error| format!("agent-read:{}", error.code))?;
+    if result["ok"] != true || result["data"]["messages"].as_array().is_some_and(|items| !items.is_empty()) {
+        return Err("OPENCODE_AGENT_READ_INVALID".into());
+    }
     Ok(json!({
         "status":"OPENCODE_STORE_HOST_PROBE_OK",
         "generation":head.generation,
         "imageHash":head.image_hash,
-        "identityHash":crate::job_store::digest(session.identity().as_bytes()),
+        "identityHash":identity_hash,
         "readMessages":messages.len(),
         "recovered":true,
+        "agentCreate":true,
+        "agentRead":true,
     }).to_string())
 }
 

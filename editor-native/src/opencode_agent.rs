@@ -6,6 +6,10 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use uuid::Uuid;
 
+#[cfg(target_os = "android")]
+#[path = "opencode_agent/android.rs"]
+pub mod android;
+
 pub const PROTOCOL_VERSION: &str = "1.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
