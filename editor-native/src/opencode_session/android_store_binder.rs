@@ -221,7 +221,7 @@ pub fn worker_request_hash(task: &str, binding_hash: &str, params: &Value) -> Re
     Ok(crate::job_store::digest(&bytes))
 }
 
-fn encode(value: &Value) -> Result<Vec<u8>> {
+pub(super) fn encode(value: &Value) -> Result<Vec<u8>> {
     // gg-json-v1 要求所有对象键按 ASCII 升序；不能依赖 serde_json 的特性配置。
     fn canonical(value: &Value) -> Value {
         match value {
