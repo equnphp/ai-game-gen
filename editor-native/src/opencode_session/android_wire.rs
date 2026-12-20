@@ -165,7 +165,8 @@ struct ReadSessionRequest {
     run_epoch: String,
     local_session_id: String,
     upstream_session_id: String,
-    limit: u16,
+    // 先容纳 0..=256 的越界值，才能返回合同规定的 LIMIT 而非类型错误。
+    limit: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -390,7 +391,7 @@ pub fn read_session_request(
         run_epoch: epoch.to_owned(),
         local_session_id: local_session_id.to_owned(),
         upstream_session_id: upstream_session_id.to_owned(),
-        limit,
+        limit: u32::from(limit),
     })
 }
 
@@ -487,7 +488,7 @@ pub fn read_request(envelope: &[u8]) -> Result<BoundRequest, String> {
             epoch: request.run_epoch,
             local_session_id: request.local_session_id,
             upstream_session_id: request.upstream_session_id,
-            limit: request.limit,
+            limit: request.limit as u16,
         })
     } else if object.contains_key("localSessionId") {
         let request: CreateSessionRequest =
@@ -1631,6 +1632,7 @@ mod tests {
             "requestId": REQUEST_ID,
             "runEpoch": EPOCH,
             "localSessionId": LOCAL_SESSION,
+            "upstreamSessionId": "ses_limit0",
             "limit": 0,
         }))
         .unwrap();
@@ -1640,6 +1642,7 @@ mod tests {
             "requestId": REQUEST_ID,
             "runEpoch": EPOCH,
             "localSessionId": LOCAL_SESSION,
+            "upstreamSessionId": "ses_limit257",
             "limit": 257,
         }))
         .unwrap();
@@ -1650,6 +1653,7 @@ mod tests {
                 "requestId": REQUEST_ID,
                 "runEpoch": EPOCH,
                 "localSessionId": LOCAL_SESSION,
+                "upstreamSessionId": "ses_limit_invalid",
                 "limit": limit,
             }))
             .unwrap();

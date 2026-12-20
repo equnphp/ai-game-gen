@@ -3,6 +3,7 @@
 use super::{
     android_client::AndroidBinderHost,
     android_scope_store::AndroidScopeStore,
+    android_host_plan::HostPlan,
     android_store_client::connect_store,
     android_wire::self as wire,
 };
@@ -93,6 +94,53 @@ fn run(
     {
         return Err("OPENCODE_SCOPE_PROJECT_GUARD_FAILED".into());
     }
+    // 仅验证本地计划登记与原号恢复；合成授权不触发模型或费用。
+    let input = br#"{"messages":[]}"#;
+    let limit = json!({"maxCalls":1,"maxInputTokens":1024,"maxOutputTokens":1024,
+        "timeoutMs":60000,"pricingVersion":null,"currency":null,"maxMinorUnits":null,"payer":"self_managed"});
+    let expires = crate::job_store::now() + 600_000;
+    let plan_id = uuid::Uuid::new_v4().to_string();
+    let plan_value = json!({
+        "schema":"gg-android-opencode-turn-plan/1","planId":plan_id,
+        "binding":{"localPrincipalId":slot.scope.local_principal_id,"projectId":slot.scope.project_id,
+            "serviceStoreId":slot.scope.service_store_id,"componentId":installation.installed.binding.component_id,
+            "generation":installation.installed.binding.generation,"runtimeBuild":installation.installed.binding.runtime_build},
+        "branchId":uuid::Uuid::new_v4().to_string(),"localSessionId":uuid::Uuid::new_v4().to_string(),
+        "upstreamSessionId":"ses_probe","profileRevision":1,
+        "modelProfileId":uuid::Uuid::new_v4().to_string(),"modelProfileHash":crate::job_store::digest(b"profile"),
+        "endpoint":{"endpointProfileId":uuid::Uuid::new_v4().to_string(),"endpointRevision":"1",
+            "endpointHash":crate::job_store::digest(b"endpoint"),"providerId":"local","modelId":"model",
+            "protocol":"chat_completions","egress":"owned_local","credentialVersion":null},
+        "context":{"snapshotHash":crate::job_store::digest(b"snapshot"),"contextHash":crate::job_store::digest(b"context"),
+            "schemaCatalogHash":crate::job_store::digest(b"schema"),"skillVersions":[],
+            "egressScopeHash":crate::job_store::digest(b"egress"),"proposalSchemaHash":crate::job_store::digest(b"proposal")},
+        "promptHash":crate::job_store::digest(b"prompt"),"inputHash":crate::job_store::digest(input),
+        "allowedTools":[],"limit":limit,"expiresAtUnixMs":expires,
+    });
+    let plan_hash = HostPlan::from_value(plan_value.clone()).map_err(|error| format!("plan:{error}"))?
+        .plan_hash().map_err(|error| format!("plan-hash:{error}"))?;
+    let auth_value = json!({"schema":"gg-android-opencode-turn-authorization/1",
+        "authorizationReceiptId":uuid::Uuid::new_v4().to_string(),"planId":plan_id,"planHash":plan_hash,
+        "localPrincipalId":slot.scope.local_principal_id,"egressScopeHash":crate::job_store::digest(b"egress"),
+        "limit":limit,"expiresAtUnixMs":expires});
+    let prepare = Request {
+        request_id: uuid::Uuid::new_v4(), project_id: project_uuid,
+        method: Method::PrepareTurn { plan: plan_value.clone(), authorization: auth_value.clone(), input: input.to_vec() },
+    };
+    let prepared = agent.invoke(&prepare).map_err(|error| format!("turn-prepare:{}", error.code))?;
+    if prepared["ok"] != true || prepared["data"]["created"] != true
+        || prepared["data"]["planHash"] != plan_hash
+    { return Err("OPENCODE_TURN_PREPARE_INVALID".into()); }
+    let prepare_again = Request {
+        request_id: uuid::Uuid::new_v4(), project_id: project_uuid,
+        method: Method::PrepareTurn { plan: plan_value, authorization: auth_value, input: input.to_vec() },
+    };
+    let prepared_again = agent.invoke(&prepare_again)
+        .map_err(|error| format!("turn-prepare-again:{}", error.code))?;
+    if prepared_again["ok"] != true || prepared_again["data"]["created"] != false
+        || prepared_again["data"]["planHash"] != plan_hash
+    { return Err("OPENCODE_TURN_PREPARE_RECOVERY_INVALID".into()); }
+
     let agent_local = uuid::Uuid::new_v4();
     let create = Request {
         request_id: uuid::Uuid::new_v4(),
@@ -125,6 +173,8 @@ fn run(
         "scopeRegistered":true,
         "scopeRecovered":true,
         "scopeProjectGuard":true,
+        "turnPrepareCreated":true,
+        "turnPrepareRecovered":true,
     }).to_string())
 }
 

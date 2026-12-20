@@ -83,6 +83,11 @@ pub enum Method {
     CreateSession {
         local_session_id: Uuid,
     },
+    PrepareTurn {
+        plan: Value,
+        authorization: Value,
+        input: Vec<u8>,
+    },
     SendMessage {
         local_session_id: Uuid,
         text: String,

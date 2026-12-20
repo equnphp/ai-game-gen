@@ -72,7 +72,7 @@ impl AndroidBinderHost {
         Ok(Self { vm, context, client_class, callback_class: std::sync::Arc::new(callback_class) })
     }
 
-    pub(super) fn read_installation(&self) -> Result<wire::ServiceInstallation> {
+    pub(crate) fn read_installation(&self) -> Result<wire::ServiceInstallation> {
         let raw = self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
             let value = env.call_static_method(
                 self.callback_class.as_ref(), jni_str!("readInstallation"),

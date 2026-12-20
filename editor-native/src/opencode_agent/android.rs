@@ -7,6 +7,8 @@ use crate::{
     opencode_session::{
         ProjectionSpeaker,
         android_client::AndroidBinderHost,
+        android_host_plan::{HostAuthorization, HostPlan},
+        android_plan_store::{AndroidPlanStore, SavePlanOutcome},
         android_store_client::{AndroidStoreSession, connect_store},
         CreateStatusOutcome, HandshakeScope,
     },
@@ -44,6 +46,42 @@ impl AndroidAgentHost {
 
     fn profiles(&self) -> Result<ProfileStore, Failure> {
         ProfileStore::open(&self.private_root).map_err(|error| Failure::not_submitted(error))
+    }
+
+    fn prepare_turn(
+        &self,
+        request: &Request,
+        plan_value: Value,
+        authorization_value: Value,
+        input: &[u8],
+    ) -> Result<Value, Failure> {
+        let plan = HostPlan::from_value(plan_value).map_err(Failure::not_submitted)?;
+        let authorization = HostAuthorization::from_value(authorization_value)
+            .map_err(Failure::not_submitted)?;
+        // 计划必须属于当前 AgentHost 的工程、主体、槽和实际安装代次。
+        if plan.binding.project_id != request.project_id.to_string()
+            || plan.binding.local_principal_id != self.scope.local_principal_id
+            || plan.binding.service_store_id != self.scope.service_store_id
+        { return Err(Failure::not_submitted("OPENCODE_IPC_SCOPE_MISMATCH")); }
+        let installation = self.host.read_installation().map_err(Failure::not_submitted)?;
+        if plan.binding.component_id != installation.installed.binding.component_id
+            || plan.binding.generation != installation.installed.binding.generation
+            || plan.binding.runtime_build != installation.installed.binding.runtime_build
+        { return Err(Failure::not_submitted("OPENCODE_IPC_SCOPE_MISMATCH")); }
+        let core = CoreHost::open_installed(&self.projects_root)
+            .map_err(|error| Failure::not_submitted(error))?;
+        let mut store = AndroidPlanStore::open(&core, &self.private_root)
+            .map_err(Failure::not_submitted)?;
+        let outcome = store.save(&plan, &authorization, input, crate::job_store::now())
+            .map_err(Failure::not_submitted)?;
+        let created = matches!(outcome, SavePlanOutcome::Created(_));
+        let stored = match outcome {
+            SavePlanOutcome::Created(value) | SavePlanOutcome::Existing(value) => value,
+        };
+        Ok(json!({"protocolVersion":PROTOCOL_VERSION,"requestId":request.request_id.to_string(),
+            "ok":true,"data":{"planId":stored.plan.plan_id,"planHash":stored.plan.plan_hash()
+                .map_err(Failure::not_submitted)?,"inputHash":stored.plan.input_hash,
+                "expiresAtUnixMs":stored.plan.expires_at_unix_ms,"state":"prepared","created":created}}))
     }
 }
 
@@ -119,6 +157,9 @@ impl AgentHost for AndroidAgentHost {
                 })).collect();
                 Ok(json!({"protocolVersion":PROTOCOL_VERSION,"requestId":request.request_id.to_string(),
                     "ok":true,"data":{"localSessionId":local_session_id.to_string(),"messages":messages}}))
+            }
+            Method::PrepareTurn { plan, authorization, input } => {
+                self.prepare_turn(request, plan.clone(), authorization.clone(), input)
             }
             Method::SendMessage { .. } | Method::Stop { .. } => {
                 Err(Failure::not_submitted("OPENCODE_MODEL_UNAVAILABLE"))
