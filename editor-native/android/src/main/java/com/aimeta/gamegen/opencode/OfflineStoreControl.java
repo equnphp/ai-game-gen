@@ -172,20 +172,20 @@ public final class OfflineStoreControl {
             OfflineWorkerSession.WorkerReply reply = current.worker.call("initStore", requestId, bindingHash,
                     current.stableBinding, "0", null, workerParams, new byte[0], deadline());
             require(current.assets.migrationsHash.equals(text(reply.data, "toMigrationsHash")) && reply.body.length >= 512, MISMATCH);
-            current.checkout(task, "write", requestHash, null);
-            current.publishCandidate(null, reply.body, task);
-            current.release("finish", null);
+            current.checkout(task, "write", requestHash, null, requestId);
+            current.publishCandidate(null, reply.body, task, requestId);
+            current.release("finish", null, requestId);
             return storeEnvelope("prepareStore", requestId, epoch, bindingHash, true,
                     Map.of("task", task, "head", Map.of("generation", current.headGeneration, "imageHash", current.headHash),
                             "migrationsHash", current.assets.migrationsHash));
         }
-        OpenCodeCheckoutReply checkout = current.checkout(task, "read", requestHash, null);
+        OpenCodeCheckoutReply checkout = current.checkout(task, "read", requestHash, null, requestId);
         current.readCommitted(checkout);
         OfflineWorkerSession.WorkerReply reply = current.worker.call("verifyStore", requestId, bindingHash,
                 current.stableBinding, current.headGeneration, current.headHash, workerParams, current.headImage, deadline());
         require(Boolean.TRUE.equals(reply.data.get("storeValid"))
                 && current.assets.migrationsHash.equals(text(reply.data, "migrationsHash")), MISMATCH);
-        current.release("read_complete", null);
+        current.release("read_complete", null, requestId);
         return storeEnvelope("prepareStore", requestId, epoch, bindingHash, true,
                 Map.of("task", task, "head", Map.of("generation", current.headGeneration, "imageHash", current.headHash),
                         "migrationsHash", current.assets.migrationsHash));
@@ -361,9 +361,9 @@ public final class OfflineStoreControl {
                 receipt.put("localSessionId", local);
                 receipt.put("upstreamSessionId", upstream);
                 receipt.put("originalRequestHash", original);
-                checkout("createSession", "write", requestHash("createSession", params), local);
-                publishCandidate(receipt, reply.body, "createSession");
-                release("finish", null);
+                checkout("createSession", "write", requestHash("createSession", params), local, requestId);
+                publishCandidate(receipt, reply.body, "createSession", requestId);
+                release("finish", null, requestId);
             } else require("existing".equals(outcome), MISMATCH);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("localSessionId", local);
@@ -387,12 +387,12 @@ public final class OfflineStoreControl {
             params.put("dbBinding", dbBinding);
             params.put("upstreamSessionId", upstream);
             params.put("limit", limit);
-            OpenCodeCheckoutReply checkout = checkout("readSession", "read", requestHash("readSession", params), local);
+            OpenCodeCheckoutReply checkout = checkout("readSession", "read", requestHash("readSession", params), local, requestId);
             readCommitted(checkout);
             OfflineWorkerSession.WorkerReply reply = worker.call("readSession", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
             require(upstream.equals(text(reply.data, "upstreamSessionId")), SCOPE);
-            release("read_complete", null);
+            release("read_complete", null, requestId);
             OpenCodeReadReply response = new OpenCodeReadReply();
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("upstreamSessionId", upstream);
@@ -427,13 +427,13 @@ public final class OfflineStoreControl {
             params.put("dbBinding", dbBinding);
             params.put("targetRequestId", target);
             params.put("localSessionId", local);
-            OpenCodeCheckoutReply checkout = checkout("getCreateStatus", "read", requestHash("getCreateStatus", params), local);
+            OpenCodeCheckoutReply checkout = checkout("getCreateStatus", "read", requestHash("getCreateStatus", params), local, requestId);
             readCommitted(checkout);
             OfflineWorkerSession.WorkerReply reply = worker.call("getCreateStatus", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
             String status = text(reply.data, "status");
             require("known".equals(status) || "needs_confirmation".equals(status), MISMATCH);
-            release("read_complete", reply.data);
+            release("read_complete", reply.data, requestId);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("state", status);
             data.put("localSessionId", local);
@@ -441,18 +441,17 @@ public final class OfflineStoreControl {
             return envelope(requestId, epoch, true, data);
         }
 
-        private OpenCodeCheckoutReply checkout(String task, String mode, String hash, String local) throws IOException {
+        private OpenCodeCheckoutReply checkout(String task, String mode, String hash, String local, String requestId) throws IOException {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("task", task);
             params.put("mode", mode);
             params.put("requestHash", hash);
             if (local != null) params.put("localSessionId", local);
-            String checkoutRequestId = UUID.randomUUID().toString();
-            byte[] raw = storeEnvelope("checkout", checkoutRequestId, epoch, bindingHash, true, params);
+            byte[] raw = storeEnvelope("checkout", requestId, epoch, bindingHash, true, params);
             OpenCodeCheckoutReply reply;
             try { reply = callback.checkout(raw); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
-            Map<String, Object> data = storeData(reply.envelope, "checkout", checkoutRequestId, epoch, bindingHash);
+            Map<String, Object> data = storeData(reply.envelope, "checkout", requestId, epoch, bindingHash);
             ticket = strings(data.get("ticket"));
             require(headGeneration.equals(text(data, "generation"))
                     && (headHash == null ? data.get("sha256") == null : headHash.equals(text(data, "sha256")))
@@ -462,7 +461,7 @@ public final class OfflineStoreControl {
             return reply;
         }
 
-        private void publishCandidate(Map<String, Object> receipt, byte[] image, String task) throws IOException {
+        private void publishCandidate(Map<String, Object> receipt, byte[] image, String task, String requestId) throws IOException {
             String hash = OfflineWorkerSession.digest(image);
             candidateGeneration = "initStore".equals(task) ? "1" : Long.toString(Long.parseLong(headGeneration) + 1);
             candidateHash = hash;
@@ -476,10 +475,9 @@ public final class OfflineStoreControl {
             params.put("baseGeneration", headGeneration);
             params.put("baseImageHash", headHash);
             params.put("createReceipt", receipt);
-            String publishRequestId = UUID.randomUUID().toString();
-            byte[] raw = storeEnvelope("publish", publishRequestId, epoch, bindingHash, true, params);
+            byte[] raw = storeEnvelope("publish", requestId, epoch, bindingHash, true, params);
             Map<String, Object> data;
-            try { data = storeData(callback.publish(raw, pipe(image)), "publish", publishRequestId, epoch, bindingHash); }
+            try { data = storeData(callback.publish(raw, pipe(image)), "publish", requestId, epoch, bindingHash); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
             require(candidateGeneration.equals(text(data, "generation")) && hash.equals(text(data, "imageHash"))
                     && java.util.Objects.equals(data.get("createReceipt"), receipt), MISMATCH);
@@ -488,15 +486,14 @@ public final class OfflineStoreControl {
             headImage = image;
         }
 
-        private void release(String reason, Map<String, Object> observation) throws IOException {
+        private void release(String reason, Map<String, Object> observation, String requestId) throws IOException {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("ticket", ticket);
             params.put("reason", reason);
             params.put("observation", observation);
-            String releaseRequestId = UUID.randomUUID().toString();
-            byte[] raw = storeEnvelope("release", releaseRequestId, epoch, bindingHash, true, params);
+            byte[] raw = storeEnvelope("release", requestId, epoch, bindingHash, true, params);
             Map<String, Object> data;
-            try { data = storeData(callback.release(raw), "release", releaseRequestId, epoch, bindingHash); }
+            try { data = storeData(callback.release(raw), "release", requestId, epoch, bindingHash); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
             require(Boolean.TRUE.equals(data.get("released")) && data.get("state") == null, MISMATCH);
         }

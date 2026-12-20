@@ -278,7 +278,9 @@ public final class OfflineWorkerSession implements AutoCloseable {
             reader.setLenient(false);
             Object value = readValue(reader, 0);
             if (reader.peek() != JsonToken.END_DOCUMENT || !(value instanceof List<?>)) throw new IOException(INVALID);
-            return (List<Object>) value;
+            List<Object> result = new ArrayList<>();
+            for (Object item : (List<?>) value) result.add(item);
+            return result;
         } catch (IOException | RuntimeException error) {
             if (error instanceof IOException io) throw io;
             throw new IOException(INVALID, error);
