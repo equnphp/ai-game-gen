@@ -1,0 +1,670 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gamegen.local/contracts/gg-opencode-distribution-notices/1",
+  "type": "object",
+  "required": [
+    "schema",
+    "platform",
+    "installation",
+    "archiveSha256",
+    "entrySha256",
+    "sourceRevision",
+    "distribution",
+    "build",
+    "rootComponentId",
+    "components",
+    "files",
+    "dependencyNoticesVerified",
+    "exactBinaryDependencyClosureVerified",
+    "reviews",
+    "releasePermitted"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gg-opencode-distribution-notices/1"
+    },
+    "platform": {
+      "const": "windows-x86_64"
+    },
+    "installation": {
+      "type": "object",
+      "required": [
+        "componentId",
+        "version",
+        "versionHash",
+        "entry",
+        "archiveBytes",
+        "entryBytes"
+      ],
+      "properties": {
+        "componentId": {
+          "const": "opencode"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "versionHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "entry": {
+          "const": "bin/opencode.exe"
+        },
+        "archiveBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967296
+        },
+        "entryBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967296
+        }
+      },
+      "additionalProperties": false
+    },
+    "archiveSha256": {
+      "$ref": "#/$defs/Sha256"
+    },
+    "entrySha256": {
+      "$ref": "#/$defs/Sha256"
+    },
+    "sourceRevision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "distribution": {
+      "enum": [
+        "bundled",
+        "offline_component"
+      ]
+    },
+    "build": {
+      "$ref": "#/$defs/Build"
+    },
+    "rootComponentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9._+-]{0,127}$"
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Component"
+      },
+      "minItems": 1,
+      "maxItems": 4096,
+      "uniqueItems": true
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/File"
+      },
+      "minItems": 1,
+      "maxItems": 16384,
+      "uniqueItems": true
+    },
+    "dependencyNoticesVerified": {
+      "type": "boolean"
+    },
+    "exactBinaryDependencyClosureVerified": {
+      "type": "boolean"
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReviewBinding"
+      },
+      "minItems": 0,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "releasePermitted": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Sha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 71,
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "FileId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9._+-]{0,127}$"
+    },
+    "Review": {
+      "enum": [
+        "pending",
+        "verified",
+        "rejected"
+      ]
+    },
+    "File": {
+      "type": "object",
+      "required": [
+        "fileId",
+        "kind",
+        "path",
+        "bytes",
+        "sha256",
+        "source"
+      ],
+      "properties": {
+        "fileId": {
+          "$ref": "#/$defs/FileId"
+        },
+        "kind": {
+          "enum": [
+            "license",
+            "notice",
+            "copyright",
+            "source",
+            "object",
+            "relink",
+            "instructions",
+            "sbom",
+            "build_evidence",
+            "review_evidence",
+            "other"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "pattern": "^materials/(?:[A-Za-z0-9_+~-][A-Za-z0-9_+.~-]*/)*[A-Za-z0-9_+~-][A-Za-z0-9_+.~-]*$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967296
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Component": {
+      "type": "object",
+      "required": [
+        "componentId",
+        "name",
+        "version",
+        "kind",
+        "source",
+        "sourceSha256",
+        "distributedAs",
+        "binaryEvidenceFileId",
+        "copyright",
+        "spdxExpression",
+        "licenseFileIds",
+        "noticeFileIds",
+        "noticeRequirement",
+        "deliveryRequirement",
+        "deliveryFileIds",
+        "review",
+        "reviewEvidenceFileId",
+        "dependsOn"
+      ],
+      "properties": {
+        "componentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9._+-]{0,127}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "kind": {
+          "enum": [
+            "application",
+            "javascript",
+            "native",
+            "embedded",
+            "auth_plugin",
+            "other"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "sourceSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "distributedAs": {
+          "enum": [
+            "entry",
+            "embedded",
+            "sidecar"
+          ]
+        },
+        "binaryEvidenceFileId": {
+          "$ref": "#/$defs/FileId"
+        },
+        "copyright": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "spdxExpression": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "licenseFileIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileId"
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "noticeFileIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileId"
+          },
+          "minItems": 0,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "noticeRequirement": {
+          "enum": [
+            "required",
+            "not_required",
+            "unresolved"
+          ]
+        },
+        "deliveryRequirement": {
+          "enum": [
+            "required",
+            "not_required",
+            "unresolved"
+          ]
+        },
+        "deliveryFileIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileId"
+          },
+          "minItems": 0,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "review": {
+          "$ref": "#/$defs/Review"
+        },
+        "reviewEvidenceFileId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-z0-9][a-z0-9._+-]{0,127}$"
+          },
+          "minItems": 0,
+          "maxItems": 4096,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "noticeRequirement": {
+                "const": "required"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "noticeFileIds": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "noticeRequirement": {
+                "const": "not_required"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "noticeFileIds": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "deliveryRequirement": {
+                "const": "required"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "deliveryFileIds": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "deliveryRequirement": {
+                "const": "not_required"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "deliveryFileIds": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "review": {
+                "const": "verified"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reviewEvidenceFileId": {
+                "$ref": "#/$defs/FileId"
+              },
+              "noticeRequirement": {
+                "enum": [
+                  "required",
+                  "not_required"
+                ]
+              },
+              "deliveryRequirement": {
+                "enum": [
+                  "required",
+                  "not_required"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Build": {
+      "type": "object",
+      "required": [
+        "origin",
+        "buildId",
+        "source",
+        "sourceSha256",
+        "sourceLockSha256",
+        "buildEvidenceFileId",
+        "sbomFileId"
+      ],
+      "properties": {
+        "origin": {
+          "enum": [
+            "upstream_release",
+            "controlled_rebuild"
+          ]
+        },
+        "buildId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "sourceSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "sourceLockSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "buildEvidenceFileId": {
+          "$ref": "#/$defs/FileId"
+        },
+        "sbomFileId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReviewBinding": {
+      "type": "object",
+      "required": [
+        "subjectSha256",
+        "reviewerRole",
+        "reviewerId",
+        "decision",
+        "evidenceFileId"
+      ],
+      "properties": {
+        "subjectSha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "reviewerRole": {
+          "enum": [
+            "dependency_reviewer",
+            "distribution_owner"
+          ]
+        },
+        "reviewerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9._+-]{0,127}$"
+        },
+        "decision": {
+          "enum": [
+            "verified",
+            "rejected"
+          ]
+        },
+        "evidenceFileId": {
+          "$ref": "#/$defs/FileId"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "exactBinaryDependencyClosureVerified": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "allOf": [
+          {
+            "properties": {
+              "build": {
+                "properties": {
+                  "sbomFileId": {
+                    "$ref": "#/$defs/FileId"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "reviews": {
+                "contains": {
+                  "properties": {
+                    "reviewerRole": {
+                      "const": "dependency_reviewer"
+                    }
+                  }
+                },
+                "minContains": 1,
+                "maxContains": 1
+              }
+            }
+          },
+          {
+            "properties": {
+              "reviews": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "reviewerRole": {
+                        "const": "dependency_reviewer"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "decision": {
+                        "const": "verified"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "dependencyNoticesVerified": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "allOf": [
+          {
+            "properties": {
+              "exactBinaryDependencyClosureVerified": {
+                "const": true
+              }
+            }
+          },
+          {
+            "properties": {
+              "components": {
+                "items": {
+                  "properties": {
+                    "review": {
+                      "const": "verified"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "reviews": {
+                "contains": {
+                  "properties": {
+                    "reviewerRole": {
+                      "const": "distribution_owner"
+                    }
+                  }
+                },
+                "minContains": 1,
+                "maxContains": 1
+              }
+            }
+          },
+          {
+            "properties": {
+              "reviews": {
+                "items": {
+                  "properties": {
+                    "decision": {
+                      "const": "verified"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

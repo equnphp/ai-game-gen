@@ -4,6 +4,8 @@
 
 #[path = "opencode_install/archive.rs"]
 mod archive;
+#[path = "opencode_install/notices.rs"]
+mod notices;
 
 use crate::{
     core_host::open_selected_file,
@@ -111,6 +113,7 @@ pub struct SelectionReceipt {
 pub struct VerifiedCandidate {
     pub installation: InstalledComponent,
     pub entry_path: PathBuf,
+    pub notices: Option<notices::NoticeSummary>,
     _components: File,
     _directory: File,
     _bin: File,
@@ -395,9 +398,11 @@ impl OpencodeStore {
             return Err("OPENCODE_STORE_PATH_UNSAFE".into());
         }
         archive::verify_entry(&mut file)?;
+        let notices = notices::read(&root, &installation)?;
         Ok(VerifiedCandidate {
             installation,
             entry_path: path,
+            notices,
             _components: components_lease,
             _directory: lease,
             _bin: bin,
