@@ -233,6 +233,11 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
                 JSONObject verify = storeRequest("verifyImage", value.getString("requestId"), epoch, bindingHash, verifyParams);
                 JSONObject verified = new JSONObject(new String(client.verifyImage(verify.toString().getBytes(StandardCharsets.UTF_8), pipe(image), 15000), StandardCharsets.UTF_8));
                 require(verified.getBoolean("ok"), "candidate verify rejected " + verified);
+                verifyParams.put("phase", "committed");
+                verifyParams.put("verifyId", UUID.randomUUID().toString());
+                JSONObject committedVerify = storeRequest("verifyImage", value.getString("requestId"), epoch, bindingHash, verifyParams);
+                JSONObject committed = new JSONObject(new String(client.verifyImage(committedVerify.toString().getBytes(StandardCharsets.UTF_8), pipe(image), 15000), StandardCharsets.UTF_8));
+                require(committed.getBoolean("ok"), "committed verify rejected " + committed);
                 committedGeneration = generation;
                 committedHash = hash;
                 committedImage = image;
@@ -297,8 +302,14 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
     }
 
     private static byte[] storeReply(String op, String requestId, String epoch, String bindingHash, JSONObject data) throws Exception {
-        JSONObject value = storeRequest(op, requestId, epoch, bindingHash, data);
+        JSONObject value = new JSONObject();
+        value.put("protocol", STORE);
+        value.put("op", op);
+        value.put("requestId", requestId);
+        value.put("runEpoch", epoch);
+        value.put("bindingHash", bindingHash);
         value.put("ok", true);
+        value.put("data", data);
         return value.toString().getBytes(StandardCharsets.UTF_8);
     }
 

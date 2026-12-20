@@ -54,7 +54,7 @@ public final class OfflineStoreControl {
     private static final String NOT_FOUND = "OPENCODE_IPC_NOT_FOUND";
     private static final String LIMIT = "OPENCODE_IPC_LIMIT";
     private static final ThreadPoolExecutor CONTROL = new ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(), runnable -> daemon("GameGenOpenCodeStoreControl", runnable),
+            new LinkedBlockingQueue<>(1), runnable -> daemon("GameGenOpenCodeStoreControl", runnable),
             new ThreadPoolExecutor.AbortPolicy());
     private static final ThreadPoolExecutor VERIFY = new ThreadPoolExecutor(0, 2, 30L, TimeUnit.SECONDS,
             new SynchronousQueue<>(), runnable -> daemon("GameGenOpenCodeVerify", runnable),
@@ -101,25 +101,30 @@ public final class OfflineStoreControl {
         }
 
         @Override public byte[] attach(IOpenCodeOfflineSession session, byte[] request, IOpenCodeImageStore store) {
-            return control(() -> OfflineStoreControl.this.attach(session, request, store));
+            int uid = Binder.getCallingUid();
+            return control(() -> OfflineStoreControl.this.attach(session, request, store, uid), 2000);
         }
 
         @Override public byte[] prepareStore(byte[] request) {
-            return control(() -> prepare(request));
+            int uid = Binder.getCallingUid();
+            return control(() -> prepare(request, uid), 15000);
         }
 
         @Override public byte[] verifyImage(byte[] request, ParcelFileDescriptor image) {
-            return verification(() -> verify(request, image));
+            int uid = Binder.getCallingUid();
+            return verification(() -> verify(request, image, uid), 15000);
         }
 
         @Override public byte[] detach(byte[] request) {
-            return control(() -> OfflineStoreControl.this.detach(request));
+            int uid = Binder.getCallingUid();
+            return control(() -> OfflineStoreControl.this.detach(request, uid), 2000);
         }
     }
 
-    private byte[] attach(IOpenCodeOfflineSession session, byte[] raw, IOpenCodeImageStore store) throws IOException {
+    private byte[] attach(IOpenCodeOfflineSession session, byte[] raw, IOpenCodeImageStore store, int uid) throws IOException {
         StoreSession current = session instanceof StoreSession ? (StoreSession) session : null;
         if (current == null || current != active.get() || store == null) throw new IOException(MISMATCH);
+        current.assets.verifyCaller(context, uid);
         Map<String, Object> value = storeRequest(raw, "attach", "requestId", "runEpoch", "bindingHash", "params");
         String requestId = text(value, "requestId");
         String epoch = text(value, "runEpoch");
@@ -145,9 +150,10 @@ public final class OfflineStoreControl {
         return storeEnvelope("attach", requestId, epoch, bindingHash, true, response);
     }
 
-    private byte[] prepare(byte[] raw) throws IOException {
+    private byte[] prepare(byte[] raw, int uid) throws IOException {
         StoreSession current = active.get();
         if (current == null || !current.attached) throw new IOException(STALE);
+        current.assets.verifyCaller(context, uid);
         Map<String, Object> value = storeRequest(raw, "prepareStore", "requestId", "runEpoch", "bindingHash", "params");
         String requestId = text(value, "requestId");
         String epoch = text(value, "runEpoch");
@@ -157,7 +163,6 @@ public final class OfflineStoreControl {
         String task = text(params, "task");
         String requestHash = text(params, "requestHash");
         require(current.epoch.equals(epoch) && current.bindingHash.equals(bindingHash), SCOPE);
-        require("initStore".equals(task) ? "0".equals(current.headGeneration) : !"0".equals(current.headGeneration), CONFLICT);
         Map<String, Object> workerParams = new LinkedHashMap<>();
         workerParams.put("dbBinding", current.dbBinding);
         if ("initStore".equals(task)) workerParams.put("toMigrationsHash", current.assets.migrationsHash);
@@ -169,10 +174,10 @@ public final class OfflineStoreControl {
         String expectedHash = OfflineWorkerSession.digest(OfflineWorkerSession.canonical(preimage).getBytes(StandardCharsets.UTF_8));
         require(expectedHash.equals(requestHash), SCOPE);
         if ("initStore".equals(task)) {
+            current.checkout(task, "write", requestHash, null, requestId);
             OfflineWorkerSession.WorkerReply reply = current.worker.call("initStore", requestId, bindingHash,
                     current.stableBinding, "0", null, workerParams, new byte[0], deadline());
             require(current.assets.migrationsHash.equals(text(reply.data, "toMigrationsHash")) && reply.body.length >= 512, MISMATCH);
-            current.checkout(task, "write", requestHash, null, requestId);
             current.publishCandidate(null, reply.body, task, requestId);
             current.release("finish", null, requestId);
             return storeEnvelope("prepareStore", requestId, epoch, bindingHash, true,
@@ -180,7 +185,6 @@ public final class OfflineStoreControl {
                             "migrationsHash", current.assets.migrationsHash));
         }
         OpenCodeCheckoutReply checkout = current.checkout(task, "read", requestHash, null, requestId);
-        current.readCommitted(checkout);
         OfflineWorkerSession.WorkerReply reply = current.worker.call("verifyStore", requestId, bindingHash,
                 current.stableBinding, current.headGeneration, current.headHash, workerParams, current.headImage, deadline());
         require(Boolean.TRUE.equals(reply.data.get("storeValid"))
@@ -191,9 +195,10 @@ public final class OfflineStoreControl {
                         "migrationsHash", current.assets.migrationsHash));
     }
 
-    private byte[] verify(byte[] raw, ParcelFileDescriptor image) throws IOException {
+    private byte[] verify(byte[] raw, ParcelFileDescriptor image, int uid) throws IOException {
         StoreSession current = active.get();
         if (current == null || !current.attached || image == null) throw new IOException(STALE);
+        current.assets.verifyCaller(context, uid);
         Map<String, Object> value = storeRequest(raw, "verifyImage", "requestId", "runEpoch", "bindingHash", "params");
         String requestId = text(value, "requestId");
         String epoch = text(value, "runEpoch");
@@ -207,6 +212,10 @@ public final class OfflineStoreControl {
                 && current.assets.migrationsHash.equals(text(params, "migrationsHash"))
                 && java.util.Objects.equals(current.candidateReceipt, params.get("createReceipt"))
                 && current.candidateBytes == number(params, "bytes"), SCOPE);
+        String phase = text(params, "phase");
+        if ("candidate".equals(phase)) require(current.verificationPhase == null, CONFLICT);
+        else if ("committed".equals(phase)) require("candidate".equals(current.verificationPhase), CONFLICT);
+        else throw new IOException(INVALID);
         byte[] bytes = readImage(image, current.candidateBytes);
         require(current.candidateHash.equals(OfflineWorkerSession.digest(bytes)), MISMATCH);
         Map<String, Object> workerParams = new LinkedHashMap<>();
@@ -216,14 +225,28 @@ public final class OfflineStoreControl {
                 current.stableBinding, current.candidateGeneration, current.candidateHash, workerParams, bytes, deadline());
         require(Boolean.TRUE.equals(reply.data.get("storeValid"))
                 && current.assets.migrationsHash.equals(text(reply.data, "migrationsHash")), MISMATCH);
+        if ("committed".equals(phase) && current.candidateReceipt != null) {
+            Map<String, Object> statusParams = new LinkedHashMap<>();
+            statusParams.put("dbBinding", current.dbBinding);
+            statusParams.put("targetRequestId", current.candidateRequestId);
+            statusParams.put("localSessionId", current.candidateLocalSessionId);
+            OfflineWorkerSession.WorkerReply statusReply = current.worker.call("getCreateStatus", requestId, bindingHash,
+                    current.stableBinding, current.candidateGeneration, current.candidateHash, statusParams, bytes, deadline());
+            require("known".equals(text(statusReply.data, "status"))
+                    && current.candidateLocalSessionId.equals(text(statusReply.data, "localSessionId"))
+                    && current.candidateReceipt.get("upstreamSessionId").equals(text(statusReply.data, "upstreamSessionId"))
+                    && current.candidateReceipt.get("originalRequestHash").equals(text(statusReply.data, "originalRequestHash")), MISMATCH);
+        }
+        current.verificationPhase = phase;
         Map<String, Object> response = new LinkedHashMap<>(params);
         response.put("valid", true);
         return storeEnvelope("verifyImage", requestId, epoch, bindingHash, true, response);
     }
 
-    private byte[] detach(byte[] raw) throws IOException {
+    private byte[] detach(byte[] raw, int uid) throws IOException {
         StoreSession current = active.get();
         if (current == null) throw new IOException(STALE);
+        current.assets.verifyCaller(context, uid);
         Map<String, Object> value = storeRequest(raw, "detach", "requestId", "runEpoch", "bindingHash", "params");
         String requestId = text(value, "requestId");
         String epoch = text(value, "runEpoch");
@@ -258,25 +281,31 @@ public final class OfflineStoreControl {
         String candidateHash;
         Map<String, Object> candidateReceipt;
         int candidateBytes;
+        String candidateRequestId;
+        String candidateLocalSessionId;
+        String verificationPhase;
 
         StoreSession(IBinder lifetime) { this.lifetime = lifetime; }
 
         @Override public byte[] handshake(byte[] request) {
             int uid = Binder.getCallingUid();
-            return sessionControl(this, () -> handshake(uid, request));
+            return sessionControl(this, () -> handshake(uid, request), 2000);
         }
         @Override public byte[] health(byte[] request) {
             int uid = Binder.getCallingUid();
-            return sessionControl(this, () -> healthCurrent(uid, request));
+            return sessionControl(this, () -> healthCurrent(uid, request), 2000);
         }
         @Override public byte[] createSession(byte[] request) {
-            return sessionControl(this, () -> create(request));
+            int uid = Binder.getCallingUid();
+            return sessionControl(this, () -> create(request, uid), 15000);
         }
         @Override public OpenCodeReadReply readSession(byte[] request) {
-            return controlRead(() -> read(request));
+            int uid = Binder.getCallingUid();
+            return controlRead(() -> read(request, uid), 15000);
         }
         @Override public byte[] getCreateStatus(byte[] request) {
-            return sessionControl(this, () -> status(request));
+            int uid = Binder.getCallingUid();
+            return sessionControl(this, () -> status(request, uid), 15000);
         }
 
         private byte[] handshake(int uid, byte[] raw) throws IOException {
@@ -337,8 +366,9 @@ public final class OfflineStoreControl {
             return envelope(requestId, epoch, true, projected);
         }
 
-        private byte[] create(byte[] raw) throws IOException {
+        private byte[] create(byte[] raw, int uid) throws IOException {
             require(attached && headImage != null, UNAVAILABLE);
+            assets.verifyCaller(context, uid);
             Map<String, Object> value = sessionRequest(raw, "protocol", "requestId", "runEpoch", "localSessionId");
             String requestId = text(value, "requestId");
             String epoch = text(value, "runEpoch");
@@ -371,8 +401,9 @@ public final class OfflineStoreControl {
             return envelope(requestId, epoch, true, data);
         }
 
-        private OpenCodeReadReply read(byte[] raw) throws IOException {
+        private OpenCodeReadReply read(byte[] raw, int uid) throws IOException {
             require(attached && headImage != null, UNAVAILABLE);
+            assets.verifyCaller(context, uid);
             Map<String, Object> value = sessionRequest(raw, "protocol", "requestId", "runEpoch", "localSessionId", "upstreamSessionId", "limit");
             String requestId = text(value, "requestId");
             String epoch = text(value, "runEpoch");
@@ -388,7 +419,6 @@ public final class OfflineStoreControl {
             params.put("upstreamSessionId", upstream);
             params.put("limit", limit);
             OpenCodeCheckoutReply checkout = checkout("readSession", "read", requestHash("readSession", params), local, requestId);
-            readCommitted(checkout);
             OfflineWorkerSession.WorkerReply reply = worker.call("readSession", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
             require(upstream.equals(text(reply.data, "upstreamSessionId")), SCOPE);
@@ -412,8 +442,9 @@ public final class OfflineStoreControl {
             return response;
         }
 
-        private byte[] status(byte[] raw) throws IOException {
+        private byte[] status(byte[] raw, int uid) throws IOException {
             require(attached && headImage != null, UNAVAILABLE);
+            assets.verifyCaller(context, uid);
             Map<String, Object> value = sessionRequest(raw, "protocol", "requestId", "runEpoch", "localSessionId", "targetRequestId");
             String requestId = text(value, "requestId");
             String epoch = text(value, "runEpoch");
@@ -428,7 +459,6 @@ public final class OfflineStoreControl {
             params.put("targetRequestId", target);
             params.put("localSessionId", local);
             OpenCodeCheckoutReply checkout = checkout("getCreateStatus", "read", requestHash("getCreateStatus", params), local, requestId);
-            readCommitted(checkout);
             OfflineWorkerSession.WorkerReply reply = worker.call("getCreateStatus", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
             String status = text(reply.data, "status");
@@ -453,11 +483,25 @@ public final class OfflineStoreControl {
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
             Map<String, Object> data = storeData(reply.envelope, "checkout", requestId, epoch, bindingHash);
             ticket = strings(data.get("ticket"));
-            require(headGeneration.equals(text(data, "generation"))
-                    && (headHash == null ? data.get("sha256") == null : headHash.equals(text(data, "sha256")))
-                    && (headImage == null ? number(data, "bytes") == 0 : headImage.length == number(data, "bytes"))
-                    && assets.migrationsHash.equals(text(data, "migrationsHash"))
+            String generation = text(data, "generation");
+            String returnedHash = data.get("sha256") == null ? null : text(data, "sha256");
+            long bytes = number(data, "bytes");
+            require(assets.migrationsHash.equals(text(data, "migrationsHash"))
                     && hash.equals(text(data, "workerRequestHash")), CONFLICT);
+            if ("initStore".equals(task)) {
+                require("0".equals(generation) && returnedHash == null && bytes == 0 && reply.image == null, CONFLICT);
+                headGeneration = "0";
+                headHash = null;
+                headImage = null;
+            } else {
+                require(generation.matches("[1-9][0-9]{0,18}") && returnedHash != null
+                        && bytes >= 512 && bytes <= MAX_IMAGE && reply.image != null, CONFLICT);
+                byte[] image = readImage(reply.image, (int) bytes);
+                require(returnedHash.equals(OfflineWorkerSession.digest(image)), MISMATCH);
+                headGeneration = generation;
+                headHash = returnedHash;
+                headImage = image;
+            }
             return reply;
         }
 
@@ -498,12 +542,7 @@ public final class OfflineStoreControl {
             require(Boolean.TRUE.equals(data.get("released")) && data.get("state") == null, MISMATCH);
         }
 
-        private void readCommitted(OpenCodeCheckoutReply reply) throws IOException {
-            if (reply.image == null) throw new IOException(MISMATCH);
-            byte[] image = readImage(reply.image, headImage == null ? 0 : headImage.length);
-            if (headHash == null || headImage == null || headImage.length != image.length
-                    || !headHash.equals(OfflineWorkerSession.digest(image))) throw new IOException(MISMATCH);
-        }
+
 
         private String requestHash(String op, Map<String, Object> params) throws IOException {
             Map<String, Object> preimage = new LinkedHashMap<>();
@@ -529,7 +568,7 @@ public final class OfflineStoreControl {
         StoreFailure(byte[] envelope) { this.envelope = envelope; }
     }
 
-    private byte[] control(StoreCall call) {
+    private byte[] control(StoreCall call, int timeoutMillis) {
         if (Looper.myLooper() == Looper.getMainLooper()) return error(null, null, null, INVALID);
         FutureTask<byte[]> task = new FutureTask<>(() -> {
             try { return call.run(); }
@@ -539,10 +578,12 @@ public final class OfflineStoreControl {
         });
         try {
             CONTROL.execute(task);
-            return task.get(20, TimeUnit.SECONDS);
+            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return error(null, null, null, UNAVAILABLE);
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            return error(null, null, null, BUSY);
         } catch (ExecutionException error) {
             return error(null, null, null, UNAVAILABLE);
         } catch (TimeoutException error) {
@@ -554,7 +595,7 @@ public final class OfflineStoreControl {
         }
     }
 
-    private OpenCodeReadReply controlRead(java.util.concurrent.Callable<OpenCodeReadReply> call) {
+    private OpenCodeReadReply controlRead(java.util.concurrent.Callable<OpenCodeReadReply> call, int timeoutMillis) {
         OpenCodeReadReply failureReply = new OpenCodeReadReply();
         failureReply.envelope = readError(INVALID);
         failureReply.messagePage = null;
@@ -566,10 +607,12 @@ public final class OfflineStoreControl {
         });
         try {
             CONTROL.execute(task);
-            return task.get(20, TimeUnit.SECONDS);
+            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return readFailure(UNAVAILABLE);
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            return readFailure(BUSY);
         } catch (ExecutionException error) {
             return readFailure(UNAVAILABLE);
         } catch (TimeoutException error) {
@@ -586,7 +629,7 @@ public final class OfflineStoreControl {
         if (current != null) current.close();
     }
 
-    private byte[] sessionControl(StoreSession session, StoreCall call) {
+    private byte[] sessionControl(StoreSession session, StoreCall call, int timeoutMillis) {
         if (Looper.myLooper() == Looper.getMainLooper()) return sessionError(null, null, INVALID);
         FutureTask<byte[]> task = new FutureTask<>(() -> {
             try { return call.run(); }
@@ -595,10 +638,12 @@ public final class OfflineStoreControl {
         });
         try {
             CONTROL.execute(task);
-            return task.get(20, TimeUnit.SECONDS);
+            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return sessionError(session.currentRequestId, session.currentEpoch, UNAVAILABLE);
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            return sessionError(session.currentRequestId, session.currentEpoch, BUSY);
         } catch (ExecutionException error) {
             return sessionError(session.currentRequestId, session.currentEpoch, UNAVAILABLE);
         } catch (TimeoutException error) {
@@ -608,7 +653,7 @@ public final class OfflineStoreControl {
         }
     }
 
-    private byte[] verification(StoreCall call) {
+    private byte[] verification(StoreCall call, int timeoutMillis) {
         if (Looper.myLooper() == Looper.getMainLooper()) return error(null, null, null, INVALID);
         if (!verifyBusy.compareAndSet(false, true)) return error(null, null, null, BUSY);
         FutureTask<byte[]> task = new FutureTask<>(() -> {
@@ -619,10 +664,12 @@ public final class OfflineStoreControl {
         });
         try {
             VERIFY.execute(task);
-            return task.get(20, TimeUnit.SECONDS);
+            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return error(null, null, null, UNAVAILABLE);
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            return error(null, null, null, BUSY);
         } catch (ExecutionException error) {
             return error(null, null, null, UNAVAILABLE);
         } catch (TimeoutException error) {
