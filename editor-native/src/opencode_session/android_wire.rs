@@ -164,6 +164,7 @@ struct ReadSessionRequest {
     request_id: String,
     run_epoch: String,
     local_session_id: String,
+    upstream_session_id: String,
     limit: u16,
 }
 
@@ -199,6 +200,7 @@ pub enum BoundRequest {
         request_id: String,
         epoch: String,
         local_session_id: String,
+        upstream_session_id: String,
         limit: u16,
     },
     GetCreateStatus {
@@ -371,9 +373,12 @@ pub fn read_session_request(
     request_id: &str,
     epoch: &str,
     local_session_id: &str,
+    upstream_session_id: &str,
     limit: u16,
 ) -> Result<Vec<u8>, String> {
-    if !uuid_v4(request_id) || !uuid_v4(epoch) || !uuid_v4(local_session_id) {
+    if !uuid_v4(request_id) || !uuid_v4(epoch) || !uuid_v4(local_session_id)
+        || check_upstream_id(upstream_session_id, "ses").is_err()
+    {
         return Err(INVALID_REQUEST.into());
     }
     if !(1..=256).contains(&limit) {
@@ -384,6 +389,7 @@ pub fn read_session_request(
         request_id: request_id.to_owned(),
         run_epoch: epoch.to_owned(),
         local_session_id: local_session_id.to_owned(),
+        upstream_session_id: upstream_session_id.to_owned(),
         limit,
     })
 }
@@ -480,6 +486,7 @@ pub fn read_request(envelope: &[u8]) -> Result<BoundRequest, String> {
             request_id: request.request_id,
             epoch: request.run_epoch,
             local_session_id: request.local_session_id,
+            upstream_session_id: request.upstream_session_id,
             limit: request.limit,
         })
     } else if object.contains_key("localSessionId") {
@@ -1256,6 +1263,7 @@ mod tests {
             request_id: REQUEST_ID.into(),
             epoch: EPOCH.into(),
             local_session_id: LOCAL_SESSION.into(),
+            upstream_session_id: UPSTREAM.into(),
             limit,
         }
     }
@@ -1378,7 +1386,7 @@ mod tests {
         assert_eq!(read_request(&raw).unwrap(), health_bound());
         let raw = create_session_request(REQUEST_ID, EPOCH, LOCAL_SESSION).unwrap();
         assert_eq!(read_request(&raw).unwrap(), create_bound());
-        let raw = read_session_request(REQUEST_ID, EPOCH, LOCAL_SESSION, 100).unwrap();
+        let raw = read_session_request(REQUEST_ID, EPOCH, LOCAL_SESSION, UPSTREAM, 100).unwrap();
         assert_eq!(read_request(&raw).unwrap(), read_bound(100));
         let raw =
             get_create_status_request(REQUEST_ID, EPOCH, LOCAL_SESSION, TARGET_REQUEST_ID).unwrap();
@@ -1421,11 +1429,11 @@ mod tests {
             IDENTITY_MISMATCH
         );
         assert_eq!(
-            read_session_request(REQUEST_ID, EPOCH, LOCAL_SESSION, 0).unwrap_err(),
+            read_session_request(REQUEST_ID, EPOCH, LOCAL_SESSION, UPSTREAM, 0).unwrap_err(),
             LIMIT
         );
         assert_eq!(
-            read_session_request(REQUEST_ID, EPOCH, LOCAL_SESSION, 257).unwrap_err(),
+            read_session_request(REQUEST_ID, EPOCH, LOCAL_SESSION, UPSTREAM, 257).unwrap_err(),
             LIMIT
         );
         assert_eq!(

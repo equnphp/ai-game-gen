@@ -14,7 +14,7 @@ use super::{
 };
 use crate::core_host;
 use serde_json::{Value, json};
-use std::sync::OnceLock;
+use std::{collections::BTreeMap, sync::OnceLock};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -222,7 +222,21 @@ pub fn worker_request_hash(task: &str, binding_hash: &str, params: &Value) -> Re
 }
 
 fn encode(value: &Value) -> Result<Vec<u8>> {
-    serde_json::to_vec(value).map_err(|_| wire::INVALID_REQUEST.into())
+    // gg-json-v1 要求所有对象键按 ASCII 升序；不能依赖 serde_json 的特性配置。
+    fn canonical(value: &Value) -> Value {
+        match value {
+            Value::Object(fields) => {
+                let mut sorted = BTreeMap::new();
+                for (name, field) in fields {
+                    sorted.insert(name.clone(), canonical(field));
+                }
+                json!(sorted)
+            }
+            Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+            _ => value.clone(),
+        }
+    }
+    serde_json::to_vec(&canonical(value)).map_err(|_| wire::INVALID_REQUEST.into())
 }
 
 fn parse(raw: &[u8], op: Operation) -> Result<Value> {

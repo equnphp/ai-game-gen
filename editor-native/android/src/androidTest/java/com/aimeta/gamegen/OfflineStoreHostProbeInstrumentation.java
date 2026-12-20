@@ -8,6 +8,7 @@ import android.os.Looper;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.util.UUID;
 
 /** 在目标 APK 进程内执行真实 Rust connect_store，不使用测试存储回调。 */
 public final class OfflineStoreHostProbeInstrumentation extends Instrumentation {
@@ -38,7 +39,7 @@ public final class OfflineStoreHostProbeInstrumentation extends Instrumentation 
                 report = runProbe(target, manifest, privateRoot.getCanonicalPath(),
                         "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a7f",
                         "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a80",
-                        "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a81");
+                        UUID.randomUUID().toString());
             } catch (Throwable error) {
                 report = "OPENCODE_STORE_HOST_PROBE_FAILED: " + error;
             }

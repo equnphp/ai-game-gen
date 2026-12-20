@@ -150,6 +150,7 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
         JSONObject ticket;
         String committedGeneration;
         String committedHash;
+        String committedUpstream;
         byte[] committedImage;
 
         StoreCallback(OpenCodeBinderClient client, String bindingHash, String handshakeId,
@@ -203,7 +204,15 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
                     data.put("upstreamSessionId", JSONObject.NULL);
                 }
                 data.put("migrationsHash", migrationsHash);
-                data.put("workerRequestHash", params.getString("requestHash"));
+                String workerHash = params.getString("requestHash");
+                if ("readSession".equals(params.getString("task")) && committedUpstream != null) {
+                    JSONObject workerParams = new JSONObject();
+                    workerParams.put("dbBinding", new JSONObject(dbBinding));
+                    workerParams.put("upstreamSessionId", committedUpstream);
+                    workerParams.put("limit", params.get("limit"));
+                    workerHash = hash("readSession", bindingHash, workerParams);
+                }
+                data.put("workerRequestHash", workerHash);
                 OpenCodeCheckoutReply reply = new OpenCodeCheckoutReply();
                 reply.envelope = storeReply("checkout", requestId, value.getString("runEpoch"), bindingHash, data);
                 reply.image = committedHash == null ? null : pipe(committedImage);
@@ -242,6 +251,9 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
                 committedGeneration = generation;
                 committedHash = hash;
                 committedImage = image;
+                if (!params.isNull("createReceipt")) {
+                    committedUpstream = params.getJSONObject("createReceipt").getString("upstreamSessionId");
+                }
                 JSONObject data = new JSONObject();
                 data.put("ticket", params.getJSONObject("ticket"));
                 data.put("generation", generation);
@@ -258,7 +270,8 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
                 JSONObject data = new JSONObject();
                 data.put("ticket", value.getJSONObject("params").getJSONObject("ticket"));
                 data.put("released", true);
-                data.put("state", JSONObject.NULL);
+                JSONObject observation = value.getJSONObject("params").optJSONObject("observation");
+                data.put("state", observation != null ? observation.getString("status") : JSONObject.NULL);
                 return storeReply("release", value.getString("requestId"), value.getString("runEpoch"), bindingHash, data);
             } catch (Exception error) { throw new IllegalStateException(error); }
         }

@@ -284,6 +284,7 @@ impl AndroidOfflineSession {
             &request_id(),
             &self.epoch.run_epoch,
             local_session_id,
+            &known_upstream_id,
             limit,
         )?;
         let (reply, fd, deadline) = self.exchange(3, request, CALL_TIME)?;
@@ -510,7 +511,7 @@ impl BinderTransport {
         Ok(())
     }
 
-    fn read_pipe(&self, fd: OwnedFd, bytes: usize, deadline: Instant) -> Result<Vec<u8>> {
+    pub(super) fn read_pipe(&self, fd: OwnedFd, bytes: usize, deadline: Instant) -> Result<Vec<u8>> {
         read_pipe_checked(fd, bytes, deadline, |deadline| self.check_current(deadline))
     }
 }

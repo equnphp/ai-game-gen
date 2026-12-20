@@ -3,7 +3,7 @@
 use super::{
     android_client::AndroidBinderHost,
     android_store_client::connect_store,
-    android_wire::HandshakeScope,
+    android_wire::{HandshakeScope, self as wire},
 };
 use crate::core_host::CoreHost;
 use jni::{
@@ -36,15 +36,39 @@ fn run(
     };
     let mut session = connect_store(&host, &core, &private_root, &scope)?;
     let head = session.head()?.ok_or("OPENCODE_STORE_HEAD_MISSING")?;
-    session.health()?;
     if head.generation == 0 {
         return Err("OPENCODE_STORE_HEAD_EMPTY".into());
+    }
+    let original = uuid::Uuid::new_v4().to_string();
+    let local = uuid::Uuid::new_v4().to_string();
+    match session.create_or_recover(&original, &local).map_err(|error| format!("create:{error}"))? {
+        wire::CreateStatusOutcome::Known { .. } => {}
+        wire::CreateStatusOutcome::NeedsConfirmation => return Err("OPENCODE_CREATE_NEEDS_CONFIRMATION".into()),
+    }
+    let messages = session.read_messages(&local, 100).map_err(|error| format!("read:{error}"))?;
+    if !messages.is_empty() {
+        return Err("OPENCODE_NEW_SESSION_NOT_EMPTY".into());
+    }
+    match session.create_status(&original, &local).map_err(|error| format!("status:{error}"))? {
+        wire::CreateStatusOutcome::Known { .. } => {}
+        wire::CreateStatusOutcome::NeedsConfirmation => return Err("OPENCODE_STATUS_NEEDS_CONFIRMATION".into()),
+    }
+    match session.create_or_recover(&original, &local).map_err(|error| format!("recover:{error}"))? {
+        wire::CreateStatusOutcome::Known { .. } => {}
+        wire::CreateStatusOutcome::NeedsConfirmation => return Err("OPENCODE_RECOVERY_NEEDS_CONFIRMATION".into()),
+    }
+    session.health()?;
+    let head = session.head()?.ok_or("OPENCODE_STORE_HEAD_MISSING")?;
+    if head.generation != 2 {
+        return Err("OPENCODE_CREATE_GENERATION_MISMATCH".into());
     }
     Ok(json!({
         "status":"OPENCODE_STORE_HOST_PROBE_OK",
         "generation":head.generation,
         "imageHash":head.image_hash,
         "identityHash":crate::job_store::digest(session.identity().as_bytes()),
+        "readMessages":messages.len(),
+        "recovered":true,
     }).to_string())
 }
 

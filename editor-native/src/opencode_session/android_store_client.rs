@@ -6,7 +6,8 @@ use super::{
         AndroidBinderHost, BinderTransport, nonce, read_callback_pipe, request_id,
     },
     android_image_store::{AndroidImageStore, CommittedHead, MAX_IMAGE},
-    android_journal::{AndroidCreateJournal, identity},
+    android_journal::{AndroidCreateJournal, Dispatch, identity},
+    android_store_operations::{CreateOperation, ReadOperation, ReadTask},
     android_store_binder::{AttachAuthority, AttachIdentity},
     android_store_binder::{InitPreparation, Operation, ReadPreparation, Request},
     android_store_callback::{CallbackInvocation, CallbackOperation, CallbackQueue, CallbackReply},
@@ -27,7 +28,7 @@ pub struct AndroidStoreSession {
     transport: Arc<BinderTransport>,
     authority: AttachAuthority,
     store: AndroidImageStore,
-    _journal: AndroidCreateJournal,
+    journal: AndroidCreateJournal,
     _callback: Global<JObject<'static>>,
     queue: CallbackQueue,
     pub epoch: wire::VerifiedEpoch,
@@ -130,7 +131,7 @@ pub fn connect_store(
                 &queue,
                 prepare_deadline,
                 |transport| transport.prepare_store(&request, prepare_deadline),
-                |call| read_callback(&mut prepare, call),
+                |call| prepare_read_callback(&mut prepare, call),
             )?;
             prepare.finish(&response)?
         }
@@ -142,7 +143,7 @@ pub fn connect_store(
         transport,
         authority,
         store,
-        _journal: journal,
+        journal,
         _callback: callback,
         queue,
         epoch,
@@ -158,6 +159,256 @@ impl AndroidStoreSession {
     }
 
     pub fn identity(&self) -> &str { &self.identity }
+
+    /// 首次持久插入才创建；Known 也必须回原号核对，不能把缓存上游 ID 直接当成功。
+    pub fn create_or_recover(
+        &mut self,
+        original_request_id: &str,
+        local_session_id: &str,
+    ) -> Result<wire::CreateStatusOutcome> {
+        use wire::CreateStatusOutcome::Known;
+        self.journal.check_binding(&self.identity)?;
+        let request = wire::create_session_request(
+            original_request_id,
+            &self.epoch.run_epoch,
+            local_session_id,
+        )?;
+        let deadline = Instant::now() + CALL_TIME;
+        self.authority.set_deadline(deadline)?;
+        self.queue.arm(deadline)?;
+        let dispatch = self.journal.begin(original_request_id, local_session_id)
+            .map_err(|error| format!("create-journal:{error}"))?;
+        match dispatch {
+            Dispatch::First => {
+                let mut operation = CreateOperation::start(
+                    &self.authority,
+                    &self.store,
+                    original_request_id,
+                    local_session_id,
+                    deadline,
+                ).map_err(|error| format!("create-operation-start:{error}"))?;
+                let reply = exchange(
+                    &self.transport,
+                    &self.queue,
+                    deadline,
+                    |transport| transport.call(2, &request, deadline),
+                    |call| create_callback(&mut operation, &self.transport, call),
+                ).map_err(|error| format!("create-exchange:{error}"))?;
+                if reply.fd.is_some() {
+                    return Err(wire::INVALID_REQUEST.into());
+                }
+                let bound = wire::read_request(&request)?;
+                let outcome = wire::check_reply(&reply.envelope, &bound)?;
+                if let wire::ReplyOutcome::Error { code } = outcome {
+                    return Err(format!("create-service-error:{}", code.code()));
+                }
+                match outcome {
+                    wire::ReplyOutcome::Created { upstream_session_id } => {
+                        let published = operation.finish().map_err(|error| format!("create-finish:{error}"))?;
+                        let receipt = published.create_receipt.ok_or(wire::UNAVAILABLE)?;
+                        if receipt.local_session_id != local_session_id
+                            || receipt.upstream_session_id != upstream_session_id
+                        {
+                            return Err(wire::IDENTITY_MISMATCH.into());
+                        }
+                        self.journal.confirm(original_request_id, local_session_id, &upstream_session_id)
+                            .map_err(|error| format!("create-confirm:{error}"))?;
+                        Ok(Known { upstream_session_id })
+                    }
+                    _ => {
+                        drop(operation);
+                        self.reconcile_create(original_request_id, local_session_id)
+                    },
+                }
+            }
+            Dispatch::Reconcile => self.reconcile_create(original_request_id, local_session_id),
+            Dispatch::Known(_) => {
+                let status = self.query_create_status(original_request_id, local_session_id)?;
+                if let Known { upstream_session_id } = &status {
+                    self.validate_known(original_request_id, local_session_id, upstream_session_id)?;
+                }
+                Ok(status)
+            }
+        }
+    }
+
+    fn reconcile_create(
+        &mut self,
+        original_request_id: &str,
+        local_session_id: &str,
+    ) -> Result<wire::CreateStatusOutcome> {
+        use wire::CreateStatusOutcome::Known;
+        let status = self.query_create_status(original_request_id, local_session_id)?;
+        if let Known { upstream_session_id } = &status {
+            self.journal.confirm(original_request_id, local_session_id, upstream_session_id)?;
+        }
+        Ok(status)
+    }
+
+    fn validate_known(
+        &mut self,
+        original_request_id: &str,
+        local_session_id: &str,
+        upstream_session_id: &str,
+    ) -> Result<()> {
+        let journal_upstream = self.journal.upstream(local_session_id)?;
+        let original_hash = self.store.create_request_hash(original_request_id, local_session_id)?;
+        let published = self.store.published(original_request_id, &original_hash)?
+            .ok_or(wire::CONFLICT)?;
+        let receipt = published.create_receipt.as_ref().ok_or(wire::CONFLICT)?;
+        if journal_upstream != upstream_session_id
+            || receipt.local_session_id != local_session_id
+            || receipt.upstream_session_id != upstream_session_id
+            || receipt.original_request_hash != original_hash
+        {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        let head = self.store.committed_head()?.ok_or(wire::UNAVAILABLE)?;
+        if published.generation > head.generation {
+            return Err(wire::CONFLICT.into());
+        }
+        if published.generation == head.generation && published.image_hash != head.image_hash {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        self.journal.confirm(original_request_id, local_session_id, upstream_session_id)
+    }
+
+    pub fn create_status(
+        &mut self,
+        original_request_id: &str,
+        local_session_id: &str,
+    ) -> Result<wire::CreateStatusOutcome> {
+        self.query_create_status(original_request_id, local_session_id)
+    }
+
+    fn query_create_status(
+        &mut self,
+        original_request_id: &str,
+        local_session_id: &str,
+    ) -> Result<wire::CreateStatusOutcome> {
+        use wire::CreateStatusOutcome::Known;
+        let outer_request_id = request_id();
+        let request = wire::get_create_status_request(
+            &outer_request_id,
+            &self.epoch.run_epoch,
+            local_session_id,
+            original_request_id,
+        )?;
+        let deadline = Instant::now() + CALL_TIME;
+        self.authority.set_deadline(deadline)?;
+        self.queue.arm(deadline)?;
+        let mut operation = ReadOperation::start(
+            &self.authority,
+            &self.store,
+            &outer_request_id,
+            ReadTask::Status {
+                local_session_id: local_session_id.into(),
+                target_request_id: original_request_id.into(),
+            },
+            deadline,
+        )?;
+        let reply = exchange(
+            &self.transport,
+            &self.queue,
+            deadline,
+            |transport| transport.call(4, &request, deadline),
+            |call| business_read_callback(&mut operation, &self.transport, call),
+        )?;
+        if reply.fd.is_some() {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        let bound = wire::read_request(&request)?;
+        let outcome = wire::check_reply(&reply.envelope, &bound)?;
+        if let wire::ReplyOutcome::Error { code } = outcome {
+            return Err(code.code().into());
+        }
+        let wire::ReplyOutcome::CreateStatus(state) = outcome else {
+            return Err(wire::INVALID_REQUEST.into());
+        };
+        let observation = operation.finish()?.observation.ok_or(wire::INVALID_REQUEST)?;
+        let status = match &state {
+            Known { .. } => "known",
+            wire::CreateStatusOutcome::NeedsConfirmation => "needs_confirmation",
+        };
+        if observation["targetRequestId"] != original_request_id
+            || observation["localSessionId"] != local_session_id
+            || observation["status"] != status
+        {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        if let Known { upstream_session_id } = &state {
+            let original_hash = self.store.create_request_hash(original_request_id, local_session_id)?;
+            if observation["upstreamSessionId"] != *upstream_session_id
+                || observation["originalRequestHash"] != original_hash
+            {
+                return Err(wire::IDENTITY_MISMATCH.into());
+            }
+        }
+        Ok(state)
+    }
+
+    /// 回读只接受 journal 已核对的上游映射；内联和管道都重新校验归属与页摘要。
+    pub fn read_messages(
+        &mut self,
+        local_session_id: &str,
+        limit: u16,
+    ) -> Result<Vec<super::ProjectedMessage>> {
+        self.journal.check_binding(&self.identity)?;
+        let known_upstream = self.journal.upstream(local_session_id)?;
+        let outer_request_id = request_id();
+        let request = wire::read_session_request(
+            &outer_request_id,
+            &self.epoch.run_epoch,
+            local_session_id,
+            &known_upstream,
+            limit,
+        )?;
+        let deadline = Instant::now() + CALL_TIME;
+        self.authority.set_deadline(deadline)?;
+        self.queue.arm(deadline)?;
+        let mut operation = ReadOperation::start(
+            &self.authority,
+            &self.store,
+            &outer_request_id,
+            ReadTask::Messages {
+                local_session_id: local_session_id.into(),
+                upstream_session_id: known_upstream.clone(),
+                limit,
+            },
+            deadline,
+        )?;
+        let reply = exchange(
+            &self.transport,
+            &self.queue,
+            deadline,
+            |transport| transport.call(3, &request, deadline),
+            |call| business_read_callback(&mut operation, &self.transport, call),
+        ).map_err(|error| format!("read-exchange:{error}"))?;
+        let bound = wire::read_request(&request)?;
+        let outcome = wire::check_reply(&reply.envelope, &bound)?;
+        if let wire::ReplyOutcome::Error { code } = outcome {
+            return Err(format!("read-service-error:{}", code.code()));
+        }
+        let result = operation.finish().map_err(|error| format!("read-finish:{error}"))?;
+        if result.observation.is_some() {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        let wire::ReplyOutcome::Read { upstream_session_id, page } = outcome else {
+            return Err(wire::INVALID_REQUEST.into());
+        };
+        if upstream_session_id != known_upstream {
+            return Err(wire::SCOPE_MISMATCH.into());
+        }
+        let messages = match (page, reply.fd) {
+            (wire::ReadOutcome::Inline { messages }, None) => messages,
+            (wire::ReadOutcome::Pipe { bytes, sha256 }, Some(fd)) => {
+                let data = self.transport.read_pipe(fd, bytes, deadline)?;
+                wire::validate_pipe_messages(&data, bytes, &sha256, limit, &known_upstream)?
+            }
+            _ => return Err(wire::INVALID_REQUEST.into()),
+        };
+        super::project_messages(&messages).map_err(|error| format!("read-project:{error}"))
+    }
 
     pub fn health(&mut self) -> Result<()> {
         let request = wire::health_request(&request_id(), &self.epoch.run_epoch)?;
@@ -279,7 +530,7 @@ fn initialize_callback(
     }
 }
 
-fn read_callback(prepare: &mut ReadPreparation<'_>, call: &mut CallbackInvocation) -> Result<CallbackReply> {
+fn prepare_read_callback(prepare: &mut ReadPreparation<'_>, call: &mut CallbackInvocation) -> Result<CallbackReply> {
     match call.operation() {
         CallbackOperation::Checkout => {
             let snapshot = prepare.checkout(call.origin(), call.request())?;
@@ -289,6 +540,55 @@ fn read_callback(prepare: &mut ReadPreparation<'_>, call: &mut CallbackInvocatio
             prepare.release(call.origin(), call.request())?,
             None,
         ),
+        _ => Err(wire::INVALID_REQUEST.into()),
+    }
+}
+
+fn create_callback(
+    operation: &mut CreateOperation<'_>,
+    transport: &Arc<BinderTransport>,
+    call: &mut CallbackInvocation,
+) -> Result<CallbackReply> {
+    match call.operation() {
+        CallbackOperation::Checkout => {
+            let (envelope, image) = operation.checkout(call.origin(), call.request())?;
+            CallbackReply::new(envelope, Some(image))
+        },
+        CallbackOperation::Publish => {
+            let request = Request::parse(Operation::Publish, call.request())?;
+            let bytes = request.params()["candidateBytes"].as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| (512..=MAX_IMAGE).contains(value))
+                .ok_or(wire::INVALID_REQUEST)?;
+            let fd = call.take_candidate().ok_or(wire::INVALID_REQUEST)?;
+            let image = read_callback_pipe(fd, bytes, call.deadline())?;
+            if image.len() != bytes { return Err(wire::INVALID_REQUEST.into()); }
+            let response = operation.publish(
+                call.origin(), call.request(), &image,
+                |request, image, deadline| verify_on_thread(transport, request, image, deadline),
+            )?;
+            CallbackReply::new(response, None)
+        }
+        CallbackOperation::Release => {
+            CallbackReply::new(operation.release(call.origin(), call.request())?, None)
+        },
+        CallbackOperation::Confirm => Err(wire::INVALID_REQUEST.into()),
+    }
+}
+
+fn business_read_callback(
+    operation: &mut ReadOperation<'_>,
+    transport: &Arc<BinderTransport>,
+    call: &mut CallbackInvocation,
+) -> Result<CallbackReply> {
+    match call.operation() {
+        CallbackOperation::Checkout => {
+            let (envelope, image) = operation.checkout(call.origin(), call.request())?;
+            CallbackReply::new(envelope, Some(image))
+        },
+        CallbackOperation::Release => {
+            CallbackReply::new(operation.release(call.origin(), call.request())?, None)
+        },
         _ => Err(wire::INVALID_REQUEST.into()),
     }
 }

@@ -393,7 +393,8 @@ public final class OfflineStoreControl {
                 receipt.put("localSessionId", local);
                 receipt.put("upstreamSessionId", upstream);
                 receipt.put("originalRequestHash", original);
-                checkout("createSession", "write", requestHash("createSession", params), local, requestId);
+                // 创建写票使用原始创建摘要 H([stableBinding, requestId, localSessionId])，与发布收据一致。
+                checkout("createSession", "write", original, local, requestId);
                 publishCandidate(receipt, reply.body, "createSession", requestId);
                 release("finish", null, requestId);
             } else require("existing".equals(outcome), MISMATCH);
@@ -420,13 +421,21 @@ public final class OfflineStoreControl {
             params.put("dbBinding", dbBinding);
             params.put("upstreamSessionId", upstream);
             params.put("limit", limit);
-            OpenCodeCheckoutReply checkout = checkout("readSession", "read", requestHash("readSession", params), local, requestId);
+            // 读票按本地 ID 计算；worker 请求再使用已确认的上游 ID。
+            Map<String, Object> checkoutParams = new LinkedHashMap<>();
+            checkoutParams.put("dbBinding", dbBinding);
+            checkoutParams.put("localSessionId", local);
+            checkoutParams.put("limit", limit);
+            String workerHash = requestHash("readSession", params);
+            OpenCodeCheckoutReply checkout = checkout("readSession", "read", requestHash("readSession", checkoutParams),
+                    local, requestId, limit, null, workerHash);
             OfflineWorkerSession.WorkerReply reply = worker.call("readSession", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
             require(upstream.equals(text(reply.data, "upstreamSessionId")), SCOPE);
             release("read_complete", null, requestId);
             OpenCodeReadReply response = new OpenCodeReadReply();
             Map<String, Object> data = new LinkedHashMap<>();
+            data.put("localSessionId", local);
             data.put("upstreamSessionId", upstream);
             if (reply.body.length <= MAX_PAGE) {
                 data.put("page", Map.of("mode", "inline", "messages", OfflineWorkerSession.readArray(reply.body)));
@@ -460,7 +469,8 @@ public final class OfflineStoreControl {
             params.put("dbBinding", dbBinding);
             params.put("targetRequestId", target);
             params.put("localSessionId", local);
-            OpenCodeCheckoutReply checkout = checkout("getCreateStatus", "read", requestHash("getCreateStatus", params), local, requestId);
+            OpenCodeCheckoutReply checkout = checkout("getCreateStatus", "read", requestHash("getCreateStatus", params),
+                    local, requestId, null, target, requestHash("getCreateStatus", params));
             OfflineWorkerSession.WorkerReply reply = worker.call("getCreateStatus", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
             String status = text(reply.data, "status");
@@ -474,11 +484,18 @@ public final class OfflineStoreControl {
         }
 
         private OpenCodeCheckoutReply checkout(String task, String mode, String hash, String local, String requestId) throws IOException {
+            return checkout(task, mode, hash, local, requestId, null, null, hash);
+        }
+
+        private OpenCodeCheckoutReply checkout(String task, String mode, String hash, String local, String requestId,
+                Long limit, String target, String workerHash) throws IOException {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("task", task);
             params.put("mode", mode);
             params.put("requestHash", hash);
             if (local != null) params.put("localSessionId", local);
+            if (limit != null) params.put("limit", limit);
+            if (target != null) params.put("targetRequestId", target);
             byte[] raw = storeRequestEnvelope("checkout", requestId, epoch, bindingHash, params);
             OpenCodeCheckoutReply reply;
             try { reply = callback.checkout(raw); }
@@ -489,7 +506,7 @@ public final class OfflineStoreControl {
             String returnedHash = data.get("sha256") == null ? null : text(data, "sha256");
             long bytes = number(data, "bytes");
             require(assets.migrationsHash.equals(text(data, "migrationsHash"))
-                    && hash.equals(text(data, "workerRequestHash")), CONFLICT);
+                    && workerHash.equals(text(data, "workerRequestHash")), CONFLICT);
             if ("initStore".equals(task)) {
                 require("0".equals(generation) && returnedHash == null && bytes == 0 && reply.image == null, CONFLICT);
                 headGeneration = "0";
@@ -546,7 +563,13 @@ public final class OfflineStoreControl {
             Map<String, Object> data;
             try { data = storeData(callback.release(raw), "release", requestId, epoch, bindingHash); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
-            require(Boolean.TRUE.equals(data.get("released")) && data.get("state") == null, MISMATCH);
+            String state = data.get("state") == null ? null : text(data, "state");
+            if (params.get("observation") != null) {
+                // 状态查询必须回真实 observation 与 known/needs_confirmation，其余 release 的 state 为空。
+                require("known".equals(state) || "needs_confirmation".equals(state), MISMATCH);
+            } else {
+                require(data.get("state") == null, MISMATCH);
+            }
         }
 
 
