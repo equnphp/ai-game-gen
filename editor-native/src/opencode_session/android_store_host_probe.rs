@@ -2,8 +2,9 @@
 
 use super::{
     android_client::AndroidBinderHost,
+    android_scope_store::AndroidScopeStore,
     android_store_client::connect_store,
-    android_wire::{HandshakeScope, self as wire},
+    android_wire::self as wire,
 };
 use crate::{
     core_host::CoreHost,
@@ -22,9 +23,8 @@ fn run(
     context: Global<JObject<'static>>,
     manifest: Vec<u8>,
     private_root: String,
-    principal: String,
+    scope_root: String,
     project: String,
-    store: String,
 ) -> std::result::Result<String, String> {
     let private_root = std::path::PathBuf::from(private_root);
     let projects = private_root.join("projects");
@@ -33,16 +33,21 @@ fn run(
     let host = AndroidBinderHost::from_context(vm, context)?;
     let core = CoreHost::open_installed(&projects)?;
     let project_uuid = uuid::Uuid::parse_str(&project).map_err(|error| error.to_string())?;
-    let scope = HandshakeScope {
-        local_principal_id: principal,
-        project_id: project,
-        service_store_id: store,
-    };
+    // 生产主体与槽来自持久登记；设备探针不再注入测试 UUID。
+    let installation = host.read_installation()?;
+    let mut scopes = AndroidScopeStore::open(&core, std::path::Path::new(&scope_root))?;
+    let slot = scopes.get_or_create(&installation.installed, &project)?;
+    let scope = slot.scope.clone();
+    drop(scopes);
+    let scopes = AndroidScopeStore::open_existing(&core, std::path::Path::new(&scope_root))?
+        .ok_or("OPENCODE_SCOPE_UNAVAILABLE")?;
+    if scopes.lookup(&installation.installed, &project)?.as_ref() != Some(&slot) {
+        return Err("OPENCODE_SCOPE_RECOVERY_MISMATCH".into());
+    }
     let mut session = connect_store(&host, &core, &private_root, &scope)?;
     let head = session.head()?.ok_or("OPENCODE_STORE_HEAD_MISSING")?;
-    if head.generation == 0 {
-        return Err("OPENCODE_STORE_HEAD_EMPTY".into());
-    }
+    // 已有映像可跨进程重复探针；只核本次新建会话带来的实际增量，不写死绝对代次。
+    let connected_generation = head.generation;
     let original = uuid::Uuid::new_v4().to_string();
     let local = uuid::Uuid::new_v4().to_string();
     match session.create_or_recover(&original, &local).map_err(|error| format!("create:{error}"))? {
@@ -63,7 +68,7 @@ fn run(
     }
     session.health()?;
     let head = session.head()?.ok_or("OPENCODE_STORE_HEAD_MISSING")?;
-    if head.generation != 2 {
+    if head.generation != connected_generation.saturating_add(1) {
         return Err("OPENCODE_CREATE_GENERATION_MISMATCH".into());
     }
     let identity_hash = crate::job_store::digest(session.identity().as_bytes());
@@ -77,6 +82,16 @@ fn run(
     }
     if capabilities.model_ready {
         return Err("OPENCODE_AGENT_MODEL_UNEXPECTEDLY_READY".into());
+    }
+    let wrong_project = Request {
+        request_id: uuid::Uuid::new_v4(),
+        project_id: uuid::Uuid::new_v4(),
+        method: Method::ReadSession { local_session_id: uuid::Uuid::new_v4(), limit: 1 },
+    };
+    if agent.invoke(&wrong_project).err().map(|error| error.code).as_deref()
+        != Some("OPENCODE_IPC_SCOPE_MISMATCH")
+    {
+        return Err("OPENCODE_SCOPE_PROJECT_GUARD_FAILED".into());
     }
     let agent_local = uuid::Uuid::new_v4();
     let create = Request {
@@ -100,12 +115,16 @@ fn run(
     Ok(json!({
         "status":"OPENCODE_STORE_HOST_PROBE_OK",
         "generation":head.generation,
+        "connectedGeneration":connected_generation,
         "imageHash":head.image_hash,
         "identityHash":identity_hash,
         "readMessages":messages.len(),
         "recovered":true,
         "agentCreate":true,
         "agentRead":true,
+        "scopeRegistered":true,
+        "scopeRecovered":true,
+        "scopeProjectGuard":true,
     }).to_string())
 }
 
@@ -116,20 +135,19 @@ extern "system" fn Java_com_aimeta_gamegen_OfflineStoreHostProbeInstrumentation_
     context: JObject<'caller>,
     manifest: JByteArray<'caller>,
     private_root: JString<'caller>,
-    principal: JString<'caller>,
+    scope_root: JString<'caller>,
     project: JString<'caller>,
-    store: JString<'caller>,
 ) -> JString<'caller> {
     unowned.with_env(|env| -> jni::errors::Result<_> {
         let vm = env.get_java_vm()?;
         let context = env.new_global_ref(&context)?;
         let manifest = env.convert_byte_array(&manifest)?;
         let private_root = private_root.try_to_string(env)?;
-        let principal = principal.try_to_string(env)?;
+        let scope_root = scope_root.try_to_string(env)?;
         let project = project.try_to_string(env)?;
-        let store = store.try_to_string(env)?;
+
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            run(vm, context, manifest, private_root, principal, project, store)
+            run(vm, context, manifest, private_root, scope_root, project)
         }));
         let text = match outcome {
             Ok(Ok(value)) => value,

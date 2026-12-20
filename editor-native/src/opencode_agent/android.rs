@@ -71,6 +71,10 @@ impl AgentHost for AndroidAgentHost {
     }
 
     fn invoke(&mut self, request: &Request) -> Result<Value, Failure> {
+        // 请求必须属于已登记的同一工程，禁止把旧主体或槽用于其他工程。
+        if request.project_id.to_string() != self.scope.project_id {
+            return Err(Failure::not_submitted("OPENCODE_IPC_SCOPE_MISMATCH"));
+        }
         match &request.method {
             Method::ReadProfiles => {
                 let store = self.profiles()?;

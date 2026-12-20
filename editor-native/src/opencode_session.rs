@@ -38,6 +38,12 @@ pub mod android_pie_wire;
 #[path = "opencode_session/android_store_binder.rs"]
 pub mod android_store_binder;
 #[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_turn_broker_wire.rs"]
+pub mod android_turn_broker_wire;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_scope_store.rs"]
+pub mod android_scope_store;
+#[cfg(any(target_os = "android", test))]
 #[path = "opencode_session/android_turn.rs"]
 pub mod android_turn;
 #[cfg(any(target_os = "android", test))]

@@ -8,7 +8,6 @@ import android.os.Looper;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
-import java.util.UUID;
 
 /** 在目标 APK 进程内执行真实 Rust connect_store，不使用测试存储回调。 */
 public final class OfflineStoreHostProbeInstrumentation extends Instrumentation {
@@ -36,10 +35,13 @@ public final class OfflineStoreHostProbeInstrumentation extends Instrumentation 
                 String library = target.getApplicationInfo().nativeLibraryDir
                         + "/libgamegen_editor_native.so";
                 System.load(library);
+                // 主体和槽由 Rust 在 noBackup 私有库首次登记，后续复用原 UUID。
+                File scopeRoot = target.getNoBackupFilesDir();
+                if (!scopeRoot.isDirectory() && !scopeRoot.mkdirs()) {
+                    throw new IllegalStateException("scope directory unavailable");
+                }
                 report = runProbe(target, manifest, privateRoot.getCanonicalPath(),
-                        "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a7f",
-                        "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a80",
-                        UUID.randomUUID().toString());
+                        scopeRoot.getCanonicalPath(), "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a80");
             } catch (Throwable error) {
                 report = "OPENCODE_STORE_HOST_PROBE_FAILED: " + error;
             }
@@ -50,5 +52,5 @@ public final class OfflineStoreHostProbeInstrumentation extends Instrumentation 
     }
 
     private static native String runProbe(Context context, byte[] manifest, String privateRoot,
-            String principalId, String projectId, String serviceStoreId);
+            String scopeRoot, String projectId);
 }
