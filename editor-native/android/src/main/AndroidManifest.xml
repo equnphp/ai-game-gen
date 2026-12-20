@@ -7,6 +7,12 @@
         android:extractNativeLibs="true"
         android:label="GameGen"
         android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+        <!-- 预置 OpenCode 仅由编辑器显式绑定；隔离进程不拥有编辑器数据库或通用网络权限。 -->
+        <service
+            android:name=".opencode.OfflineSessionService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":opencode" />
         <!-- GameActivity 根据此字段加载 Rust 共享库，并在专用线程启动 android_main。 -->
         <activity
             android:name=".GameGenActivity"

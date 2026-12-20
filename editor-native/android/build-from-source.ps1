@@ -16,6 +16,8 @@ param(
     [string]$ApkExportGeneration,
     [string]$ApkAssembler,
     [string]$ApkExportSchema,
+    [string]$OpenCodeComponent,
+    [string]$OpenCodeInstallationSha256,
     # 记录 rustc 与链接命令行，供同代 cooker 构建输入生成器解析。
     [switch]$CargoVerbose,
     # 经包装器调用 NDK clang，把最终共享库的真实链接参数记入 <输出根>/rust-link-actions.jsonl。
@@ -135,6 +137,11 @@ if ($ApkExportGeneration) {
     $packageArgs.ApkExportGeneration = $ApkExportGeneration
     $packageArgs.ApkAssembler = $ApkAssembler
     if ($ApkExportSchema) { $packageArgs.ApkExportSchema = $ApkExportSchema }
+}
+if ($OpenCodeComponent) {
+    if (-not $OpenCodeInstallationSha256) { throw 'OpenCodeComponent requires OpenCodeInstallationSha256.' }
+    $packageArgs.OpenCodeComponent = $OpenCodeComponent
+    $packageArgs.OpenCodeInstallationSha256 = $OpenCodeInstallationSha256
 }
 $apk = & "$PSScriptRoot/assemble-debug.ps1" @packageArgs
 $receipt = [ordered]@{

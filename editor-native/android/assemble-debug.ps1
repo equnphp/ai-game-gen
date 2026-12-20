@@ -12,7 +12,9 @@ param(
     # APK 导出材料：build_generation.py 的输出根与同代组装器共享库；两者必须同时提供。
     [string]$ApkExportGeneration,
     [string]$ApkAssembler,
-    [string]$ApkExportSchema
+    [string]$ApkExportSchema,
+    [string]$OpenCodeComponent,
+    [string]$OpenCodeInstallationSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,7 +99,12 @@ if ($ApkExportGeneration) {
     $apkExport = @('--apk-export-generation', $ApkExportGeneration, '--apk-assembler', $ApkAssembler)
     if ($ApkExportSchema) { $apkExport += @('--apk-export-schema', $ApkExportSchema) }
 }
-& $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage @apkExport
+$openCode = @()
+if ($OpenCodeComponent) {
+    if (-not $OpenCodeInstallationSha256) { throw 'OpenCodeComponent requires OpenCodeInstallationSha256.' }
+    $openCode = @('--opencode-component', $OpenCodeComponent, '--opencode-installation-sha256', $OpenCodeInstallationSha256)
+}
+& $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage @apkExport @openCode
 if ($LASTEXITCODE -ne 0) { throw "Input staging failed (exit $LASTEXITCODE)." }
 
 $previousSdk = $env:ANDROID_HOME
