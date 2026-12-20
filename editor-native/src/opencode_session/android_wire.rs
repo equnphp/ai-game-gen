@@ -5,7 +5,9 @@
 //! 本模块补充协议字段闭合、UUID/nonce/摘要格式、作用域绑定、消息页关系与错误代号白名单。
 //! 回执文本（消息、part、管道载荷）永远只是数据，不作为指令执行。
 //! aidlSha256 按合同是"按 AIDL 声明顺序拼接两份原字节、中间插入单字节 0x00"的 sha256；
-//! 冻结值由合同给定，测试用 include_bytes! 独立复算比对，安装行另可经 InstalledBinding 整体校验。
+//! 冻结值由合同给定，测试用 include_bytes! 独立复算比对；安装行（opencode/installation.json）
+//! 是宿主读取入口，经 parse_installation 严格解析与整体校验后交给 validate_installed_binding、
+//! connectStore 与 attach。Android 包管理器仍需独立复核签名和实际安装，本模块只核对报文内容。
 
 use super::{MAX_REPLY, OPENAPI_SHA256, VERSION, check_upstream_id, wire};
 use jsonschema::{Retrieve, Uri, draft202012};
@@ -22,6 +24,18 @@ pub const AIDL_SHA256: &str =
     "sha256:7cd706351f37f56ca8813e49a27c0cf028441ff1cdad9265e7723478a7e0afad";
 /// 安装登记身份的 schema 标识。
 const INSTALLED_BINDING_SCHEMA: &str = "gg-android-opencode-installed-binding/1";
+/// 安装行（opencode/installation.json）的 schema 标识。
+pub const SERVICE_INSTALL_SCHEMA: &str = "gg-android-opencode-service-install/1";
+/// Schema 冻结的 serviceClass 常量。
+pub const SERVICE_CLASS: &str = "com.aimeta.gamegen.opencode.OfflineSessionService";
+/// 冻结的运行时文件名：宿主按该名称加载运行时组件。
+pub const RUNTIME_FILENAME: &str = "libgg_opencode_bun.so";
+/// 冻结的政策材料摘要（安装行 technical.policyHash）。
+pub const POLICY_SHA256: &str =
+    "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763";
+/// 两种部署形态各自唯一允许的包名（Schema oneOf 绑定）。
+const PREINSTALLED_PACKAGE: &str = "com.aimeta.gamegen";
+const STANDALONE_OFFLINE_PACKAGE: &str = "com.aimeta.gamegen.opencode.offline";
 /// 输入与内联回执统一字节上限。
 pub const MAX_ENVELOPE: usize = 32 * 1024;
 const MESSAGE_SCHEMA_BYTES: &[u8] = include_bytes!(
@@ -82,6 +96,36 @@ pub enum Deployment {
     Preinstalled,
     #[serde(rename = "standalone_offline")]
     StandaloneOffline,
+}
+
+/// 安装渠道强类型：安装行只接受 development/release 两个字面量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Development,
+    Release,
+}
+
+/// 安装行的技术材料摘要。policyHash 为冻结值；closure/migrations 只要求合法 sha256 形状。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceMaterials {
+    pub policy_hash: String,
+    pub closure_hash: String,
+    pub migrations_hash: String,
+}
+
+/// 安装行是宿主读取入口：宿主从已签 APK assets 读取 opencode/installation.json 后，
+/// 经 parse_installation 校验再调用 validate_installed_binding、connectStore 与 attach。
+/// Android 包管理器仍需独立复核签名和实际安装；本模块只核对报文内容本身。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceInstallation {
+    pub format: String,
+    pub channel: Channel,
+    pub runtime_filename: String,
+    pub installed: InstalledBinding,
+    pub technical: ServiceMaterials,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -636,6 +680,54 @@ pub fn validate_installed_binding(binding: &InstalledBinding) -> Result<(), Stri
         return Err(INVALID_REQUEST.into());
     }
     validate_runtime_binding(&binding.binding)
+}
+
+/// 部署形态与包名一一绑定，错配即安装身份不符。
+fn deployment_package_name(deployment: Deployment) -> &'static str {
+    match deployment {
+        Deployment::Preinstalled => PREINSTALLED_PACKAGE,
+        Deployment::StandaloneOffline => STANDALONE_OFFLINE_PACKAGE,
+    }
+}
+
+/// 安装行整体校验：format/runtimeFilename/policyHash 冻结值、closure/migrations 摘要形状，
+/// 以及 Schema 的 serviceClass 常量与 deployment/packageName 两种绑定。
+/// 这两类约束只在安装行路径补齐：validate_installed_binding 同时服务于既有 journal、
+/// image-store 身份链路，其行为保持原样，此处只加约束、不放宽任何既有检查。
+fn validate_service_installation(installation: &ServiceInstallation) -> Result<(), String> {
+    if installation.format != SERVICE_INSTALL_SCHEMA
+        || installation.runtime_filename != RUNTIME_FILENAME
+    {
+        return Err(IDENTITY_MISMATCH.into());
+    }
+    if installation.technical.policy_hash != POLICY_SHA256 {
+        return Err(IDENTITY_MISMATCH.into());
+    }
+    if !sha_text(&installation.technical.closure_hash)
+        || !sha_text(&installation.technical.migrations_hash)
+    {
+        return Err(INVALID_REQUEST.into());
+    }
+    if installation.installed.service_class != SERVICE_CLASS {
+        return Err(IDENTITY_MISMATCH.into());
+    }
+    if installation.installed.package_name
+        != deployment_package_name(installation.installed.deployment)
+    {
+        return Err(IDENTITY_MISMATCH.into());
+    }
+    validate_installed_binding(&installation.installed)
+}
+
+/// 解析宿主从已签 APK assets 读取的安装行（opencode/installation.json）。
+/// 字节上限沿用 MAX_ENVELOPE；UTF-8、NUL、BOM、重复键与深度等 JSON 边界由
+/// parse_wire 统一拒绝；额外/缺失/错型字段由 deny_unknown_fields 与强类型反序列化承担。
+pub fn parse_installation(raw: &[u8]) -> Result<ServiceInstallation, String> {
+    let value = parse_wire(raw)?;
+    let installation: ServiceInstallation =
+        serde_json::from_value(value).map_err(|_| INVALID_REQUEST.to_owned())?;
+    validate_service_installation(&installation)?;
+    Ok(installation)
 }
 
 fn validate_runtime_binding(binding: &RuntimeBinding) -> Result<(), String> {
@@ -1860,5 +1952,245 @@ mod tests {
             validate_pipe_messages(&bad_raw, bad_raw.len(), &bad_digest, 8, UPSTREAM).unwrap_err(),
             INVALID_REQUEST
         );
+    }
+
+    fn service_materials() -> Value {
+        json!({
+            "policyHash": POLICY_SHA256,
+            "closureHash": format!("sha256:{}", "d".repeat(64)),
+            "migrationsHash": format!("sha256:{}", "e".repeat(64)),
+        })
+    }
+
+    fn installed_binding_json(deployment: &str, package: &str) -> Value {
+        json!({
+            "schema": INSTALLED_BINDING_SCHEMA,
+            "deployment": deployment,
+            "packageName": package,
+            "serviceClass": SERVICE_CLASS,
+            "signerSha256": DIGEST,
+            "runtimeArtifactSha256": format!("sha256:{}", "c".repeat(64)),
+            "binding": {
+                "componentId": "opencode-offline.1",
+                "generation": "generation-1",
+                "runtimeBuild": "build-1",
+                "aidlSha256": AIDL_SHA256,
+                "openApiSha256": OPENAPI_SHA256,
+            },
+        })
+    }
+
+    fn installation_json(channel: &str, deployment: &str, package: &str) -> Value {
+        json!({
+            "format": SERVICE_INSTALL_SCHEMA,
+            "channel": channel,
+            "runtimeFilename": RUNTIME_FILENAME,
+            "installed": installed_binding_json(deployment, package),
+            "technical": service_materials(),
+        })
+    }
+
+    #[test]
+    fn installation_development_preinstalled_ok() {
+        let raw = serde_json::to_vec(&installation_json(
+            "development",
+            "preinstalled",
+            "com.aimeta.gamegen",
+        ))
+        .unwrap();
+        let parsed = parse_installation(&raw).unwrap();
+        assert_eq!(parsed.format, SERVICE_INSTALL_SCHEMA);
+        assert_eq!(parsed.channel, Channel::Development);
+        assert_eq!(parsed.runtime_filename, RUNTIME_FILENAME);
+        assert_eq!(parsed.installed.deployment, Deployment::Preinstalled);
+        assert_eq!(parsed.installed.package_name, "com.aimeta.gamegen");
+        assert_eq!(parsed.installed.service_class, SERVICE_CLASS);
+        assert_eq!(parsed.technical.policy_hash, POLICY_SHA256);
+        assert_eq!(
+            parsed.technical.closure_hash,
+            format!("sha256:{}", "d".repeat(64))
+        );
+        assert_eq!(
+            parsed.technical.migrations_hash,
+            format!("sha256:{}", "e".repeat(64))
+        );
+        // 安装行内的登记身份也能独立通过既有整体复核。
+        validate_installed_binding(&parsed.installed).unwrap();
+    }
+
+    #[test]
+    fn installation_release_standalone_offline_ok() {
+        let raw = serde_json::to_vec(&installation_json(
+            "release",
+            "standalone_offline",
+            "com.aimeta.gamegen.opencode.offline",
+        ))
+        .unwrap();
+        let parsed = parse_installation(&raw).unwrap();
+        assert_eq!(parsed.channel, Channel::Release);
+        assert_eq!(parsed.installed.deployment, Deployment::StandaloneOffline);
+        assert_eq!(
+            parsed.installed.package_name,
+            "com.aimeta.gamegen.opencode.offline"
+        );
+        validate_installed_binding(&parsed.installed).unwrap();
+    }
+
+    #[test]
+    fn installation_rejects_frozen_identity_mismatches() {
+        // format 冻结值。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value["format"] = json!("gg-android-opencode-service-install/2");
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), IDENTITY_MISMATCH);
+        // runtimeFilename 冻结值。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value["runtimeFilename"] = json!("libgg_opencode_bun2.so");
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), IDENTITY_MISMATCH);
+        // policyHash 冻结值。
+        let mut value = installation_json(
+            "release",
+            "standalone_offline",
+            "com.aimeta.gamegen.opencode.offline",
+        );
+        value["technical"]["policyHash"] = json!(format!("sha256:{}", "0".repeat(64)));
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), IDENTITY_MISMATCH);
+        // serviceClass Schema 常量。
+        let mut value = installation_json(
+            "release",
+            "standalone_offline",
+            "com.aimeta.gamegen.opencode.offline",
+        );
+        value["installed"]["serviceClass"] = json!("com.aimeta.gamegen.opencode.OfflineSession");
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), IDENTITY_MISMATCH);
+    }
+
+    #[test]
+    fn installation_rejects_deployment_package_binding() {
+        // preinstalled 只能是 com.aimeta.gamegen。
+        let value = installation_json(
+            "development",
+            "preinstalled",
+            "com.aimeta.gamegen.opencode.offline",
+        );
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), IDENTITY_MISMATCH);
+        // standalone_offline 只能是 com.aimeta.gamegen.opencode.offline。
+        let value = installation_json("release", "standalone_offline", "com.aimeta.gamegen");
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), IDENTITY_MISMATCH);
+    }
+
+    #[test]
+    fn installation_rejects_technical_hash_shapes() {
+        // closureHash 形状非法。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value["technical"]["closureHash"] = json!("sha256:short");
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+        // migrationsHash 非小写十六进制。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value["technical"]["migrationsHash"] = json!(format!("sha256:{}", "F".repeat(64)));
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+        // 摘要错型。
+        let mut value = installation_json(
+            "release",
+            "standalone_offline",
+            "com.aimeta.gamegen.opencode.offline",
+        );
+        value["technical"]["closureHash"] = json!(7);
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+    }
+
+    #[test]
+    fn installation_rejects_shape_and_json_edges() {
+        // 顶层额外字段。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value["extra"] = json!(1);
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+        // 嵌套额外字段。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value["technical"]["surprise"] = json!(1);
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+        // 顶层缺失字段。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("runtimeFilename")
+            .unwrap();
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+        // 嵌套缺失字段。
+        let mut value = installation_json(
+            "release",
+            "standalone_offline",
+            "com.aimeta.gamegen.opencode.offline",
+        );
+        value["installed"]
+            .as_object_mut()
+            .unwrap()
+            .remove("signerSha256")
+            .unwrap();
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+        // channel 错型。
+        let mut value = installation_json("development", "preinstalled", "com.aimeta.gamegen");
+        value["channel"] = json!(1);
+        let raw = serde_json::to_vec(&value).unwrap();
+        assert_eq!(parse_installation(&raw).unwrap_err(), INVALID_REQUEST);
+        // 重复键由 wire 层拒绝。
+        let installed = serde_json::to_string(&installed_binding_json(
+            "preinstalled",
+            "com.aimeta.gamegen",
+        ))
+        .unwrap();
+        let technical = serde_json::to_string(&service_materials()).unwrap();
+        let raw = format!(
+            r#"{{"format":"{SERVICE_INSTALL_SCHEMA}","channel":"development","channel":"release","runtimeFilename":"{RUNTIME_FILENAME}","installed":{installed},"technical":{technical}}}"#,
+        );
+        assert_eq!(
+            parse_installation(raw.as_bytes()).unwrap_err(),
+            INVALID_REQUEST
+        );
+        // NUL 拒绝。
+        let mut poisoned =
+            serde_json::to_vec(&installation_json("development", "preinstalled", "com.aimeta.gamegen"))
+                .unwrap();
+        poisoned.truncate(poisoned.len() - 1);
+        poisoned.extend_from_slice(b"\0}");
+        assert_eq!(
+            parse_installation(&poisoned).unwrap_err(),
+            INVALID_REQUEST
+        );
+        // 非法 UTF-8 拒绝。
+        let mut poisoned =
+            serde_json::to_vec(&installation_json("development", "preinstalled", "com.aimeta.gamegen"))
+                .unwrap();
+        poisoned.truncate(poisoned.len() - 1);
+        poisoned.extend_from_slice(&[0xFF, b'}']);
+        assert_eq!(
+            parse_installation(&poisoned).unwrap_err(),
+            INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn installation_rejects_oversized_input() {
+        let mut raw = serde_json::to_vec(&installation_json(
+            "release",
+            "standalone_offline",
+            "com.aimeta.gamegen.opencode.offline",
+        ))
+        .unwrap();
+        raw.resize(MAX_ENVELOPE + 1, b' ');
+        assert_eq!(parse_installation(&raw).unwrap_err(), LIMIT);
     }
 }

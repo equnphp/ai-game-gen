@@ -9,5 +9,9 @@
         android:name="com.aimeta.gamegen.OfflineStoreProbeInstrumentation"
         android:targetPackage="com.aimeta.gamegen"
         android:functionalTest="true"
+        android:handleProfiling="false" />    <instrumentation
+        android:name="com.aimeta.gamegen.OfflineStoreHostProbeInstrumentation"
+        android:targetPackage="com.aimeta.gamegen"
+        android:functionalTest="true"
         android:handleProfiling="false" />
 </manifest>

@@ -27,53 +27,106 @@ const PIPEFS_MAGIC: u64 = 0x50495045;
 
 /// 从 GameActivity 捕获类加载器和 Context。connect 与会话方法在后台 worker 上调用。
 pub struct AndroidBinderHost {
-    vm: JavaVM,
-    context: Global<JObject<'static>>,
-    client_class: Global<JClass<'static>>,
+    pub(super) vm: JavaVM,
+    pub(super) context: Global<JObject<'static>>,
+    pub(super) client_class: Global<JClass<'static>>,
+    pub(super) callback_class: std::sync::Arc<Global<JClass<'static>>>,
 }
 
 impl AndroidBinderHost {
     pub fn from_activity(app: &AndroidApp) -> Result<Self> {
         // 只在附加线程借用 GameActivity 持有的引用，保留应用 Context，不延长 Activity 生命周期。
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
-        let (context, client_class) = vm
-            .attach_current_thread(|env| -> jni::errors::Result<_> {
-                let raw = app.activity_as_ptr().cast();
-                let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
-                let context = env
-                    .call_method(
-                        activity.as_ref(),
-                        jni_str!("getApplicationContext"),
-                        jni_sig!("()Landroid/content/Context;"),
-                        &[],
-                    )?
-                    .l()?;
-                let loader = env
-                    .call_method(
-                        activity.as_ref(),
-                        jni_str!("getClassLoader"),
-                        jni_sig!("()Ljava/lang/ClassLoader;"),
-                        &[],
-                    )?
-                    .l()?;
-                let name = env.new_string("com.aimeta.gamegen.OpenCodeBinderClient")?;
-                let class = env
-                    .call_method(
-                        &loader,
-                        jni_str!("loadClass"),
-                        jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-                        &[JValue::Object(&name)],
-                    )?
-                    .l()?;
-                let class = env.cast_local::<JClass>(class)?;
-                Ok((env.new_global_ref(&context)?, env.new_global_ref(&class)?))
-            })
-            .map_err(|_| wire::UNAVAILABLE)?;
-        Ok(Self {
-            vm,
-            context,
-            client_class,
+        let context = vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+            let raw = app.activity_as_ptr().cast();
+            let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+            let context = env.call_method(
+                activity.as_ref(), jni_str!("getApplicationContext"),
+                jni_sig!("()Landroid/content/Context;"), &[],
+            )?.l()?;
+            env.new_global_ref(&context)
+        }).map_err(|_| wire::UNAVAILABLE)?;
+        Self::from_context(vm, context)
+    }
+
+    /// 同一 APK 的 instrumentation 入口也使用此构造；不缓存 Activity 或测试 Context。
+    pub(super) fn from_context(vm: JavaVM, context: Global<JObject<'static>>) -> Result<Self> {
+        let (client_class, callback_class) = vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+            let loader = env.call_method(
+                &context, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[],
+            )?.l()?;
+            let name = env.new_string("com.aimeta.gamegen.OpenCodeBinderClient")?;
+            let class = env.call_method(
+                &loader, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
+                &[JValue::Object(&name)],
+            )?.l()?;
+            let client_class = env.new_global_ref(&env.cast_local::<JClass>(class)?)?;
+            let callback_name = env.new_string("com.aimeta.gamegen.OpenCodeStoreCallback")?;
+            let callback_class = env.call_method(
+                &loader, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
+                &[JValue::Object(&callback_name)],
+            )?.l()?;
+            let callback_class = env.new_global_ref(&env.cast_local::<JClass>(callback_class)?)?;
+            Ok((client_class, callback_class))
+        }).map_err(|_| wire::UNAVAILABLE)?;
+        Ok(Self { vm, context, client_class, callback_class: std::sync::Arc::new(callback_class) })
+    }
+
+    pub(super) fn read_installation(&self) -> Result<wire::ServiceInstallation> {
+        let raw = self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let value = env.call_static_method(
+                self.callback_class.as_ref(), jni_str!("readInstallation"),
+                jni_sig!("(Landroid/content/Context;)[B"), &[JValue::Object(&self.context)],
+            );
+            let value = transport_result(env, value)?.l()?;
+            let array = env.cast_local::<JByteArray>(value)?;
+            Ok(env.convert_byte_array(&array)?)
+        }).map_err(|error| error.0)?;
+        wire::parse_installation(&raw)
+    }
+
+    pub(super) fn host_origin(&self) -> Result<super::android_store_binder::CallbackOrigin> {
+        let uid = self.vm.attach_current_thread(|env| -> jni::errors::Result<i32> {
+            env.call_static_method(jni_str!("android/os/Process"), jni_str!("myUid"), jni_sig!("()I"), &[])?.i()
+        }).map_err(|_| wire::UNAVAILABLE)?;
+        let uid = u32::try_from(uid).map_err(|_| wire::IDENTITY_MISMATCH)?;
+        Ok(super::android_store_binder::CallbackOrigin {
+            uid,
+            android_user: uid / 100_000,
         })
+    }
+
+    pub(super) fn store_callback(&self, id: Uuid) -> Result<Global<JObject<'static>>> {
+        self.vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+            let handle = env.new_string(id.to_string())?;
+            let value = env.new_object(
+                self.callback_class.as_ref(), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&handle)],
+            )?;
+            env.new_global_ref(&value)
+        }).map_err(|_| wire::UNAVAILABLE.to_owned())
+    }
+
+    pub(super) fn connect_store_transport(
+        &self,
+        installed: &wire::InstalledBinding,
+        runtime_filename: &str,
+    ) -> Result<BinderTransport> {
+        let client = self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let package = env.new_string(&installed.package_name)?;
+            let service = env.new_string(&installed.service_class)?;
+            let signer = env.new_string(&installed.signer_sha256)?;
+            let runtime = env.new_string(runtime_filename)?;
+            let digest = env.new_string(&installed.runtime_artifact_sha256)?;
+            let result = env.call_static_method(
+                &self.client_class, jni_str!("connectStore"),
+                jni_sig!("(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Lcom/aimeta/gamegen/OpenCodeBinderClient;"),
+                &[JValue::Object(&self.context), JValue::Object(&package), JValue::Object(&service),
+                    JValue::Object(&signer), JValue::Object(&runtime), JValue::Object(&digest), JValue::Int(15000)],
+            );
+            let client = transport_result(env, result)?.l()?;
+            Ok(env.new_global_ref(client)?)
+        }).map_err(|error| error.0)?;
+        Ok(BinderTransport { vm: self.vm.clone(), client, callback_class: Some(std::sync::Arc::clone(&self.callback_class)) })
     }
 
     /// 安装行与 JNI 文件名均来自 GameGen 已核受管登记。绑定后仍须独立核握手和实时健康。
@@ -113,6 +166,7 @@ impl AndroidBinderHost {
         let transport = BinderTransport {
             vm: self.vm.clone(),
             client,
+            callback_class: None,
         };
         let deadline = Instant::now() + PROBE_TIME;
         let reply = transport.call(0, &handshake, deadline)?;
@@ -277,14 +331,15 @@ impl AndroidOfflineSession {
     }
 }
 
-struct BinderTransport {
-    vm: JavaVM,
-    client: Global<JObject<'static>>,
+pub(super) struct BinderTransport {
+    pub(super) vm: JavaVM,
+    pub(super) client: Global<JObject<'static>>,
+    pub(super) callback_class: Option<std::sync::Arc<Global<JClass<'static>>>>,
 }
 
-struct BinderReply {
-    envelope: Vec<u8>,
-    fd: Option<OwnedFd>,
+pub(super) struct BinderReply {
+    pub(super) envelope: Vec<u8>,
+    pub(super) fd: Option<OwnedFd>,
 }
 
 #[derive(Debug)]
@@ -339,7 +394,7 @@ fn transport_result<T>(
 }
 
 impl BinderTransport {
-    fn call(&self, method: i32, bytes: &[u8], deadline: Instant) -> Result<BinderReply> {
+    pub(super) fn call(&self, method: i32, bytes: &[u8], deadline: Instant) -> Result<BinderReply> {
         let wait = remaining(deadline)?.as_millis().max(1) as i32;
         let reply =
             self.vm
@@ -362,7 +417,84 @@ impl BinderTransport {
         reply.map_err(|error| error.0.into())
     }
 
-    fn check_current(&self, deadline: Instant) -> Result<()> {
+    pub(super) fn attach(&self, bytes: &[u8], callback: &JObject<'_>, deadline: Instant) -> Result<Vec<u8>> {
+        let wait = remaining(deadline)?.as_millis().max(1) as i32;
+        self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let request = env.byte_array_from_slice(bytes)?;
+            let result = env.call_method(
+                &self.client, jni_str!("attach"),
+                jni_sig!("([BLcom/aimeta/gamegen/opencode/store/v1/IOpenCodeImageStore;I)[B"),
+                &[JValue::Object(&request), JValue::Object(callback), JValue::Int(wait)],
+            );
+            let value = transport_result(env, result)?.l()?;
+            let array = env.cast_local::<JByteArray>(value)?;
+            Ok(env.convert_byte_array(&array)?)
+        }).map_err(|error| error.0.into())
+    }
+
+    pub(super) fn prepare_store(&self, bytes: &[u8], deadline: Instant) -> Result<Vec<u8>> {
+        let wait = remaining(deadline)?.as_millis().max(1) as i32;
+        self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let request = env.byte_array_from_slice(bytes)?;
+            let result = env.call_method(
+                &self.client, jni_str!("prepareStore"), jni_sig!("([BI)[B"),
+                &[JValue::Object(&request), JValue::Int(wait)],
+            );
+            let value = transport_result(env, result)?.l()?;
+            let array = env.cast_local::<JByteArray>(value)?;
+            Ok(env.convert_byte_array(&array)?)
+        }).map_err(|error| error.0.into())
+    }
+
+    pub(super) fn detach(&self, bytes: &[u8], deadline: Instant) -> Result<Vec<u8>> {
+        let wait = remaining(deadline)?.as_millis().max(1) as i32;
+        self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let request = env.byte_array_from_slice(bytes)?;
+            let result = env.call_method(
+                &self.client, jni_str!("detach"), jni_sig!("([BI)[B"),
+                &[JValue::Object(&request), JValue::Int(wait)],
+            );
+            let value = transport_result(env, result)?.l()?;
+            let array = env.cast_local::<JByteArray>(value)?;
+            Ok(env.convert_byte_array(&array)?)
+        }).map_err(|error| error.0.into())
+    }
+
+    pub(super) fn verify_image_bytes(&self, bytes: &[u8], image: &[u8], deadline: Instant) -> Result<Vec<u8>> {
+        let wait = remaining(deadline)?.as_millis().max(1) as i32;
+        self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let image_array = env.byte_array_from_slice(image)?;
+            let callback_class = self.callback_class.as_ref().ok_or(TransportError(wire::UNAVAILABLE))?;
+            let descriptor = env.call_static_method(
+                callback_class.as_ref(), jni_str!("createReadPipe"),
+                jni_sig!("([BI)Landroid/os/ParcelFileDescriptor;"),
+                &[JValue::Object(&image_array), JValue::Int(wait)],
+            );
+            let descriptor = match transport_result(env, descriptor) {
+                Ok(value) => value.l()?,
+                Err(error) => return Err(error),
+            };
+            let request = env.byte_array_from_slice(bytes)?;
+            let result = env.call_method(
+                &self.client, jni_str!("verifyImage"),
+                jni_sig!("([BLandroid/os/ParcelFileDescriptor;I)[B"),
+                &[JValue::Object(&request), JValue::Object(&descriptor), JValue::Int(wait)],
+            );
+            let response = transport_result(env, result);
+            let _ = env.call_method(&descriptor, jni_str!("close"), jni_sig!("()V"), &[]);
+            let value = response?.l()?;
+            let array = env.cast_local::<JByteArray>(value)?;
+            Ok(env.convert_byte_array(&array)?)
+        }).map_err(|error| error.0.into())
+    }
+
+    pub(super) fn close(&self) {
+        let _ = self.vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            env.call_method(&self.client, jni_str!("close"), jni_sig!("()V"), &[])?.v()
+        });
+    }
+
+    pub(super) fn check_current(&self, deadline: Instant) -> Result<()> {
         remaining(deadline)?;
         let current = self
             .vm
@@ -379,6 +511,20 @@ impl BinderTransport {
     }
 
     fn read_pipe(&self, fd: OwnedFd, bytes: usize, deadline: Instant) -> Result<Vec<u8>> {
+        read_pipe_checked(fd, bytes, deadline, |deadline| self.check_current(deadline))
+    }
+}
+
+pub(super) fn read_callback_pipe(fd: OwnedFd, bytes: usize, deadline: Instant) -> Result<Vec<u8>> {
+    read_pipe_checked(fd, bytes, deadline, |_| Ok(()))
+}
+
+fn read_pipe_checked(
+    fd: OwnedFd,
+    bytes: usize,
+    deadline: Instant,
+    mut check: impl FnMut(Instant) -> Result<()>,
+) -> Result<Vec<u8>> {
         let raw = fd.as_raw_fd();
         pipe_nonblocking(raw)?;
         let mut stream = File::from(fd);
@@ -390,7 +536,7 @@ impl BinderTransport {
             revents: 0,
         };
         loop {
-            self.check_current(deadline)?;
+            check(deadline)?;
             let wait = remaining(deadline)?
                 .min(CHECK_CONNECTION_EVERY)
                 .as_millis()
@@ -419,7 +565,6 @@ impl BinderTransport {
                 Err(_) => return Err(wire::UNAVAILABLE.into()),
             }
         }
-    }
 }
 
 impl Drop for BinderTransport {
@@ -498,11 +643,11 @@ fn remaining(deadline: Instant) -> Result<Duration> {
         .ok_or_else(|| wire::TIMEOUT.into())
 }
 
-fn request_id() -> String {
+pub(super) fn request_id() -> String {
     Uuid::new_v4().to_string()
 }
 
-fn nonce() -> Result<String> {
+pub(super) fn nonce() -> Result<String> {
     let mut bytes = [0u8; 32];
     File::open("/dev/urandom")
         .and_then(|mut random| random.read_exact(&mut bytes))

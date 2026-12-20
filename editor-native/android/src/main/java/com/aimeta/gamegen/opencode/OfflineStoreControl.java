@@ -239,6 +239,8 @@ public final class OfflineStoreControl {
         }
         current.verificationPhase = phase;
         Map<String, Object> response = new LinkedHashMap<>(params);
+        // VerifyImageReply.data 不回显请求长度；严格 Schema 禁止额外 bytes 字段。
+        response.remove("bytes");
         response.put("valid", true);
         return storeEnvelope("verifyImage", requestId, epoch, bindingHash, true, response);
     }

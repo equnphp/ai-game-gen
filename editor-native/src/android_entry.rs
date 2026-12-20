@@ -390,6 +390,23 @@ pub(crate) fn bundle_bytes() -> CoreResult<&'static [u8]> {
         .ok_or_else(|| Fault::new("LIBRARY_NOT_FOUND"))
 }
 
+/// instrumentation 与 GameActivity 共用同一安装清单；已有相同登记时不覆盖。
+pub(crate) fn initialize_for_instrumentation(
+    manifest: Vec<u8>,
+    projects: PathBuf,
+) -> Result<(), String> {
+    if manifest.is_empty() || manifest.len() > 65536 {
+        return Err("ANDROID_NATIVE_BUNDLE_INVALID".into());
+    }
+    let pinned = INSTALLATION.get_or_init(|| Installation {
+        manifest: manifest.clone(),
+        projects: projects.clone(),
+    });
+    if pinned.manifest != manifest || pinned.projects != projects {
+        return Err("ANDROID_INSTALLATION_CHANGED".into());
+    }
+    Ok(())
+}
 pub fn locations() -> Result<(PathBuf, PathBuf), String> {
     let projects = &INSTALLATION
         .get()

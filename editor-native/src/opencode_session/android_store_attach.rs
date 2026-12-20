@@ -35,7 +35,7 @@ enum Phase {
 
 pub struct AttachAuthority {
     attach: Request,
-    deadline: Instant,
+    deadline: Mutex<Instant>,
     host: CallbackOrigin,
     epoch: ActiveEpoch,
     phase: Mutex<Phase>,
@@ -61,7 +61,7 @@ impl AttachAuthority {
         Ok((
             Self {
                 attach: Request::parse(Operation::Attach, &bytes)?,
-                deadline,
+                deadline: Mutex::new(deadline),
                 host,
                 epoch: ActiveEpoch::new(identity.epoch)?,
                 phase: Mutex::new(Phase::Pending),
@@ -81,7 +81,6 @@ impl AttachAuthority {
     }
 
     fn accept_confirm(&self, origin: CallbackOrigin, raw: &[u8]) -> Result<Vec<u8>> {
-        self.check_deadline()?;
         if origin.uid <= 1000
             || origin.uid == self.host.uid
             || origin.android_user != self.host.android_user
@@ -116,7 +115,6 @@ impl AttachAuthority {
     }
 
     fn accept_attach(&self, raw: &[u8]) -> Result<()> {
-        self.check_deadline()?;
         let mut data = self.attach.verify_reply(raw)?;
         if data
             .as_object_mut()
@@ -147,6 +145,7 @@ impl AttachAuthority {
         match *phase {
             Phase::Attached(expected) if origin == expected => {
                 self.epoch.require_active()?;
+                self.check_deadline()?;
                 Ok(&self.epoch)
             }
             Phase::Attached(_) => Err(wire::IDENTITY_MISMATCH.into()),
@@ -178,14 +177,15 @@ impl AttachAuthority {
         )
     }
 
-    pub(super) fn still_attached(&self) -> Result<()> {
+    pub fn still_attached(&self) -> Result<()> {
         if !matches!(
             *self.phase.lock().map_err(|_| wire::UNAVAILABLE)?,
             Phase::Attached(_)
         ) {
             return Err(wire::STALE_EPOCH.into());
         }
-        self.epoch.require_active()
+        self.epoch.require_active()?;
+        self.check_deadline()
     }
 
     /// 先让新的持久提交失去资格，再关闭回调授权。远端 detach 只负责辅助清理。
@@ -194,10 +194,27 @@ impl AttachAuthority {
         if let Ok(mut phase) = self.phase.lock() {
             *phase = Phase::Closed;
         }
+        if let Ok(mut deadline) = self.deadline.lock() {
+            *deadline = Instant::now();
+        }
+    }
+
+    /// 每个外层操作重新登记自己的绝对截止；已关闭连接不能借此复活。
+    pub fn set_deadline(&self, deadline: Instant) -> Result<()> {
+        if deadline <= Instant::now() {
+            return Err(wire::TIMEOUT.into());
+        }
+        let phase = self.phase.lock().map_err(|_| wire::UNAVAILABLE)?;
+        if matches!(*phase, Phase::Closed) {
+            return Err(wire::STALE_EPOCH.into());
+        }
+        let mut value = self.deadline.lock().map_err(|_| wire::UNAVAILABLE)?;
+        *value = deadline;
+        Ok(())
     }
 
     fn check_deadline(&self) -> Result<()> {
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= *self.deadline.lock().map_err(|_| wire::UNAVAILABLE)? {
             return Err(wire::TIMEOUT.into());
         }
         Ok(())

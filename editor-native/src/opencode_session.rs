@@ -37,6 +37,18 @@ pub mod android_pie_wire;
 #[cfg(any(target_os = "android", test))]
 #[path = "opencode_session/android_store_binder.rs"]
 pub mod android_store_binder;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_store_callback.rs"]
+pub mod android_store_callback;
+#[cfg(target_os = "android")]
+#[path = "opencode_session/android_store_jni.rs"]
+mod android_store_jni;
+#[cfg(target_os = "android")]
+#[path = "opencode_session/android_store_client.rs"]
+pub mod android_store_client;
+#[cfg(target_os = "android")]
+#[path = "opencode_session/android_store_host_probe.rs"]
+mod android_store_host_probe;
 
 #[path = "opencode_session/message_projection.rs"]
 mod message_projection;
