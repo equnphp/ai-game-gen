@@ -49,6 +49,9 @@ pub mod android_store_client;
 #[cfg(target_os = "android")]
 #[path = "opencode_session/android_store_host_probe.rs"]
 mod android_store_host_probe;
+#[cfg(target_os = "android")]
+#[path = "opencode_session/android_store_operations.rs"]
+mod android_store_operations;
 
 #[path = "opencode_session/message_projection.rs"]
 mod message_projection;

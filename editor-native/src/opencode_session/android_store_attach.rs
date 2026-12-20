@@ -153,7 +153,7 @@ impl AttachAuthority {
         }
     }
 
-    pub(super) fn open_grant(&self) -> Result<MutexGuard<'_, ()>> {
+    pub fn open_grant(&self) -> Result<MutexGuard<'_, ()>> {
         let grant = self.grant.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => wire::BUSY,
             TryLockError::Poisoned(_) => wire::UNAVAILABLE,
