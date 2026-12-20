@@ -41,6 +41,9 @@ pub mod android_store_binder;
 #[path = "opencode_session/android_turn.rs"]
 pub mod android_turn;
 #[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_turn_journal.rs"]
+pub mod android_turn_journal;
+#[cfg(any(target_os = "android", test))]
 #[path = "opencode_session/android_store_callback.rs"]
 pub mod android_store_callback;
 #[cfg(target_os = "android")]
