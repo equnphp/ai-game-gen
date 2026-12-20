@@ -107,12 +107,23 @@ impl ModelKey {
 pub struct ModelResult {
     pub assistant_message_id: String,
     pub result_hash: String,
+    pub proposal_json: String,
 }
 
 impl ModelResult {
     pub fn validate(&self) -> Result<()> {
         check_upstream_id(&self.assistant_message_id, "msg")?;
-        if !sha(&self.result_hash) { return Err(wire::INVALID_REQUEST.into()); }
+        let chars = self.proposal_json.chars().count();
+        if !sha(&self.result_hash) || chars == 0 || chars > 16384 {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        // resultHash 固定的是规范 {proposalJson} 对象，不是助手消息或任意模型文本。
+        let bytes = crate::opencode_session::android_store_binder::encode(&json!({
+            "proposalJson": self.proposal_json,
+        }))?;
+        if digest(&bytes) != self.result_hash {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
         Ok(())
     }
 }
@@ -187,7 +198,10 @@ mod tests {
 
     #[test]
     fn model_result_requires_message_identity_and_hash() {
-        ModelResult { assistant_message_id:"msg_result".into(), result_hash:format!("sha256:{}", "c".repeat(64)) }.validate().unwrap();
-        assert!(ModelResult { assistant_message_id:"msg_result".into(), result_hash:"bad".into() }.validate().is_err());
+        let proposal = "{\"target\":\"box\"}";
+        let result_hash = digest(&crate::opencode_session::android_store_binder::encode(&json!({"proposalJson":proposal})).unwrap());
+        ModelResult { assistant_message_id:"msg_result".into(), result_hash, proposal_json:proposal.into() }.validate().unwrap();
+        assert!(ModelResult { assistant_message_id:"msg_result".into(), result_hash:"bad".into(), proposal_json:proposal.into() }.validate().is_err());
+        assert!(ModelResult { assistant_message_id:"msg_result".into(), result_hash:format!("sha256:{}", "c".repeat(64)), proposal_json:proposal.into() }.validate().is_err());
     }
 }
