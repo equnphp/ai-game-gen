@@ -122,9 +122,24 @@ public final class OfflineServiceAssets {
                 bindingHash, epoch, deadline);
     }
 
+    public String stableBinding(String principal, String project, String store) {
+        return OfflineWorkerSession.canonical(Arrays.asList("gg-opencode-android-store/1",
+                principal, project, store, binding.get("componentId"), binding.get("generation"), binding.get("runtimeBuild")));
+    }
+
     public String bindingHash(String principal, String project, String store) throws IOException {
-        return OfflineWorkerSession.digest(canonicalBytes(Arrays.asList("gg-opencode-android-store/1",
-                principal, project, store, binding.get("componentId"), binding.get("generation"), binding.get("runtimeBuild"))));
+        return OfflineWorkerSession.digest(stableBinding(principal, project, store).getBytes(StandardCharsets.UTF_8));
+    }
+
+    public Map<String, Object> dbBinding(String principal, String project, String store) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("localPrincipalId", principal);
+        value.put("projectId", project);
+        value.put("serviceStoreId", store);
+        value.put("componentId", binding.get("componentId"));
+        value.put("generation", binding.get("generation"));
+        value.put("runtimeBuild", binding.get("runtimeBuild"));
+        return value;
     }
 
     private static void identity(Context context, String name, Map<String, Object> expected) throws IOException {

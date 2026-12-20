@@ -150,6 +150,79 @@ public final class OfflineWorkerSession implements AutoCloseable {
         }
     }
 
+    /** 受控存储事务的通用调用；params 由已授权的本地会话或映像租约构造。 */
+    public synchronized WorkerReply call(String op, String requestId, String bindingHash, String stableBinding,
+            String baseGeneration, String baseImageHash, Map<String, Object> params, byte[] image,
+            long deadlineNanos) throws IOException {
+        require(Arrays.asList("initStore", "verifyStore", "createSession", "readSession", "getCreateStatus").contains(op), INVALID);
+        require(requestId != null && requestId.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"), INVALID);
+        boolean noImage = "initStore".equals(op);
+        require(noImage == (image.length == 0) && noImage == ("0".equals(baseGeneration))
+                && noImage == (baseImageHash == null), INVALID);
+        if (!noImage) require(baseGeneration != null && baseGeneration.matches("[1-9][0-9]{0,18}")
+                && baseImageHash != null && baseImageHash.matches("sha256:[0-9a-f]{64}") && image.length >= 512, INVALID);
+        Object requestHash;
+        if ("createSession".equals(op)) {
+            require(stableBinding != null, INVALID);
+            requestHash = digest(canonical(Arrays.asList(stableBinding, requestId,
+                    params.get("localSessionId"))).getBytes(StandardCharsets.UTF_8));
+        } else {
+            Map<String, Object> preimage = new LinkedHashMap<>();
+            preimage.put("op", op);
+            preimage.put("bindingHash", bindingHash);
+            preimage.put("params", params);
+            requestHash = digest(canonical(preimage).getBytes(StandardCharsets.UTF_8));
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (noImage) {
+            payload.put("kind", "none");
+            payload.put("bytes", 0);
+            payload.put("sha256", null);
+        } else {
+            payload.put("kind", "sqlite_image");
+            payload.put("bytes", image.length);
+            payload.put("sha256", baseImageHash);
+        }
+        Map<String, Object> header = new LinkedHashMap<>();
+        header.put("protocolVersion", PROTOCOL);
+        header.put("runEpoch", epoch);
+        header.put("seq", Long.toString(sequence));
+        header.put("type", "call");
+        header.put("requestId", requestId);
+        header.put("bindingHash", bindingHash);
+        header.put("baseGeneration", baseGeneration);
+        header.put("baseImageHash", baseImageHash);
+        header.put("requestHash", requestHash);
+        header.put("op", op);
+        header.put("params", params);
+        header.put("payload", payload);
+        try {
+            Frame reply = parse(worker.exchange(frame(header, image), deadlineNanos));
+            require(REPLY_KEYS.equals(reply.header.keySet())
+                    && "reply".equals(reply.header.get("type")), INVALID);
+            for (String key : Arrays.asList("protocolVersion", "runEpoch", "seq", "requestId", "bindingHash",
+                    "baseGeneration", "baseImageHash", "requestHash", "op")) {
+                require(Objects.equals(header.get(key), reply.header.get(key)), MISMATCH);
+            }
+            if (!Boolean.TRUE.equals(reply.header.get("ok"))) {
+                Map<?, ?> error = object(reply.header.get("error"));
+                throw new IOException(String.valueOf(error.get("code")));
+            }
+            sequence = Math.addExact(sequence, 1);
+            return new WorkerReply(strings(object(reply.header.get("data"))), reply.body);
+        } catch (IOException | RuntimeException error) {
+            close();
+            if (error instanceof IOException io) throw io;
+            throw new IOException(INVALID, error);
+        }
+    }
+
+    public static final class WorkerReply {
+        public final Map<String, Object> data;
+        public final byte[] body;
+        WorkerReply(Map<String, Object> data, byte[] body) { this.data = data; this.body = body; }
+    }
+
     private static byte[] frame(Map<String, Object> header, byte[] body) throws IOException {
         byte[] raw;
         try {
@@ -194,6 +267,18 @@ public final class OfflineWorkerSession implements AutoCloseable {
                 result.put(key, entry.getValue());
             }
             return result;
+        } catch (IOException | RuntimeException error) {
+            if (error instanceof IOException io) throw io;
+            throw new IOException(INVALID, error);
+        }
+    }
+
+    public static List<Object> readArray(byte[] raw) throws IOException {
+        try (JsonReader reader = new JsonReader(new InputStreamReader(new ByteArrayInputStream(raw), StandardCharsets.UTF_8))) {
+            reader.setLenient(false);
+            Object value = readValue(reader, 0);
+            if (reader.peek() != JsonToken.END_DOCUMENT || !(value instanceof List<?>)) throw new IOException(INVALID);
+            return (List<Object>) value;
         } catch (IOException | RuntimeException error) {
             if (error instanceof IOException io) throw io;
             throw new IOException(INVALID, error);

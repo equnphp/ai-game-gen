@@ -67,13 +67,18 @@ public final class OfflineSessionService extends Service {
         }
     };
 
+    private OfflineStoreControl storeControl;
+
     @Override public IBinder onBind(Intent intent) {
         if (intent == null) return null;
         String action = intent.getAction();
         if (IOpenCodeOfflineSession.class.getName().equals(action)) return session;
         // store 控制面在存储服务端接入前保持不可用，不返回另一个未实现的 Binder。
         if (IOpenCodeStoreControl.class.getName().equals(action)
-                || "com.aimeta.gamegen.opencode.action.BIND_STORE_V1".equals(action)) return null;
+                || "com.aimeta.gamegen.opencode.action.BIND_STORE_V1".equals(action)) {
+            if (storeControl == null) storeControl = new OfflineStoreControl(this);
+            return storeControl.binder().asBinder();
+        }
         return null;
     }
 
@@ -246,6 +251,7 @@ public final class OfflineSessionService extends Service {
     }
     @Override public void onDestroy() {
         closeConnection();
+        if (storeControl != null) storeControl.closeAll();
         WORKER.shutdownNow();
         super.onDestroy();
     }

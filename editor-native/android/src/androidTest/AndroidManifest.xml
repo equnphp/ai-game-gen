@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="com.aimeta.gamegen.OfflineSessionProbeInstrumentation"
+        android:targetPackage="com.aimeta.gamegen"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.aimeta.gamegen.OfflineStoreProbeInstrumentation"
+        android:targetPackage="com.aimeta.gamegen"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+</manifest>
