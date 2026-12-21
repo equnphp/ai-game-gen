@@ -2,6 +2,7 @@
 use sha2::{Digest, Sha256};
 
 fn main() {
+    android_preview();
     println!("cargo:rerun-if-changed=build.rs");
     const PATH: &str =
         "../native/contracts/opencode/android-opencode-offline-wire.1/message-page.schema.json";
@@ -64,4 +65,31 @@ fn verify_store_contract() {
             "{file} 摘要不符"
         );
     }
+}
+
+/// 只有同次指定安卓作者库和 Jolt 静态库才编入预览入口。缺失任一组件拒绝半装配。
+fn android_preview() {
+    println!("cargo:rustc-check-cfg=cfg(gg_android_fps)");
+    for name in ["GG_ANDROID_FPS_CORE","GG_ANDROID_FPS_PHYSICS"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    if std::env::var("TARGET").as_deref()!=Ok("aarch64-linux-android") {return}
+    let core=std::env::var_os("GG_ANDROID_FPS_CORE");
+    let fps=std::env::var_os("GG_ANDROID_FPS_PHYSICS");
+    if core.is_none() && fps.is_none() {return}
+    for (root,names) in [
+        (fps.expect("GG_ANDROID_FPS_PHYSICS"),&["gg_fps_physics","Jolt"][..]),
+        (core.expect("GG_ANDROID_FPS_CORE"),&["gg_scene3d","gg_values","gg_hash","gg_unicode"][..])
+    ] {
+        let dir=std::path::PathBuf::from(root);
+        println!("cargo:rustc-link-search=native={}",dir.display());
+        for name in names {
+            let file=dir.join(format!("lib{name}.a"));
+            assert!(file.is_file(),"missing {}",file.display());
+            println!("cargo:rerun-if-changed={}",file.display());
+            println!("cargo:rustc-link-lib=static={name}");
+        }
+    }
+    println!("cargo:rustc-link-lib=dylib=c++_shared");
+    println!("cargo:rustc-cfg=gg_android_fps");
 }

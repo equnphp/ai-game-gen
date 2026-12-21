@@ -1,96 +1,188 @@
 //! 开发机配对只接收当前工程、单条已确认提示。私有目录没有网络监听，也不保存套餐密钥。
 use super::*;
 use crate::{
- job_store::{digest,now},
- opencode_session::{RANGE_TASK,android_store_binder::encode,android_store_client::resolve_session,android_wire as wire},
+    job_store::{digest, now},
+    opencode_session::{
+        RANGE_TASK, android_store_binder::encode, android_store_client::resolve_session,
+        android_wire as wire,
+    },
 };
-use std::{fs,io::Read,path::Path,time::{Duration,Instant}};
+use std::{
+    fs,
+    io::Read,
+    path::Path,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
-const UNAVAILABLE:&str="OPENCODE_MODEL_UNAVAILABLE";
-const DENIED:&str="OPENCODE_MODEL_GRANT_INVALID";
-const PROFILE:&str="zhipuai-coding-plan/glm-5.3-flash";
-const SCHEMA:&str="sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd";
+const UNAVAILABLE: &str = "OPENCODE_MODEL_UNAVAILABLE";
+const DENIED: &str = "OPENCODE_MODEL_GRANT_INVALID";
+const PROFILE: &str = "zhipuai-coding-plan/glm-5.3-flash";
+const SCHEMA: &str = "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd";
 
-fn read(path:&Path, fields:&[&str])->Result<Value,String>{
-    if !fs::symlink_metadata(path).map_err(|_|UNAVAILABLE)?.is_file(){return Err(DENIED.into())}
-    let mut bytes=vec![];
-    fs::File::open(path).map_err(|_|UNAVAILABLE)?.take(16385).read_to_end(&mut bytes).map_err(|_|UNAVAILABLE)?;
-    let v=crate::core_host::wire::parse(&bytes,16384).map_err(|_|DENIED)?;
-    crate::core_host::wire::shape(&v,fields).map_err(|_|DENIED)?;
+fn read(path: &Path, fields: &[&str]) -> Result<Value, String> {
+    if !fs::symlink_metadata(path)
+        .map_err(|_| UNAVAILABLE)?
+        .is_file()
+    {
+        return Err(DENIED.into());
+    }
+    let mut bytes = vec![];
+    fs::File::open(path)
+        .map_err(|_| UNAVAILABLE)?
+        .take(16385)
+        .read_to_end(&mut bytes)
+        .map_err(|_| UNAVAILABLE)?;
+    let v = crate::core_host::wire::parse(&bytes, 16384).map_err(|_| DENIED)?;
+    crate::core_host::wire::shape(&v, fields).map_err(|_| DENIED)?;
     Ok(v)
 }
 
-fn prompt(text:&str)->String{format!("{text}。{RANGE_TASK}")}
+fn prompt(text: &str) -> String {
+    format!("{text}。{RANGE_TASK}")
+}
 
-fn grant(root:&Path, project:&str,text:&str)->Result<(Uuid,i64),String>{
-    let value=read(&root.join(format!("range-{project}.offer")),&["id","project","expires","promptHash","model"])?;
-    let id=Uuid::parse_str(value["id"].as_str().ok_or(DENIED)?).map_err(|_|DENIED)?;
-    let expires=value["expires"].as_i64().ok_or(DENIED)?;
-    if id.get_version_num()!=4 || value["project"]!=project || value["model"]!=PROFILE
-        || value["promptHash"]!=digest(prompt(text).as_bytes()) || expires-now()<100_000 || expires>now()+600_000
-        || root.join(format!("range-{id}")).exists() {
-        return Err(DENIED.into())
+fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> {
+    let value = read(
+        &root.join(format!("range-{project}.offer")),
+        &["id", "project", "expires", "promptHash", "model"],
+    )?;
+    let id = Uuid::parse_str(value["id"].as_str().ok_or(DENIED)?).map_err(|_| DENIED)?;
+    let expires = value["expires"].as_i64().ok_or(DENIED)?;
+    if id.get_version_num() != 4
+        || value["project"] != project
+        || value["model"] != PROFILE
+        || value["promptHash"] != digest(prompt(text).as_bytes())
+        || expires - now() < 100_000
+        || expires > now() + 600_000
+        || root.join(format!("range-{id}")).exists()
+    {
+        return Err(DENIED.into());
     }
-    Ok((id,expires))
+    Ok((id, expires))
 }
 
 // 仅显式发送时检查。打开面板、刷新能力和查询旧任务都不占用本次配对。
-pub(crate) fn paired(projects:&Path,project:Uuid,text:&str)->Result<(),String>{
-    grant(projects.parent().ok_or(UNAVAILABLE)?,&project.to_string(),text).map(|_|())
+pub(crate) fn paired(projects: &Path, project: Uuid, text: &str) -> Result<(), String> {
+    grant(
+        projects.parent().ok_or(UNAVAILABLE)?,
+        &project.to_string(),
+        text,
+    )
+    .map(|_| ())
 }
-
 
 /// 仅保存原号索引。恢复后仍须由同一主体的账本核对会话、轮次以及消息摘要。
-pub(crate) fn last_range(projects:&Path,project:Uuid)->Option<(Uuid,Uuid)>{
-    let v=read(&projects.parent()?.join(format!("last-range-{project}")),&["local","start"]).ok()?;
-    Some((Uuid::parse_str(v["local"].as_str()?).ok()?,Uuid::parse_str(v["start"].as_str()?).ok()?))
+pub(crate) fn last_range(projects: &Path, project: Uuid) -> Option<(Uuid, Uuid)> {
+    let v = read(
+        &projects.parent()?.join(format!("last-range-{project}")),
+        &["local", "start"],
+    )
+    .ok()?;
+    Some((
+        Uuid::parse_str(v["local"].as_str()?).ok()?,
+        Uuid::parse_str(v["start"].as_str()?).ok()?,
+    ))
 }
 
-fn exchange(dir:&Path,task:Uuid,project:&str,start:Uuid,text:&str,hash:&str)->Result<Value,String>{
-    let request=encode(&json!({"taskId":task.to_string(),"project":project,
+fn exchange(
+    dir: &Path,
+    task: Uuid,
+    project: &str,
+    start: Uuid,
+    text: &str,
+    hash: &str,
+) -> Result<Value, String> {
+    let request = encode(&json!({"taskId":task.to_string(),"project":project,
         "start":start.to_string(),"planHash":hash,"userText":prompt(text)}))?;
-    let pending=dir.join("request.pending");
-    fs::write(&pending,&request).and_then(|_|fs::rename(pending,dir.join("request.json"))).map_err(|_|wire::UNAVAILABLE)?;
-    let reply=dir.join("reply.json");
-    let deadline=Instant::now()+Duration::from_secs(95);
-    while !reply.exists(){
-        if dir.join("abort").exists(){return Err(wire::UNAVAILABLE.into())}
-        if Instant::now()>=deadline{return Err(wire::TIMEOUT.into())}
+    let pending = dir.join("request.pending");
+    fs::write(&pending, &request)
+        .and_then(|_| fs::rename(pending, dir.join("request.json")))
+        .map_err(|_| wire::UNAVAILABLE)?;
+    let reply = dir.join("reply.json");
+    let deadline = Instant::now() + Duration::from_secs(95);
+    while !reply.exists() {
+        if dir.join("abort").exists() {
+            return Err(wire::UNAVAILABLE.into());
+        }
+        if Instant::now() >= deadline {
+            return Err(wire::TIMEOUT.into());
+        }
         std::thread::sleep(Duration::from_millis(180));
     }
-    let value=read(&reply,&["taskId","requestHash","providerId","inputTokens","outputTokens","proposalJson"])?;
-    if value["taskId"]!=task.to_string() || value["requestHash"]!=digest(&request)
-        || !value["providerId"].as_str().is_some_and(|s|s.starts_with("msg_") && s.len()<=256)
-        || !value["inputTokens"].as_u64().is_some_and(|n|(1..=32768).contains(&n))
-        || !value["outputTokens"].as_u64().is_some_and(|n|(1..=512).contains(&n))
-        || !value["proposalJson"].as_str().is_some_and(|s|!s.is_empty() && s.len()<=12288) {
-        return Err(wire::INVALID_REQUEST.into())
+    let value = read(
+        &reply,
+        &[
+            "taskId",
+            "requestHash",
+            "providerId",
+            "inputTokens",
+            "outputTokens",
+            "proposalJson",
+        ],
+    )?;
+    if value["taskId"] != task.to_string()
+        || value["requestHash"] != digest(&request)
+        || !value["providerId"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("msg_") && s.len() <= 256)
+        || !value["inputTokens"]
+            .as_u64()
+            .is_some_and(|n| (1..=32768).contains(&n))
+        || !value["outputTokens"]
+            .as_u64()
+            .is_some_and(|n| (1..=512).contains(&n))
+        || !value["proposalJson"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 12288)
+    {
+        return Err(wire::INVALID_REQUEST.into());
     }
     Ok(value)
 }
 
 impl AndroidAgentHost {
-    pub(super) fn desktop_range(&self,request:&Request,local:Uuid,text:&str,branch:&str,revision:&str,snapshot:&str,catalog:&str)->Result<Value,Failure>{
-        let denied=Failure::not_submitted;
-        let (task,expires)=grant(&self.private_root,&self.project_id,text).map_err(denied)?;
-        let dir=self.private_root.join(format!("range-{task}"));
+    pub(super) fn desktop_range(
+        &self,
+        request: &Request,
+        local: Uuid,
+        text: &str,
+        branch: &str,
+        revision: &str,
+        snapshot: &str,
+        catalog: &str,
+    ) -> Result<Value, Failure> {
+        let denied = Failure::not_submitted;
+        let (task, expires) = grant(&self.private_root, &self.project_id, text).map_err(denied)?;
+        let dir = self.private_root.join(format!("range-{task}"));
         // 认领同一任务必须原子排他。重启后只有原号对账，不复用旧授权。
-        fs::create_dir(&dir).map_err(|_|Failure::not_submitted(DENIED))?;
-        let _sender=self.sender_lock().map_err(denied)?;
-        let scope=self.scope().map_err(denied)?;
-        let core=CoreHost::open_installed(&self.projects_root).map_err(denied)?;
-        let upstream=resolve_session(&self.host,&core,&self.private_root,scope,&local.to_string()).map_err(denied)?;
-        let installation=self.host.read_installation().map_err(denied)?;
-        self.host.check_turn_installation(&installation).map_err(denied)?;
-        let binding=&installation.installed.binding;
-        let input=encode(&json!({"messages":[{"role":"user","content":text}],"instructions":RANGE_TASK,
-            "model":PROFILE,"stream":false,"max_tokens":512})).map_err(denied)?;
-        let limit=json!({"maxCalls":1,"maxInputTokens":32768,"maxOutputTokens":512,"timeoutMs":95000,
+        fs::create_dir(&dir).map_err(|_| Failure::not_submitted(DENIED))?;
+        let _sender = self.sender_lock().map_err(denied)?;
+        let scope = self.scope().map_err(denied)?;
+        let core = CoreHost::open_installed(&self.projects_root).map_err(denied)?;
+        let upstream = resolve_session(
+            &self.host,
+            &core,
+            &self.private_root,
+            scope,
+            &local.to_string(),
+        )
+        .map_err(denied)?;
+        let installation = self.host.read_installation().map_err(denied)?;
+        self.host
+            .check_turn_installation(&installation)
+            .map_err(denied)?;
+        let binding = &installation.installed.binding;
+        let input = encode(
+            &json!({"messages":[{"role":"user","content":text}],"instructions":RANGE_TASK,
+            "model":PROFILE,"stream":false,"max_tokens":512}),
+        )
+        .map_err(denied)?;
+        let limit = json!({"maxCalls":1,"maxInputTokens":32768,"maxOutputTokens":512,"timeoutMs":95000,
             "pricingVersion":null,"currency":null,"maxMinorUnits":null,"payer":"self_managed"});
-        let egress=digest(prompt(text).as_bytes());
-        let plan_id=Uuid::new_v4().to_string();
-        let plan=json!({
+        let egress = digest(prompt(text).as_bytes());
+        let plan_id = Uuid::new_v4().to_string();
+        let plan = json!({
             "schema":"gg-android-opencode-turn-plan/1","planId":plan_id,
             "binding":{"localPrincipalId":scope.local_principal_id,"projectId":scope.project_id,
                 "serviceStoreId":scope.service_store_id,"componentId":binding.component_id,
@@ -107,30 +199,65 @@ impl AndroidAgentHost {
             "promptHash":digest(text.as_bytes()),"inputHash":digest(&input),"allowedTools":[],
             "limit":limit,"expiresAtUnixMs":expires
         });
-        let hash=HostPlan::from_value(plan.clone()).and_then(|p|p.plan_hash()).map_err(denied)?;
-        let auth=json!({"schema":"gg-android-opencode-turn-authorization/1","authorizationReceiptId":task.to_string(),
+        let hash = HostPlan::from_value(plan.clone())
+            .and_then(|p| p.plan_hash())
+            .map_err(denied)?;
+        let auth = json!({"schema":"gg-android-opencode-turn-authorization/1","authorizationReceiptId":task.to_string(),
             "planId":plan_id,"planHash":hash,"localPrincipalId":scope.local_principal_id,
             "egressScopeHash":egress,"limit":limit,"expiresAtUnixMs":expires});
-        self.prepare_turn(request,plan,auth,&input)?;
-        let (mut journal,stored)=self.turn_state(&plan_id).map_err(denied)?;
-        let turn=turns::turn_plan(&stored,&request.request_id.to_string(),text).map_err(denied)?;
-        let submitted=|code:String| Failure{code,outcome:Submission::SubmittedUnknown,retryable:false};
-        let key=turn.key();
-        if self.start_stage(&mut journal,&stored,&turn).map_err(submitted)? {
-            let pending=dir.join("index.pending");
-            fs::write(&pending,encode(&json!({"local":local.to_string(),"start":request.request_id.to_string()})).map_err(submitted)?)
-                .and_then(|_|fs::rename(pending,self.private_root.join(format!("last-range-{}",self.project_id))))
-                .map_err(|_|submitted(wire::UNAVAILABLE.into()))?;
-            let reply=exchange(&dir,task,&self.project_id,request.request_id,text,&hash)
-                .map_err(|e|{let _=journal.mark_model_unknown(&key);submitted(e)})?;
-            let raw=reply["proposalJson"].as_str().ok_or_else(||submitted(DENIED.into()))?;
-            let result=digest(&encode(&json!({"proposalJson":raw})).map_err(submitted)?);
-            let usage=json!({"inputTokens":reply["inputTokens"].to_string(),"outputTokens":reply["outputTokens"].to_string(),
+        self.prepare_turn(request, plan, auth, &input)?;
+        let (mut journal, stored) = self.turn_state(&plan_id).map_err(denied)?;
+        let turn =
+            turns::turn_plan(&stored, &request.request_id.to_string(), text).map_err(denied)?;
+        let submitted = |code: String| Failure {
+            code,
+            outcome: Submission::SubmittedUnknown,
+            retryable: false,
+        };
+        let key = turn.key();
+        if self
+            .start_stage(&mut journal, &stored, &turn)
+            .map_err(submitted)?
+        {
+            let pending = dir.join("index.pending");
+            fs::write(
+                &pending,
+                encode(&json!({"local":local.to_string(),"start":request.request_id.to_string()}))
+                    .map_err(submitted)?,
+            )
+            .and_then(|_| {
+                fs::rename(
+                    pending,
+                    self.private_root
+                        .join(format!("last-range-{}", self.project_id)),
+                )
+            })
+            .map_err(|_| submitted(wire::UNAVAILABLE.into()))?;
+            let reply = exchange(
+                &dir,
+                task,
+                &self.project_id,
+                request.request_id,
+                text,
+                &hash,
+            )
+            .map_err(|e| {
+                let _ = journal.mark_model_unknown(&key);
+                submitted(e)
+            })?;
+            let raw = reply["proposalJson"]
+                .as_str()
+                .ok_or_else(|| submitted(DENIED.into()))?;
+            let result = digest(&encode(&json!({"proposalJson":raw})).map_err(submitted)?);
+            let usage = json!({"inputTokens":reply["inputTokens"].to_string(),"outputTokens":reply["outputTokens"].to_string(),
                 "currency":null,"actualMinorUnits":null,"billingState":"not_applicable","providerReceiptRef":null});
-            journal.record_model_response(&key,raw,&result,&usage).map_err(submitted)?;
-            self.finish_stage(&mut journal,&stored,&turn).map_err(submitted)?;
+            journal
+                .record_model_response(&key, raw, &result, &usage)
+                .map_err(submitted)?;
+            self.finish_stage(&mut journal, &stored, &turn)
+                .map_err(submitted)?;
         }
-        let summary=journal.verify_existing(&turn).map_err(submitted)?;
-        Ok(chat::response(request,&local.to_string(),&summary))
+        let summary = journal.verify_existing(&turn).map_err(submitted)?;
+        Ok(chat::response(request, &local.to_string(), &summary))
     }
 }

@@ -16,6 +16,8 @@ param(
     [string]$ApkExportGeneration,
     [string]$ApkAssembler,
     [string]$ApkExportSchema,
+    # 指向 JoltPhysics 5.4.0 源码根；未指定时保留原有的轻量作者构建。
+    [string]$FpsJoltRoot,
     [string]$OpenCodeComponent,
     [string]$OpenCodeInstallationSha256,
     # 记录 rustc 与链接命令行，供同代 cooker 构建输入生成器解析。
@@ -82,6 +84,8 @@ if ($CaptureLinkActions) {
     $lines | Set-Content -LiteralPath $shim -Encoding ascii
     $toolEnv['CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER'] = $shim
 }
+$toolEnv["GG_ANDROID_FPS_PHYSICS"] = $null
+$toolEnv["GG_ANDROID_FPS_CORE"] = $null
 $priorEnv = @{}
 try {
     foreach ($entry in $toolEnv.GetEnumerator()) {
@@ -107,6 +111,20 @@ try {
     & $CMake --build $nativeBuild --target gg_native_inventory --parallel $Jobs *> "$out/cmake-build.log"
     if ($LASTEXITCODE -ne 0) { throw "Native inventory build failed. See $out/cmake-build.log" }
 
+    if ($FpsJoltRoot) {
+        $physics="$out/jolt-fps"
+        $jolt=(Resolve-Path -LiteralPath $FpsJoltRoot).Path.Replace("\","/")
+        $options=@("-S","$repo/editor-native/android/fps","-B",$physics,"-G","Ninja","-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_MAKE_PROGRAM=$Ninja","-DCMAKE_TOOLCHAIN_FILE=$ndkToolchain","-DANDROID_ABI=arm64-v8a",
+            "-DANDROID_PLATFORM=android-26","-DANDROID_STL=c++_shared","-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+            "-DGG_JOLT_ROOT=$jolt") | ForEach-Object { $_.Replace("\","/") }
+        & $CMake @options *> "$out/fps-configure.log"
+        if ($LASTEXITCODE) {throw "FPS configure failed"}
+        & $CMake --build $physics --target gg_fps_physics --parallel $Jobs *> "$out/fps-build.log"
+        if ($LASTEXITCODE) {throw "FPS build failed"}
+        $env:GG_ANDROID_FPS_PHYSICS=$physics
+        $env:GG_ANDROID_FPS_CORE=$nativeBuild
+    }
     $cargoArgs = @('build', '--manifest-path', $cargoManifest, '--lib', '--target', $rustTarget,
                     '--target-dir', $rustBuild, '--release', '--locked', '--jobs', $Jobs)
     if (-not $ResolveOnline) { $cargoArgs += '--offline' }

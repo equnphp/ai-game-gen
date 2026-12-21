@@ -7,6 +7,8 @@
 //! 场景树和属性编辑不受影响。
 
 mod camera;
+#[cfg(gg_android_fps)]
+pub(crate) mod fps;
 mod draw;
 mod gesture;
 mod math;
@@ -205,7 +207,7 @@ impl Viewport {
                     }
                 }
             }
-            Some(gpu) if physical[0] > gpu.size[0] || physical[1] > gpu.size[1] => {
+            Some(gpu) if budget[0] > gpu.size[0] || budget[1] > gpu.size[1] => {
                 if let Err(error) = gpu.resize(device, renderer, budget) {
                     self.reason = failed(error);
                     self.gpu = None;
@@ -376,9 +378,10 @@ impl Viewport {
             hasher.finish()
         };
         let Some(gpu) = self.gpu.as_mut() else { return outcome };
-        let rendered = [physical[0].min(gpu.size[0]), physical[1].min(gpu.size[1])];
+        // 离屏通道每帧写满纹理；从横屏回到窄视口仍采样整张图，不能截取左上角。
+        let rendered = gpu.size;
         // 线宽按逻辑像素给到：亮线 2 px、衬边 4 px（两侧各 1 px）、手柄轴线 2 px。
-        let (_, skipped) = gpu.render(&render_state.device, &render_state.queue, &scene, &edges, &outlines, &overlays, scale, &view_projection, self.camera.eye(), geometry_key);
+        let (_, skipped) = gpu.render(&render_state.device, &render_state.queue, &scene, &edges, &outlines, &overlays, scale, &view_projection, self.camera.eye(), geometry_key,true);
         outcome.limit |= skipped;
         self.frame_seq += 1;
         self.frame = Some(InteractiveFrame { generation: self.generation, frame_seq: self.frame_seq, rendered, inverse });

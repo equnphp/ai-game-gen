@@ -178,6 +178,13 @@ impl Editor {
                     });
             });
         if play {
+            #[cfg(gg_android_fps)]
+            if !self.busy && self.view.documents.iter().any(|d|d["kind"]=="scene3d.fps_rules"){
+                let (tx,rx)=std::sync::mpsc::channel();
+                self.send(Action::RangePreview(tx));
+                if self.busy {self.fps.wait(rx); ui.ctx().request_repaint();}
+                return;
+            }
             self.go(Place::Tuning, ui.ctx());
         }
         if let Some(place) = go {

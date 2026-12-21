@@ -30,6 +30,24 @@ public final class GameGenActivity extends GameActivity {
         return surface;
     }
 
+    private Integer previousOrientation;
+
+    // 仅试玩持有横屏，退回编辑器时恢复原来的方向策略。
+    public String previewOrientation(String mode) {
+        if (!"landscape".equals(mode) && !"release".equals(mode)) return "invalid";
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if ("landscape".equals(mode)) {
+                if (previousOrientation == null) previousOrientation = getRequestedOrientation();
+                setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            } else if (previousOrientation != null) {
+                setRequestedOrientation(previousOrientation);
+                previousOrientation = null;
+            }
+        });
+        return "queued";
+    }
+
     public String editText(String message) {
         return textInput.exchange(message);
     }

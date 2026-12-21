@@ -1,7 +1,7 @@
 //! 靶场提案到 scene3d 文档体的纯函数转换。
 //! 输入已通过 `opencode_session::android_fps::validate`，本模块不做 IO、不读工程或外部输入，
 //! 只按 native/engine3d/scene3d.schema.json 组装几何，规则体（fps_rules）与场景体分开返回。
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -237,7 +237,10 @@ mod tests {
         let (c, _) = convert(&proposal(), "doc-1", Uuid::new_v4()).unwrap();
         assert_ne!(a["objects"][0]["id"], c["objects"][0]["id"]);
         assert_eq!(a["objects"][0]["collider"], c["objects"][0]["collider"]);
-        assert_eq!(a["objects"].as_array().unwrap().len(), c["objects"].as_array().unwrap().len());
+        assert_eq!(
+            a["objects"].as_array().unwrap().len(),
+            c["objects"].as_array().unwrap().len()
+        );
         // 规则体里的玩家与靶 ID 必须能在场景体对象中找到，且同为稳定 UUID v4。
         let objs = a["objects"].as_array().unwrap();
         let player_text = ra["playerObjectId"].as_str().unwrap();
@@ -256,12 +259,24 @@ mod tests {
         let seed = Uuid::nil();
         let (scene, rules) = convert(&proposal(), "doc-9", seed).unwrap();
         // 场景体字段集与 Schema 必填七字段一致，不夹带 fps_rules。
-        let mut scene_keys: Vec<&str> =
-            scene.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut scene_keys: Vec<&str> = scene
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         scene_keys.sort_unstable();
         assert_eq!(
             scene_keys,
-            ["format", "gravity", "moveSpeed", "name", "objects", "resources", "tickRate"]
+            [
+                "format",
+                "gravity",
+                "moveSpeed",
+                "name",
+                "objects",
+                "resources",
+                "tickRate"
+            ]
         );
         assert_eq!(scene["format"], "gg-scene3d/1");
         assert_eq!(scene["name"], "晨光");
@@ -302,12 +317,22 @@ mod tests {
         }
 
         // 规则体恰五字段，goal 固定，yawCdeg 原样透传。
-        let mut rule_keys: Vec<&str> =
-            rules.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut rule_keys: Vec<&str> = rules
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         rule_keys.sort_unstable();
         assert_eq!(
             rule_keys,
-            ["goal", "playerObjectId", "sceneDocumentId", "targetObjectIds", "yawCdeg"]
+            [
+                "goal",
+                "playerObjectId",
+                "sceneDocumentId",
+                "targetObjectIds",
+                "yawCdeg"
+            ]
         );
         assert_eq!(rules["goal"], "hit_all_targets");
         assert_eq!(rules["sceneDocumentId"], "doc-9");

@@ -1,6 +1,8 @@
 //! Android 聊天页的回执与原号查询。只展示宿主按消息 ID、父链和摘要核对过的纯文本。
 use super::{ChatMessage, Editor, OpenCodePending, Speaker, Uuid, chat_panel::ChatPhase};
-use gamegen_editor_native::opencode_agent::{Failure, Method, PROTOCOL_VERSION, Request, Submission};
+use gamegen_editor_native::opencode_agent::{
+    Failure, Method, PROTOCOL_VERSION, Request, Submission,
+};
 use serde_json::Value;
 
 impl Editor {
@@ -10,7 +12,9 @@ impl Editor {
         }
         self.opencode_unconfirmed = Some(pending);
         self.show_opencode_failure(&Failure {
-            code, outcome: Submission::SubmittedUnknown, retryable: false,
+            code,
+            outcome: Submission::SubmittedUnknown,
+            retryable: false,
         });
     }
 
@@ -18,20 +22,29 @@ impl Editor {
         if self.opencode_pending.is_some() {
             return;
         }
-        let Some(mut query) = self.opencode_unconfirmed.clone() else { return };
-        let Some(project_id) = self.opencode_project else { return };
+        let Some(mut query) = self.opencode_unconfirmed.clone() else {
+            return;
+        };
+        let Some(project_id) = self.opencode_project else {
+            return;
+        };
         let original = query.request_id;
         query.original_request_id = Some(original);
         query.request_id = Uuid::new_v4();
         let request = Request {
-            project_id, request_id: query.request_id,
+            project_id,
+            request_id: query.request_id,
             method: Method::CheckOriginal {
                 local_session_id: query.local_session_id,
                 original_request_id: original,
                 creating: query.creating,
             },
         };
-        match self.opencode.as_ref().map(|controller| controller.submit(request)) {
+        match self
+            .opencode
+            .as_ref()
+            .map(|controller| controller.submit(request))
+        {
             Some(Ok(())) => self.opencode_pending = Some(query),
             _ => {
                 self.opencode = None;
@@ -47,12 +60,19 @@ impl Editor {
         reply: Result<Value, Failure>,
     ) {
         let value = match reply {
-            Ok(value) if value["protocolVersion"] == PROTOCOL_VERSION
-                && value["requestId"] == pending.request_id.to_string()
-                && value["ok"] == true
-                && value["data"]["localSessionId"] == pending.local_session_id.to_string() => value,
+            Ok(value)
+                if value["protocolVersion"] == PROTOCOL_VERSION
+                    && value["requestId"] == pending.request_id.to_string()
+                    && value["ok"] == true
+                    && value["data"]["localSessionId"] == pending.local_session_id.to_string() =>
+            {
+                value
+            }
             Ok(_) => return self.keep_original(pending, "OPENCODE_REPLY_INVALID".into()),
-            Err(error) if pending.original_request_id.is_none() && error.outcome == Submission::NotSubmitted => {
+            Err(error)
+                if pending.original_request_id.is_none()
+                    && error.outcome == Submission::NotSubmitted =>
+            {
                 if let Some(text) = pending.text {
                     self.chat.set_input(text);
                 }
@@ -62,8 +82,13 @@ impl Editor {
         };
         let data = &value["data"];
         if pending.creating {
-            if data["state"] != "known" || !data["upstreamSessionId"].as_str().is_some_and(|s| s.starts_with("ses_"))
-                || pending.original_request_id.is_some_and(|id| data["originalRequestId"] != id.to_string())
+            if data["state"] != "known"
+                || !data["upstreamSessionId"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("ses_"))
+                || pending
+                    .original_request_id
+                    .is_some_and(|id| data["originalRequestId"] != id.to_string())
             {
                 return self.keep_original(pending, "OPENCODE_CREATE_NEEDS_CONFIRMATION".into());
             }
@@ -85,14 +110,24 @@ impl Editor {
             return self.keep_original(pending, "OPENCODE_REPLY_INVALID".into());
         }
         match data["phase"].as_str() {
-            Some("succeeded") if data["assistantMessageId"].as_str().is_some_and(|id| id.starts_with("msg_"))
-                && data["resultHash"].as_str().is_some_and(|hash| hash.starts_with("sha256:") && hash.len() == 71) => {}
+            Some("succeeded")
+                if data["assistantMessageId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("msg_"))
+                    && data["resultHash"]
+                        .as_str()
+                        .is_some_and(|hash| hash.starts_with("sha256:") && hash.len() == 71) => {}
             Some("cancelled" | "failed") => {
                 self.opencode_unconfirmed = None;
                 self.opencode_capabilities = None;
                 self.chat.set_phase(ChatPhase::Offline);
-                let code = if data["phase"] == "cancelled" { "OPENCODE_CANCELLED" } else { "OPENCODE_MODEL_GENERATION_FAILED" };
-                self.opencode_notice = Some((code.into(), self.map_copy.t("chat.error.model").into()));
+                let code = if data["phase"] == "cancelled" {
+                    "OPENCODE_CANCELLED"
+                } else {
+                    "OPENCODE_MODEL_GENERATION_FAILED"
+                };
+                self.opencode_notice =
+                    Some((code.into(), self.map_copy.t("chat.error.model").into()));
                 return;
             }
             _ => return self.keep_original(pending, "OPENCODE_TURN_NEEDS_CONFIRMATION".into()),
@@ -109,19 +144,38 @@ impl Editor {
         };
         self.opencode_local_session = Some(pending.local_session_id);
         self.chat_messages = page;
-        self.range_candidate=None;
-        if data["proposalSchema"]=="sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd"
-            && let Some(message)=self.chat_messages.last()
-            && message.speaker==Speaker::Assistant
-            && let Ok(proposal)=crate::opencode_session::android_fps::validate(&message.text)
-            && let (Some(snapshot),Some(branch))=(data["sourceSnapshot"].as_str(),data["sourceBranch"].as_str())
+        self.range_candidate = None;
+        if data["proposalSchema"]
+            == "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd"
+            && let Some(message) = self.chat_messages.last()
+            && message.speaker == Speaker::Assistant
+            && let Ok(proposal) = crate::opencode_session::android_fps::validate(&message.text)
+            && let (Some(snapshot), Some(branch)) = (
+                data["sourceSnapshot"].as_str(),
+                data["sourceBranch"].as_str(),
+            )
         {
-            self.range_candidate=Some(crate::range_adoption::Candidate {
-                start:original,base:self.view.head.clone(),branch:branch.into(),snapshot:snapshot.into(),data:proposal});
+            self.range_candidate = Some(crate::range_adoption::Candidate {
+                start: original,
+                base: self.view.head.clone(),
+                branch: branch.into(),
+                snapshot: snapshot.into(),
+                data: proposal,
+            });
         }
         self.opencode_unconfirmed = None;
         self.opencode_notice = None;
-        self.chat.set_phase(if self.range_candidate.as_ref().is_some_and(|c|c.current(&self.view)) {ChatPhase::Plan} else {ChatPhase::Consult});
+        self.chat.set_phase(
+            if self
+                .range_candidate
+                .as_ref()
+                .is_some_and(|c| c.current(&self.view))
+            {
+                ChatPhase::Plan
+            } else {
+                ChatPhase::Consult
+            },
+        );
     }
 }
 
@@ -130,93 +184,254 @@ fn projected_page(value: &Value) -> Option<Vec<ChatMessage>> {
     if !(2..=100).contains(&messages.len()) {
         return None;
     }
-    messages.iter().map(|item| {
-        let speaker = match item["speaker"].as_str()? {
-            "user" => Speaker::User,
-            "assistant" => Speaker::Assistant,
-            _ => return None,
-        };
-        Some(ChatMessage { speaker, text: item["text"].as_str()?.to_owned() })
-    }).collect()
+    messages
+        .iter()
+        .map(|item| {
+            let speaker = match item["speaker"].as_str()? {
+                "user" => Speaker::User,
+                "assistant" => Speaker::Assistant,
+                _ => return None,
+            };
+            Some(ChatMessage {
+                speaker,
+                text: item["text"].as_str()?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 // 与聊天页沿用同一组语言顺序、按钮和标题。预览只解释已校验的数据，不执行模型文本。
 impl Editor {
-    fn range_summary(&self,c:&crate::range_adoption::Candidate)->String {
-        let p=&c.data;
-        let i=self.map_copy.locale();
-        let cover=["Cover","掩体","掩體","遮蔽物","엄폐물","Coberturas","Abris"][i];
-        let targets=["Targets","靶位","靶位","標的","표적","Objetivos","Cibles"][i];
-        let hint=if c.present(&self.view) {
-            ["Saved","已保存","已儲存","保存済み","저장됨","Guardado","Enregistré"][i]
+    fn range_summary(&self, c: &crate::range_adoption::Candidate) -> String {
+        let p = &c.data;
+        let i = self.map_copy.locale();
+        let cover = [
+            "Cover",
+            "掩体",
+            "掩體",
+            "遮蔽物",
+            "엄폐물",
+            "Coberturas",
+            "Abris",
+        ][i];
+        let targets = [
+            "Targets",
+            "靶位",
+            "靶位",
+            "標的",
+            "표적",
+            "Objetivos",
+            "Cibles",
+        ][i];
+        let hint = if c.present(&self.view) {
+            [
+                "Saved",
+                "已保存",
+                "已儲存",
+                "保存済み",
+                "저장됨",
+                "Guardado",
+                "Enregistré",
+            ][i]
         } else if c.current(&self.view) {
-            ["Hit all targets","击中全部靶位","擊中全部靶位","すべての標的に命中","모든 표적 명중","Acertar a todos los objetivos","Toucher toutes les cibles"][i]
+            [
+                "Hit all targets",
+                "击中全部靶位",
+                "擊中全部靶位",
+                "すべての標的に命中",
+                "모든 표적 명중",
+                "Acertar a todos los objetivos",
+                "Toucher toutes les cibles",
+            ][i]
         } else {
-            ["A new blank 3D scene is required.","请在新的空白 3D 场景中生成。","請在新的空白 3D 場景中產生。","新規の空の 3D シーンが必要です。","새 빈 3D 씬이 필요합니다.","Se requiere una nueva escena 3D vacía.","Une nouvelle scène 3D vide est requise."][i]
+            [
+                "A new blank 3D scene is required.",
+                "请在新的空白 3D 场景中生成。",
+                "請在新的空白 3D 場景中產生。",
+                "新規の空の 3D シーンが必要です。",
+                "새 빈 3D 씬이 필요합니다.",
+                "Se requiere una nueva escena 3D vacía.",
+                "Une nouvelle scène 3D vide est requise.",
+            ][i]
         };
-        format!("{} · {} × {} m\n{}  {}     {}  {}\n{hint}",p["name"].as_str().unwrap_or_default(),
-            p["arena"]["widthM"],p["arena"]["depthM"],cover,p["arena"]["cover"].as_array().map_or(0,Vec::len),
-            targets,p["targets"].as_array().map_or(0,Vec::len))
+        format!(
+            "{} · {} × {} m\n{}  {}     {}  {}\n{hint}",
+            p["name"].as_str().unwrap_or_default(),
+            p["arena"]["widthM"],
+            p["arena"]["depthM"],
+            cover,
+            p["arena"]["cover"].as_array().map_or(0, Vec::len),
+            targets,
+            p["targets"].as_array().map_or(0, Vec::len)
+        )
     }
 
-    pub(super) fn range_stages(&mut self,ui:&mut eframe::egui::Ui)->Vec<super::chat_panel::Stage>{
+    pub(super) fn range_stages(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+    ) -> Vec<super::chat_panel::Stage> {
+        use crate::design::{self, ButtonKind, Tone};
         use eframe::egui;
-        use crate::design::{self,ButtonKind,Tone};
-        let Some(c)=self.range_candidate.clone() else{return vec![]};
-        let summary=self.range_summary(&c);
-        if let Some(last)=self.chat_messages.last_mut(){last.text=summary.clone()}
+        let Some(c) = self.range_candidate.clone() else {
+            return vec![];
+        };
+        let summary = self.range_summary(&c);
+        if let Some(last) = self.chat_messages.last_mut() {
+            last.text = summary.clone()
+        }
         if !c.current(&self.view) {
-            self.reviewing_range=false;
+            self.reviewing_range = false;
             self.chat.set_phase(ChatPhase::Consult);
             if c.present(&self.view) {
-                return vec![super::chat_panel::Stage {title:c.data["name"].as_str().unwrap_or_default().into(),
-                    detail:self.map_copy.t("shell.nav.scene").into(),status:format!("r{}",self.view.head),tone:Tone::Ok}]
+                return vec![super::chat_panel::Stage {
+                    title: c.data["name"].as_str().unwrap_or_default().into(),
+                    detail: self.map_copy.t("shell.nav.scene").into(),
+                    status: format!("r{}", self.view.head),
+                    tone: Tone::Ok,
+                }];
             }
-            return vec![]
+            return vec![];
         }
         if self.reviewing_range && !self.busy {
-            self.reviewing_range=false;
-            if let Some(review)=self.view.range_review.as_ref().filter(|r|r.candidate.start==c.start) {
-                let i=self.map_copy.locale();
-                let mut adopt=false;
-                let modal=egui::Modal::new(egui::Id::new("range-review")).show(ui.ctx(),|ui|{
-                    ui.set_width((ui.ctx().content_rect().width()-64.).clamp(224.,420.));
-                    design::panel_heading(ui,self.map_copy.t("chat.plan.review"));
+            self.reviewing_range = false;
+            if let Some(review) = self
+                .view
+                .range_review
+                .as_ref()
+                .filter(|r| r.candidate.start == c.start)
+            {
+                let i = self.map_copy.locale();
+                let mut adopt = false;
+                let modal = egui::Modal::new(egui::Id::new("range-review")).show(ui.ctx(), |ui| {
+                    ui.set_width((ui.ctx().content_rect().width() - 64.).clamp(224., 420.));
+                    design::panel_heading(ui, self.map_copy.t("chat.plan.review"));
                     ui.add_space(10.);
                     ui.label(egui::RichText::new(&summary).color(design::INK).size(14.));
                     ui.add_space(8.);
-                    let added=["Objects","场景对象","場景物件","オブジェクト","오브젝트","Objetos","Objets"][i];
-                    let rules=["Rules","规则文档","規則文件","ルール","규칙","Reglas","Règles"][i];
-                    ui.label(format!("r{}  ·  {}  0 → {}  ·  {}  +1",c.base,added,review.count,rules));
+                    let added = [
+                        "Objects",
+                        "场景对象",
+                        "場景物件",
+                        "オブジェクト",
+                        "오브젝트",
+                        "Objetos",
+                        "Objets",
+                    ][i];
+                    let rules = [
+                        "Rules",
+                        "规则文档",
+                        "規則文件",
+                        "ルール",
+                        "규칙",
+                        "Reglas",
+                        "Règles",
+                    ][i];
+                    ui.label(format!(
+                        "r{}  ·  {}  0 → {}  ·  {}  +1",
+                        c.base, added, review.count, rules
+                    ));
                     // 俯视图以同一米制比例绘制，负 Z 朝上，便于在提交前核对掩体与出生点。
-                    let p=&c.data;
-                    let w=p["arena"]["widthM"].as_f64().unwrap() as f32;
-                    let h=p["arena"]["depthM"].as_f64().unwrap() as f32;
-                    let (box_rect,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),(ui.ctx().content_rect().height()*0.30).min(260.)),egui::Sense::hover());
-                    let scale=((box_rect.width()-12.)/w).min((box_rect.height()-12.)/h);
-                    let at=|v:&Value|box_rect.center()+egui::vec2(v["xM"].as_f64().unwrap() as f32,v["zM"].as_f64().unwrap() as f32)*scale;
-                    let painter=ui.painter();
-                    painter.rect_filled(egui::Rect::from_center_size(box_rect.center(),egui::vec2(w,h)*scale),4.,egui::Color32::from_rgb(232,239,249));
-                    for v in p["arena"]["cover"].as_array().unwrap(){
-                        painter.rect_filled(egui::Rect::from_center_size(at(v),egui::vec2(v["widthM"].as_f64().unwrap() as f32,v["depthM"].as_f64().unwrap() as f32)*scale),1.,design::MUTED);
+                    let p = &c.data;
+                    let w = p["arena"]["widthM"].as_f64().unwrap() as f32;
+                    let h = p["arena"]["depthM"].as_f64().unwrap() as f32;
+                    let (box_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(
+                            ui.available_width(),
+                            (ui.ctx().content_rect().height() * 0.30).min(260.),
+                        ),
+                        egui::Sense::hover(),
+                    );
+                    let scale = ((box_rect.width() - 12.) / w).min((box_rect.height() - 12.) / h);
+                    let at = |v: &Value| {
+                        box_rect.center()
+                            + egui::vec2(
+                                v["xM"].as_f64().unwrap() as f32,
+                                v["zM"].as_f64().unwrap() as f32,
+                            ) * scale
+                    };
+                    let painter = ui.painter();
+                    painter.rect_filled(
+                        egui::Rect::from_center_size(box_rect.center(), egui::vec2(w, h) * scale),
+                        4.,
+                        egui::Color32::from_rgb(232, 239, 249),
+                    );
+                    for v in p["arena"]["cover"].as_array().unwrap() {
+                        painter.rect_filled(
+                            egui::Rect::from_center_size(
+                                at(v),
+                                egui::vec2(
+                                    v["widthM"].as_f64().unwrap() as f32,
+                                    v["depthM"].as_f64().unwrap() as f32,
+                                ) * scale,
+                            ),
+                            1.,
+                            design::MUTED,
+                        );
                     }
-                    for v in p["targets"].as_array().unwrap(){
-                        painter.circle_filled(at(v),(scale*v["halfExtentM"].as_f64().unwrap() as f32).max(3.),design::RED);
+                    for v in p["targets"].as_array().unwrap() {
+                        painter.circle_filled(
+                            at(v),
+                            (scale * v["halfExtentM"].as_f64().unwrap() as f32).max(3.),
+                            design::RED,
+                        );
                     }
-                    painter.circle_filled(at(&p["spawn"]),4.,egui::Color32::from_rgb(35,91,210));
+                    painter.circle_filled(
+                        at(&p["spawn"]),
+                        4.,
+                        egui::Color32::from_rgb(35, 91, 210),
+                    );
                     ui.add_space(12.);
-                    ui.horizontal_wrapped(|ui|{
-                        let cancel=["Cancel","取消","取消","キャンセル","취소","Cancelar","Annuler"][i];
-                        let apply=["Apply to scene","采用到场景","套用到場景","シーンに適用","씬에 적용","Aplicar a la escena","Appliquer à la scène"][i];
-                        if ui.add(design::button(cancel,None,ButtonKind::Default).min_size(egui::vec2(0.,44.))).clicked(){ui.close()}
-                        if ui.add(design::button(apply,None,ButtonKind::Primary).min_size(egui::vec2(0.,44.))).clicked(){adopt=true;ui.close()}
+                    ui.horizontal_wrapped(|ui| {
+                        let cancel = [
+                            "Cancel",
+                            "取消",
+                            "取消",
+                            "キャンセル",
+                            "취소",
+                            "Cancelar",
+                            "Annuler",
+                        ][i];
+                        let apply = [
+                            "Apply to scene",
+                            "采用到场景",
+                            "套用到場景",
+                            "シーンに適用",
+                            "씬에 적용",
+                            "Aplicar a la escena",
+                            "Appliquer à la scène",
+                        ][i];
+                        if ui
+                            .add(
+                                design::button(cancel, None, ButtonKind::Default)
+                                    .min_size(egui::vec2(0., 44.)),
+                            )
+                            .clicked()
+                        {
+                            ui.close()
+                        }
+                        if ui
+                            .add(
+                                design::button(apply, None, ButtonKind::Primary)
+                                    .min_size(egui::vec2(0., 44.)),
+                            )
+                            .clicked()
+                        {
+                            adopt = true;
+                            ui.close()
+                        }
                     });
                 });
-                self.reviewing_range=!modal.should_close() && !adopt;
-                if adopt {self.send(super::Action::AdoptRange(c.start))}
+                self.reviewing_range = !modal.should_close() && !adopt;
+                if adopt {
+                    self.send(super::Action::AdoptRange(c.start))
+                }
             }
         }
-        vec![super::chat_panel::Stage{title:c.data["name"].as_str().unwrap_or_default().into(),
-            detail:self.map_copy.t("chat.plan.review").into(),status:format!("r{}",c.base),tone:Tone::Info}]
+        vec![super::chat_panel::Stage {
+            title: c.data["name"].as_str().unwrap_or_default().into(),
+            detail: self.map_copy.t("chat.plan.review").into(),
+            status: format!("r{}", c.base),
+            tone: Tone::Info,
+        }]
     }
 }

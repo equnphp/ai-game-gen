@@ -143,6 +143,8 @@ pub(crate) fn signing_identity(create: bool) -> Result<String, String> {
 }
 
 enum ActivityMethod {
+    #[cfg(gg_android_fps)]
+    Orientation,
     Documents(PickerCall),
     Signing,
     Text,
@@ -338,6 +340,8 @@ fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
                 ActivityMethod::ApkExportRegisterLegacy => jni_str!("apkExportRegisterLegacy"),
                 ActivityMethod::ApkExportDestinationStatus => jni_str!("apkExportDestinationStatus"),
                 ActivityMethod::ApkExportReconcile => jni_str!("apkExportReconcile"),
+                #[cfg(gg_android_fps)]
+                ActivityMethod::Orientation => jni_str!("previewOrientation"),
                 ActivityMethod::Text => jni_str!("editText"),
                 ActivityMethod::Signing => jni_str!("signingIdentity"),
                 ActivityMethod::StageApkExport => jni_str!("stageApkExport"),
@@ -488,4 +492,9 @@ fn android_main(app: AndroidApp) {
     if let Err(error) = start(app) {
         eprintln!("GameGen: {error}");
     }
+}
+
+#[cfg(gg_android_fps)]
+pub(crate) fn preview_orientation(active:bool)->bool {
+    activity_call(ActivityMethod::Orientation,if active {"landscape"} else {"release"}).as_deref()==Ok("queued")
 }

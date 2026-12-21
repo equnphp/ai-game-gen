@@ -1,96 +1,188 @@
 //! 靶场仅允许显式采用到发送时的空白 3D 场景；模型没有路径和操作选择权。
-use crate::{core_host::CoreHost,project::Snapshot,request,request_with_id,author_transaction,range_objects};
-use serde_json::{json,Value};
+use crate::{
+    author_transaction, core_host::CoreHost, project::Snapshot, range_objects, request,
+    request_with_id,
+};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[derive(Clone,Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Candidate {
-    pub start:Uuid,
-    pub base:String,
-    pub branch:String,
-    pub snapshot:String,
-    pub data:Value,
+    pub start: Uuid,
+    pub base: String,
+    pub branch: String,
+    pub snapshot: String,
+    pub data: Value,
 }
 
-#[derive(Clone,Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Review {
-    pub candidate:Candidate,
-    pub scene:String,
-    pub proposal:String,
-    pub validated:String,
-    pub count:usize,
+    pub candidate: Candidate,
+    pub scene: String,
+    pub proposal: String,
+    pub validated: String,
+    pub count: usize,
 }
 
 impl Candidate {
-    fn document_id(&self)->String {range_objects::object_id(&self.start,"rules",0).to_string()}
-    fn commit_id(&self)->Uuid {range_objects::object_id(&self.start,"adopt",0)}
-    pub fn present(&self,view:&Snapshot)->bool {
-        let id=self.document_id();
-        view.documents.iter().any(|d|d["kind"]=="scene3d.fps_rules" && d["id"]==id)
+    fn document_id(&self) -> String {
+        range_objects::object_id(&self.start, "rules", 0).to_string()
     }
-    pub fn current(&self,view:&Snapshot)->bool {
-        view.head==self.base && view.branch_id.as_ref()==Some(&self.branch) && !view.read_only
-        && view.range_context.as_ref().is_some_and(|(s,_)|s==&self.snapshot)
-        && view.documents.iter().any(|d|d["kind"]=="scene3d")
-        && !view.documents.iter().any(|d|d["kind"]=="scene3d.fps_rules")
+    fn commit_id(&self) -> Uuid {
+        range_objects::object_id(&self.start, "adopt", 0)
     }
-    pub fn inspect(&self,host:&mut CoreHost,view:&Snapshot)->Result<Review,String>{
-        if !self.current(view){return Err("REVISION_CONFLICT".into())}
-        let project=view.project_id.as_deref().ok_or("PROJECT_REQUIRED")?;
-        let info=request(host,"project.read",Some(project),None,json!({}))?;
-        if info["headRevision"]!=self.base{return Err("REVISION_CONFLICT".into())}
-        let scene=info["rootDocuments"]["defaultSceneId"].as_str().ok_or("SCENE_REQUIRED")?;
-        let doc=request(host,"document.read",Some(project),Some(&self.base),json!({"documentId":scene}))?;
-        if doc["kind"]!="scene3d" || doc["schemaVersion"]!=1 || doc["body"]["objects"]!=json!([]) ||
-            doc["body"]["resources"]!=json!([]){return Err("FPS_EMPTY_SCENE_REQUIRED".into())}
-        let (body,rules)=range_objects::convert(&self.data,scene,self.start)?;
-        let mut ops=vec![];
-        for key in ["name","gravity","moveSpeed","objects"] {
-            if doc["body"][key]!=body[key] {
+    pub fn present(&self, view: &Snapshot) -> bool {
+        let id = self.document_id();
+        view.documents
+            .iter()
+            .any(|d| d["kind"] == "scene3d.fps_rules" && d["id"] == id)
+    }
+    pub fn current(&self, view: &Snapshot) -> bool {
+        view.head == self.base
+            && view.branch_id.as_ref() == Some(&self.branch)
+            && !view.read_only
+            && view
+                .range_context
+                .as_ref()
+                .is_some_and(|(s, _)| s == &self.snapshot)
+            && view.documents.iter().any(|d| d["kind"] == "scene3d")
+            && !view
+                .documents
+                .iter()
+                .any(|d| d["kind"] == "scene3d.fps_rules")
+    }
+    pub fn inspect(&self, host: &mut CoreHost, view: &Snapshot) -> Result<Review, String> {
+        if !self.current(view) {
+            return Err("REVISION_CONFLICT".into());
+        }
+        let project = view.project_id.as_deref().ok_or("PROJECT_REQUIRED")?;
+        let info = request(host, "project.read", Some(project), None, json!({}))?;
+        if info["headRevision"] != self.base {
+            return Err("REVISION_CONFLICT".into());
+        }
+        let scene = info["rootDocuments"]["defaultSceneId"]
+            .as_str()
+            .ok_or("SCENE_REQUIRED")?;
+        let doc = request(
+            host,
+            "document.read",
+            Some(project),
+            Some(&self.base),
+            json!({"documentId":scene}),
+        )?;
+        if doc["kind"] != "scene3d"
+            || doc["schemaVersion"] != 1
+            || doc["body"]["objects"] != json!([])
+            || doc["body"]["resources"] != json!([])
+        {
+            return Err("FPS_EMPTY_SCENE_REQUIRED".into());
+        }
+        let (body, rules) = range_objects::convert(&self.data, scene, self.start)?;
+        let mut ops = vec![];
+        for key in ["name", "gravity", "moveSpeed", "objects"] {
+            if doc["body"][key] != body[key] {
                 ops.push(json!({"kind":"set_field","documentId":scene,"path":format!("/{key}"),"value":body[key]}));
             }
         }
         ops.push(json!({"kind":"create_document","documentId":self.document_id(),"documentKind":"scene3d.fps_rules",
             "schemaVersion":1,"body":rules}));
-        let proposal=request(host,"document.propose",Some(project),Some(&self.base),json!({"operations":ops}))?;
-        if proposal["baseRevision"]!=self.base || proposal["normalizedOperations"]!=json!(ops) {
-            return Err("FPS_PROPOSAL_MISMATCH".into())
+        let proposal = request(
+            host,
+            "document.propose",
+            Some(project),
+            Some(&self.base),
+            json!({"operations":ops}),
+        )?;
+        if proposal["baseRevision"] != self.base || proposal["normalizedOperations"] != json!(ops) {
+            return Err("FPS_PROPOSAL_MISMATCH".into());
         }
-        let verified=request(host,"document.validate",Some(project),Some(&self.base),
-            json!({"proposalId":proposal["proposalId"],"proposalHash":proposal["proposalHash"]}))?;
-        if verified["baseRevision"]!=self.base || verified["registryHash"]!=info["schemaCatalogHash"]
-            || verified["diagnostics"]!=json!([]) || verified["requiredAssets"]!=json!([]){
-            return Err("FPS_VALIDATION_MISMATCH".into())
+        let verified = request(
+            host,
+            "document.validate",
+            Some(project),
+            Some(&self.base),
+            json!({"proposalId":proposal["proposalId"],"proposalHash":proposal["proposalHash"]}),
+        )?;
+        if verified["baseRevision"] != self.base
+            || verified["registryHash"] != info["schemaCatalogHash"]
+            || verified["diagnostics"] != json!([])
+            || verified["requiredAssets"] != json!([])
+        {
+            return Err("FPS_VALIDATION_MISMATCH".into());
         }
-        Ok(Review{candidate:self.clone(),scene:scene.into(),
-            count:body["objects"].as_array().ok_or("FPS_EMPTY")?.len(),
-            proposal:proposal["proposalId"].as_str().ok_or("PROPOSAL_EXPIRED")?.into(),
-            validated:verified["validatedHash"].as_str().ok_or("PROPOSAL_EXPIRED")?.into()})
+        Ok(Review {
+            candidate: self.clone(),
+            scene: scene.into(),
+            count: body["objects"].as_array().ok_or("FPS_EMPTY")?.len(),
+            proposal: proposal["proposalId"]
+                .as_str()
+                .ok_or("PROPOSAL_EXPIRED")?
+                .into(),
+            validated: verified["validatedHash"]
+                .as_str()
+                .ok_or("PROPOSAL_EXPIRED")?
+                .into(),
+        })
     }
 }
 
 impl Review {
-    pub fn adopt(&self,host:&mut CoreHost,view:&Snapshot)->Result<(),String>{
-        let project=view.project_id.as_deref().ok_or("PROJECT_REQUIRED")?;
-        let c=&self.candidate;
-        if !c.current(view){return Err("REVISION_CONFLICT".into())}
+    pub fn adopt(&self, host: &mut CoreHost, view: &Snapshot) -> Result<(), String> {
+        let project = view.project_id.as_deref().ok_or("PROJECT_REQUIRED")?;
+        let c = &self.candidate;
+        if !c.current(view) {
+            return Err("REVISION_CONFLICT".into());
+        }
         // 提交断线只核原号，绝不另起事务重复生成。
-        let id=c.commit_id();
-        let revision=if let Some(revision)=author_transaction::lookup(host,project,id)? {revision} else {
-            match request_with_id(host,id,"document.commit",Some(project),Some(&c.base),
-                json!({"proposalId":self.proposal,"validatedHash":self.validated})).and_then(|r|author_transaction::receipt(&r)) {
-                Ok(r)=>r, Err(e)=>author_transaction::lookup(host,project,id)?.ok_or(e)?,
+        let id = c.commit_id();
+        let revision = if let Some(revision) = author_transaction::lookup(host, project, id)? {
+            revision
+        } else {
+            match request_with_id(
+                host,
+                id,
+                "document.commit",
+                Some(project),
+                Some(&c.base),
+                json!({"proposalId":self.proposal,"validatedHash":self.validated}),
+            )
+            .and_then(|r| author_transaction::receipt(&r))
+            {
+                Ok(r) => r,
+                Err(e) => author_transaction::lookup(host, project, id)?.ok_or(e)?,
             }
         };
-        let (expected,expected_rules)=range_objects::convert(&c.data,&self.scene,c.start)?;
-        let scene=request(host,"document.read",Some(project),Some(&revision),json!({"documentId":self.scene}))?;
-        let rules=request(host,"document.read",Some(project),Some(&revision),json!({"documentId":c.document_id()}))?;
+        let (expected, expected_rules) = range_objects::convert(&c.data, &self.scene, c.start)?;
+        let scene = request(
+            host,
+            "document.read",
+            Some(project),
+            Some(&revision),
+            json!({"documentId":self.scene}),
+        )?;
+        let rules = request(
+            host,
+            "document.read",
+            Some(project),
+            Some(&revision),
+            json!({"documentId":c.document_id()}),
+        )?;
         // Core 可规范化对象顺序和浮点表示，按身份核对成员。
-        let objects=scene["body"]["objects"].as_array().ok_or("FPS_READBACK")?;
-        if scene["kind"]!="scene3d" || scene["body"]["name"]!=expected["name"] || objects.len()!=self.count ||
-            !expected["objects"].as_array().is_some_and(|items|items.iter().all(|o|objects.iter().any(|x|x["id"]==o["id"] && x["kind"]==o["kind"]))) ||
-            rules["kind"]!="scene3d.fps_rules" || rules["body"]!=expected_rules{
-            return Err("FPS_READBACK".into())
+        let objects = scene["body"]["objects"].as_array().ok_or("FPS_READBACK")?;
+        if scene["kind"] != "scene3d"
+            || scene["body"]["name"] != expected["name"]
+            || objects.len() != self.count
+            || !expected["objects"].as_array().is_some_and(|items| {
+                items.iter().all(|o| {
+                    objects
+                        .iter()
+                        .any(|x| x["id"] == o["id"] && x["kind"] == o["kind"])
+                })
+            })
+            || rules["kind"] != "scene3d.fps_rules"
+            || rules["body"] != expected_rules
+        {
+            return Err("FPS_READBACK".into());
         }
         Ok(())
     }

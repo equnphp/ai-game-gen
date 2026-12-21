@@ -108,6 +108,8 @@ pub(crate) fn open(
                 project_choice: String::new(),
                 render_state: cc.wgpu_render_state.clone(),
                 viewport: crate::viewport::Viewport::new(),
+                #[cfg(gg_android_fps)]
+                fps: Default::default(),
                 board_heading: None,
             };
             app.send(Action::Refresh);
@@ -212,6 +214,8 @@ struct Editor {
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// 3D 场景页的原生视口：离屏目标、相机与当前交互帧。
     viewport: crate::viewport::Viewport,
+    #[cfg(gg_android_fps)]
+    fps: crate::viewport::fps::Player,
     /// 状态画板在上一帧登记的画板标题；工作区栏据此换成「标题在上、说明在下」的抬头。
     board_heading: Option<String>,
 }
@@ -878,6 +882,15 @@ impl eframe::App for Editor {
 #[cfg(target_os = "android")]
 crate::android_entry::run_pending();
 self.receive();
+        #[cfg(gg_android_fps)]
+        if self.fps.active() {
+            let result=self.fps.show(ui,self.render_state.as_ref(),&mut self.viewport,self.map_copy.locale());
+            if let Some(consumer)=self.fps.take_release() {
+                if let Some(tx)=&self.commands {let _=tx.send(Action::ApkRelease(consumer));}
+            }
+            if let Err(code)=result {self.scene_notice=Some(code)}
+            return;
+        }
         // APK 导出作业在独立线程运行；每帧取出阶段事件，未结束时持续重绘。
         self.apk.poll(ui.ctx());
         #[cfg(target_os = "android")]

@@ -4,6 +4,8 @@ use std::{fs, path::Path, sync::mpsc, thread};
 use uuid::Uuid;
 
 pub enum Action {
+    #[cfg(gg_android_fps)]
+    RangePreview(mpsc::Sender<Result<crate::viewport::fps::Level,String>>),
     #[cfg(target_os="android")]
     InspectRange(crate::range_adoption::Candidate),
     #[cfg(target_os="android")]
@@ -362,6 +364,14 @@ impl Snapshot {
                     self,
                     command,
                 );
+            }
+            #[cfg(gg_android_fps)]
+            Action::RangePreview(reply) => {
+                let value=crate::viewport::fps::capture(host,self);
+                if let Err(mpsc::SendError(Ok(level)))=reply.send(value) {
+                    request(host,"snapshot.release",id,None,json!({"consumerId":level.consumer}))?;
+                }
+                return Ok(String::new())
             }
             Action::Versions(page) => {
                 self.history

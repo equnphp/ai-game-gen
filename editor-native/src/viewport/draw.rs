@@ -552,6 +552,7 @@ impl Gpu {
         view_proj: &Mat4,
         eye: [f32; 3],
         key: u64,
+        guides: bool,
     ) -> (usize, bool) {
         let edge_base = scene.objects.len() as u64;
         let outline_base = edge_base + edges.len() as u64;
@@ -665,6 +666,7 @@ impl Gpu {
                 }
             }
             pass.set_pipeline(&self.line_pipeline);
+            if guides {
             for (slot, buffer, count) in [
                 (drawn as u64, &self.grid, self.grid_vertices),
                 (drawn as u64 + 1, &self.axis_x, 2),
@@ -673,6 +675,7 @@ impl Gpu {
                 pass.set_bind_group(1, &self.object_bind_group, &[(slot * self.stride) as u32]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..count, 0..1);
+            }
             }
             if let Some(geometry) = self.geometry.as_ref().filter(|geometry| !geometry.wires.is_empty()) {
                 pass.set_vertex_buffer(0, geometry.lines.slice(..));
@@ -888,7 +891,7 @@ mod tests {
             "transform": {"translation": [0, -0.5, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}]}})), None);
         let camera = Camera::frame(scene.bounds);
         let view_projection = camera.view_projection(width as f32 / height as f32, true).unwrap();
-        let (drawn, skipped) = gpu.render(&device, &queue, &scene, &[], &[], &[], 2., &view_projection, camera.eye(), 7);
+        let (drawn, skipped) = gpu.render(&device, &queue, &scene, &[], &[], &[], 2., &view_projection, camera.eye(), 7,true);
         assert_eq!((drawn, skipped), (1, false));
         let row = ((width * 4 + 255) / 256) * 256;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
