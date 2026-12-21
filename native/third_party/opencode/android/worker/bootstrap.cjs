@@ -260,7 +260,7 @@ function checkCall(header, boot, seq) {
                 && match(sha, params.planHash) && match(uuid, params.localSessionId)
                 && match(upstream, params.upstreamSessionId) && match(message, params.userMessageId)
                 && typeof params.userText === "string" && params.userText.length > 0
-                && params.userText.length <= 8192 && match(uuid, params.modelCallId)
+                && Buffer.byteLength(params.userText, "utf8") <= 8192 && match(uuid, params.modelCallId)
                 && match(sha, params.inputHash) && match(sha, params.grantHash)
                 && match(sha, params.startParamsHash));
             break;
@@ -309,7 +309,7 @@ const errorCodes = new Set([
     "OPENCODE_IPC_INVALID_REQUEST", "OPENCODE_IPC_SCOPE_MISMATCH", "OPENCODE_IPC_STALE_EPOCH",
     "OPENCODE_IPC_UNAVAILABLE", "OPENCODE_IPC_BUSY", "OPENCODE_IPC_TIMEOUT",
     "OPENCODE_IPC_NOT_FOUND", "OPENCODE_IPC_CONFLICT", "OPENCODE_IPC_LIMIT",
-    "OPENCODE_DB_IMAGE_INVALID", "OPENCODE_MIGRATION_MISMATCH",
+    "OPENCODE_DB_IMAGE_INVALID", "OPENCODE_MIGRATION_MISMATCH", "OPENCODE_WORKER_PROTOCOL",
 ]);
 
 async function executeCall(runtime, boot, { header, body }) {

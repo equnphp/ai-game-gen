@@ -36,7 +36,7 @@ OPENCODE_LEAVES = frozenset("packages/opencode/src/" + name for name in (
 ASSETS = "assets/opencode/"
 MAX_MEMBER = 32 * 1024 * 1024
 POLICY = WORKER.parents[3] / "contracts/opencode/android-opencode-service-materials.1/asset-policy.json"
-POLICY_HASH = "sha256:4c741226010c0c90c1b13d78db85b2f1e4f159f76c16f05f0a15d6303fd2d819"
+POLICY_HASH = "sha256:5f8836ac09c7019fd365681bd8fb5c34dd122ffde89c6831242f0ed0161f7a54"
 
 
 class BuildError(Exception):

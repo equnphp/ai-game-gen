@@ -44,11 +44,11 @@ fn verify_store_contract() {
     for (file, expected) in [
         (
             "store-policy.json",
-            "047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763",
+            "df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0",
         ),
         (
             "store-binder.schema.json",
-            "de6f09df248bf6eb7cb2f0a9de41938ed4f1184c94d265f98862d6d86075c45a",
+            "46f8c9ce0fee3e0ed648396930121b429b3e6ae08d5b5021d0e91dcc614b83bd",
         ),
         (
             "verify-store.schema.json",

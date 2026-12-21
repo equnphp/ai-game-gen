@@ -9,7 +9,9 @@ pub use prepare::{InitPreparation, ReadPreparation, ReadSnapshot};
 
 use super::{
     Result,
-    android_image_store::{Checkout, CreateReceipt, ImageVerification, Publication, VerificationPhase},
+    android_image_store::{
+        Checkout, CreateReceipt, ImageVerification, Publication, TurnReceipt, VerificationPhase,
+    },
     android_wire as wire,
 };
 use crate::core_host;
@@ -19,7 +21,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 pub const POLICY_HASH: &str =
-    "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763";
+    "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0";
 const PROTOCOL: &str = "gg-android-opencode-store-binder/1";
 const SCHEMA: &[u8] = include_bytes!(
     "../../../native/contracts/opencode/android-opencode-store-binder.1/store-binder.schema.json"
@@ -166,7 +168,16 @@ pub fn publish_image(
         return Err(wire::SCOPE_MISMATCH.into());
     }
     let image_hash = params["candidateHash"].as_str().ok_or(wire::INVALID_REQUEST)?;
-    let receipt = &params["createReceipt"];
+    // init/create 沿用 createReceipt；turn 任务以 turnReceipt 替代，两类回执互斥。
+    // turn 回执键须由 binder_turn 协调的合同 schema 放行；旧 init/create 路径字节保持不变。
+    let (receipt_key, receipt_value) = if params["turnReceipt"].is_object() {
+        if params["createReceipt"].is_object() {
+            return Err(wire::SCOPE_MISMATCH.into());
+        }
+        ("turnReceipt", params["turnReceipt"].clone())
+    } else {
+        ("createReceipt", params["createReceipt"].clone())
+    };
     let published = lease.publish(image, image_hash, deadline, |candidate| {
         let phase = match candidate.phase {
             VerificationPhase::Candidate => "candidate",
@@ -175,8 +186,9 @@ pub fn publish_image(
         let mut expected = json!({
             "ticket":ticket, "phase":phase, "verifyId":Uuid::new_v4().to_string(),
             "generation":candidate.generation.to_string(), "imageHash":candidate.image_hash,
-            "migrationsHash":candidate.migrations_hash, "createReceipt":receipt,
+            "migrationsHash":candidate.migrations_hash,
         });
+        expected[receipt_key] = receipt_value.clone();
         let bytes = Request::encode(
             Operation::VerifyImage,
             request.request_id(),
@@ -195,22 +207,23 @@ pub fn publish_image(
         if data != expected {
             return Err(wire::IDENTITY_MISMATCH.into());
         }
-        let verified_receipt = data["createReceipt"].as_object().map(|fields| CreateReceipt {
-            local_session_id: fields["localSessionId"].as_str().expect("已校验回执").into(),
-            upstream_session_id: fields["upstreamSessionId"].as_str().expect("已校验回执").into(),
-            original_request_hash: fields["originalRequestHash"].as_str().expect("已校验回执").into(),
-        });
+        // 回显与原值逐字节一致后才按选择键还原；另一键保持空。
+        let create_receipt = CreateReceipt::from_json_opt(&data["createReceipt"])?;
+        let turn_receipt = TurnReceipt::from_json_opt(&data["turnReceipt"])?;
         Ok(ImageVerification {
             generation: candidate.generation,
             image_hash: candidate.image_hash.into(),
             migrations_hash: candidate.migrations_hash.into(),
-            create_receipt: verified_receipt,
+            create_receipt,
+            turn_receipt,
         })
     })?;
-    let envelope = request.reply(json!({
+    let mut data = json!({
         "ticket":ticket, "generation":published.committed.generation.to_string(),
-        "imageHash":published.committed.image_hash, "createReceipt":receipt,
-    }))?;
+        "imageHash":published.committed.image_hash,
+    });
+    data[receipt_key] = receipt_value;
+    let envelope = request.reply(data)?;
     Ok((envelope, published))
 }
 

@@ -2,7 +2,7 @@ diff --git a/packages/opencode/src/session/message-write-core.ts b/packages/open
 new file mode 100644
 --- /dev/null
 +++ b/packages/opencode/src/session/message-write-core.ts
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,47 @@
 +import { MessageTable, PartTable } from "./session.sql"
 +import type { Database } from "../storage/db"
 +
@@ -14,6 +14,27 @@ new file mode 100644
 +  return db.insert(MessageTable)
 +    .values({ id: row.id, session_id: row.sessionID, time_created: row.time_created, data: row.data as any })
 +    .onConflictDoUpdate({ target: MessageTable.id, set: { data: row.data as any } })
++    .run()
++}
++
++export function insertMessageRow(
++  db: Database.TxOrDb,
++  row: { id: string; sessionID: string; time_created: number; data: Record<string, unknown> },
++) {
++  return db.insert(MessageTable)
++    .values({ id: row.id, session_id: row.sessionID, time_created: row.time_created, data: row.data as any })
++    .run()
++}
++
++export function insertPartRow(
++  db: Database.TxOrDb,
++  row: { id: string; messageID: string; sessionID: string; time_created: number; data: Record<string, unknown> },
++) {
++  return db.insert(PartTable)
++    .values({
++      id: row.id, message_id: row.messageID, session_id: row.sessionID,
++      time_created: row.time_created, data: row.data as any,
++    })
 +    .run()
 +}
 +
@@ -119,7 +140,7 @@ diff --git a/packages/opencode/src/session/gamegen-turn.ts b/packages/opencode/s
 new file mode 100644
 --- /dev/null
 +++ b/packages/opencode/src/session/gamegen-turn.ts
-@@ -0,0 +1,377 @@
+@@ -0,0 +1,381 @@
 +import { createHash } from "node:crypto"
 +import type { LanguageModelV3 } from "@ai-sdk/provider"
 +import { and, eq } from "drizzle-orm/sql/expressions/conditions"
@@ -131,7 +152,7 @@ new file mode 100644
 +import { GameGenOfflineCreate } from "./gamegen-offline.sql"
 +import { GameGenTurnResult, GameGenTurnStart } from "./gamegen-turn.sql"
 +import { identity, verifyBoundSession } from "./offline-store"
-+import { writeMessageRow, writePartRow } from "./message-write-core"
++import { insertMessageRow, insertPartRow } from "./message-write-core"
 +
 +const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
 +const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/)
@@ -145,7 +166,7 @@ new file mode 100644
 +  localSessionId: uuid,
 +  upstreamSessionId: sessionID,
 +  userMessageId: messageID,
-+  userText: z.string().min(1).max(8192),
++  userText: z.string().min(1).refine((value) => Buffer.byteLength(value, "utf8") <= 8192, "userText UTF-8 超过 8192 字节"),
 +  modelCallId: uuid,
 +  inputHash: digest,
 +  grantHash: digest,
@@ -345,6 +366,10 @@ new file mode 100644
 +    eq(GameGenTurnStart.user_message_id, input.userMessageId),
 +  )).get()
 +  if (occupied || occupiedCall || occupiedMessage) throw new GameGenTurnConflict()
++  // 同一事务先拒绝既有消息 ID，禁止 upsert 覆盖其他会话的消息。
++  if (tx.select({ id: MessageTable.id }).from(MessageTable).where(eq(MessageTable.id, input.userMessageId)).get()) {
++    throw new GameGenTurnConflict()
++  }
 +  const now = Date.now()
 +  const userPart = Identifier.ascending("part") as PartID
 +  const userData = {
@@ -355,13 +380,13 @@ new file mode 100644
 +    system: [],
 +    tools: {},
 +  }
-+  writeMessageRow(tx, {
++  insertMessageRow(tx, {
 +    id: input.userMessageId,
 +    sessionID: input.upstreamSessionId,
 +    time_created: now,
 +    data: userData,
 +  })
-+  writePartRow(tx, {
++  insertPartRow(tx, {
 +    id: userPart,
 +    messageID: input.userMessageId,
 +    sessionID: input.upstreamSessionId,
@@ -452,10 +477,10 @@ new file mode 100644
 +    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
 +    finish: "stop",
 +  }
-+  writeMessageRow(tx, {
++  insertMessageRow(tx, {
 +    id: assistantID, sessionID: start.upstream_session_id, time_created: now, data: assistantData,
 +  })
-+  writePartRow(tx, {
++  insertPartRow(tx, {
 +    id: partID, messageID: assistantID, sessionID: start.upstream_session_id,
 +    time_created: now, data: { type: "text", text: parsed.proposalJson },
 +  })

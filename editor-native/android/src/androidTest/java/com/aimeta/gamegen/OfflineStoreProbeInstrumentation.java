@@ -77,7 +77,7 @@ public final class OfflineStoreProbeInstrumentation extends Instrumentation {
                 JSONObject attachParams = new JSONObject();
                 attachParams.put("handshakeId", handshakeId);
                 attachParams.put("challenge", callback.challenge);
-                attachParams.put("policyHash", "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763");
+                attachParams.put("policyHash", "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0");
                 attachParams.put("closureHash", callback.closureHash);
                 attachParams.put("migrationsHash", callback.migrationsHash);
                 attach.put("params", attachParams);

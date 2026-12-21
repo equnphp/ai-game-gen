@@ -135,7 +135,7 @@ public final class OfflineStoreControl {
                 && current.handshakeId.equals(text(params, "handshakeId"))
                 && current.assets.closureHash.equals(text(params, "closureHash"))
                 && current.assets.migrationsHash.equals(text(params, "migrationsHash"))
-                && "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763".equals(text(params, "policyHash"))
+                && "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0".equals(text(params, "policyHash"))
                 && text(params, "challenge").matches("[0-9a-f]{64}"), SCOPE);
         require(store.asBinder() != null && callbackDescriptor(store), MISMATCH);
         byte[] confirm = storeRequestEnvelope("confirm", requestId, epoch, bindingHash, new LinkedHashMap<>(params));

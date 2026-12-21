@@ -1,4 +1,5 @@
 //! 可信宿主保存隔离 OpenCode 的数据库映像。宿主只校验 BLOB，SQLite 始终由隔离 worker 打开。
+//! turn 两阶段发布复用 image_publish 事务，并在同一事务登记 TurnReceipt 账本。
 
 use super::{Result, android_journal, android_pie_wire::stable_binding, android_wire as wire};
 use crate::{
@@ -45,6 +46,29 @@ CREATE TABLE image_publish(
     UNIQUE(store_id, upstream_id),
     CHECK ((local_id IS NULL) = (upstream_id IS NULL))
 ) STRICT;";
+/// turn 账本与 image_publish 同事务登记；start/result 各一笔且 result 必须沿用 start 身份。
+const TURN_SCHEMA: &str = "
+CREATE TABLE turn_receipt(
+    store_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    task TEXT NOT NULL CHECK(task IN ('persistTurnStart','persistTurnResult')),
+    turn_id TEXT NOT NULL,
+    start_request_id TEXT NOT NULL,
+    plan_hash TEXT NOT NULL,
+    user_message_id TEXT NOT NULL,
+    assistant_message_id TEXT,
+    result_hash TEXT,
+    generation INTEGER NOT NULL CHECK(generation > 0),
+    image_hash TEXT NOT NULL,
+    PRIMARY KEY(store_id, request_id),
+    UNIQUE(store_id, turn_id, task),
+    UNIQUE(store_id, assistant_message_id),
+    UNIQUE(store_id, result_hash),
+    FOREIGN KEY(store_id, request_id) REFERENCES image_publish(store_id, request_id),
+    CHECK ((task = 'persistTurnStart' AND assistant_message_id IS NULL AND result_hash IS NULL)
+        OR (task = 'persistTurnResult' AND assistant_message_id IS NOT NULL AND result_hash IS NOT NULL))
+) STRICT;";
 
 pub struct AndroidImageStore {
     db: Sqlite,
@@ -63,12 +87,129 @@ pub struct CreateReceipt {
     pub original_request_hash: String,
 }
 
+impl CreateReceipt {
+    /// 回执为空(null/非对象)时返回 None；对象形态只严格取三字段。
+    pub(super) fn from_json_opt(value: &Value) -> Result<Option<Self>> {
+        let Some(fields) = value.as_object() else {
+            return Ok(None);
+        };
+        let text = |name: &str| -> Result<String> {
+            fields[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| wire::INVALID_REQUEST.into())
+        };
+        Ok(Some(Self {
+            local_session_id: text("localSessionId")?,
+            upstream_session_id: text("upstreamSessionId")?,
+            original_request_hash: text("originalRequestHash")?,
+        }))
+    }
+}
+
+/// turn 两阶段任务形态：start 固定用户消息身份，result 追加助手消息与结果摘要。
+pub const TURN_START_TASK: &str = "persistTurnStart";
+pub const TURN_RESULT_TASK: &str = "persistTurnResult";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnReceipt {
+    pub task: &'static str,
+    pub turn_id: String,
+    pub start_request_id: String,
+    pub plan_hash: String,
+    pub user_message_id: String,
+    pub assistant_message_id: Option<String>,
+    pub result_hash: Option<String>,
+}
+
+impl TurnReceipt {
+    /// 严格校验字段格式与任务形态；start 与 result 的可空字段互斥。
+    pub fn validate(&self) -> Result<()> {
+        let result = match self.task {
+            TURN_START_TASK => false,
+            TURN_RESULT_TASK => true,
+            _ => return Err(wire::INVALID_REQUEST.into()),
+        };
+        if !uuid_text(&self.turn_id)
+            || !uuid_text(&self.start_request_id)
+            || !sha256(&self.plan_hash)
+            || result != self.assistant_message_id.is_some()
+            || result != self.result_hash.is_some()
+        {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        super::check_upstream_id(&self.user_message_id, "msg")?;
+        if let Some(id) = &self.assistant_message_id {
+            super::check_upstream_id(id, "msg")?;
+        }
+        if let Some(hash) = &self.result_hash {
+            if !sha256(hash) {
+                return Err(wire::INVALID_REQUEST.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// 只接受恰好七个回执键；多键、缺键或类型不符一律拒绝。
+    pub fn from_json(value: &Value) -> Result<Self> {
+        let fields = value
+            .as_object()
+            .filter(|fields| fields.len() == 7)
+            .ok_or(wire::INVALID_REQUEST)?;
+        for name in ["task", "turnId", "startRequestId", "planHash", "userMessageId", "assistantMessageId", "resultHash"] {
+            if !fields.contains_key(name) {
+                return Err(wire::INVALID_REQUEST.into());
+            }
+        }
+        let task = match fields["task"].as_str() {
+            Some(TURN_START_TASK) => TURN_START_TASK,
+            Some(TURN_RESULT_TASK) => TURN_RESULT_TASK,
+            _ => return Err(wire::INVALID_REQUEST.into()),
+        };
+        let text = |name: &str| -> Result<String> {
+            fields[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| wire::INVALID_REQUEST.into())
+        };
+        let receipt = Self {
+            task,
+            turn_id: text("turnId")?,
+            start_request_id: text("startRequestId")?,
+            plan_hash: text("planHash")?,
+            user_message_id: text("userMessageId")?,
+            assistant_message_id: fields["assistantMessageId"].as_str().map(str::to_owned),
+            result_hash: fields["resultHash"].as_str().map(str::to_owned),
+        };
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
+    /// 回执为空(null)时返回 None；其余形态交给 from_json 严格还原。
+    pub fn from_json_opt(value: &Value) -> Result<Option<Self>> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(Self::from_json(value)?))
+    }
+
+    /// 发布/核验载荷中的规范回执形态；键序由 binder 的 canonical encode 统一。
+    pub fn to_json(&self) -> Value {
+        json!({
+            "task":self.task,"turnId":self.turn_id,"startRequestId":self.start_request_id,
+            "planHash":self.plan_hash,"userMessageId":self.user_message_id,
+            "assistantMessageId":self.assistant_message_id,"resultHash":self.result_hash,
+        })
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Published {
     pub request_id: String,
     pub generation: u64,
     pub image_hash: String,
     pub create_receipt: Option<CreateReceipt>,
+    pub turn_receipt: Option<TurnReceipt>,
 }
 
 /// 成功回执出库后，外层事务仍持有槽锁直到远端结果核验结束。
@@ -83,12 +224,16 @@ pub enum Intent<'a> {
     Read,
     Init,
     Create { local_session_id: &'a str },
+    TurnStart { receipt: &'a TurnReceipt },
+    TurnResult { receipt: &'a TurnReceipt },
 }
 
 enum CheckoutIntent {
     Read,
     Init,
     Create(String),
+    TurnStart(TurnReceipt),
+    TurnResult(TurnReceipt),
 }
 
 /// 只由已鉴权的 Binder 连接创建。死亡通知与最终发布共用同一把锁。
@@ -146,6 +291,7 @@ pub struct ImageVerification {
     pub image_hash: String,
     pub migrations_hash: String,
     pub create_receipt: Option<CreateReceipt>,
+    pub turn_receipt: Option<TurnReceipt>,
 }
 
 pub struct Candidate<'a> {
@@ -205,9 +351,15 @@ impl AndroidImageStore {
             match (scalar(db, "PRAGMA application_id")?, scalar(db, "PRAGMA user_version")?) {
                 (0, 0) if scalar(db, "SELECT count(*) FROM sqlite_schema")? == 0 => {
                     db.exec(SCHEMA)?;
-                    db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=1;"))?;
+                    db.exec(TURN_SCHEMA)?;
+                    db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=2;"))?;
                 }
-                (APPLICATION_ID, 1) => {}
+                // v1→v2 迁移只追加 turn 账本，既有映像与 create 发布历史保持原值。
+                (APPLICATION_ID, 1) => {
+                    db.exec(TURN_SCHEMA)?;
+                    db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=2;"))?;
+                }
+                (APPLICATION_ID, 2) => {}
                 _ => return Err(wire::UNAVAILABLE.into()),
             }
             let fields = [json!(installation), json!(binding_hash), json!(migrations_hash)];
@@ -299,6 +451,27 @@ impl AndroidImageStore {
         Ok(digest(&bytes))
     }
 
+    /// turn 原写命令摘要：固定 binding、请求号与回执全字段，防止字段跨请求换用。
+    pub fn turn_request_hash(&self, request_id: &str, receipt: &TurnReceipt) -> Result<String> {
+        receipt.validate()?;
+        if !uuid_text(request_id) {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        let bytes = serde_json::to_vec(&(
+            &self.binding,
+            receipt.task,
+            request_id,
+            &receipt.turn_id,
+            &receipt.start_request_id,
+            &receipt.plan_hash,
+            &receipt.user_message_id,
+            &receipt.assistant_message_id,
+            &receipt.result_hash,
+        ))
+        .map_err(|_| wire::INVALID_REQUEST)?;
+        Ok(digest(&bytes))
+    }
+
     /// 账本行只证明宿主已持久发布。向 Binder 确认 known 前，还须在当前已提交映像复查同库行。
     pub fn published(&self, request_id: &str, request_hash: &str) -> Result<Option<Published>> {
         if !uuid_text(request_id) || !sha256(request_hash) {
@@ -332,12 +505,55 @@ impl AndroidImageStore {
                     }
                     _ => return Err(wire::UNAVAILABLE.into()),
                 };
+                let turn_receipt = self.turn_receipt(request_id, request_hash)?;
                 Ok(Some(Published {
                     request_id: request_id.into(),
                     generation,
                     image_hash: image_hash.into(),
                     create_receipt,
+                    turn_receipt,
                 }))
+            }
+            _ => Err(wire::UNAVAILABLE.into()),
+        }
+    }
+
+    /// 同请求号登记的 turn 回执；缺行视为无 turn 任务，行存在则严格还原。
+    fn turn_receipt(&self, request_id: &str, request_hash: &str) -> Result<Option<TurnReceipt>> {
+        let rows = self.db.query(
+            "SELECT request_hash,task,turn_id,start_request_id,plan_hash,user_message_id,assistant_message_id,result_hash
+             FROM turn_receipt WHERE store_id=? AND request_id=?",
+            &[json!(self.store_id), json!(request_id)],
+        )?;
+        match rows.as_slice() {
+            [] => Ok(None),
+            [row] => {
+                if row[0] != request_hash {
+                    return Err(wire::CONFLICT.into());
+                }
+                let task = match row[1].as_str() {
+                    Some(TURN_START_TASK) => TURN_START_TASK,
+                    Some(TURN_RESULT_TASK) => TURN_RESULT_TASK,
+                    _ => return Err(wire::UNAVAILABLE.into()),
+                };
+                let text = |index: usize| -> Result<String> {
+                    row[index]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| wire::UNAVAILABLE.into())
+                };
+                let receipt = TurnReceipt {
+                    task,
+                    turn_id: text(2)?,
+                    start_request_id: text(3)?,
+                    plan_hash: text(4)?,
+                    user_message_id: text(5)?,
+                    assistant_message_id: row[6].as_str().map(str::to_owned),
+                    result_hash: row[7].as_str().map(str::to_owned),
+                };
+                // 宿主自有账本形态被破坏属于不可用，而不是无效请求。
+                receipt.validate().map_err(|_| wire::UNAVAILABLE.to_owned())?;
+                Ok(Some(receipt))
             }
             _ => Err(wire::UNAVAILABLE.into()),
         }
@@ -355,10 +571,18 @@ impl AndroidImageStore {
         if !uuid_text(request_id) || !sha256(request_hash) {
             return Err(wire::INVALID_REQUEST.into());
         }
-        if let Intent::Create { local_session_id } = intent {
-            if self.create_request_hash(request_id, local_session_id)? != request_hash {
-                return Err(wire::CONFLICT.into());
+        match intent {
+            Intent::Create { local_session_id } => {
+                if self.create_request_hash(request_id, local_session_id)? != request_hash {
+                    return Err(wire::CONFLICT.into());
+                }
             }
+            Intent::TurnStart { receipt } | Intent::TurnResult { receipt } => {
+                if self.turn_request_hash(request_id, receipt)? != request_hash {
+                    return Err(wire::CONFLICT.into());
+                }
+            }
+            _ => {}
         }
         node(&self.lock_path, false)?;
         let lock = OpenOptions::new()
@@ -379,6 +603,10 @@ impl AndroidImageStore {
         if matches!(intent, Intent::Init) != (generation == 0) {
             return Err(wire::SCOPE_MISMATCH.into());
         }
+        // turn 必须发生在已初始化的会话映像之上。
+        if generation == 0 && matches!(intent, Intent::TurnStart { .. } | Intent::TurnResult { .. }) {
+            return Err(wire::SCOPE_MISMATCH.into());
+        }
         let image = match &image_hash {
             None => Vec::new(),
             Some(hash) => self.read_committed_image(generation, hash)?,
@@ -392,6 +620,8 @@ impl AndroidImageStore {
                 Intent::Create { local_session_id } => {
                     CheckoutIntent::Create(local_session_id.into())
                 }
+                Intent::TurnStart { receipt } => CheckoutIntent::TurnStart(receipt.clone()),
+                Intent::TurnResult { receipt } => CheckoutIntent::TurnResult(receipt.clone()),
             },
             request_id: request_id.into(),
             request_hash: request_hash.into(),
@@ -481,17 +711,22 @@ impl Checkout<'_> {
             image,
             migrations_hash: &self.store.migrations_hash,
         })?;
-        match (&self.intent, &verified.create_receipt) {
-            (CheckoutIntent::Init, None) => {}
-            (CheckoutIntent::Create(local_session_id), Some(receipt))
+        match (&self.intent, &verified.create_receipt, &verified.turn_receipt) {
+            (CheckoutIntent::Init, None, None) => {}
+            (CheckoutIntent::Create(local_session_id), Some(receipt), None)
                 if &receipt.local_session_id == local_session_id
                     && receipt.original_request_hash == self.request_hash =>
             {
                 super::check_upstream_id(&receipt.upstream_session_id, "ses")?;
             }
+            // turn 回执必须与领取时的意图逐字段一致。
+            (CheckoutIntent::TurnStart(expected), None, Some(receipt))
+            | (CheckoutIntent::TurnResult(expected), None, Some(receipt))
+                if receipt == expected => {}
             _ => return Err(wire::CONFLICT.into()),
         }
         let receipt = verified.create_receipt;
+        let turn_receipt = verified.turn_receipt;
         // 只在提交时持有代次锁，避免耗时验证挡住死亡通知。
         let active = self.epoch.claim()?;
         check_deadline(deadline)?;
@@ -510,6 +745,34 @@ impl Checkout<'_> {
                     return Err(wire::CONFLICT.into());
                 }
             }
+            // turn 账本约束：start 与 result 各一笔；result 必须沿用同 start 身份。
+            match (&self.intent, &turn_receipt) {
+                (CheckoutIntent::TurnStart(_), Some(row)) => {
+                    let occupied = db.query(
+                        "SELECT 1 FROM turn_receipt WHERE store_id=? AND turn_id=?",
+                        &[json!(self.store.store_id), json!(row.turn_id)],
+                    )?;
+                    if !occupied.is_empty() {
+                        return Err(wire::CONFLICT.into());
+                    }
+                }
+                (CheckoutIntent::TurnResult(_), Some(row)) => {
+                    let started = db.query(
+                        "SELECT 1 FROM turn_receipt WHERE store_id=? AND task=? AND turn_id=?
+                         AND start_request_id=? AND plan_hash=? AND user_message_id=?",
+                        &[json!(self.store.store_id), json!(TURN_START_TASK), json!(row.turn_id),
+                          json!(row.start_request_id), json!(row.plan_hash), json!(row.user_message_id)],
+                    )?;
+                    let done = db.query(
+                        "SELECT 1 FROM turn_receipt WHERE store_id=? AND task=? AND turn_id=?",
+                        &[json!(self.store.store_id), json!(TURN_RESULT_TASK), json!(row.turn_id)],
+                    )?;
+                    if started.is_empty() || !done.is_empty() {
+                        return Err(wire::CONFLICT.into());
+                    }
+                }
+                _ => {}
+            }
             // 比较前代、写原始 BLOB 和原请求收据都在同一 IMMEDIATE 事务。
             db.run_blob_bounded(
                 "UPDATE image_store SET generation=?,image_hash=?,image=?
@@ -527,6 +790,17 @@ impl Checkout<'_> {
                   json!(generation),json!(image_hash),json!(receipt.as_ref().map(|row| &row.local_session_id)),
                   json!(receipt.as_ref().map(|row| &row.upstream_session_id))],
             )?;
+            // turn 账本在 image_publish 之后登记，外键指向同一发布行。
+            if let Some(row) = &turn_receipt {
+                db.run(
+                    "INSERT INTO turn_receipt(store_id,request_id,request_hash,task,turn_id,start_request_id,plan_hash,user_message_id,assistant_message_id,result_hash,generation,image_hash)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    &[json!(self.store.store_id),json!(self.request_id),json!(self.request_hash),
+                      json!(row.task),json!(row.turn_id),json!(row.start_request_id),json!(row.plan_hash),
+                      json!(row.user_message_id),json!(row.assistant_message_id),json!(row.result_hash),
+                      json!(generation),json!(image_hash)],
+                )?;
+            }
             Ok(())
         })?;
         drop(active);
@@ -535,6 +809,7 @@ impl Checkout<'_> {
             generation,
             image_hash: image_hash.into(),
             create_receipt: receipt,
+            turn_receipt,
         };
         check_deadline(deadline)?;
         self.epoch.require_active()?;
@@ -551,7 +826,9 @@ impl Checkout<'_> {
             image: &image,
             migrations_hash: &self.store.migrations_hash,
         })?;
-        if readback.create_receipt != committed.create_receipt {
+        if readback.create_receipt != committed.create_receipt
+            || readback.turn_receipt != committed.turn_receipt
+        {
             return Err(wire::IDENTITY_MISMATCH.into());
         }
         let _active = self.epoch.claim()?;
@@ -715,6 +992,7 @@ mod tests {
                 image_hash: candidate.image_hash.into(),
                 migrations_hash: candidate.migrations_hash.into(),
                 create_receipt,
+                turn_receipt: None,
             })
         };
         let deadline = || Instant::now() + std::time::Duration::from_secs(15);
@@ -934,5 +1212,313 @@ mod tests {
         let head = preparation.finish(&finished).unwrap();
         assert_eq!(head.bytes, image.len());
         assert_eq!(head.image_hash, hash);
+    }
+
+    #[test]
+    fn turn_receipts_validate_task_shapes_and_json_round_trip() {
+        let start = TurnReceipt {
+            task: TURN_START_TASK,
+            turn_id: "66666666-6666-4666-8666-666666666666".into(),
+            start_request_id: "77777777-7777-4777-8777-777777777777".into(),
+            plan_hash: format!("sha256:{}", "a".repeat(64)),
+            user_message_id: "msg_user".into(),
+            assistant_message_id: None,
+            result_hash: None,
+        };
+        start.validate().unwrap();
+        assert_eq!(TurnReceipt::from_json(&start.to_json()).unwrap(), start);
+        let result = TurnReceipt {
+            task: TURN_RESULT_TASK,
+            assistant_message_id: Some("msg_reply".into()),
+            result_hash: Some(format!("sha256:{}", "b".repeat(64))),
+            ..start.clone()
+        };
+        result.validate().unwrap();
+        assert_eq!(TurnReceipt::from_json(&result.to_json()).unwrap(), result);
+        // start 不得携带助手侧字段，result 不得缺失任一字段。
+        assert!(TurnReceipt {
+            assistant_message_id: Some("msg_reply".into()),
+            result_hash: None,
+            ..start.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(TurnReceipt {
+            assistant_message_id: None,
+            result_hash: Some(format!("sha256:{}", "b".repeat(64))),
+            ..start.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(TurnReceipt { task: "persistTurnReset", ..start.clone() }.validate().is_err());
+        assert!(TurnReceipt { plan_hash: "sha256:nothex".into(), ..start.clone() }.validate().is_err());
+        assert!(TurnReceipt { user_message_id: "ses_wrong_prefix".into(), ..start.clone() }.validate().is_err());
+        assert!(TurnReceipt { turn_id: "not-a-uuid".into(), ..start.clone() }.validate().is_err());
+        // JSON 还原严格：多键、缺键、类型不符一律拒绝。
+        let mut extra = start.to_json();
+        extra["extra"] = json!(1);
+        assert!(TurnReceipt::from_json(&extra).is_err());
+        let mut missing = start.to_json();
+        missing.as_object_mut().unwrap().remove("planHash");
+        assert!(TurnReceipt::from_json(&missing).is_err());
+        assert!(TurnReceipt::from_json(&json!("not an object")).is_err());
+        assert!(TurnReceipt::from_json_opt(&Value::Null).unwrap().is_none());
+        assert!(TurnReceipt::from_json_opt(&start.to_json()).unwrap().is_some());
+    }
+
+    fn turn_test_env(
+        bundle: &std::ffi::OsStr,
+    ) -> (CoreHost, PathBuf, wire::HandshakeScope, wire::InstalledBinding, String) {
+        let uid = || Uuid::new_v4().to_string();
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("out")
+            .join(format!("opencode-pie-turn-test-{}", uid()));
+        let projects = directory.join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let core = CoreHost::open(Path::new(bundle), &projects).unwrap();
+        let scope = wire::HandshakeScope {
+            local_principal_id: uid(),
+            project_id: uid(),
+            service_store_id: uid(),
+        };
+        let installed = wire::InstalledBinding {
+            schema: "gg-android-opencode-installed-binding/1".into(),
+            deployment: Deployment::Preinstalled,
+            package_name: "com.aimeta.gamegen".into(),
+            service_class: "com.aimeta.gamegen.OpenCodeService".into(),
+            signer_sha256: digest(b"test cert"),
+            runtime_artifact_sha256: digest(b"test runtime"),
+            binding: RuntimeBinding {
+                component_id: "opencode".into(),
+                generation: "d1".into(),
+                runtime_build: "r1".into(),
+                aidl_sha256: AIDL_SHA256.into(),
+                open_api_sha256: OPENAPI_SHA256.into(),
+            },
+        };
+        let migrations = digest(b"turn synthetic migrations");
+        (core, directory, scope, installed, migrations)
+    }
+
+    fn turn_test_image(core: &CoreHost, directory: &Path) -> (Vec<u8>, String) {
+        let source = directory.join("turn-image.sqlite");
+        let sqlite = Sqlite::open(
+            SqliteApi::from_provider(core.sqlite_provider().unwrap()).unwrap(),
+            &source,
+            true,
+            false,
+        )
+        .unwrap();
+        sqlite
+            .exec("CREATE TABLE source(value BLOB); INSERT INTO source VALUES(zeroblob(600000));")
+            .unwrap();
+        drop(sqlite);
+        let image = std::fs::read(source).unwrap();
+        let hash = digest(&image);
+        (image, hash)
+    }
+
+    /// 固定回执的核验器；候选与提交回读都原样确认。
+    fn turn_verified(
+        receipt: Option<TurnReceipt>,
+    ) -> impl FnMut(Candidate<'_>) -> Result<ImageVerification> {
+        move |candidate: Candidate<'_>| {
+            Ok(ImageVerification {
+                generation: candidate.generation,
+                image_hash: candidate.image_hash.into(),
+                migrations_hash: candidate.migrations_hash.into(),
+                create_receipt: None,
+                turn_receipt: receipt.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn turn_start_and_result_publish_in_order_without_republish() {
+        let Some(bundle) = std::env::var_os("GG_TEST_NATIVE_BUNDLE") else {
+            eprintln!("skipped: GG_TEST_NATIVE_BUNDLE 未设置");
+            return;
+        };
+        let uid = || Uuid::new_v4().to_string();
+        let (core, directory, scope, installed, migrations) = turn_test_env(&bundle);
+        let (image, image_hash) = turn_test_image(&core, &directory);
+        let open =
+            || AndroidImageStore::open(&core, &directory, &installed, &scope, &migrations).unwrap();
+        let store = open();
+        let epoch = ActiveEpoch::new(uid()).unwrap();
+        let deadline = || Instant::now() + std::time::Duration::from_secs(15);
+        // 先建立第 1 代：turn 必须发生在已有会话映像之上。
+        let init = uid();
+        let init_hash = digest(b"init");
+        let lease = store.checkout(Intent::Init, &init, &init_hash, &epoch).unwrap();
+        let published = lease
+            .publish(&image, &image_hash, deadline(), turn_verified(None))
+            .unwrap();
+        assert_eq!(published.committed.generation, 1);
+        drop(published);
+
+        let start = TurnReceipt {
+            task: TURN_START_TASK,
+            turn_id: uid(),
+            start_request_id: uid(),
+            plan_hash: digest(b"turn plan"),
+            user_message_id: "msg_user".into(),
+            assistant_message_id: None,
+            result_hash: None,
+        };
+        let start_id = uid();
+        let start_hash = store.turn_request_hash(&start_id, &start).unwrap();
+        // 原请求摘要不匹配时不得领取写租约。
+        assert!(matches!(
+            store.checkout(Intent::TurnStart { receipt: &start }, &start_id, &digest(b"wrong"), &epoch),
+            Err(code) if code == wire::CONFLICT
+        ));
+        // 核验器回执与意图不一致被拒，账本不落行。
+        let tampered = TurnReceipt { user_message_id: "msg_other".into(), ..start.clone() };
+        let lease = store
+            .checkout(Intent::TurnStart { receipt: &start }, &start_id, &start_hash, &epoch)
+            .unwrap();
+        assert_eq!(
+            lease
+                .publish(&image, &image_hash, deadline(), turn_verified(Some(tampered)))
+                .unwrap_err(),
+            wire::CONFLICT
+        );
+        assert!(store.published(&start_id, &start_hash).unwrap().is_none());
+        // 正常 start：第 2 代并登记回执。
+        let lease = store
+            .checkout(Intent::TurnStart { receipt: &start }, &start_id, &start_hash, &epoch)
+            .unwrap();
+        let published = lease
+            .publish(&image, &image_hash, deadline(), turn_verified(Some(start.clone())))
+            .unwrap();
+        assert_eq!(published.committed.generation, 2);
+        assert_eq!(published.committed.turn_receipt, Some(start.clone()));
+        drop(published);
+        // 同 turnId 重复 start（换请求号）在提交事务内被拒。
+        let dup_start_id = uid();
+        let dup_start_hash = store.turn_request_hash(&dup_start_id, &start).unwrap();
+        let dup = store
+            .checkout(Intent::TurnStart { receipt: &start }, &dup_start_id, &dup_start_hash, &epoch)
+            .unwrap();
+        assert_eq!(
+            dup.publish(&image, &image_hash, deadline(), turn_verified(Some(start.clone())))
+                .unwrap_err(),
+            wire::CONFLICT
+        );
+        assert!(store.published(&dup_start_id, &dup_start_hash).unwrap().is_none());
+        // 未 start 的 turn 直接 result 被拒。
+        let orphan = TurnReceipt {
+            task: TURN_RESULT_TASK,
+            turn_id: uid(),
+            assistant_message_id: Some("msg_orphan".into()),
+            result_hash: Some(digest(b"orphan result")),
+            ..start.clone()
+        };
+        let orphan_id = uid();
+        let orphan_hash = store.turn_request_hash(&orphan_id, &orphan).unwrap();
+        let orphan_lease = store
+            .checkout(Intent::TurnResult { receipt: &orphan }, &orphan_id, &orphan_hash, &epoch)
+            .unwrap();
+        assert_eq!(
+            orphan_lease
+                .publish(&image, &image_hash, deadline(), turn_verified(Some(orphan.clone())))
+                .unwrap_err(),
+            wire::CONFLICT
+        );
+        assert!(store.published(&orphan_id, &orphan_hash).unwrap().is_none());
+        // 正常 result：沿用 start 身份，第 3 代。
+        let result = TurnReceipt {
+            task: TURN_RESULT_TASK,
+            assistant_message_id: Some("msg_reply".into()),
+            result_hash: Some(digest(b"turn result")),
+            ..start.clone()
+        };
+        let result_id = uid();
+        let result_hash = store.turn_request_hash(&result_id, &result).unwrap();
+        let lease = store
+            .checkout(Intent::TurnResult { receipt: &result }, &result_id, &result_hash, &epoch)
+            .unwrap();
+        let published = lease
+            .publish(&image, &image_hash, deadline(), turn_verified(Some(result.clone())))
+            .unwrap();
+        assert_eq!(published.committed.generation, 3);
+        assert_eq!(published.committed.turn_receipt, Some(result.clone()));
+        drop(published);
+        // 同 turnId 重复 result 被拒。
+        let dup_result_id = uid();
+        let dup_result_hash = store.turn_request_hash(&dup_result_id, &result).unwrap();
+        let dup = store
+            .checkout(Intent::TurnResult { receipt: &result }, &dup_result_id, &dup_result_hash, &epoch)
+            .unwrap();
+        assert_eq!(
+            dup.publish(&image, &image_hash, deadline(), turn_verified(Some(result.clone())))
+                .unwrap_err(),
+            wire::CONFLICT
+        );
+        // 重开后 start/result 两笔回执连同代次都可复查。
+        drop(store);
+        let reopened = open();
+        let row = reopened.published(&start_id, &start_hash).unwrap().unwrap();
+        assert_eq!(row.generation, 2);
+        assert_eq!(row.turn_receipt, Some(start.clone()));
+        assert!(row.create_receipt.is_none());
+        let row = reopened.published(&result_id, &result_hash).unwrap().unwrap();
+        assert_eq!(row.generation, 3);
+        assert_eq!(row.turn_receipt, Some(result));
+    }
+
+    #[test]
+    fn v1_store_migrates_to_turn_receipts_without_rewrite() {
+        let Some(bundle) = std::env::var_os("GG_TEST_NATIVE_BUNDLE") else {
+            eprintln!("skipped: GG_TEST_NATIVE_BUNDLE 未设置");
+            return;
+        };
+        let uid = || Uuid::new_v4().to_string();
+        let (core, directory, scope, installed, migrations) = turn_test_env(&bundle);
+        let (image, image_hash) = turn_test_image(&core, &directory);
+        let store = AndroidImageStore::open(&core, &directory, &installed, &scope, &migrations).unwrap();
+        let epoch = ActiveEpoch::new(uid()).unwrap();
+        let deadline = || Instant::now() + std::time::Duration::from_secs(15);
+        let init = uid();
+        let init_hash = digest(b"init");
+        let lease = store.checkout(Intent::Init, &init, &init_hash, &epoch).unwrap();
+        lease
+            .publish(&image, &image_hash, deadline(), turn_verified(None))
+            .unwrap();
+        // 降级为 v1 形态模拟旧库：移除 turn 账本并回拨版本号。
+        store.db.exec("DROP TABLE turn_receipt; PRAGMA user_version=1;").unwrap();
+        drop(store);
+        // 重开触发 v1→v2 迁移：第 1 代历史保持原值。
+        let migrated = AndroidImageStore::open(&core, &directory, &installed, &scope, &migrations).unwrap();
+        let row = migrated.published(&init, &init_hash).unwrap().unwrap();
+        assert_eq!(row.generation, 1);
+        assert_eq!(row.image_hash, image_hash);
+        assert!(row.create_receipt.is_none() && row.turn_receipt.is_none());
+        // 迁移后 turn 账本可继续登记。
+        let start = TurnReceipt {
+            task: TURN_START_TASK,
+            turn_id: uid(),
+            start_request_id: uid(),
+            plan_hash: digest(b"turn plan"),
+            user_message_id: "msg_user".into(),
+            assistant_message_id: None,
+            result_hash: None,
+        };
+        let start_id = uid();
+        let start_hash = migrated.turn_request_hash(&start_id, &start).unwrap();
+        let lease = migrated
+            .checkout(Intent::TurnStart { receipt: &start }, &start_id, &start_hash, &epoch)
+            .unwrap();
+        let published = lease
+            .publish(&image, &image_hash, deadline(), turn_verified(Some(start.clone())))
+            .unwrap();
+        assert_eq!(published.committed.generation, 2);
+        // 历史与新增回执并存。
+        assert_eq!(migrated.published(&init, &init_hash).unwrap().unwrap().generation, 1);
+        assert_eq!(
+            migrated.published(&start_id, &start_hash).unwrap().unwrap().turn_receipt,
+            Some(start)
+        );
     }
 }

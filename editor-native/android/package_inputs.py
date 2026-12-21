@@ -35,7 +35,7 @@ OPENCODE_POLICY_PATH = (
     Path(__file__).resolve().parents[2] / "native/contracts/opencode"
     / "android-opencode-service-materials.1/asset-policy.json"
 )
-OPENCODE_POLICY_SHA256 = "sha256:4c741226010c0c90c1b13d78db85b2f1e4f159f76c16f05f0a15d6303fd2d819"
+OPENCODE_POLICY_SHA256 = "sha256:5f8836ac09c7019fd365681bd8fb5c34dd122ffde89c6831242f0ed0161f7a54"
 
 
 def check_assembler_exports(path):

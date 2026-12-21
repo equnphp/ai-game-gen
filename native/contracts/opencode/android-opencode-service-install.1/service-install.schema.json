@@ -128,7 +128,7 @@
       "type": "object",
       "properties": {
         "policyHash": {
-          "const": "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763"
+          "const": "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0"
         },
         "closureHash": {
           "$ref": "#/$defs/Sha256"

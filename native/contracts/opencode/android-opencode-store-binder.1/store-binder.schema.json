@@ -90,7 +90,9 @@
         "verifyStore",
         "createSession",
         "getCreateStatus",
-        "readSession"
+        "readSession",
+        "persistTurnStart",
+        "persistTurnResult"
       ]
     },
     "Receipt": {
@@ -559,54 +561,101 @@
           "const": "verifyImage"
         },
         "params": {
-          "type": "object",
-          "properties": {
-            "ticket": {
-              "$ref": "#/$defs/Ticket"
-            },
-            "phase": {
-              "enum": [
-                "candidate",
-                "committed"
-              ]
-            },
-            "verifyId": {
-              "$ref": "#/$defs/Uuid"
-            },
-            "generation": {
-              "$ref": "#/$defs/Positive"
-            },
-            "imageHash": {
-              "$ref": "#/$defs/Sha256"
-            },
-            "migrationsHash": {
-              "$ref": "#/$defs/Sha256"
-            },
-            "createReceipt": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Receipt"
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
                 },
-                {
-                  "type": "null"
+                "phase": {
+                  "enum": [
+                    "candidate",
+                    "committed"
+                  ]
+                },
+                "verifyId": {
+                  "$ref": "#/$defs/Uuid"
+                },
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "imageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "createReceipt": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Receipt"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bytes": {
+                  "$ref": "#/$defs/ImageBytes"
                 }
-              ]
+              },
+              "required": [
+                "ticket",
+                "phase",
+                "verifyId",
+                "generation",
+                "imageHash",
+                "migrationsHash",
+                "createReceipt",
+                "bytes"
+              ],
+              "additionalProperties": false
             },
-            "bytes": {
-              "$ref": "#/$defs/ImageBytes"
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ticket",
+                "phase",
+                "verifyId",
+                "generation",
+                "imageHash",
+                "migrationsHash",
+                "turnReceipt",
+                "bytes"
+              ],
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "phase": {
+                  "enum": [
+                    "candidate",
+                    "committed"
+                  ]
+                },
+                "verifyId": {
+                  "$ref": "#/$defs/Uuid"
+                },
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "imageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "turnReceipt": {
+                  "$ref": "#/$defs/TurnReceipt"
+                },
+                "bytes": {
+                  "$ref": "#/$defs/ImageBytes"
+                }
+              }
             }
-          },
-          "required": [
-            "ticket",
-            "phase",
-            "verifyId",
-            "generation",
-            "imageHash",
-            "migrationsHash",
-            "createReceipt",
-            "bytes"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "required": [
@@ -641,54 +690,101 @@
           "const": true
         },
         "data": {
-          "type": "object",
-          "properties": {
-            "ticket": {
-              "$ref": "#/$defs/Ticket"
-            },
-            "phase": {
-              "enum": [
-                "candidate",
-                "committed"
-              ]
-            },
-            "verifyId": {
-              "$ref": "#/$defs/Uuid"
-            },
-            "generation": {
-              "$ref": "#/$defs/Positive"
-            },
-            "imageHash": {
-              "$ref": "#/$defs/Sha256"
-            },
-            "migrationsHash": {
-              "$ref": "#/$defs/Sha256"
-            },
-            "createReceipt": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Receipt"
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
                 },
-                {
-                  "type": "null"
+                "phase": {
+                  "enum": [
+                    "candidate",
+                    "committed"
+                  ]
+                },
+                "verifyId": {
+                  "$ref": "#/$defs/Uuid"
+                },
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "imageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "createReceipt": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Receipt"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "valid": {
+                  "const": true
                 }
-              ]
+              },
+              "required": [
+                "ticket",
+                "phase",
+                "verifyId",
+                "generation",
+                "imageHash",
+                "migrationsHash",
+                "createReceipt",
+                "valid"
+              ],
+              "additionalProperties": false
             },
-            "valid": {
-              "const": true
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ticket",
+                "phase",
+                "verifyId",
+                "generation",
+                "imageHash",
+                "migrationsHash",
+                "turnReceipt",
+                "valid"
+              ],
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "phase": {
+                  "enum": [
+                    "candidate",
+                    "committed"
+                  ]
+                },
+                "verifyId": {
+                  "$ref": "#/$defs/Uuid"
+                },
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "imageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "turnReceipt": {
+                  "$ref": "#/$defs/TurnReceipt"
+                },
+                "valid": {
+                  "const": true
+                }
+              }
             }
-          },
-          "required": [
-            "ticket",
-            "phase",
-            "verifyId",
-            "generation",
-            "imageHash",
-            "migrationsHash",
-            "createReceipt",
-            "valid"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "required": [
@@ -923,6 +1019,33 @@
                 "limit"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "task",
+                "mode",
+                "requestHash",
+                "turnId"
+              ],
+              "properties": {
+                "task": {
+                  "enum": [
+                    "persistTurnStart",
+                    "persistTurnResult"
+                  ]
+                },
+                "mode": {
+                  "const": "write"
+                },
+                "requestHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "turnId": {
+                  "$ref": "#/$defs/Uuid"
+                }
+              }
             }
           ]
         }
@@ -1038,6 +1161,46 @@
                 "upstreamSessionId"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ticket",
+                "generation",
+                "sha256",
+                "bytes",
+                "migrationsHash",
+                "workerRequestHash",
+                "upstreamSessionId",
+                "turnReceipt"
+              ],
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "sha256": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "bytes": {
+                  "$ref": "#/$defs/ImageBytes"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "workerRequestHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "upstreamSessionId": {
+                  "type": "null"
+                },
+                "turnReceipt": {
+                  "$ref": "#/$defs/TurnReceipt"
+                }
+              }
             }
           ]
         }
@@ -1144,6 +1307,42 @@
                 "createReceipt"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ticket",
+                "candidateHash",
+                "candidateBytes",
+                "migrationsHash",
+                "baseGeneration",
+                "baseImageHash",
+                "turnReceipt"
+              ],
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "candidateHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "candidateBytes": {
+                  "$ref": "#/$defs/ImageBytes"
+                },
+                "migrationsHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "baseGeneration": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "baseImageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "turnReceipt": {
+                  "$ref": "#/$defs/TurnReceipt"
+                }
+              }
             }
           ]
         }
@@ -1180,35 +1379,63 @@
           "const": true
         },
         "data": {
-          "type": "object",
-          "properties": {
-            "ticket": {
-              "$ref": "#/$defs/Ticket"
-            },
-            "generation": {
-              "$ref": "#/$defs/Positive"
-            },
-            "imageHash": {
-              "$ref": "#/$defs/Sha256"
-            },
-            "createReceipt": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Receipt"
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
                 },
-                {
-                  "type": "null"
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "imageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "createReceipt": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Receipt"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
-              ]
+              },
+              "required": [
+                "ticket",
+                "generation",
+                "imageHash",
+                "createReceipt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ticket",
+                "generation",
+                "imageHash",
+                "turnReceipt"
+              ],
+              "properties": {
+                "ticket": {
+                  "$ref": "#/$defs/Ticket"
+                },
+                "generation": {
+                  "$ref": "#/$defs/Positive"
+                },
+                "imageHash": {
+                  "$ref": "#/$defs/Sha256"
+                },
+                "turnReceipt": {
+                  "$ref": "#/$defs/TurnReceipt"
+                }
+              }
             }
-          },
-          "required": [
-            "ticket",
-            "generation",
-            "imageHash",
-            "createReceipt"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "required": [
@@ -1427,6 +1654,99 @@
         "error"
       ],
       "additionalProperties": false
+    },
+    "TurnReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task",
+        "turnId",
+        "startRequestId",
+        "planHash",
+        "userMessageId",
+        "assistantMessageId",
+        "resultHash"
+      ],
+      "properties": {
+        "task": {
+          "enum": [
+            "persistTurnStart",
+            "persistTurnResult"
+          ]
+        },
+        "turnId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "startRequestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "planHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "userMessageId": {
+          "$ref": "#/$defs/UpstreamId"
+        },
+        "assistantMessageId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpstreamId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resultHash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "task": {
+                "const": "persistTurnStart"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "assistantMessageId": {
+                "type": "null"
+              },
+              "resultHash": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "task": {
+                "const": "persistTurnResult"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "assistantMessageId": {
+                "$ref": "#/$defs/UpstreamId"
+              },
+              "resultHash": {
+                "$ref": "#/$defs/Sha256"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

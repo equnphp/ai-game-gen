@@ -32,7 +32,7 @@ pub const SERVICE_CLASS: &str = "com.aimeta.gamegen.opencode.OfflineSessionServi
 pub const RUNTIME_FILENAME: &str = "libgg_opencode_bun.so";
 /// 冻结的政策材料摘要（安装行 technical.policyHash）。
 pub const POLICY_SHA256: &str =
-    "sha256:047859b9e2c1af670946296d08b073d2c134f99a537a0a4ecc1c73fc44e1e763";
+    "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0";
 /// 两种部署形态各自唯一允许的包名（Schema oneOf 绑定）。
 const PREINSTALLED_PACKAGE: &str = "com.aimeta.gamegen";
 const STANDALONE_OFFLINE_PACKAGE: &str = "com.aimeta.gamegen.opencode.offline";
