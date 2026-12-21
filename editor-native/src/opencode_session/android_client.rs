@@ -27,6 +27,8 @@ const PIPEFS_MAGIC: u64 = 0x50495045;
 
 /// 从 GameActivity 捕获类加载器和 Context。connect 与会话方法在后台 worker 上调用。
 pub struct AndroidBinderHost {
+    // 只为用户主动发送时的系统确认框持有弱引用，切换 Activity 不得沿用旧同意。
+    consent_activity: Option<Global<JObject<'static>>>,
     pub(super) vm: JavaVM,
     pub(super) context: Global<JObject<'static>>,
     pub(super) client_class: Global<JClass<'static>>,
@@ -37,16 +39,20 @@ impl AndroidBinderHost {
     pub fn from_activity(app: &AndroidApp) -> Result<Self> {
         // 只在附加线程借用 GameActivity 持有的引用，保留应用 Context，不延长 Activity 生命周期。
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
-        let context = vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+        let (context, target) = vm.attach_current_thread(|env| -> jni::errors::Result<_> {
             let raw = app.activity_as_ptr().cast();
             let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
             let context = env.call_method(
                 activity.as_ref(), jni_str!("getApplicationContext"),
                 jni_sig!("()Landroid/content/Context;"), &[],
             )?.l()?;
-            env.new_global_ref(&context)
+            let weak = env.new_object(jni_str!("java/lang/ref/WeakReference"),
+                jni_sig!("(Ljava/lang/Object;)V"), &[JValue::Object(activity.as_ref())])?;
+            Ok((env.new_global_ref(&context)?,env.new_global_ref(&weak)?))
         }).map_err(|_| wire::UNAVAILABLE)?;
-        Self::from_context(vm, context)
+        let mut host = Self::from_context(vm, context)?;
+        host.consent_activity = Some(target);
+        Ok(host)
     }
 
     /// 同一 APK 的 instrumentation 入口也使用此构造；不缓存 Activity 或测试 Context。
@@ -69,7 +75,7 @@ impl AndroidBinderHost {
             let callback_class = env.new_global_ref(&env.cast_local::<JClass>(callback_class)?)?;
             Ok((client_class, callback_class))
         }).map_err(|_| wire::UNAVAILABLE)?;
-        Ok(Self { vm, context, client_class, callback_class: std::sync::Arc::new(callback_class) })
+        Ok(Self { vm, context, consent_activity: None, client_class, callback_class: std::sync::Arc::new(callback_class) })
     }
 
     /// 主体登记使用系统 noBackup 目录，不能从工程路径推导，也不能随系统备份迁往另一设备。
@@ -734,6 +740,8 @@ pub(super) fn nonce() -> Result<String> {
         .map_err(|_| wire::UNAVAILABLE)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
+#[path = "android_client_consent.rs"]
+mod consent;
 #[path = "android_client_http.rs"]
 mod http;
 

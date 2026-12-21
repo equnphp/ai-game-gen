@@ -76,6 +76,28 @@ impl Editor {
                 if let Some(text) = pending.text {
                     self.chat.set_input(text);
                 }
+                // 取消原生授权没有外发。草稿保留在输入框，不能显示成已发送或进入原号对账。
+                if error.code == "OPENCODE_MODEL_CANCELLED" {
+                    self.chat_messages.clear();
+                    self.opencode_notice = None;
+                    self.chat.set_phase(ChatPhase::Consult);
+                    return;
+                }
+                if error.code == "OPENCODE_MODEL_GRANT_INVALID" {
+                    self.chat_messages.clear();
+                    self.chat.set_phase(ChatPhase::Offline);
+                    let note = [
+                        "Check the HTTPS address and model ID for your self-managed endpoint. The message was not sent.",
+                        "请核对自管模型的 HTTPS 地址和模型 ID，本次未发送。",
+                        "請核對自管模型的 HTTPS 位址及模型 ID，本次未傳送。",
+                        "自己管理モデルの HTTPS アドレスとモデル ID を確認してください。未送信です。",
+                        "직접 관리하는 모델의 HTTPS 주소와 모델 ID를 확인하세요. 전송하지 않았습니다.",
+                        "Verifica la dirección HTTPS y el ID de tu modelo. No se envió el mensaje.",
+                        "Vérifiez l’adresse HTTPS et l’identifiant du modèle autogéré. Message non envoyé.",
+                    ][self.map_copy.locale()];
+                    self.opencode_notice = Some((error.code, note.into()));
+                    return;
+                }
                 return self.show_opencode_failure(&error);
             }
             Err(error) => return self.keep_original(pending, error.code),

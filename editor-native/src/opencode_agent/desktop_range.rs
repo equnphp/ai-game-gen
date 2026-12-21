@@ -18,7 +18,7 @@ use uuid::Uuid;
 const UNAVAILABLE: &str = "OPENCODE_MODEL_UNAVAILABLE";
 const DENIED: &str = "OPENCODE_MODEL_GRANT_INVALID";
 const PROFILE: &str = "zhipuai-coding-plan/glm-5.3-flash";
-const SCHEMA: &str = "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd";
+pub(super) const SCHEMA: &str = "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd";
 
 fn read(path: &Path, fields: &[&str]) -> Result<Value, String> {
     if !fs::symlink_metadata(path)
@@ -64,8 +64,11 @@ fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> 
 
 // 仅显式发送时检查。打开面板、刷新能力和查询旧任务都不占用本次配对。
 pub(crate) fn paired(projects: &Path, project: Uuid, text: &str) -> Result<(), String> {
+    // 没有电脑委派时只允许进入手机确认步骤，绝不提前批准费用或外发。
+    let root=projects.parent().ok_or(UNAVAILABLE)?;
+    if super::mobile_range::needs_mobile(root,&project.to_string())? {return Ok(());}
     grant(
-        projects.parent().ok_or(UNAVAILABLE)?,
+        root,
         &project.to_string(),
         text,
     )

@@ -35,6 +35,7 @@ pub struct ChatEndpoint {
     // 只保留请求摘要与用量界，不复制用户正文。同一授权允许原样重建，不能更换本轮输入。
     input_bound: OnceLock<(String, u64)>,
     // 私有进程内防变更值，绝不进入端点散列、授权预像、诊断或账本。
+    range: bool,
     seal: [u8; 32],
     sent: OnceLock<()>,
 }
@@ -62,6 +63,28 @@ pub struct ChatReceipt {
 
 impl ChatEndpoint {
     pub fn parse(raw: &[u8]) -> Result<Self> {
+        Self::parse_bounded(raw, false)
+    }
+
+    /// 靶场有单独的用户授权和提示边界。通用模型仍按原先的 128 token 限制。
+    pub(crate) fn parse_range(raw: &[u8]) -> Result<Self> {
+        let endpoint=Self::parse_bounded(raw, true)?;
+        let lower = endpoint.endpoint.to_ascii_lowercase();
+        // 现有付费适配的账单状态必须由供应商结算。未取得专门支持前，
+        // 手机独立生成只接受用户明确确认的自管、无按量费模型。
+        if !endpoint.self_managed_free
+            || endpoint.currency != "CNY" || endpoint.max_output_tokens != 512
+            || lower.contains("/coding/") || lower.contains("/coding-plan/")
+            || (!endpoint.api_key.is_empty() && (endpoint.model.contains(&endpoint.api_key)
+                || endpoint.endpoint.contains(&endpoint.api_key)))
+        {
+            // 不复用桌面套餐专用通道，也不假装成上游 CLI。
+            return Err(INVALID_CONFIG.into());
+        }
+        Ok(endpoint)
+    }
+
+    fn parse_bounded(raw: &[u8], range: bool) -> Result<Self> {
         let config = strict::parse(raw, MAX_CONFIG).map_err(|_| INVALID_CONFIG)?;
         strict::shape(
             &config,
@@ -87,7 +110,7 @@ impl ChatEndpoint {
         let self_managed_free = config["selfManagedFree"].as_bool().ok_or(INVALID_CONFIG)?;
         let output = config["maxOutputTokens"].as_u64().ok_or(INVALID_CONFIG)?;
         if config["maxCalls"].as_u64() != Some(1)
-            || !(1..=MAX_OUTPUT_TOKENS).contains(&output)
+            || !(1..=if range { 512 } else { MAX_OUTPUT_TOKENS }).contains(&output)
             || !https_endpoint(endpoint)
             || model.trim().is_empty()
             || model.trim() != model
@@ -132,6 +155,7 @@ impl ChatEndpoint {
             input_price,
             output_price,
             input_bound: OnceLock::new(),
+            range,
             seal: [0; 32],
             sent: OnceLock::new(),
         };
@@ -147,7 +171,7 @@ impl ChatEndpoint {
             sha.update(text.as_bytes());
         }
         sha.update(self.max_output_tokens.to_le_bytes());
-        sha.update([u8::from(self.self_managed_free)]);
+        sha.update([u8::from(self.self_managed_free),u8::from(self.range)]);
         sha.finalize().into()
     }
 
@@ -236,6 +260,9 @@ impl ChatEndpoint {
         if text.trim().is_empty() || text.contains('\0') {
             return Err(wire::INVALID_REQUEST.into());
         }
+        if self.range && !self.api_key.is_empty() && text.contains(&self.api_key) {
+            return Err(INVALID_CONFIG.into());
+        }
         if text.len() > MAX_PROMPT {
             return Err(wire::LIMIT.into());
         }
@@ -243,6 +270,12 @@ impl ChatEndpoint {
             "model":self.model, "max_tokens":self.max_output_tokens, "stream":false,
             "messages":[{"role":"user","content":text}],
         });
+        if self.range {
+            // 结构约束来自内置规则，用户消息本身保持原样以供回读、摘要和原号恢复。
+            request["messages"] = json!([
+                {"role":"system","content":super::RANGE_TASK}, {"role":"user","content":text}
+            ]);
+        }
         // 方舟对本型号默认启用思考，短输出预算应留给候选正文。其他供应商不注入扩展字段。
         if self.endpoint == "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
             && self.model == "deepseek-v4-1-flash-261214"
@@ -274,6 +307,7 @@ impl ChatEndpoint {
             // 与 turn_provider_task 持久化前检查一致，额外拒绝回显本次凭据。
             || provider_id.to_ascii_lowercase().starts_with("sk-")
             || provider_id == self.api_key
+            || (self.range && !self.api_key.is_empty() && provider_id.contains(&self.api_key))
             || !provider_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
             || root["model"].as_str() != Some(self.model.as_str())
             || root.get("object").is_some_and(|v| v != "chat.completion")
@@ -297,6 +331,7 @@ impl ChatEndpoint {
             || !message["audio"].is_null()
             || has_tools(message)
             || text.trim().is_empty()
+            || (self.range && !self.api_key.is_empty() && text.contains(&self.api_key))
             || text.contains('\0')
         {
             return Err(BAD_RESPONSE.into());
@@ -456,6 +491,34 @@ mod tests {
         ChatEndpoint::parse(&serde_json::to_vec(config).unwrap())
     }
 
+    #[test]
+    fn range_binds_both_messages_and_separate_limit() {
+        let mut c=config();
+        c["maxOutputTokens"]=json!(512);
+        let parse=|v:&Value|ChatEndpoint::parse_range(&serde_json::to_vec(v).unwrap());
+        assert!(build(&c).is_err());
+        assert!(parse(&c).is_err());
+        c["selfManagedFree"]=json!(true);
+        for k in ["inputPricePerMillionTokens","outputPricePerMillionTokens","maxCost"] {
+            c[k]=json!("");
+        }
+        let client=parse(&c).unwrap();
+        assert!(client.input("synthetic-placeholder").is_err());
+        let input=client.input("测试场景").unwrap();
+        let body:Value=serde_json::from_slice(&input).unwrap();
+        assert_eq!(body["messages"],json!([{"role":"system","content":super::super::RANGE_TASK},{"role":"user","content":"测试场景"}]));
+        assert_eq!(body["max_tokens"],512);
+        assert!(client.input("另一工程").is_err());
+        let mut reply=response();
+        assert!(client.verify_response(&serde_json::to_vec(&reply).unwrap()).is_ok());
+        reply["choices"][0]["message"]["content"]=json!("echo synthetic-placeholder");
+        assert!(client.verify_response(&serde_json::to_vec(&reply).unwrap()).is_err());
+        c["maxOutputTokens"]=json!(513);
+        assert!(parse(&c).is_err());
+        c["maxOutputTokens"]=json!(512);
+        c["endpoint"]=json!("https://example.invalid/api/coding/paas/v4/chat/completions");
+        assert!(parse(&c).is_err());
+    }
     #[test]
     fn one_message_is_bound_without_credentials_or_tools() {
         let endpoint = build(&config()).unwrap();

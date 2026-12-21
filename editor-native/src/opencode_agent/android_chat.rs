@@ -19,6 +19,17 @@ use uuid::Uuid;
 
 const DENIED: &str = "OPENCODE_MODEL_GRANT_INVALID";
 
+// 历史单消息计划仍可恢复。双消息只认可受控靶场系统指令，不盲取末条。
+fn user_text(input: &Value) -> Option<&str> {
+    let user = match input["messages"].as_array()?.as_slice() {
+        [message] => message,
+        [system, message] if system["role"] == "system"
+            && system["content"] == crate::opencode_session::RANGE_TASK => message,
+        _ => return None,
+    };
+    (user["role"] == "user").then(|| user["content"].as_str()).flatten()
+}
+
 pub(super) struct ApprovedCall {
     start: Uuid,
     local: String,
@@ -92,7 +103,7 @@ impl AndroidAgentHost {
         let (journal, stored) = self.turn_state(plan_id)?;
         let plan = &stored.plan;
         let raw = crate::core_host::wire::parse(&stored.input, 65536).map_err(|_| DENIED)?;
-        let text = raw["messages"][0]["content"].as_str().ok_or(DENIED)?;
+        let text = user_text(&raw).ok_or(DENIED)?;
         if endpoint.input(text)? != stored.input
             || plan.prompt_hash != digest(text.as_bytes())
             || plan.plan_hash()? != approved_hash
@@ -169,9 +180,7 @@ impl AndroidAgentHost {
         }
         let raw = crate::core_host::wire::parse(&stored.input, 65536)
             .map_err(|_| wire::INVALID_REQUEST)?;
-        let text = raw["messages"][0]["content"]
-            .as_str()
-            .ok_or(wire::INVALID_REQUEST)?;
+        let text = user_text(&raw).ok_or(wire::INVALID_REQUEST)?;
         let plan = turn_plan(&stored, &start, text)?;
         journal.verify_existing(&plan)?;
         Ok((journal, stored, plan))
@@ -360,6 +369,9 @@ impl AndroidAgentHost {
         let mut store_response = || -> Result<(), String> {
             if now() >= grant.expires || journal.is_stopped(&key)? {
                 return Err(DENIED.into());
+            }
+            if stored.plan.endpoint.provider_id == super::mobile_range::PROVIDER {
+                self.index_mobile_range(local,request.request_id)?;
             }
             let raw = self.host.post_model(&grant.endpoint, &stored.input)?;
             let answer = grant.endpoint.verify_response(&raw)?;

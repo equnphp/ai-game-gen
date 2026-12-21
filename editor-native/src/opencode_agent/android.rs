@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 mod turns;
 #[path = "desktop_range.rs"]
 mod desktop_range;
+#[path = "mobile_range.rs"]
+mod mobile_range;
 pub(crate) use desktop_range::{paired,last_range};
 #[path = "android_chat.rs"]
 mod chat;
@@ -197,7 +199,7 @@ impl AgentHost for AndroidAgentHost {
                         "profileHash":receipt.profile_hash}}))
             }
             Method::DesktopRange { local_session_id, text, branch, revision, snapshot, catalog } =>
-                self.desktop_range(request,*local_session_id,text,branch,revision,snapshot,catalog),
+                self.range_request(request,*local_session_id,text,branch,revision,snapshot,catalog),
             Method::CreateSession { local_session_id } => {
                 let mut session = self.enable_session(&request.request_id.to_string(), &local_session_id.to_string())
                     .map_err(Failure::not_submitted)?;

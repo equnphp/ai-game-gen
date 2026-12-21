@@ -79,6 +79,55 @@ def _canonical_hash(value):
     return _hash(raw)
 
 
+# Android 模型代的实际 OpenCode 源码。锁定的是该代使用的十五个上游及补丁后模块；
+# 不能把声明中的上游仓库版本、旧 dev-2 工件或未接入的源码副本当作本代的运行证明。
+_SOURCE_SET = "sha256:d3c860d076eedff5f90e3276f3be4fe6434920dd4fb3f38ef63764023dbd1654"
+
+
+def _check_embedded_source(receipt, bundle):
+    base = _DRIZZLE_PATH.parent.parent
+    acquisition = base / "acquisition.json"
+    if (receipt.get("bundle") != bundle
+            or receipt.get("graph", {}).get("sha256") != _canonical_hash(receipt.get("drizzleGraph"))
+            or receipt.get("builder", {}).get("sha256") != _hash((base / "worker/build_bundle.py").read_bytes())
+            or receipt.get("upstreamArchive", {}).get("sha256") != _ACQUISITION["opencodeArchiveHash"]
+            or receipt.get("sourceBunLock", {}).get("sha256") != _ACQUISITION["sourceBunLockHash"]
+            or receipt.get("sourceAcquisition", {}).get("sha256") != _hash(acquisition.read_bytes())
+            or receipt.get("upstreamLicense", {}).get("sha256") != _hash((base / "LICENSE").read_bytes())):
+        raise ValueError("OpenCode 源码、许可证、锁文件或打包产物与构建回执不符")
+    policy = json.loads(acquisition.read_bytes())
+    patches = receipt.get("patches")
+    if not isinstance(patches, list) or len(patches) != len(policy["patches"]):
+        raise ValueError("OpenCode 补丁数量不符")
+    for applied, frozen in zip(patches, policy["patches"]):
+        if (applied.get("logicalName") != frozen["path"] or applied.get("files") != frozen["files"]
+                or applied.get("sha256") != "sha256:" + frozen["sha256"]
+                or _hash((base / frozen["path"]).read_bytes()) != applied["sha256"]):
+            raise ValueError("OpenCode 补丁来源与清单不一致")
+
+    # 先核对全部逻辑名称和摘要，再把名称解释为工作区路径。
+    graph = {}
+    for row in receipt["drizzleGraph"]["inputs"]:
+        name = row["logicalName"]
+        if name.startswith("packages/"):
+            if name in graph:
+                raise ValueError("OpenCode 源文件重名")
+            graph[name] = row
+    if _canonical_hash({name: row["sha256"] for name, row in graph.items()}) != _SOURCE_SET:
+        raise ValueError("OpenCode 模型代源码图不匹配")
+    root = base / "embedded"
+    if _is_link(root.lstat()):
+        raise ValueError("OpenCode 源目录不能为链接")
+    for name, row in graph.items():
+        path = root
+        for part in name.split("/"):
+            path /= part
+            if _is_link(path.lstat()):
+                raise ValueError("OpenCode 源码不能经过链接")
+        if not path.is_file() or path.stat().st_size != row["bytes"] or _hash(path.read_bytes()) != row["sha256"]:
+            raise ValueError(f"OpenCode 编译输入已变动：{name}")
+
+
 def _read_json(path, parse, expected_sha=None, limit=_JSON_LIMIT):
     with path.open("rb") as stream:
         raw = stream.read(limit + 1)
@@ -185,6 +234,7 @@ def collect_component_with_profile(root, installation_sha, asset_policy, parse, 
         }:
             raise ValueError("turn-dev 回执与实际 bootstrap 不一致")
         expected_bundle = {"logicalName": roles["workerBundle"], **files[roles["workerBundle"]]}
+        _check_embedded_source(bundle_receipt, expected_bundle)
     elif selected_policy is not None or "drizzleGraph" in bundle_receipt:
         drizzle = _drizzle_policy()
         policy_raw, policy = drizzle.load_policy()
