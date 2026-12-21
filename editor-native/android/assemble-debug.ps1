@@ -13,6 +13,7 @@ param(
     [string]$ApkExportGeneration,
     [string]$ApkAssembler,
     [string]$ApkExportSchema,
+    [switch]$FpsPlayer,
     [string]$OpenCodeComponent,
     [string]$OpenCodeInstallationSha256
 )
@@ -107,10 +108,18 @@ if ($OpenCodeComponent) {
 & $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage @apkExport @openCode
 if ($LASTEXITCODE -ne 0) { throw "Input staging failed (exit $LASTEXITCODE)." }
 
+# 只对启用了原生玩家入口的构建生成未签名空壳，工具链与外部编辑器共用。
+$priorTemplate = $env:GG_ANDROID_FPS_TEMPLATE
+$playerTemplate = "$out/fps-template.apk"
+if ($FpsPlayer) {
+    & $Python -B "$PSScriptRoot/fps/player/assemble.py" --template --toolchain "$out/toolchain-versions.json" --output $playerTemplate --sdk $AndroidSdk --ndk $NdkDir
+    if ($LASTEXITCODE) {throw 'Failed to prepare standalone player template.'}
+}
 $previousSdk = $env:ANDROID_HOME
 $previousStage = $env:ORG_GRADLE_PROJECT_gamegenStagedInputs
 $previousBuild = $env:ORG_GRADLE_PROJECT_gamegenBuildDirectory
 try {
+    $env:GG_ANDROID_FPS_TEMPLATE = if ($FpsPlayer) { $playerTemplate } else { $null }
     $env:ANDROID_HOME = $AndroidSdk
     # 通过 Gradle 项目属性环境变量交付路径，避免 gradle.bat 重新拆分带空格的路径。
     $env:ORG_GRADLE_PROJECT_gamegenStagedInputs = $stage
@@ -121,6 +130,7 @@ try {
     & $Gradle @gradleArgs *> "$out/gradle-build.log"
     if ($LASTEXITCODE -ne 0) { throw "Gradle assembleDebug failed (exit $LASTEXITCODE). See $out/gradle-build.log" }
 } finally {
+    $env:GG_ANDROID_FPS_TEMPLATE = $priorTemplate
     $env:ANDROID_HOME = $previousSdk
     $env:ORG_GRADLE_PROJECT_gamegenStagedInputs = $previousStage
     $env:ORG_GRADLE_PROJECT_gamegenBuildDirectory = $previousBuild
@@ -154,6 +164,13 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $apkNativeLib = Join-Path $out 'libgamegen_editor_native.so'
 $apkZip = [System.IO.Compression.ZipFile]::OpenRead($apk)
 try {
+    $players = @($apkZip.Entries | Where-Object { $_.FullName -ceq 'assets/fps-template.apk' })
+    if ($players.Count -ne [int]$FpsPlayer.IsPresent) {throw 'Unexpected player template count.'}
+    if ($FpsPlayer) {
+        $stream=$players[0].Open()
+        try {$hash=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash} finally {$stream.Dispose()}
+        if ($hash -ne (Get-FileHash -LiteralPath $playerTemplate).Hash) {throw 'Player template mismatch.'}
+    }
     $nativeEntry = $apkZip.GetEntry('lib/arm64-v8a/libgamegen_editor_native.so')
     if ($null -eq $nativeEntry) { throw 'APK lacks lib/arm64-v8a/libgamegen_editor_native.so.' }
     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($nativeEntry, $apkNativeLib, $true)

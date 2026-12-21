@@ -48,6 +48,11 @@ public final class GameGenActivity extends GameActivity {
         return "queued";
     }
 
+    // 私有快照、签名和系统另存为，不接受外部文件路径。
+    public String fpsExport(String op) {
+        return FpsApkExport.invoke(this, op);
+    }
+
     public String editText(String message) {
         return textInput.exchange(message);
     }

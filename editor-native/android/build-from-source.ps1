@@ -143,6 +143,7 @@ if ((Get-FileHash -LiteralPath $cargoLock).Hash.ToLowerInvariant() -cne $lockHas
 $rustLib = "$rustBuild/$rustTarget/release/libgamegen_editor_native.so"
 $packageArgs = @{
     NativeDir = $nativeBuild
+    FpsPlayer = [bool]$FpsJoltRoot
     RustLibrary = $rustLib
     NdkDir = $NdkDir
     AndroidSdk = $AndroidSdk

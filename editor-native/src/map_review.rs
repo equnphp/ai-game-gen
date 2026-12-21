@@ -70,6 +70,7 @@ pub struct MapContext<'a> {
 pub enum ReviewIntent {
     None,
     Back,
+    Navigate(crate::shell::Place),
     Adopt { scope: Scope, draft: Draft },
 }
 
@@ -328,17 +329,22 @@ impl Workspace {
         };
         ui.painter().rect_filled(area, 0, BG);
         let mut intent = self.header(ui, page, copy, &facts);
-        let content = Rect::from_min_max(pos2(area.min.x + page.rail, area.min.y + 68.0), area.max);
+        let phone = page.width < 780. && page.height >= 300.;
+        let top = if phone { 58. } else { 68. };
+        let content = Rect::from_min_max(
+            pos2(area.min.x + page.rail, area.min.y + top),
+            area.max - vec2(0., if phone { 58. } else { 0. }),
+        );
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(content));
         body.set_clip_rect(content);
         egui::ScrollArea::vertical()
             .id_salt("map_review_canvas")
             .auto_shrink([false; 2])
             .show(&mut body, |ui| {
-                let origin = ui.min_rect().min - vec2(page.rail, 68.0);
+                let origin = ui.min_rect().min - vec2(page.rail, if phone { 85. } else { 68. });
                 let scroll_page = Page { origin, ..page };
                 let compact = page.width < 780.0;
-                let height = if compact { 1240.0 } else { 850.0 }
+                let height = if compact { 1376.0 } else { 850.0 }
                     + if self.details || self.legend_open {
                         260.0
                     } else {
@@ -377,6 +383,116 @@ impl Workspace {
         intent
     }
 
+    // 手机稿 002。系统状态栏和手势条由 Android 提供，画板仅绘制安全区内的控件。
+    fn phone_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: Page,
+        copy: Copy,
+        facts: &MapContext<'_>,
+    ) -> ReviewIntent {
+        use crate::shell::Place;
+        let can_leave = !self.blocks_close() && !facts.busy && !self.confirm;
+        let header = page.rect(0., 0., page.width, 58.);
+        let bottom = page.height - 58.;
+        let bar = page.rect(0., bottom, page.width, 58.);
+        for r in [header, bar] {
+            ui.painter().rect_filled(r, 0, Color32::WHITE);
+        }
+        for y in [header.bottom(), bar.top()] {
+            ui.painter()
+                .hline(header.x_range(), y, Stroke::new(1., BORDER));
+        }
+        let mut intent = ReviewIntent::None;
+        let back = page.rect(6., 5., 44., 44.);
+        let c = back.center();
+        let stroke = Stroke::new(1.56, if can_leave { MUTED } else { BORDER });
+        // 采用设计图标 back 的 24 单位路径，保留 44 单位触控区。
+        ui.painter()
+            .line_segment([c + vec2(7.33, 0.), c - vec2(6.42, 0.)], stroke);
+        ui.painter().add(egui::Shape::line(
+            vec![
+                c + vec2(-1.83, -5.5),
+                c - vec2(7.33, 0.),
+                c + vec2(-1.83, 5.5),
+            ],
+            stroke,
+        ));
+        if ui
+            .interact(back, ui.scope_id().with("map_back"), egui::Sense::click())
+            .on_hover_text(copy.t("back"))
+            .clicked()
+            && can_leave
+        {
+            intent = ReviewIntent::Back;
+        }
+        let title = page.rect(51., 5., (page.width - 111.).max(1.), 44.);
+        ui.painter()
+            .with_clip_rect(title.intersect(ui.clip_rect()))
+            .text(
+                title.left_center(),
+                Align2::LEFT_CENTER,
+                facts.project,
+                font(copy, 17., true),
+                INK,
+            );
+        let lang = page.rect(page.width - 53., 5., 44., 44.);
+        self.icon(
+            ui,
+            7,
+            Rect::from_center_size(lang.center(), vec2(22., 22.)),
+            BLUE,
+        );
+        if ui
+            .interact(lang, ui.scope_id().with("map_lang"), egui::Sense::click())
+            .on_hover_text(copy.t("language"))
+            .clicked()
+        {
+            self.language_menu = !self.language_menu;
+        }
+        let places = [
+            Place::Chat,
+            Place::Scene,
+            Place::Workflow,
+            Place::Imports,
+            Place::Publish,
+        ];
+        let w = page.width / 5.;
+        for (i, place) in places.into_iter().enumerate() {
+            let rect = page.rect(i as f32 * w, bottom, w, 58.);
+            let x = rect.center().x;
+            let label = copy.t(NAV[i + 1]);
+            self.icon(
+                ui,
+                i + 2,
+                Rect::from_center_size(pos2(x, rect.top() + 20.), vec2(20., 20.)),
+                MUTED,
+            );
+            let mut job =
+                egui::text::LayoutJob::simple(label.into(), font(copy, 9., false), MUTED, w - 6.);
+            job.wrap.max_rows = 1;
+            let text = ui.fonts_mut(|f| f.layout_job(job));
+            ui.painter()
+                .galley(pos2(x - text.size().x * 0.5, rect.top() + 35.), text, MUTED);
+            if ui
+                .interact(
+                    rect,
+                    ui.scope_id().with(("map_nav", i)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(label)
+                .clicked()
+            {
+                if i == 1 {
+                    self.center_preview = true;
+                } else if can_leave {
+                    intent = ReviewIntent::Navigate(place);
+                }
+            }
+        }
+        intent
+    }
+
     fn header(
         &mut self,
         ui: &mut egui::Ui,
@@ -384,6 +500,9 @@ impl Workspace {
         copy: Copy,
         facts: &MapContext<'_>,
     ) -> ReviewIntent {
+        if page.width < 780. && page.height >= 300. {
+            return self.phone_header(ui, page, copy, facts);
+        }
         let pane = page.rect(page.rail, 0.0, page.width - page.rail, 68.0);
         card(ui, pane, 0, Color32::WHITE);
         let mut back = false;
@@ -499,8 +618,8 @@ impl Workspace {
         };
         let work = if compact { width } else { width - side - 18.0 };
         let action_x = if compact { left } else { left + work + 18.0 };
-        let status_y = if compact { 572.0 } else { 174.0 };
-        let map_y = if compact { 743.0 } else { 264.0 };
+        let status_y = if compact { 583.0 } else { 174.0 };
+        let map_y = if compact { 757.0 } else { 264.0 };
         let compact_target_space = if compact && self.parsed.exits.len() > 1 {
             56.0
         } else {
@@ -513,24 +632,40 @@ impl Workspace {
         };
         let busy = facts.busy || self.job.is_some();
 
-        page.text(ui, copy, left, 112.0, copy.t("mapTitle"), 24.0, true, INK);
-        if button(
+        page.text(
             ui,
             copy,
-            page.rect(left - 8.0, 120.0, 99.0, 29.0),
-            copy.t("back"),
-            !self.blocks_close() && !facts.busy,
-            ButtonStyle::Link,
-        )
-        .clicked()
+            left,
+            if compact { 116. } else { 112. },
+            copy.t("mapTitle"),
+            if compact { 21. } else { 24. },
+            true,
+            INK,
+        );
+        if !(compact && page.height >= 300.)
+            && button(
+                ui,
+                copy,
+                page.rect(left - 8.0, 123.0, width.min(180.0), 44.0),
+                copy.t("back"),
+                !self.blocks_close() && !facts.busy,
+                ButtonStyle::Link,
+            )
+            .clicked()
         {
             return ReviewIntent::Back;
         }
         if compact {
-            let source = page.rect(left, map_y + 245.0 + compact_target_space, work, 215.0);
+            let source = page.rect(left, map_y + 357.0 + compact_target_space, work, 227.0);
             self.source(ui, source, copy, busy, true);
             ui.expand_to_include_rect(source);
-            self.preview(ui, page, copy, left, map_y, work, 180.0, busy);
+            if std::mem::take(&mut self.center_preview) {
+                ui.scroll_to_rect(
+                    page.rect(left, map_y, work, 350.),
+                    Some(egui::Align::Center),
+                );
+            }
+            self.preview(ui, page, copy, left, map_y, work, 233.0, busy);
         } else {
             self.source(
                 ui,
@@ -557,7 +692,7 @@ impl Workspace {
             || self.receipt(facts).is_some()
         {
             let y = if compact {
-                1218.0 + compact_target_space
+                1352.0 + compact_target_space
             } else {
                 715.0
             };
@@ -634,7 +769,7 @@ impl Workspace {
         ];
         for (i, (name, value, ready)) in entries.into_iter().enumerate() {
             let x = x + (i % columns) as f32 * (w + 8.0);
-            let y = y + (i / columns) as f32 * 83.0;
+            let y = y + (i / columns) as f32 * 84.0;
             card(ui, page.rect(x, y, w, 76.0), 8, Color32::WHITE);
             page.text(
                 ui,
@@ -754,10 +889,16 @@ impl Workspace {
         width: f32,
     ) -> ReviewIntent {
         let conditional = self.conditional_diagnostics();
-        let shift = if conditional { 21.0 } else { 0.0 };
+        let phone = page.width < 780. && page.height >= 300.;
+        let shift = if conditional { 21. } else { 0. } + if phone { 12. } else { 0. };
         card(
             ui,
-            page.rect(x, 174.0, width, 381.0 + shift),
+            page.rect(
+                x,
+                if phone { 165. } else { 174. },
+                width,
+                if phone { 390.0 + shift } else { 381.0 + shift },
+            ),
             12,
             Color32::WHITE,
         );
@@ -767,7 +908,7 @@ impl Workspace {
             ui,
             copy,
             x + 17.0,
-            196.0,
+            if phone { 187. } else { 196. },
             copy.t("recommended"),
             11.0,
             true,
@@ -777,13 +918,13 @@ impl Workspace {
             ui,
             copy,
             x + 17.0,
-            235.0,
+            if phone { 226. } else { 235. },
             copy.t(if conditional {
                 "conditional"
             } else {
                 "preview"
             }),
-            22.0,
+            if phone { 20. } else { 22. },
             true,
             INK,
         );
@@ -806,14 +947,17 @@ impl Workspace {
             MUTED,
             width - 35.0,
         );
-        if conditional {
+        if conditional || phone {
             for section in &mut body.sections {
                 section.format.line_height = Some(21.0);
             }
         }
         let text = ui.fonts_mut(|fonts| fonts.layout_job(body));
-        ui.painter()
-            .galley(page.origin + vec2(x + 17.0, 267.0), text, MUTED);
+        ui.painter().galley(
+            page.origin + vec2(x + 17.0, if phone { 252. } else { 267. }),
+            text,
+            MUTED,
+        );
         let target = |y| page.rect(x + 16.0, y + shift, width - 32.0, 44.0);
         if conditional {
             button(
@@ -874,6 +1018,13 @@ impl Workspace {
         {
             self.details = !self.details;
             ui.ctx().request_repaint();
+        }
+        if phone {
+            ui.painter().hline(
+                (page.origin.x + x + 16.)..=(page.origin.x + x + width - 16.),
+                page.origin.y + 495. + shift,
+                Stroke::new(1., BORDER),
+            );
         }
         page.text(
             ui,
@@ -1004,9 +1155,15 @@ impl Workspace {
             ui.scroll_to_rect(text_rect, None);
         }
         #[cfg(target_os = "android")]
-        if response.has_focus() && (response.gained_focus() || !ui.clip_rect().contains_rect(text_rect)) {
+        if response.has_focus()
+            && (response.gained_focus() || !ui.clip_rect().contains_rect(text_rect))
+        {
             // 文本区域内部的滚动只能移动文字，键盘避让需要移动外层地图页面。
-            ui.scroll_to_rect_animation(text_rect, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+            ui.scroll_to_rect_animation(
+                text_rect,
+                Some(egui::Align::Center),
+                egui::style::ScrollAnimation::none(),
+            );
         }
         if response.changed() {
             // 重新分析时按当前草稿恢复已选出口，或重新评定最严重的目标。
@@ -1038,7 +1195,7 @@ impl Workspace {
             self.form.selected = Some((6, 3));
             self.parsed = Preview::read(&self.form);
         }
-        let legend_y = if compact { 150.0 } else { 331.0 };
+        let legend_y = if compact { 154.0 } else { 331.0 };
         if button(
             ui,
             copy,
@@ -1063,7 +1220,11 @@ impl Workspace {
             ui,
             copy,
             17.0,
-            area.height() - 38.0,
+            if compact {
+                area.height() - 13.0
+            } else {
+                area.height() - 38.0
+            },
             &symbols,
             12.0,
             false,
@@ -1082,6 +1243,15 @@ impl Workspace {
         height: f32,
         busy: bool,
     ) {
+        // 试玩状态与草稿、出口诊断隔离，地图内容或投影变更时重新从出生点开始。
+        if self
+            .walking
+            .as_ref()
+            .is_some_and(|w| !w.matches(&self.parsed, self.form.isometric, &self.scope.draft))
+        {
+            self.walking = None;
+        }
+        let i = copy.locale();
         map_preview::grid(
             ui,
             page.rect(x, y, width, height),
@@ -1089,6 +1259,7 @@ impl Workspace {
             &mut self.form.selected,
             self.form.isometric,
             !busy,
+            self.walking.as_mut(),
         );
         if let Some(issue) = &self.parsed.issue {
             if let Some((col, row)) = issue.cell {
@@ -1143,19 +1314,22 @@ impl Workspace {
                 );
             }
         } else {
-            let symbols = self
-                .form
-                .legend
-                .iter()
-                .filter(|item| !matches!(item.tile, Tile::Floor | Tile::Wall))
-                .map(|item| item.symbol.as_str())
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let symbols = if let Some(w) = &self.walking {
+                w.label(i).to_owned()
+            } else {
+                self.form
+                    .legend
+                    .iter()
+                    .filter(|item| !matches!(item.tile, Tile::Floor | Tile::Wall))
+                    .map(|item| item.symbol.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
             page.text(
                 ui,
                 copy,
                 x + 13.0,
-                y + height - 9.0,
+                y + height - 14.0,
                 &symbols,
                 10.0,
                 false,
@@ -1166,12 +1340,13 @@ impl Workspace {
         let target = (self.parsed.exits.len() > 1)
             .then(|| map_preview::active_exit(&self.parsed))
             .flatten();
-        let box_height = if height == 315.0 {
+        let compact = height != 315.0;
+        let box_height = if !compact {
             105.0
         } else if target.is_some() {
-            100.0
+            141.0
         } else {
-            54.0
+            94.0
         };
         card(
             ui,
@@ -1189,17 +1364,61 @@ impl Workspace {
             false,
             MUTED,
         );
-        if let Some((col, row)) = self.form.selected {
+        if self.parsed.issue.is_none() {
+            let label = if self.walking.is_some() {
+                ["Stop", "停止", "停止", "停止", "중지", "Parar", "Arrêt"][i]
+            } else {
+                "RPG"
+            };
+            if button(
+                ui,
+                copy,
+                if compact {
+                    page.rect(x + width - 111., bottom + 46., 100., 44.)
+                } else {
+                    page.rect(x + width - 80., y + height - 46., 76., 44.)
+                },
+                label,
+                !busy,
+                ButtonStyle::Plain,
+            )
+            .clicked()
+            {
+                if self.walking.take().is_none() {
+                    self.walking = super::map_walk::Play::start(
+                        &self.parsed,
+                        self.form.isometric,
+                        &self.scope.draft,
+                    );
+                }
+            }
+        }
+        // RPG 位置卡跟随角色。结束时恢复作者选区，不把人物移动误记为编辑。
+        let position = self
+            .walking
+            .as_ref()
+            .map(|w| w.actor.cell())
+            .or(self.form.selected);
+        if let Some((col, row)) = position {
             if let Some(tile) = self.parsed.rows.get(row).and_then(|r| r.get(col)) {
-                let label = format!(
-                    "{} · Ground · {}",
-                    copy.t(tile.key()),
-                    cell_label(copy, (col, row))
-                );
+                let label = if compact {
+                    format!("{} · ({col},{row})", copy.t(tile.key()))
+                } else {
+                    format!("{} · {}", copy.t(tile.key()), cell_label(copy, (col, row)))
+                };
                 if button(
                     ui,
                     copy,
-                    page.rect(x + 10.0, bottom + 28.0, (width * 0.55).min(245.0), 43.0),
+                    page.rect(
+                        x + 10.0,
+                        bottom + if compact { 41. } else { 28. },
+                        if compact {
+                            (width - 124.).max(44.)
+                        } else {
+                            (width * 0.55).min(245.)
+                        },
+                        44.,
+                    ),
                     &label,
                     !busy,
                     ButtonStyle::Link,
@@ -1220,12 +1439,17 @@ impl Workspace {
                 cell_label(copy, exit.cell),
             );
             ui.painter().circle_filled(
-                page.origin + vec2(x + 18.0, bottom + 76.0),
+                page.origin + vec2(x + 18.0, bottom + if compact { 97.0 } else { 76.0 }),
                 3.0,
                 map_preview::exit_color(exit.route),
             );
             ui.put(
-                page.rect(x + 26.0, bottom + 67.0, width - 42.0, 32.0),
+                page.rect(
+                    x + 26.0,
+                    bottom + if compact { 88.0 } else { 67.0 },
+                    width - 42.0,
+                    if compact { 48.0 } else { 32.0 },
+                ),
                 egui::Label::new(
                     RichText::new(&label)
                         .font(font(copy, 11.0, false))
@@ -1244,7 +1468,7 @@ impl Workspace {
         if button(
             ui,
             copy,
-            page.rect(x + width - 111.0, bottom + 7.0, 100.0, 37.0),
+            page.rect(x + width - 111.0, bottom + 2.0, 100.0, 44.0),
             label,
             !busy && self.parsed.issue.is_none(),
             ButtonStyle::Plain,

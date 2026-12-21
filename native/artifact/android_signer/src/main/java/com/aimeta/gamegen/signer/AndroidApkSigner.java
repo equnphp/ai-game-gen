@@ -1,6 +1,16 @@
 package com.aimeta.gamegen.signer;
 
 import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import java.io.InputStream;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
@@ -172,13 +182,7 @@ public final class AndroidApkSigner {
         }
         ApkArchive.verify(unsigned);
         AndroidPackageIdentity.verifyArchive(context.getPackageManager(), unsigned, identity, label, null);
-        SignerPort local = new SignerPort() {
-            @Override public byte[] publicCertificate() { return AndroidApkSigner.this.publicCertificate(); }
-
-            @Override public byte[] signDigest(byte[] data, byte[] digest) throws GeneralSecurityException {
-                return AndroidApkSigner.this.signDigest(data, digest);
-            }
-        };
+        SignerPort local = localPort();
         ApkV2Signer.Evidence signedProof = ApkV2Signer.sign(unsigned, signed, expectedUnsignedSha256,
                 expectedCertificateSha256, local);
         try {
@@ -199,6 +203,111 @@ public final class AndroidApkSigner {
             }
             throw error;
         }
+    }
+
+    private SignerPort localPort() {
+        return new SignerPort() {
+            @Override public byte[] publicCertificate() { return AndroidApkSigner.this.publicCertificate(); }
+
+            @Override public byte[] signDigest(byte[] data, byte[] digest) throws GeneralSecurityException {
+                return AndroidApkSigner.this.signDigest(data, digest);
+            }
+        };
+    }
+
+    /** 私有原生 3D 玩家只允许同代模板、两份已安装的库和一个受限关卡。旧 Web 玩家校验不变。 */
+    public ApkV2Signer.Evidence signFpsDevelopment(Context context, Path jobSlot, String expectedUnsignedSha256,
+                                                     byte[] expectedLevelSha256)
+            throws IOException, GeneralSecurityException {
+        Path slot = privateSlot(context, jobSlot);
+        Path unsigned = slot.resolve("unsigned.apk");
+        Path signed = slot.resolve("signed.apk");
+        if (expectedLevelSha256 == null || expectedLevelSha256.length != 32
+                || !Files.isRegularFile(unsigned, LinkOption.NOFOLLOW_LINKS)
+                || Files.size(unsigned) > ApkSections.MAX_APK_BYTES) {
+            throw new IOException("FPS_INPUT_INVALID");
+        }
+        // 不提供任意包签名接口。签名前逐字节摘要核验应用随附的只读模板和原生库。
+        verifyFpsMembers(context, unsigned, expectedLevelSha256);
+        verifyFpsPackage(context, unsigned);
+        ApkV2Signer.Evidence result = ApkV2Signer.sign(unsigned, signed, expectedUnsignedSha256,
+                description.certificateSha256, localPort());
+        try {
+            verifyFpsPackage(context, signed);
+            ApkV2Signer.Evidence verified = ApkV2Signer.verify(signed, description.certificateSha256,
+                    expectedUnsignedSha256);
+            if (!result.sha256.equals(verified.sha256)) throw ApkV2Signer.failure("APK_CONTENT_CHANGED");
+            return verified;
+        } catch (IOException | GeneralSecurityException | RuntimeException error) {
+            try { Files.deleteIfExists(signed); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            throw error;
+        }
+    }
+
+    private static void verifyFpsPackage(Context context, Path path) throws GeneralSecurityException {
+        PackageInfo info = context.getPackageManager().getPackageArchiveInfo(path.toString(),
+                PackageManager.GET_ACTIVITIES | PackageManager.GET_PERMISSIONS | PackageManager.GET_SERVICES
+                        | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS);
+        if (info == null || !"com.aimeta.gamegen.fps".equals(info.packageName)
+                || info.applicationInfo == null || info.applicationInfo.minSdkVersion != 26
+                || info.applicationInfo.targetSdkVersion != 35
+                || (info.requestedPermissions != null && info.requestedPermissions.length != 0)
+                || (info.services != null && info.services.length != 0)
+                || (info.providers != null && info.providers.length != 0)
+                || (info.receivers != null && info.receivers.length != 0)
+                || info.activities == null || info.activities.length != 1 || !info.activities[0].exported
+                || !"com.aimeta.gamegen.GameGenActivity".equals(info.activities[0].name)
+                || info.activities[0].screenOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            throw ApkV2Signer.failure("FPS_PLAYER_POLICY_MISMATCH");
+        }
+    }
+
+    private static void verifyFpsMembers(Context context, Path apk, byte[] levelSha256) throws IOException {
+        Map<String, byte[]> allowed = new HashMap<>();
+        byte[] buffer = new byte[65536];
+        String level = "assets/fps-level.json";
+        try (ZipInputStream template = new ZipInputStream(context.getAssets().open("fps-template.apk"))) {
+            for (ZipEntry item; (item = template.getNextEntry()) != null;) {
+                String name = item.getName();
+                if (name.startsWith("META-INF/") || name.equals(level)) continue;
+                if (name.startsWith("lib/") || (name.startsWith("assets/") && !name.startsWith("assets/licenses/"))
+                        || allowed.size() >= 8192 || allowed.put(name, hashStream(template, buffer)) != null) {
+                    throw new IOException("FPS_TEMPLATE_INVALID");
+                }
+            }
+        }
+        if (!allowed.containsKey("AndroidManifest.xml") || !allowed.containsKey("resources.arsc")
+                || !allowed.containsKey("classes.dex")) throw new IOException("FPS_TEMPLATE_INCOMPLETE");
+        allowed.put(level, levelSha256.clone());
+        Path libs = new java.io.File(context.getApplicationInfo().nativeLibraryDir).toPath();
+        for (String lib : new String[]{"libgamegen_editor_native.so", "libc++_shared.so"}) {
+            try (InputStream input = Files.newInputStream(libs.resolve(lib), LinkOption.NOFOLLOW_LINKS)) {
+                allowed.put("lib/arm64-v8a/" + lib, hashStream(input, buffer));
+            }
+        }
+        try (ZipFile zip = new ZipFile(apk.toFile())) {
+            Enumeration<? extends ZipEntry> members = zip.entries();
+            while (members.hasMoreElements()) {
+                ZipEntry entry = members.nextElement();
+                byte[] expected = allowed.remove(entry.getName());
+                if (expected == null || entry.getMethod() != ZipEntry.STORED || entry.isDirectory()
+                        || (entry.getName().equals(level) && (entry.getSize() <= 0 || entry.getSize() > 1048576))) {
+                    throw new IOException("FPS_ENTRY_INVALID");
+                }
+                try (InputStream input = zip.getInputStream(entry)) {
+                    if (!MessageDigest.isEqual(expected, hashStream(input, buffer))) {
+                        throw new IOException("FPS_ENTRY_CHANGED");
+                    }
+                }
+            }
+        }
+        if (!allowed.isEmpty()) throw new IOException("FPS_ENTRY_MISSING");
+    }
+
+    private static byte[] hashStream(InputStream input, byte[] buffer) throws IOException {
+        MessageDigest digest = ApkSections.sha256();
+        for (int n; (n = input.read(buffer)) != -1;) digest.update(buffer, 0, n);
+        return digest.digest();
     }
 
     private static Path privateSlot(Context context, Path requested) throws IOException {

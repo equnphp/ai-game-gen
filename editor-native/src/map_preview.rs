@@ -33,6 +33,7 @@ pub(super) fn grid(
     selected: &mut Option<(usize, usize)>,
     isometric: bool,
     editable: bool,
+    mut play: Option<&mut crate::map_workspace::map_walk::Play>,
 ) {
     let painter = ui
         .painter()
@@ -49,7 +50,10 @@ pub(super) fn grid(
     };
     let cols = first_row.len();
     let rows = preview.rows.len();
-    let viewport = Rect::from_min_max(canvas.min + vec2(16.0, 17.0), canvas.max - vec2(16.0, 33.0));
+    let viewport = Rect::from_min_max(
+        canvas.min + vec2(16.0, 17.0),
+        canvas.max - vec2(16.0, if canvas.height() < 280.0 { 29.0 } else { 49.0 }),
+    );
     if !viewport.is_positive() {
         return;
     }
@@ -89,11 +93,26 @@ pub(super) fn grid(
             && cell.0 < cols
             && cell.1 < rows
         {
-            *selected = Some(cell);
-            // 先更新目标再绘制。普通格仍可选中，底层会保留正在查看的出口。
-            preview.select_exit(cell);
+            if let Some(w) = play.as_deref_mut() {
+                w.click(cell)
+            } else {
+                *selected = Some(cell);
+                // 先更新目标再绘制。普通格仍可选中，底层会保留正在查看的出口。
+                preview.select_exit(cell);
+            }
         }
     }
+    if let Some(play) = play.as_deref_mut() {
+        let active = editable && ui.input(|i| i.focused);
+        let dt = ui.input(|i| i.unstable_dt);
+        if active && dt < 0.3 {
+            play.step(dt.min(0.1));
+        }
+        if active && !play.actor.remaining().is_empty() {
+            ui.ctx().request_repaint();
+        }
+    }
+    let unlocked = play.as_ref().is_some_and(|p| p.actor.has_key());
     for (y, row) in preview.rows.iter().enumerate() {
         for (x, &tile) in row.iter().enumerate() {
             let center = projection.center(x, y);
@@ -106,6 +125,9 @@ pub(super) fn grid(
                 Color32::from_rgb(217, 234, 224)
             };
             projection.shape(&painter, center, 0.0, floor, Stroke::NONE);
+            if unlocked && matches!(tile, Tile::Key | Tile::Door) {
+                continue;
+            }
             let Some((symbol, color)) = marker(tile) else {
                 continue;
             };
@@ -121,6 +143,26 @@ pub(super) fn grid(
                 );
             }
         }
+    }
+    if let Some(play) = play {
+        let (from, to, t) = play.actor.segment();
+        let at = projection
+            .center(from.0, from.1)
+            .lerp(projection.center(to.0, to.1), t);
+        let mut route = vec![at];
+        route.extend(
+            play.actor
+                .remaining()
+                .iter()
+                .map(|&(x, y)| projection.center(x, y)),
+        );
+        if route.len() > 1 {
+            painter.add(egui::Shape::line(route, Stroke::new(2.0, BLUE)));
+        }
+        painter.circle_filled(at, 7., BLUE);
+        painter.circle_stroke(at, 7., Stroke::new(2., Color32::WHITE));
+        painter.circle_filled(at - vec2(0., 2.), 2., Color32::WHITE);
+        return;
     }
     let route: Vec<_> = preview
         .path

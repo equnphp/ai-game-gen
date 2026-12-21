@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod combat;
+mod package;
+pub(crate) use package::standalone;
 const PROFILE: &str = "gg-native-scene3d-fps-dev-1";
 const INVALID: &str = "FPS_PREVIEW_INVALID";
 const FOV: f32 = 1.05;
@@ -111,10 +114,15 @@ pub(crate) struct Player {
     run: Option<Run>,
     release: Option<String>,
     waiting: Option<Instant>,
+    combat: bool,
+    game_only: bool,
+    export: package::Export,
 }
 
 impl Player {
     pub fn wait(&mut self, receiver: mpsc::Receiver<Result<Level, String>>) {
+        self.combat = false;
+        self.export = Default::default();
         self.pending = Some(receiver)
     }
     pub fn active(&self) -> bool {
@@ -187,7 +195,14 @@ impl Player {
         self.waiting = None;
         let level = self.level.as_ref().ok_or(INVALID)?;
         if self.run.is_none() {
-            self.run = Some(Run::open(level)?)
+            self.run = Some(Run::open(level, self.combat)?)
+        }
+        if !self.game_only && self.export.show(ui, level, self.combat, locale)? {
+            if let Some(run) = self.run.as_mut() {
+                run.last = Instant::now();
+                run.controls = Input::default();
+            }
+            return Ok(());
         }
         let run = self.run.as_mut().ok_or(INVALID)?;
         match run.frame(
@@ -196,9 +211,15 @@ impl Player {
             state.ok_or("VIEWPORT_DEVICE_UNAVAILABLE")?,
             viewport,
             locale,
+            !self.game_only,
         )? {
             Command::Exit => self.close(),
-            Command::Restart => self.run = Some(Run::open(level)?),
+            Command::Restart => self.run = Some(Run::open(level, self.combat)?),
+            Command::Switch => {
+                self.combat = !self.combat;
+                self.run = Some(Run::open(level, self.combat)?);
+            }
+            Command::Export => self.export.confirm(),
             Command::None => {}
         }
         Ok(())
@@ -213,14 +234,20 @@ struct Input {
     look_delta: Vec2,
     tap: Option<Pos2>,
     fire: bool,
+    hold: Option<egui::TouchId>,
 }
 enum Command {
+    Switch,
+    Export,
     None,
     Exit,
     Restart,
 }
 
 struct Run {
+    battle: Option<combat::Battle>,
+    heavy: bool,
+    next_fire: u64,
     parts: Vec<Mat4>,
     scene: scene::Scene,
     physics: Physics,
@@ -243,7 +270,7 @@ struct Run {
 }
 
 impl Run {
-    fn open(level: &Level) -> Result<Self, String> {
+    fn open(level: &Level, combat: bool) -> Result<Self, String> {
         let body = &level.scene["body"];
         let objects = body["objects"].as_array().ok_or(INVALID)?;
         let mut height = None;
@@ -300,12 +327,29 @@ impl Run {
         let key = u64::from_str_radix(level.snapshot.get(7..23).ok_or(INVALID)?, 16)
             .map_err(|_| INVALID)?;
         let mut position = [0.; 3];
-        let bytes = serde_json::to_vec(body).map_err(|_| INVALID)?;
+        // 敌人移动时原靶点不能留下未显示的固定碰撞体。
+        let mut physics_body = body.clone();
+        if combat {
+            physics_body["objects"]
+                .as_array_mut()
+                .ok_or(INVALID)?
+                .retain(|o| !targets.contains(o["id"].as_str().unwrap_or("")));
+        }
+        let bytes = serde_json::to_vec(&physics_body).map_err(|_| INVALID)?;
         // C++ 复制并规范化快照。传入的切片和三浮点输出仅在同步调用期间借用。
         let ptr = unsafe { gg_fps_open(bytes.as_ptr(), bytes.len(), position.as_mut_ptr()) };
         let physics = Physics(std::ptr::NonNull::new(ptr).ok_or("FPS_PHYSICS_OPEN")?);
+        let battle = if combat {
+            Some(combat::Battle::open(&mut scene, &targets, position)?)
+        } else {
+            None
+        };
+        let key = key ^ if combat { u64::MAX } else { 0 };
         let parts = emitter(&mut scene);
         Ok(Self {
+            battle,
+            heavy: false,
+            next_fire: 0,
             parts,
             scene,
             targets,
@@ -342,11 +386,14 @@ impl Run {
         self.events
             .push(json!({"tick":self.tick,"eventSeq":seq,"type":name,"objectId":object}));
     }
+    fn dead(&self) -> bool {
+        self.battle.as_ref().is_some_and(|b| b.hp == 0)
+    }
     fn completed(&self) -> bool {
         self.hits.len() == self.targets.len()
     }
     fn step(&mut self, rect: Rect) -> Result<(), String> {
-        if self.completed() {
+        if self.completed() || self.dead() {
             return Ok(());
         }
         let delta = std::mem::take(&mut self.controls.look_delta);
@@ -380,7 +427,10 @@ impl Run {
         }
         self.position = candidate;
         self.tick += 1;
-        if std::mem::take(&mut self.controls.fire) {
+        if (std::mem::take(&mut self.controls.fire) || self.controls.hold.is_some())
+            && self.tick >= self.next_fire
+        {
+            self.next_fire = self.tick + if self.heavy { 46 } else { 8 };
             self.shots += 1;
             self.flash = self.tick + 5;
             self.event("shot.fired", None);
@@ -390,20 +440,52 @@ impl Run {
                 pick::PickOutcome::Limit => return Err("VIEWPORT_PICK_LIMIT".into()),
                 pick::PickOutcome::Hit(hit)
                     if self.targets.contains(&hit.object_id)
-                        && self.hits.insert(hit.object_id.clone()) =>
+                        && !self.hits.contains(&hit.object_id) =>
                 {
                     self.hit_flash = self.tick + 14;
-                    self.event("target.hit", Some(&hit.object_id));
-                    for o in &mut self.scene.objects {
-                        if o.id == hit.object_id {
-                            o.color = [0.10, 0.90, 0.67];
+                    let killed = if let Some(b) = self.battle.as_mut() {
+                        b.damage(&hit.object_id, if self.heavy { 100 } else { 40 }, self.tick)
+                    } else {
+                        true
+                    };
+                    if killed {
+                        self.hits.insert(hit.object_id.clone());
+                        self.event(
+                            if self.battle.is_some() {
+                                "enemy.down"
+                            } else {
+                                "target.hit"
+                            },
+                            Some(&hit.object_id),
+                        );
+                        if self.battle.is_none() {
+                            for o in &mut self.scene.objects {
+                                if o.id == hit.object_id {
+                                    o.color = [0.10, 0.90, 0.67];
+                                }
+                            }
                         }
-                    }
-                    if self.completed() {
-                        self.event("run.completed", None)
+                        if self.completed() {
+                            self.event("run.completed", None);
+                        }
+                    } else {
+                        self.event("enemy.hit", Some(&hit.object_id));
                     }
                 }
                 _ => {}
+            }
+        }
+        let eye = self.camera().0;
+        let tick = self.tick;
+        if let Some(b) = self.battle.as_mut() {
+            if self.hits.len() == self.targets.len() {
+                b.animate(&mut self.scene, eye, tick + 22);
+            } else if b.step(&mut self.scene, eye, tick) > 0 {
+                let died = b.hp == 0;
+                self.event("player.hit", None);
+                if died {
+                    self.event("player.down", None);
+                }
             }
         }
         Ok(())
@@ -416,6 +498,7 @@ impl Run {
         state: &RenderState,
         viewport: &mut Viewport,
         i: usize,
+        editor: bool,
     ) -> Result<Command, String> {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64();
@@ -423,9 +506,12 @@ impl Run {
         let center = rect.center();
         let stick = rect.left_bottom() + Vec2::new(93., -82.);
         let fire = rect.right_bottom() + Vec2::new(-93., -82.);
-        let exit = Rect::from_min_size(rect.left_top() + Vec2::new(30., 14.), Vec2::new(44., 42.));
+        let exit = Rect::from_min_size(rect.left_top() + Vec2::new(20., 14.), Vec2::splat(44.));
+        let mode = Rect::from_min_size(exit.right_top() + Vec2::new(8., 0.), Vec2::new(111., 44.));
+        let export = Rect::from_min_size(mode.right_top() + Vec2::new(8., 0.), Vec2::new(59., 44.));
+        let gun = Rect::from_center_size(fire - Vec2::new(0., 76.), Vec2::new(112., 44.));
         let restart = Rect::from_center_size(center + Vec2::new(0., 40.), Vec2::new(158., 45.));
-        let frozen = self.completed() || self.tick >= 3600;
+        let frozen = self.completed() || self.dead() || self.tick >= 3600;
         let (focus, events) = ui.input(|s| (s.focused, s.raw.events.clone()));
         if !focus || dt > 0.35 {
             self.controls = Input::default();
@@ -437,9 +523,18 @@ impl Run {
                 if let egui::Event::Touch { id, phase, pos, .. } = ev {
                     match phase {
                         Start if exit.contains(pos) => return Ok(Command::Exit),
+                        Start if mode.contains(pos) => return Ok(Command::Switch),
+                        Start if editor && export.contains(pos) => return Ok(Command::Export),
                         Start if frozen && restart.contains(pos) => return Ok(Command::Restart),
                         _ if frozen => {}
-                        Start if pos.distance(fire) < 47. => self.controls.fire = true,
+                        Start if gun.contains(pos) => {
+                            self.heavy = !self.heavy;
+                            self.event("weapon.changed", None);
+                        }
+                        Start if pos.distance(fire) < 47. => {
+                            self.controls.fire = true;
+                            self.controls.hold = Some(id);
+                        }
                         Start if pos.distance(stick) < 65. => {
                             self.controls.stick = Some((id, stick));
                             self.controls.motion = (pos - stick) / 43.;
@@ -458,6 +553,12 @@ impl Run {
                             }
                         }
                         End | Cancel => {
+                            if self.controls.hold == Some(id) {
+                                self.controls.hold = None;
+                                if phase == Cancel {
+                                    self.controls.fire = false
+                                }
+                            }
                             if self.controls.stick.is_some_and(|s| s.0 == id) {
                                 self.controls.stick = None;
                                 self.controls.motion = Vec2::ZERO
@@ -478,7 +579,7 @@ impl Run {
             if dt <= 0.35 && !frozen {
                 self.elapsed += dt.min(0.1);
             }
-            while self.elapsed >= STEP && self.tick < 3600 && !self.completed() {
+            while self.elapsed >= STEP && self.tick < 3600 && !self.completed() && !self.dead() {
                 self.step(rect)?;
                 self.elapsed -= STEP;
             }
@@ -492,8 +593,19 @@ impl Run {
             * Mat4::translation([0.088, -0.102 + recoil * 0.006, -0.208 + recoil * 0.014]);
         let first = self.scene.objects.len() - self.parts.len();
         for (object, local) in self.scene.objects[first..].iter_mut().zip(&self.parts) {
-            object.world = mount * *local;
+            object.world = mount
+                * Mat4::scaling(if self.heavy {
+                    [1.24, 1.12, 1.48]
+                } else {
+                    [1.; 3]
+                })
+                * *local;
         }
+        self.scene.objects[first + 4].color = if self.heavy {
+            [0.92, 0.37, 0.14]
+        } else {
+            [0.79, 0.87, 0.90]
+        };
         let physical = (rect.size() * ui.ctx().pixels_per_point()).round();
         viewport
             .ensure_target(state, [physical.x as u32, physical.y as u32])
@@ -530,8 +642,12 @@ impl Run {
             painter.text(p, align, s, FontId::proportional(size), c);
         };
         // 靶环只在同一相机射线可见时绘制，不穿过墙或掩体。
+        let mut seen = BTreeSet::new();
         for o in &self.scene.objects {
-            if !self.targets.contains(&o.id) {
+            if !self.targets.contains(&o.id)
+                || !seen.insert(&o.id)
+                || self.battle.as_ref().and_then(|b| b.health(&o.id)) == Some(0)
+            {
                 continue;
             }
             let at = o.world.transform_point([0.; 3]);
@@ -550,6 +666,25 @@ impl Run {
             }
             let pos =
                 center + Vec2::new(ndc[0] * rect.width() * 0.5, -ndc[1] * rect.height() * 0.5);
+            if let Some(hp) = self.battle.as_ref().and_then(|b| b.health(&o.id)) {
+                let hp_bar = Rect::from_center_size(
+                    pos - Vec2::new(
+                        0.,
+                        (rect.height() * 0.91 / math::length(math::sub(at, eye))).max(18.),
+                    ),
+                    Vec2::new(34., 4.),
+                );
+                painter.rect_filled(hp_bar, 2., panel);
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        hp_bar.min,
+                        Vec2::new(hp_bar.width() * hp as f32 / 100., 4.),
+                    ),
+                    2.,
+                    orange,
+                );
+                continue;
+            }
             let color = if self.hits.contains(&o.id) {
                 glow
             } else {
@@ -560,16 +695,90 @@ impl Run {
         }
         painter.rect_filled(exit, 12., panel);
         label(exit.center(), Align2::CENTER_CENTER, "×", 27., white);
-        let header =
-            Rect::from_min_size(exit.right_top() + Vec2::new(8., 0.), Vec2::new(173., 42.));
-        painter.rect_filled(header, 10., panel);
-        label(
-            header.left_center() + Vec2::new(12., 0.),
-            Align2::LEFT_CENTER,
-            &self.name.chars().take(10).collect::<String>(),
-            15.,
-            white,
-        );
+        let combat = self.battle.is_some();
+        let mode_text = if combat {
+            [
+                "Training",
+                "切回训练",
+                "切回訓練",
+                "練習へ",
+                "훈련으로",
+                "Práctica",
+                "Exercice",
+            ][i]
+        } else {
+            [
+                "Battle",
+                "进入战斗",
+                "進入戰鬥",
+                "戦闘へ",
+                "전투 시작",
+                "Combate",
+                "Combat",
+            ][i]
+        };
+        let button = |r: Rect, t: &str, c| {
+            painter.rect_filled(r, 10., panel);
+            label(r.center(), Align2::CENTER_CENTER, t, 14., c);
+        };
+        button(mode, mode_text, glow);
+        if editor {
+            button(export, "APK", white);
+        }
+        let weapon = if self.heavy {
+            [
+                "Railgun",
+                "轨道炮",
+                "軌道炮",
+                "レールガン",
+                "레일건",
+                "Cañón",
+                "Canon",
+            ][i]
+        } else {
+            [
+                "Pulse",
+                "脉冲步枪",
+                "脈衝步槍",
+                "パルス",
+                "펄스",
+                "Pulso",
+                "Impulsion",
+            ][i]
+        };
+        button(gun, weapon, if self.heavy { orange } else { glow });
+        if let Some(b) = &self.battle {
+            let hp =
+                Rect::from_min_size(rect.left_top() + Vec2::new(20., 65.), Vec2::new(163., 26.));
+            painter.rect_filled(hp, 8., panel);
+            label(
+                hp.left_center() + Vec2::new(9., 0.),
+                Align2::LEFT_CENTER,
+                &format!("HP {}", b.hp),
+                12.,
+                white,
+            );
+            let bar =
+                Rect::from_min_size(hp.left_center() + Vec2::new(63., -3.), Vec2::new(88., 6.));
+            painter.rect_filled(bar, 3., Color32::from_gray(75));
+            painter.rect_filled(
+                Rect::from_min_size(bar.min, Vec2::new(bar.width() * b.hp as f32 / 100., 6.)),
+                3.,
+                if b.hp <= 30 { orange } else { glow },
+            );
+            if b.damage_until > self.tick && !self.dead() {
+                painter.rect_stroke(rect, 0., Stroke::new(5., orange), egui::StrokeKind::Inside);
+            }
+        }
+        if rect.width() > 645. {
+            label(
+                rect.center_top() + Vec2::new(6., 36.),
+                Align2::CENTER_CENTER,
+                &self.name.chars().take(12).collect::<String>(),
+                15.,
+                white,
+            );
+        }
         let score = Rect::from_min_size(
             rect.right_top() + Vec2::new(-200., 14.),
             Vec2::new(169., 42.),
@@ -650,13 +859,33 @@ impl Run {
             panel,
         );
         painter.galley(tip - text.size() * 0.5, text, white);
-        if self.completed() || self.tick >= 3600 {
+        if frozen {
             painter.rect_filled(
                 Rect::from_center_size(center, Vec2::new(320., 155.)),
                 17.,
                 Color32::from_black_alpha(225),
             );
-            let status = if self.completed() {
+            let status = if self.dead() {
+                [
+                    "Defeated",
+                    "战斗失败",
+                    "戰鬥失敗",
+                    "敗北",
+                    "패배",
+                    "Derrota",
+                    "Défaite",
+                ][i]
+            } else if self.completed() && combat {
+                [
+                    "Victory",
+                    "战斗胜利",
+                    "戰鬥勝利",
+                    "勝利",
+                    "승리",
+                    "Victoria",
+                    "Victoire",
+                ][i]
+            } else if self.completed() {
                 [
                     "Range clear",
                     "训练完成",

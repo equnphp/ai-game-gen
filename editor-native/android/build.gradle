@@ -76,3 +76,16 @@ tasks.register('prepareAndroidDependencies') {
         configurations.debugRuntimeClasspath.files
     }
 }
+
+// 仅加入已构建的空白壳，避免把关卡草稿、临时签名或旁边的测试文件带进编辑器。
+def fpsTemplate = providers.environmentVariable('GG_ANDROID_FPS_TEMPLATE')
+if (fpsTemplate.isPresent()) {
+    def fpsAssets = layout.buildDirectory.dir('fpsTemplate')
+    def fpsStage = tasks.register('stageFpsTemplate', Sync) {
+        from(file(fpsTemplate.get()))
+        into(fpsAssets)
+        rename { 'fps-template.apk' }
+    }
+    android.sourceSets.main.assets.srcDir(fpsAssets)
+    tasks.named('preBuild').configure { dependsOn(fpsStage) }
+}

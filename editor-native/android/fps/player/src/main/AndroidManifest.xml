@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- 独立游戏仅通过 AndroidApp.asset_manager() 读取 assets/fps-level.json。
+         禁止依赖合并引入联网、编辑器、安装权限、作业服务或后台启动入口。 -->
+    <uses-permission tools:node="removeAll" />
+    <permission tools:node="removeAll" />
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:label="@string/game_title"
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
+        android:usesCleartextTraffic="false">
+        <provider tools:node="removeAll" />
+        <receiver tools:node="removeAll" />
+        <service tools:node="removeAll" />
+        <!-- com.aimeta.gamegen.fps 与编辑器分开安装；保留 JNI 已登记的 Java 类名。 -->
+        <activity
+            android:name="com.aimeta.gamegen.GameGenActivity"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="gamegen_editor_native" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

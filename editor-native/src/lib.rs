@@ -26,6 +26,7 @@ mod map_adoption;
 mod map_copy;
 mod map_draft_store;
 mod map_preview;
+pub mod navigation;
 mod map_workspace;
 mod png;
 mod project;

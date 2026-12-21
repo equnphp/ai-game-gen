@@ -789,7 +789,7 @@ impl Editor {
         #[cfg(target_os = "android")]
         if !matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
 
-            // 首次发送尚无工程槽。先绑定用户在电脑确认的同文授权，再创建，不在打开页时分配。
+            // 先核对配对授权或机内请求资格。实际外发须由模型轮次再校验，打开页面不发送。
             let grant=gamegen_editor_native::opencode_agent::android::paired(&self.projects_root,_project,&text);
             if let Err(code)=grant.and_then(|_|self.view.range_context.as_ref().map(|_|()).ok_or("OPENCODE_SNAPSHOT_UNAVAILABLE".into())) {
                 self.chat.set_input(text);

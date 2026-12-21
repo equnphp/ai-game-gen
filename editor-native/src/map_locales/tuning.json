@@ -477,13 +477,13 @@
     "m/s"
   ],
   "tuning.ui.play.unavailable": [
-    "This version does not run 3D playtests inside the editor yet.",
-    "当前版本尚未在编辑器内提供 3D 试玩。",
-    "目前版本尚未在編輯器內提供 3D 試玩。",
-    "このバージョンはまだエディター内で 3D 試遊を実行できません。",
-    "이 버전은 아직 편집기에서 3D 플레이테스트를 실행하지 않습니다.",
-    "Esta versión aún no ejecuta pruebas 3D dentro del editor.",
-    "Cette version ne lance pas encore d’essais 3D dans l’éditeur."
+    "You can’t playtest unsaved changes from this panel.",
+    "此面板暂不支持试玩尚未保存的调参结果。",
+    "此面板暫不支援試玩尚未儲存的調整結果。",
+    "このパネルでは未保存の調整結果を試せません。",
+    "이 패널에서는 저장하지 않은 조정 결과를 테스트할 수 없습니다.",
+    "No se pueden probar cambios sin guardar en este panel.",
+    "Ce panneau ne permet pas de tester les réglages non enregistrés."
   ],
   "tuning.ui.no_parameter": [
     "This scene has no tunable parameter.",

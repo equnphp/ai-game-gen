@@ -145,6 +145,8 @@ pub(crate) fn signing_identity(create: bool) -> Result<String, String> {
 enum ActivityMethod {
     #[cfg(gg_android_fps)]
     Orientation,
+    #[cfg(gg_android_fps)]
+    FpsExport,
     Documents(PickerCall),
     Signing,
     Text,
@@ -342,6 +344,8 @@ fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
                 ActivityMethod::ApkExportReconcile => jni_str!("apkExportReconcile"),
                 #[cfg(gg_android_fps)]
                 ActivityMethod::Orientation => jni_str!("previewOrientation"),
+                #[cfg(gg_android_fps)]
+                ActivityMethod::FpsExport => jni_str!("fpsExport"),
                 ActivityMethod::Text => jni_str!("editText"),
                 ActivityMethod::Signing => jni_str!("signingIdentity"),
                 ActivityMethod::StageApkExport => jni_str!("stageApkExport"),
@@ -430,7 +434,37 @@ pub fn locations() -> Result<(PathBuf, PathBuf), String> {
     Ok((core_host::installed_directory()?, canonical))
 }
 
+fn android_graphics()->eframe::WgpuConfiguration{
+    let mut wgpu_options = eframe::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        let default_descriptor = Arc::clone(&setup.device_descriptor);
+        // Android 适配器可能低于 WebGPU 默认上限，设备请求必须落在实际能力内。
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut descriptor = default_descriptor(adapter);
+            descriptor.required_limits = descriptor
+                .required_limits
+                .or_worse_values_from(&adapter.limits());
+            descriptor
+        });
+    }
+    wgpu_options
+}
+
 fn start(app: AndroidApp) -> Result<(), String> {
+    // 独立游戏只消费应用内固定快照。在查找编辑器清单、初始化 Core 或拉起服务前分流。
+    #[cfg(gg_android_fps)]
+    if let Some(mut asset)=app.asset_manager().open(c"fps-level.json"){
+        if !(1..=1_048_576).contains(&asset.length()){return Err("FPS_PACKAGE_LIMIT".into())}
+        let bytes=asset.buffer().map_err(|_|"FPS_PACKAGE_READ")?.to_vec();
+        ACTIVE.set(Some(app.clone()));
+        let result=crate::viewport::fps::standalone(bytes,eframe::NativeOptions{
+           android_app:Some(app.clone()),renderer:eframe::Renderer::Wgpu,wgpu_options:android_graphics(),..Default::default()
+        });
+        ACTIVE.set(None);
+        BACK.store(false,Ordering::Release);
+        if let Ok(mut window)=WINDOW.lock(){*window=None;}
+        return result;
+    }
     // 新 Activity 可以在同一进程重建。仅保留不可变资源与私有工程根，绝不缓存 Activity。
     let root = app
         .internal_data_path()
@@ -455,18 +489,7 @@ fn start(app: AndroidApp) -> Result<(), String> {
         return Err("ANDROID_INSTALLATION_CHANGED".into());
     }
     let (bundle, projects) = locations()?;
-    let mut wgpu_options = eframe::WgpuConfiguration::default();
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        let default_descriptor = Arc::clone(&setup.device_descriptor);
-        // Android 适配器可能低于 WebGPU 默认上限，设备请求必须落在实际能力内。
-        setup.device_descriptor = Arc::new(move |adapter| {
-            let mut descriptor = default_descriptor(adapter);
-            descriptor.required_limits = descriptor
-                .required_limits
-                .or_worse_values_from(&adapter.limits());
-            descriptor
-        });
-    }
+    let wgpu_options=android_graphics();
     ACTIVE.set(Some(app.clone()));
     let outcome = crate::window::open(
         bundle,
@@ -497,4 +520,18 @@ fn android_main(app: AndroidApp) {
 #[cfg(gg_android_fps)]
 pub(crate) fn preview_orientation(active:bool)->bool {
     activity_call(ActivityMethod::Orientation,if active {"landscape"} else {"release"}).as_deref()==Ok("queued")
+}
+
+#[cfg(gg_android_fps)]
+pub(crate) fn fps_export(operation:&str)->String {
+    activity_call(ActivityMethod::FpsExport,operation).unwrap_or_else(|_|"error:FPS_EXPORT_UNAVAILABLE".into())
+}
+
+#[cfg(gg_android_fps)]
+pub(crate) fn fps_slot()->Result<PathBuf,String>{
+    let files=INSTALLATION.get().and_then(|v|v.projects.parent()).ok_or("FPS_STORAGE")?;
+    let dir=files.join("fps-export");
+    std::fs::create_dir_all(&dir).map_err(|_|"FPS_STORAGE")?;
+    if dir.is_symlink(){return Err("FPS_STORAGE".into())}
+    Ok(dir)
 }

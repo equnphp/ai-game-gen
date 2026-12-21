@@ -1091,6 +1091,13 @@ self.receive();
                 ReviewIntent::Back => {
                     self.map = None;
                 }
+                ReviewIntent::Navigate(place) => {
+                    // 手机地图页只在已保存且空闲时允许切换，复用正常目录加载与平台能力限制。
+                    if !self.busy && !map.blocks_close() {
+                        self.map=None;
+                        self.go(place,ui.ctx());
+                    }
+                }
                 ReviewIntent::Adopt { scope, draft } => {
                     map.invalidate_inspection();
                     self.send(Action::AdoptMap { scope, draft })

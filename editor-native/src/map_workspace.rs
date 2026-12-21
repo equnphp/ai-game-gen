@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 #[path = "map_review.rs"]
 mod review;
+#[path = "map_walk.rs"]
+pub(crate) mod map_walk;
 pub(crate) use review::ICONS;
 pub use review::{MapContext, ReviewIntent, install_fonts};
 
@@ -47,6 +49,8 @@ pub struct Workspace {
     clean: Draft,
     token: Option<String>,
     parsed: Preview,
+    center_preview: bool,
+    walking: Option<map_walk::Play>,
     job: Option<Receiver<Result<Reply, String>>>,
     readable: bool,
     error: Option<(&'static str, String)>,
@@ -81,6 +85,8 @@ impl Workspace {
             },
             choices: vec![],
             parsed: Preview::read(&form),
+            center_preview:false,
+            walking: None,
             clean: form.clone(),
             form,
             token: None,
