@@ -200,10 +200,29 @@ pub struct Controller {
 
 impl Controller {
     pub fn start(private_root: PathBuf, host: Option<Box<dyn AgentHost>>) -> Self {
+        Self::start_with(move || Ok(host.unwrap_or_else(|| Box::new(DiscoveryHost { private_root }))))
+    }
+
+    #[cfg(target_os="android")]
+    pub(crate) fn start_android(projects:PathBuf,project:Uuid) -> Self {
+        let context=crate::android_entry::opencode_host();
+        Self::start_with(move || {
+            let host=android::AndroidAgentHost::for_project(context?,projects,project)?;
+            Ok(Box::new(host))
+        })
+    }
+
+    fn start_with(factory:impl FnOnce()->Result<Box<dyn AgentHost>,String>+Send+'static)->Self{
         let (input, commands) = mpsc::channel();
         let (results, output) = mpsc::channel();
-        let mut host = host.unwrap_or_else(|| Box::new(DiscoveryHost { private_root }));
         std::thread::spawn(move || {
+            let mut host=match factory(){
+                Ok(host)=>host,
+                Err(code)=>{
+                    let _=results.send(Response::Capabilities(Err(Failure::not_submitted(code))));
+                    return;
+                }
+            };
             if results
                 .send(Response::Capabilities(host.capabilities()))
                 .is_err()

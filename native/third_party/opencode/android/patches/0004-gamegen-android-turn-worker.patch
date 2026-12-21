@@ -186,7 +186,7 @@ new file mode 100644
 +  startRequestId: uuid,
 +  planHash: digest,
 +})
-+const resultDocument = z.strictObject({ proposalJson: z.string().min(1).max(16384) })
++const resultDocument = z.strictObject({ proposalJson: z.string().min(1).refine(text => !text.includes("\0")) })
 +type Transaction = Database.TxOrDb
 +type StartRow = typeof GameGenTurnStart.$inferSelect
 +type ResultRow = typeof GameGenTurnResult.$inferSelect
@@ -304,7 +304,7 @@ new file mode 100644
 +    eq(PartTable.message_id, row.user_message_id),
 +    eq(PartTable.session_id, row.upstream_session_id as SessionID),
 +  )).get()
-+  if (!message || !part || part.data.type !== "text" || part.data.text !== row.user_text) {
++  if (!message || message.data.role !== "user" || !part || part.data.type !== "text" || part.data.text !== row.user_text) {
 +    throw new GameGenTurnConflict()
 +  }
 +  return { message, part }
@@ -377,7 +377,7 @@ new file mode 100644
 +    time: { created: now },
 +    agent: "gamegen",
 +    model: { providerID: new GameGenTurnLanguageModel("").provider, modelID: new GameGenTurnLanguageModel("").modelId },
-+    system: [],
++    // system 是可选字符串。没有系统提示时省略，避免历史消息页读回失败。
 +    tools: {},
 +  }
 +  insertMessageRow(tx, {

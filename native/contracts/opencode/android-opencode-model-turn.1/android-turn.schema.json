@@ -1,0 +1,814 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:android-opencode-turn:1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/StartTurn"
+    },
+    {
+      "$ref": "#/$defs/ReadTurn"
+    },
+    {
+      "$ref": "#/$defs/StopTurn"
+    },
+    {
+      "$ref": "#/$defs/SubmitModel"
+    },
+    {
+      "$ref": "#/$defs/ReadModel"
+    },
+    {
+      "$ref": "#/$defs/StartTurnReply"
+    },
+    {
+      "$ref": "#/$defs/ReadTurnReply"
+    },
+    {
+      "$ref": "#/$defs/StopTurnReply"
+    },
+    {
+      "$ref": "#/$defs/SubmitModelReply"
+    },
+    {
+      "$ref": "#/$defs/ReadModelReply"
+    },
+    {
+      "$ref": "#/$defs/Failure"
+    }
+  ],
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "Seq": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "TurnPhase": {
+      "enum": [
+        "queued",
+        "running",
+        "cancel_requested",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "needs_confirmation"
+      ]
+    },
+    "ModelPhase": {
+      "enum": [
+        "queued",
+        "in_flight",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "needs_confirmation"
+      ]
+    },
+    "StartTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "startTurn"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "turnId",
+            "startRequestId",
+            "planHash",
+            "planId",
+            "upstreamSessionId",
+            "userMessageId",
+            "userText",
+            "modelCallId",
+            "inputHash",
+            "grantHash"
+          ],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "startRequestId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "planHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "planId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "upstreamSessionId": {
+              "type": "string",
+              "pattern": "^ses[A-Za-z0-9_-]{1,125}$"
+            },
+            "userMessageId": {
+              "type": "string",
+              "pattern": "^msg[A-Za-z0-9_-]{1,125}$"
+            },
+            "userText": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "modelCallId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "inputHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "grantHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          }
+        }
+      }
+    },
+    "ReadTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "readTurn"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "turnId",
+            "startRequestId",
+            "planHash",
+            "afterSeq",
+            "limit"
+          ],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "startRequestId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "planHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "afterSeq": {
+              "$ref": "#/$defs/Seq"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            }
+          }
+        }
+      }
+    },
+    "StopTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "stopTurn"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "turnId",
+            "startRequestId",
+            "planHash"
+          ],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "startRequestId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "planHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          }
+        }
+      }
+    },
+    "SubmitModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "submitModel"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "turnId",
+            "startRequestId",
+            "planHash",
+            "modelCallId",
+            "inputHash"
+          ],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "startRequestId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "planHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "modelCallId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "inputHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          }
+        }
+      }
+    },
+    "ReadModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "readModel"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "turnId",
+            "startRequestId",
+            "planHash",
+            "modelCallId",
+            "inputHash"
+          ],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "startRequestId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "planHash": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "modelCallId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "inputHash": {
+              "$ref": "#/$defs/Sha256"
+            }
+          }
+        }
+      }
+    },
+    "TurnSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turnId",
+        "startRequestId",
+        "planHash",
+        "phase",
+        "lastEventSeq",
+        "assistantMessageId",
+        "resultHash"
+      ],
+      "properties": {
+        "turnId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "startRequestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "planHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "phase": {
+          "$ref": "#/$defs/TurnPhase"
+        },
+        "lastEventSeq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "assistantMessageId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^msg[A-Za-z0-9_-]{1,125}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resultHash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "TurnEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "phase"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "phase": {
+          "$ref": "#/$defs/TurnPhase"
+        }
+      }
+    },
+    "ModelSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turnId",
+        "startRequestId",
+        "planHash",
+        "modelCallId",
+        "inputHash",
+        "phase",
+        "resultHash"
+      ],
+      "properties": {
+        "turnId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "startRequestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "planHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "modelCallId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "inputHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "phase": {
+          "$ref": "#/$defs/ModelPhase"
+        },
+        "resultHash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ModelPage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "none"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "result"
+          ],
+          "properties": {
+            "mode": {
+              "const": "inline"
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "proposalJson"
+              ],
+              "properties": {
+                "proposalJson": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16384
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "bytes",
+            "sha256"
+          ],
+          "properties": {
+            "mode": {
+              "const": "pipe"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 262144
+            },
+            "sha256": {
+              "$ref": "#/$defs/Sha256"
+            }
+          }
+        }
+      ]
+    },
+    "StartTurnReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "startTurn"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "$ref": "#/$defs/TurnSummary"
+        }
+      }
+    },
+    "ReadTurnReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "readTurn"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "turn",
+            "events",
+            "nextSeq",
+            "hasMore"
+          ],
+          "properties": {
+            "turn": {
+              "$ref": "#/$defs/TurnSummary"
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TurnEvent"
+              },
+              "minItems": 0,
+              "maxItems": 64
+            },
+            "nextSeq": {
+              "$ref": "#/$defs/Seq"
+            },
+            "hasMore": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "StopTurnReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "stopTurn"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "$ref": "#/$defs/TurnSummary"
+        }
+      }
+    },
+    "SubmitModelReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "submitModel"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "$ref": "#/$defs/ModelSummary"
+        }
+      }
+    },
+    "ReadModelReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "ok",
+        "data"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "method": {
+          "const": "readModel"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "model",
+            "page"
+          ],
+          "properties": {
+            "model": {
+              "$ref": "#/$defs/ModelSummary"
+            },
+            "page": {
+              "$ref": "#/$defs/ModelPage"
+            }
+          }
+        }
+      }
+    },
+    "Failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "requestId",
+        "runEpoch",
+        "method",
+        "ok",
+        "error"
+      ],
+      "properties": {
+        "protocolVersion": {
+          "const": "gg-android-opencode-turn/1"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runEpoch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "method": {
+          "enum": [
+            "startTurn",
+            "readTurn",
+            "stopTurn",
+            "submitModel",
+            "readModel"
+          ]
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "outcome"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "OPENCODE_IPC_INVALID_REQUEST",
+                "OPENCODE_IPC_IDENTITY_MISMATCH",
+                "OPENCODE_IPC_SCOPE_MISMATCH",
+                "OPENCODE_IPC_STALE_EPOCH",
+                "OPENCODE_IPC_UNAVAILABLE",
+                "OPENCODE_IPC_BUSY",
+                "OPENCODE_IPC_TIMEOUT",
+                "OPENCODE_IPC_CONFLICT",
+                "OPENCODE_IPC_NOT_FOUND",
+                "OPENCODE_IPC_LIMIT",
+                "OPENCODE_MODEL_UNAVAILABLE",
+                "OPENCODE_MODEL_GRANT_INVALID",
+                "OPENCODE_MODEL_GENERATION_FAILED"
+              ]
+            },
+            "outcome": {
+              "enum": [
+                "not_submitted",
+                "submitted_unknown",
+                "known_failure"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -126,7 +126,7 @@
     },
     {
       "path": "patches/0004-gamegen-android-turn-worker.patch",
-      "sha256": "c02c2732a29cce59f12feb8c81951a25cbc00d6be2fddc52d79fe93d8f39b188",
+      "sha256": "03dd80c304aad27a8bc7d7ab844b7305cbed7dc66e4035e0dc9e0466cd2c2291",
       "files": [
         {
           "path": "packages/opencode/src/session/message-write-core.ts",
@@ -146,7 +146,7 @@
         {
           "path": "packages/opencode/src/session/gamegen-turn.ts",
           "originalSha256": null,
-          "patchedSha256": "946bff6bd2d2699da9268de40b4ba1aaf639f4bdb11615e5069c000b77aa3e48"
+          "patchedSha256": "82c820ddb67eebe3d5fefb0ec2090ec9da537e2e15689cfb130dee222bb6dde6"
         },
         {
           "path": "packages/opencode/src/session/offline-image.ts",

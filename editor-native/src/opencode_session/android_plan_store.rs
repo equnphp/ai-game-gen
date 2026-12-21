@@ -73,7 +73,7 @@ impl AndroidPlanStore {
         Ok(Self { db, _directory: lease })
     }
 
-    /// 同一 planId 只接受完全相同的预像、授权和输入；过期内容不能登记或恢复。
+    /// 同一 planId 只接受完全相同的预像、授权和输入；过期内容不能重新登记或派发。
     pub fn save(
         &mut self,
         plan: &HostPlan,
@@ -128,29 +128,40 @@ impl AndroidPlanStore {
         })
     }
 
-    /// 恢复时重新解析并核对全部内容，不把数据库字段当作天然可信。
+    /// 用于首次发送的加载入口，计划和授权分别受有效期约束。
     pub fn load(&self, plan_id: &str, now_unix_ms: i64) -> Result<StoredPlan> {
+        let stored = self.load_for_recovery(plan_id)?;
+        stored.plan.ensure_not_expired(now_unix_ms)?;
+        stored.authorization.ensure_not_expired(now_unix_ms)?;
+        Ok(stored)
+    }
+
+    /// 过期只影响新派发。只读恢复仍复核规范预像、原授权和实际输入，不能用此结果重新领用额度。
+    /// 宿主须按原号调用 AndroidTurnJournal::verify_existing，并核对当前作用域和会话。
+    pub fn load_for_recovery(&self, plan_id: &str) -> Result<StoredPlan> {
         if !crate::job_store::uuid_text(plan_id) { return Err(wire::INVALID_REQUEST.into()); }
-        let rows = self.db.query(
-            "SELECT preimage,authorization,plan_hash,input_hash FROM plan WHERE plan_id=?",
-            &[json!(plan_id)],
-        )?;
-        let [row] = rows.as_slice() else { return Err(wire::NOT_FOUND.into()) };
-        let preimage: Value = parse_text(row[0].as_str().ok_or(wire::UNAVAILABLE)?)?;
-        let auth: Value = parse_text(row[1].as_str().ok_or(wire::UNAVAILABLE)?)?;
-        let plan = HostPlan::from_value(preimage)?;
-        let authorization = HostAuthorization::from_value(auth)?;
-        if plan.plan_id != plan_id || plan.plan_hash()?.as_str() != row[2].as_str().ok_or(wire::UNAVAILABLE)?
-            || plan.input_hash != row[3].as_str().ok_or(wire::UNAVAILABLE)?
-        { return Err(wire::IDENTITY_MISMATCH.into()); }
-        let input = self.db.read_blob(
-            "SELECT input_bytes FROM plan WHERE plan_id=?", &[json!(plan_id)],
-        )?.ok_or(wire::UNAVAILABLE)?;
-        plan.ensure_not_expired(now_unix_ms)?;
-        authorization.ensure_not_expired(now_unix_ms)?;
-        plan.validate_input(&input)?;
-        authorization.authorization_for(&plan)?;
-        Ok(StoredPlan { plan, authorization, input })
+        self.db.transaction(|db| {
+            let rows = db.query(
+                "SELECT preimage,authorization,plan_hash,input_hash,state FROM plan WHERE plan_id=?",
+                &[json!(plan_id)],
+            )?;
+            let [row] = rows.as_slice() else { return Err(wire::NOT_FOUND.into()) };
+            let preimage = row[0].as_str().ok_or(wire::UNAVAILABLE)?;
+            let auth = row[1].as_str().ok_or(wire::UNAVAILABLE)?;
+            let plan = HostPlan::from_value(parse_text(preimage)?)?;
+            let authorization = HostAuthorization::from_value(parse_text(auth)?)?;
+            if plan.plan_id != plan_id || plan.plan_hash()? != row[2].as_str().ok_or(wire::UNAVAILABLE)?
+                || plan.input_hash != row[3].as_str().ok_or(wire::UNAVAILABLE)?
+                || row[4] != "prepared" || canonical_text(&plan.to_value()?)? != preimage
+                || canonical_text(&authorization.to_value()?)? != auth
+            { return Err(wire::IDENTITY_MISMATCH.into()); }
+            let input = db.read_blob_bounded(
+                "SELECT input_bytes FROM plan WHERE plan_id=?", &[json!(plan_id)], MAX_INPUT,
+            )?.ok_or(wire::UNAVAILABLE)?;
+            plan.validate_input(&input)?;
+            authorization.authorization_for(&plan)?;
+            Ok(StoredPlan { plan, authorization, input })
+        })
     }
 }
 
@@ -245,5 +256,25 @@ mod tests {
         changed.push(b' ');
         assert_eq!(store.save(&plan, &auth, &changed, 1_700_000_000_000).unwrap_err(), wire::IDENTITY_MISMATCH);
         assert_eq!(store.load("00000000-0000-4000-8000-000000000000", 1_700_000_000_000).unwrap_err(), wire::NOT_FOUND);
+        // 过期不拦截原计划对账，但正常入口始终拒绝过期计划，恢复也不会刷新授权。
+        assert_eq!(store.load_for_recovery(&plan.plan_id).unwrap(), created);
+        assert_eq!(store.load(&plan.plan_id, plan.expires_at_unix_ms).unwrap_err(), wire::SCOPE_MISMATCH);
+        assert_eq!(store.save(&plan, &auth, &input, plan.expires_at_unix_ms).unwrap_err(), wire::SCOPE_MISMATCH);
+        assert_eq!(store.load_for_recovery("not-a-uuid").unwrap_err(),wire::INVALID_REQUEST);
+        assert_eq!(store.load_for_recovery("00000000-0000-4000-8000-000000000000").unwrap_err(),wire::NOT_FOUND);
+        // 历史路径也不能接受被替换的授权、正文或规范预像。
+        let mut foreign = auth.clone();
+        foreign.plan_hash = digest(b"other");
+        store.db.run("UPDATE plan SET authorization=? WHERE plan_id=?",
+            &[json!(canonical_text(&foreign.to_value().unwrap()).unwrap()), json!(plan.plan_id)]).unwrap();
+        assert_eq!(store.load_for_recovery(&plan.plan_id).unwrap_err(), wire::IDENTITY_MISMATCH);
+        store.db.run("UPDATE plan SET authorization=? WHERE plan_id=?",
+            &[json!(canonical_text(&auth.to_value().unwrap()).unwrap()), json!(plan.plan_id)]).unwrap();
+        store.db.run_blob("UPDATE plan SET input_bytes=? WHERE plan_id=?",
+            &[Value::Null,json!(plan.plan_id)],1,&changed).unwrap();
+        assert_eq!(store.load_for_recovery(&plan.plan_id).unwrap_err(), wire::IDENTITY_MISMATCH);
+        store.db.run_blob("UPDATE plan SET input_bytes=?,preimage=preimage||' ' WHERE plan_id=?",
+            &[Value::Null,json!(plan.plan_id)],1,&input).unwrap();
+        assert_eq!(store.load_for_recovery(&plan.plan_id).unwrap_err(), wire::IDENTITY_MISMATCH);
     }
 }

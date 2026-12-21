@@ -14,6 +14,11 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
+#[path = "android_turns.rs"]
+mod turns;
+#[path = "android_chat.rs"]
+mod chat;
+pub use chat::approved_limit;
 use std::path::PathBuf;
 
 /// scope 必须由宿主按已核安装和工程身份构造，禁止使用测试 UUID 或每次随机生成。
@@ -22,9 +27,20 @@ pub struct AndroidAgentHost {
     projects_root: PathBuf,
     private_root: PathBuf,
     scope: HandshakeScope,
+    approved: Option<chat::ApprovedCall>,
 }
 
 impl AndroidAgentHost {
+    pub(crate) fn for_project(host: AndroidBinderHost, projects_root: PathBuf, project: uuid::Uuid)
+        -> Result<Self,String> {
+        let core=CoreHost::open_installed(&projects_root)?;
+        let installed=host.read_installation()?;
+        let private_root=projects_root.parent().ok_or("OPENCODE_IPC_UNAVAILABLE")?.to_path_buf();
+        let mut scopes=crate::opencode_session::android_scope_store::AndroidScopeStore::open(&core,&host.scope_root()?)?;
+        let slot=scopes.get_or_create(&installed.installed,&project.to_string())?;
+        Self::new(host,projects_root,private_root,slot.scope)
+    }
+
     pub fn new(
         host: AndroidBinderHost,
         projects_root: PathBuf,
@@ -34,7 +50,7 @@ impl AndroidAgentHost {
         std::fs::create_dir_all(&projects_root).map_err(|error| error.to_string())?;
         let projects_root = std::fs::canonicalize(projects_root).map_err(|error| error.to_string())?;
         let private_root = std::fs::canonicalize(private_root).map_err(|error| error.to_string())?;
-        Ok(Self { host, projects_root, private_root, scope })
+        Ok(Self { host, projects_root, private_root, scope, approved: None })
     }
 
     fn open_session(&self) -> Result<AndroidStoreSession, Failure> {
@@ -89,11 +105,14 @@ impl AgentHost for AndroidAgentHost {
     fn capabilities(&self) -> Result<Capabilities, Failure> {
         match self.open_session() {
             Ok(mut session) => match session.health() {
-                Ok(()) => Ok(Capabilities {
-                    runtime_ready: true,
-                    model_ready: false,
-                    failure: Some(Failure::not_submitted("OPENCODE_MODEL_UNAVAILABLE")),
-                }),
+                Ok(()) => {
+                    let ready = self.has_current_approval();
+                    Ok(Capabilities {
+                        runtime_ready: true,
+                        model_ready: ready,
+                        failure: (!ready).then(|| Failure::not_submitted("OPENCODE_MODEL_UNAVAILABLE")),
+                    })
+                }
                 Err(error) => Ok(Capabilities {
                     runtime_ready: false,
                     model_ready: false,
@@ -161,8 +180,11 @@ impl AgentHost for AndroidAgentHost {
             Method::PrepareTurn { plan, authorization, input } => {
                 self.prepare_turn(request, plan.clone(), authorization.clone(), input)
             }
-            Method::SendMessage { .. } | Method::Stop { .. } => {
-                Err(Failure::not_submitted("OPENCODE_MODEL_UNAVAILABLE"))
+            Method::SendMessage { local_session_id, text } => {
+                self.send_approved(request, &local_session_id.to_string(), text)
+            }
+            Method::Stop { local_session_id } => {
+                self.stop_session(request, &local_session_id.to_string())
             }
         }
     }

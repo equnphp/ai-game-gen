@@ -22,6 +22,14 @@ pub(crate) fn attach_window(ctx: &egui::Context) {
         *window = Some(ctx.clone());
     }
 }
+/// 在事件线程捕获 ApplicationContext，组件校验、SQLite 和 Binder 留在工作线程。
+pub(crate) fn opencode_host() -> Result<crate::opencode_session::android_client::AndroidBinderHost,String> {
+    ACTIVE.with_borrow(|active| {
+        let app=active.as_ref().ok_or("OPENCODE_IPC_UNAVAILABLE")?;
+        crate::opencode_session::android_client::AndroidBinderHost::from_activity(app)
+    })
+}
+
 pub(crate) fn take_back() -> bool {
     BACK.swap(false, Ordering::AcqRel)
 }

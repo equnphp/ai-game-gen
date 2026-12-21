@@ -1,0 +1,803 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:android-opencode-turn-worker-store:1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Checkout"
+    },
+    {
+      "$ref": "#/$defs/CheckoutReply"
+    },
+    {
+      "$ref": "#/$defs/Publish"
+    },
+    {
+      "$ref": "#/$defs/PublishReply"
+    },
+    {
+      "$ref": "#/$defs/VerifyImage"
+    },
+    {
+      "$ref": "#/$defs/VerifyImageReply"
+    },
+    {
+      "$ref": "#/$defs/Release"
+    },
+    {
+      "$ref": "#/$defs/ReleaseReply"
+    },
+    {
+      "$ref": "#/$defs/StoreFailure"
+    }
+  ],
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "maxLength": 36
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "maxLength": 71
+    },
+    "Counter": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "maxLength": 19
+    },
+    "Positive": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$",
+      "maxLength": 19
+    },
+    "Session": {
+      "type": "string",
+      "pattern": "^ses[A-Za-z0-9_-]{1,125}$",
+      "maxLength": 128
+    },
+    "Message": {
+      "type": "string",
+      "pattern": "^msg[A-Za-z0-9_-]{1,125}$",
+      "maxLength": 128
+    },
+    "Pending": {
+      "type": "object",
+      "properties": {
+        "userMessageId": {
+          "$ref": "#/$defs/Message"
+        },
+        "assistantMessageId": {
+          "const": null
+        },
+        "resultHash": {
+          "const": null
+        },
+        "state": {
+          "const": "started"
+        }
+      },
+      "required": [
+        "userMessageId",
+        "assistantMessageId",
+        "resultHash",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Completed": {
+      "type": "object",
+      "properties": {
+        "userMessageId": {
+          "$ref": "#/$defs/Message"
+        },
+        "assistantMessageId": {
+          "$ref": "#/$defs/Message"
+        },
+        "resultHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "state": {
+          "const": "completed"
+        }
+      },
+      "required": [
+        "userMessageId",
+        "assistantMessageId",
+        "resultHash",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Marker": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Pending"
+        },
+        {
+          "$ref": "#/$defs/Completed"
+        }
+      ]
+    },
+    "StageReceipt": {
+      "type": "object",
+      "properties": {
+        "turnId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "startRequestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "planHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "modelCallId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "inputHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "requestHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "upstreamSessionId": {
+          "$ref": "#/$defs/Session"
+        },
+        "marker": {
+          "$ref": "#/$defs/Marker"
+        }
+      },
+      "required": [
+        "turnId",
+        "startRequestId",
+        "planHash",
+        "modelCallId",
+        "inputHash",
+        "requestHash",
+        "upstreamSessionId",
+        "marker"
+      ],
+      "additionalProperties": false
+    },
+    "Ticket": {
+      "type": "object",
+      "properties": {
+        "leaseId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "requestHash": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "leaseId",
+        "requestHash"
+      ],
+      "additionalProperties": false
+    },
+    "Checkout": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "checkout"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "enum": [
+                "persistTurnStart",
+                "persistTurnResult",
+                "inspectTurn"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "write",
+                "read"
+              ]
+            },
+            "requestHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "startRequestId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "planHash": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "task",
+            "mode",
+            "requestHash",
+            "turnId",
+            "startRequestId",
+            "planHash"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "task": {
+                    "const": "inspectTurn"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "mode": {
+                    "const": "read"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "mode": {
+                    "const": "write"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "CheckoutReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "checkout"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "generation": {
+              "$ref": "#/$defs/Positive"
+            },
+            "sha256": {
+              "$ref": "#/$defs/Digest"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 512,
+              "maximum": 8388608
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "workerRequestHash": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "ticket",
+            "generation",
+            "sha256",
+            "bytes",
+            "migrationsHash",
+            "workerRequestHash"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "Publish": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "publish"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "enum": [
+                "persistTurnStart",
+                "persistTurnResult"
+              ]
+            },
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "candidateHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "candidateBytes": {
+              "type": "integer",
+              "minimum": 512,
+              "maximum": 8388608
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "baseGeneration": {
+              "$ref": "#/$defs/Positive"
+            },
+            "baseImageHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "turnReceipt": {
+              "$ref": "#/$defs/StageReceipt"
+            }
+          },
+          "required": [
+            "task",
+            "ticket",
+            "candidateHash",
+            "candidateBytes",
+            "migrationsHash",
+            "baseGeneration",
+            "baseImageHash",
+            "turnReceipt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "PublishReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "publish"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "generation": {
+              "$ref": "#/$defs/Positive"
+            },
+            "imageHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "turnReceipt": {
+              "$ref": "#/$defs/StageReceipt"
+            }
+          },
+          "required": [
+            "ticket",
+            "generation",
+            "imageHash",
+            "turnReceipt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "VerifyImage": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "verifyImage"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "phase": {
+              "enum": [
+                "candidate",
+                "committed"
+              ]
+            },
+            "verifyId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/Positive"
+            },
+            "imageHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "turnReceipt": {
+              "$ref": "#/$defs/StageReceipt"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 512,
+              "maximum": 8388608
+            }
+          },
+          "required": [
+            "ticket",
+            "phase",
+            "verifyId",
+            "generation",
+            "imageHash",
+            "migrationsHash",
+            "turnReceipt",
+            "bytes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "VerifyImageReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "verifyImage"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "phase": {
+              "enum": [
+                "candidate",
+                "committed"
+              ]
+            },
+            "verifyId": {
+              "$ref": "#/$defs/Uuid"
+            },
+            "generation": {
+              "$ref": "#/$defs/Positive"
+            },
+            "imageHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "migrationsHash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "turnReceipt": {
+              "$ref": "#/$defs/StageReceipt"
+            },
+            "valid": {
+              "const": true
+            }
+          },
+          "required": [
+            "ticket",
+            "phase",
+            "verifyId",
+            "generation",
+            "imageHash",
+            "migrationsHash",
+            "turnReceipt",
+            "valid"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "Release": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "release"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "reason": {
+              "enum": [
+                "read_complete",
+                "abandon",
+                "finish"
+              ]
+            }
+          },
+          "required": [
+            "ticket",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "ReleaseReply": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "const": "release"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runEpoch": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "bindingHash": {
+          "$ref": "#/$defs/Digest"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "ticket": {
+              "$ref": "#/$defs/Ticket"
+            },
+            "released": {
+              "const": true
+            }
+          },
+          "required": [
+            "ticket",
+            "released"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "StoreFailure": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "gg-android-opencode-turn-store/1"
+        },
+        "op": {
+          "enum": [
+            "checkout",
+            "publish",
+            "verifyImage",
+            "release"
+          ]
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runEpoch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bindingHash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "OPENCODE_IPC_INVALID_REQUEST",
+                "OPENCODE_IPC_IDENTITY_MISMATCH",
+                "OPENCODE_IPC_SCOPE_MISMATCH",
+                "OPENCODE_IPC_STALE_EPOCH",
+                "OPENCODE_IPC_UNAVAILABLE",
+                "OPENCODE_IPC_BUSY",
+                "OPENCODE_IPC_TIMEOUT",
+                "OPENCODE_IPC_NOT_FOUND",
+                "OPENCODE_IPC_CONFLICT",
+                "OPENCODE_IPC_LIMIT",
+                "OPENCODE_WORKER_PROTOCOL",
+                "OPENCODE_DB_IMAGE_INVALID",
+                "OPENCODE_MIGRATION_MISMATCH"
+              ]
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocol",
+        "op",
+        "requestId",
+        "runEpoch",
+        "bindingHash",
+        "ok",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

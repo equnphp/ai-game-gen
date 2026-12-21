@@ -72,6 +72,18 @@ impl AndroidBinderHost {
         Ok(Self { vm, context, client_class, callback_class: std::sync::Arc::new(callback_class) })
     }
 
+    /// 主体登记使用系统 noBackup 目录，不能从工程路径推导，也不能随系统备份迁往另一设备。
+    pub(crate) fn scope_root(&self) -> Result<std::path::PathBuf> {
+        self.vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+            let file=env.call_method(&self.context,jni_str!("getNoBackupFilesDir"),
+                jni_sig!("()Ljava/io/File;"),&[])?.l()?;
+            let path=env.call_method(&file,jni_str!("getCanonicalPath"),
+                jni_sig!("()Ljava/lang/String;"),&[])?.l()?;
+            let path=env.cast_local::<JString>(path)?.try_to_string(env)?;
+            Ok(std::path::PathBuf::from(path))
+        }).map_err(|_| wire::UNAVAILABLE.into())
+    }
+
     pub(crate) fn read_installation(&self) -> Result<wire::ServiceInstallation> {
         let raw = self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
             let value = env.call_static_method(
@@ -83,6 +95,38 @@ impl AndroidBinderHost {
             Ok(env.convert_byte_array(&array)?)
         }).map_err(|error| error.0)?;
         wire::parse_installation(&raw)
+    }
+
+    /// 沿用应用自己的 ClassLoader，避免后台原生线程在引导类加载器中找不到回调类。
+    pub(super) fn model_callback(&self, id: Uuid) -> Result<Global<JObject<'static>>> {
+        self.vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+            let loader = env.call_method(
+                &self.context, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[],
+            )?.l()?;
+            let name = env.new_string("com.aimeta.gamegen.OpenCodeModelCallback")?;
+            let class = env.call_method(
+                &loader, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
+                &[JValue::Object(&name)],
+            )?.l()?;
+            let class = env.cast_local::<JClass>(class)?;
+            let handle = env.new_string(id.to_string())?;
+            let callback = env.new_object(&class, jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&handle)])?;
+            env.new_global_ref(&callback)
+        }).map_err(|_| wire::UNAVAILABLE.into())
+    }
+
+    pub(super) fn confirmed_pid(&self, callback: &JObject<'_>) -> Result<u32> {
+        let pid = self.vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+            env.call_method(callback, jni_str!("confirmedPid"), jni_sig!("()I"), &[])?.i()
+        }).map_err(|_| wire::UNAVAILABLE)?;
+        if pid <= 0 { return Err(wire::IDENTITY_MISMATCH.into()); }
+        Ok(pid as u32)
+    }
+
+    pub(super) fn close_model_callback(&self, callback: &JObject<'_>) {
+        let _ = self.vm.attach_current_thread(|env| -> jni::errors::Result<_> {
+            env.call_method(callback, jni_str!("close"), jni_sig!("()V"), &[])?.v()
+        });
     }
 
     pub(super) fn host_origin(&self) -> Result<super::android_store_binder::CallbackOrigin> {
@@ -433,6 +477,28 @@ impl BinderTransport {
         }).map_err(|error| error.0.into())
     }
 
+    /// 模型回调对象只在 startTurn 上传递。校验原请求后才能跨 JNI 到同一已核安装。
+    pub(super) fn turn_call(&self, method: &str, bytes: &[u8], broker: Option<&JObject<'_>>, deadline: Instant) -> Result<Vec<u8>> {
+        let wait = remaining(deadline)?.as_millis().clamp(1, 15000) as i32;
+        self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let request = env.byte_array_from_slice(bytes)?;
+            let result = match (method, broker) {
+                ("startTurn", Some(callback)) => env.call_method(
+                    &self.client, jni_str!("startTurn"),
+                    jni_sig!("([BLcom/aimeta/gamegen/opencode/turn/v1/IOpenCodeModelBroker;I)[B"),
+                    &[JValue::Object(&request), JValue::Object(callback), JValue::Int(wait)]),
+                ("readTurn", None) => env.call_method(&self.client, jni_str!("readTurn"),
+                    jni_sig!("([BI)[B"), &[JValue::Object(&request), JValue::Int(wait)]),
+                ("stopTurn", None) => env.call_method(&self.client, jni_str!("stopTurn"),
+                    jni_sig!("([BI)[B"), &[JValue::Object(&request), JValue::Int(wait)]),
+                _ => return Err(TransportError(wire::INVALID_REQUEST)),
+            };
+            let value = transport_result(env, result)?.l()?;
+            let array = env.cast_local::<JByteArray>(value)?;
+            Ok(env.convert_byte_array(&array)?)
+        }).map_err(|error| error.0.into())
+    }
+
     pub(super) fn prepare_store(&self, bytes: &[u8], deadline: Instant) -> Result<Vec<u8>> {
         let wait = remaining(deadline)?.as_millis().max(1) as i32;
         self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
@@ -655,3 +721,5 @@ pub(super) fn nonce() -> Result<String> {
         .map_err(|_| wire::UNAVAILABLE)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
+#[path = "android_client_http.rs"]
+mod http;

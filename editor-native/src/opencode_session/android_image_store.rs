@@ -64,7 +64,6 @@ CREATE TABLE turn_receipt(
     PRIMARY KEY(store_id, request_id),
     UNIQUE(store_id, turn_id, task),
     UNIQUE(store_id, assistant_message_id),
-    UNIQUE(store_id, result_hash),
     FOREIGN KEY(store_id, request_id) REFERENCES image_publish(store_id, request_id),
     CHECK ((task = 'persistTurnStart' AND assistant_message_id IS NULL AND result_hash IS NULL)
         OR (task = 'persistTurnResult' AND assistant_message_id IS NOT NULL AND result_hash IS NOT NULL))
@@ -277,6 +276,7 @@ pub struct Checkout<'a> {
     store: &'a AndroidImageStore,
     _slot_lock: File,
     intent: CheckoutIntent,
+    publication_id: String,
     request_id: String,
     request_hash: String,
     epoch: &'a ActiveEpoch,
@@ -352,14 +352,21 @@ impl AndroidImageStore {
                 (0, 0) if scalar(db, "SELECT count(*) FROM sqlite_schema")? == 0 => {
                     db.exec(SCHEMA)?;
                     db.exec(TURN_SCHEMA)?;
-                    db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=2;"))?;
+                    db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=3;"))?;
                 }
                 // v1→v2 迁移只追加 turn 账本，既有映像与 create 发布历史保持原值。
                 (APPLICATION_ID, 1) => {
                     db.exec(TURN_SCHEMA)?;
-                    db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=2;"))?;
+                    db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=3;"))?;
                 }
-                (APPLICATION_ID, 2) => {}
+                // 相同正文可以属于不同轮次。保留旧映像及发布外键，仅去掉正文摘要的全槽唯一约束。
+                (APPLICATION_ID, 2) => {
+                    db.exec("ALTER TABLE turn_receipt RENAME TO turn_receipt_v2;")?;
+                    db.exec(TURN_SCHEMA)?;
+                    db.exec("INSERT INTO turn_receipt SELECT * FROM turn_receipt_v2;
+                             DROP TABLE turn_receipt_v2; PRAGMA user_version=3;")?;
+                }
+                (APPLICATION_ID, 3) => {}
                 _ => return Err(wire::UNAVAILABLE.into()),
             }
             let fields = [json!(installation), json!(binding_hash), json!(migrations_hash)];
@@ -477,10 +484,29 @@ impl AndroidImageStore {
         if !uuid_text(request_id) || !sha256(request_hash) {
             return Err(wire::INVALID_REQUEST.into());
         }
+        self.published_at(request_id, request_id, request_hash)
+    }
+
+    // 两次写共用外层原号。仅在 SQLite 内按操作区分键，旧五方法和历史原号保持原义。
+    pub(super) fn turn_publication(&self, id: &str, task: &str, hash: &str) -> Result<Option<Published>> {
+        if !uuid_text(id) || !sha256(hash) || !matches!(task, TURN_START_TASK | TURN_RESULT_TASK) {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        let key = if task == TURN_RESULT_TASK { format!("result/{id}") } else { id.into() };
+        let row = self.published_at(&key, id, hash)?;
+        if let Some(value) = &row {
+            if !value.turn_receipt.as_ref().is_some_and(|r| r.task == task && r.start_request_id == id) {
+                return Err(wire::CONFLICT.into());
+            }
+        }
+        Ok(row)
+    }
+
+    fn published_at(&self, key: &str, request_id: &str, request_hash: &str) -> Result<Option<Published>> {
         let rows = self.db.query(
             "SELECT request_hash,generation,image_hash,local_id,upstream_id FROM image_publish
              WHERE store_id=? AND request_id=?",
-            &[json!(self.store_id), json!(request_id)],
+            &[json!(self.store_id), json!(key)],
         )?;
         match rows.as_slice() {
             [] => Ok(None),
@@ -505,7 +531,7 @@ impl AndroidImageStore {
                     }
                     _ => return Err(wire::UNAVAILABLE.into()),
                 };
-                let turn_receipt = self.turn_receipt(request_id, request_hash)?;
+                let turn_receipt = self.turn_receipt(key, request_hash)?;
                 Ok(Some(Published {
                     request_id: request_id.into(),
                     generation,
@@ -614,6 +640,7 @@ impl AndroidImageStore {
         Ok(Checkout {
             store: self,
             _slot_lock: lock,
+            publication_id: request_id.into(),
             intent: match intent {
                 Intent::Read => CheckoutIntent::Read,
                 Intent::Init => CheckoutIntent::Init,
@@ -674,6 +701,20 @@ impl Checkout<'_> {
     }
     pub fn image(&self) -> &[u8] {
         &self.image
+    }
+
+    /// 带票候选返回后才有真实助手 ID。调用方已经逐字段核对原授权和 worker 写帧摘要。
+    pub(super) fn bind_stage(&mut self, receipt: TurnReceipt) -> Result<()> {
+        receipt.validate()?;
+        if !matches!(self.intent, CheckoutIntent::Read) || self.generation == 0
+            || receipt.start_request_id != self.request_id
+            || self.store.turn_publication(&self.request_id, receipt.task, &self.request_hash)?.is_some()
+        { return Err(wire::CONFLICT.into()); }
+        self.intent = if receipt.task == TURN_RESULT_TASK {
+            self.publication_id = format!("result/{}", self.request_id);
+            CheckoutIntent::TurnResult(receipt)
+        } else { CheckoutIntent::TurnStart(receipt) };
+        Ok(())
     }
 
     pub(super) fn publication_scope(&self) -> (&str, &str, &str, &str) {
@@ -786,7 +827,7 @@ impl Checkout<'_> {
             db.run(
                 "INSERT INTO image_publish(store_id,request_id,request_hash,generation,image_hash,local_id,upstream_id)
                  VALUES(?,?,?,?,?,?,?)",
-                &[json!(self.store.store_id),json!(self.request_id),json!(self.request_hash),
+                &[json!(self.store.store_id),json!(self.publication_id),json!(self.request_hash),
                   json!(generation),json!(image_hash),json!(receipt.as_ref().map(|row| &row.local_session_id)),
                   json!(receipt.as_ref().map(|row| &row.upstream_session_id))],
             )?;
@@ -795,7 +836,7 @@ impl Checkout<'_> {
                 db.run(
                     "INSERT INTO turn_receipt(store_id,request_id,request_hash,task,turn_id,start_request_id,plan_hash,user_message_id,assistant_message_id,result_hash,generation,image_hash)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    &[json!(self.store.store_id),json!(self.request_id),json!(self.request_hash),
+                    &[json!(self.store.store_id),json!(self.publication_id),json!(self.request_hash),
                       json!(row.task),json!(row.turn_id),json!(row.start_request_id),json!(row.plan_hash),
                       json!(row.user_message_id),json!(row.assistant_message_id),json!(row.result_hash),
                       json!(generation),json!(image_hash)],
@@ -814,7 +855,7 @@ impl Checkout<'_> {
         check_deadline(deadline)?;
         self.epoch.require_active()?;
         // 槽锁仍在本租约中。直接按发布账本重新读取，避免复验时再次领取同一把锁。
-        let committed = self.store.published(&self.request_id, &self.request_hash)?
+        let committed = self.store.published_at(&self.publication_id, &self.request_id, &self.request_hash)?
             .filter(|row| row == &expected)
             .ok_or(wire::UNAVAILABLE)?;
         let image = self.store.read_committed_image(generation, image_hash)?;

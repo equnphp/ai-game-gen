@@ -234,6 +234,19 @@ def write_component(args):
             name = logical_names[role]
             asset[role] = copy_asset(stage, source, name, expected[name], 32 * CHUNK)
         asset["bunPie"] = stage_bun(stage, args.bun_zip, policy["requiredNative"])
+        if getattr(args, "turn_dev", False):
+            # 先校验固定原件，再将本次开发组件的真实启动脚本写入加载清单。
+            # 后续 runtimeBuild、安装代次与 APK 复验均使用同一份清单，禁止暂存后补改。
+            if bundle_receipt.get("workerClosureAccepted") is not False or bundle_receipt.get("bootstrap") != asset["bootstrap"]:
+                raise ValueError("turn-dev 构建回执与本次启动脚本不一致")
+            name = logical_names["nativeLoadClosure"]
+            native_load = unique_json((stage / name).read_bytes())
+            if native_load.get("bunPie") != asset["bunPie"]:
+                raise ValueError("turn-dev 加载清单与已校验的 Bun 不一致")
+            native_load["launch"]["bootstrap"] = asset["bootstrap"]
+            raw = canonical(native_load)
+            (stage / name).write_bytes(raw)
+            asset["nativeLoadClosure"] = {"logicalName": name, "bytes": len(raw), "sha256": digest(raw)}
         manifest = unique_json((stage / logical_names["migrationManifest"]).read_bytes())
         validate_definition(worker_schema, "MigrationManifest", manifest)
         entries = manifest["entries"]

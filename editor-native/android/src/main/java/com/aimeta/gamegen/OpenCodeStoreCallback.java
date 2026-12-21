@@ -25,6 +25,10 @@ public final class OpenCodeStoreCallback extends IOpenCodeImageStore.Stub {
     private static final String INVALID = "OPENCODE_IPC_INVALID_REQUEST";
     private static final String UNAVAILABLE = "OPENCODE_IPC_UNAVAILABLE";
     private final String handle;
+    private volatile int confirmedPid;
+
+    /** 仅在 Rust 已确认 isolated UID 与一次性 challenge 后登记它的真实进程。 */
+    public int confirmedPid() { return confirmedPid; }
 
     public OpenCodeStoreCallback(String handle) {
         if (handle == null || !UUID.fromString(handle).toString().equals(handle)) {
@@ -36,7 +40,11 @@ public final class OpenCodeStoreCallback extends IOpenCodeImageStore.Stub {
     @Override public byte[] confirm(byte[] request) throws RemoteException {
         try {
             int uid = Binder.getCallingUid();
-            return nativeConfirm(handle, uid, callingUser(uid), request);
+            int pid = Binder.getCallingPid();
+            if (pid <= 0) throw new IOException(INVALID);
+            byte[] reply = nativeConfirm(handle, uid, callingUser(uid), request);
+            confirmedPid = pid;
+            return reply;
         } catch (IOException error) {
             throw new RemoteException(error.getMessage());
         }

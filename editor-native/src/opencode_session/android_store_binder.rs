@@ -26,6 +26,11 @@ const PROTOCOL: &str = "gg-android-opencode-store-binder/1";
 const SCHEMA: &[u8] = include_bytes!(
     "../../../native/contracts/opencode/android-opencode-store-binder.1/store-binder.schema.json"
 );
+pub(super) const TURN_PROTOCOL: &str = "gg-android-opencode-turn-store/1";
+const TURN_SCHEMA: &[u8] = include_bytes!(
+    "../../../native/contracts/opencode/android-opencode-model-turn.1/turn-store.schema.json"
+);
+static TURN_VALIDATOR: OnceLock<Result<jsonschema::Validator>> = OnceLock::new();
 static VALIDATOR: OnceLock<Result<jsonschema::Validator>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +76,7 @@ impl Request {
         params: Value,
     ) -> Result<Vec<u8>> {
         let value = json!({
-            "protocol":PROTOCOL,"op":op.name(),"requestId":request_id,
+            "protocol":if params["turnReceipt"].is_object() { TURN_PROTOCOL } else { PROTOCOL },"op":op.name(),"requestId":request_id,
             "runEpoch":epoch,"bindingHash":binding_hash,"params":params,
         });
         let bytes = encode(&value)?;
@@ -86,6 +91,8 @@ impl Request {
         }
         Ok(Self { op, value })
     }
+
+    pub(super) fn is_turn(&self) -> bool { self.value["protocol"] == TURN_PROTOCOL }
 
     pub fn request_id(&self) -> &str {
         self.value["requestId"].as_str().expect("已校验请求号")
@@ -106,7 +113,7 @@ impl Request {
     /// 成功回包只可由已校验的原始请求生成。
     pub fn reply(&self, data: Value) -> Result<Vec<u8>> {
         let value = json!({
-            "protocol":PROTOCOL,"op":self.op.name(),"requestId":self.request_id(),
+            "protocol":self.value["protocol"],"op":self.op.name(),"requestId":self.request_id(),
             "runEpoch":self.epoch(),"bindingHash":self.binding_hash(),"ok":true,"data":data,
         });
         let bytes = encode(&value)?;
@@ -116,6 +123,7 @@ impl Request {
 
     pub fn verify_reply(&self, raw: &[u8]) -> Result<Value> {
         let value = parse(raw, self.op)?;
+        if value["protocol"] != self.value["protocol"] { return Err(wire::SCOPE_MISMATCH.into()); }
         match value["ok"].as_bool() {
             Some(true) => {
                 if value["requestId"] != self.request_id()
@@ -169,7 +177,8 @@ pub fn publish_image(
     }
     let image_hash = params["candidateHash"].as_str().ok_or(wire::INVALID_REQUEST)?;
     // init/create 沿用 createReceipt；turn 任务以 turnReceipt 替代，两类回执互斥。
-    // turn 回执键须由 binder_turn 协调的合同 schema 放行；旧 init/create 路径字节保持不变。
+    // 禁止旧协议承载新代写回执，避免混用两种信任边界。
+    if request.is_turn() != params["turnReceipt"].is_object() { return Err(wire::INVALID_REQUEST.into()); }
     let (receipt_key, receipt_value) = if params["turnReceipt"].is_object() {
         if params["createReceipt"].is_object() {
             return Err(wire::SCOPE_MISMATCH.into());
@@ -209,7 +218,9 @@ pub fn publish_image(
         }
         // 回显与原值逐字节一致后才按选择键还原；另一键保持空。
         let create_receipt = CreateReceipt::from_json_opt(&data["createReceipt"])?;
-        let turn_receipt = TurnReceipt::from_json_opt(&data["turnReceipt"])?;
+        let turn_receipt = if request.is_turn() {
+            Some(stage_receipt(&data["turnReceipt"])?)
+        } else { None };
         Ok(ImageVerification {
             generation: candidate.generation,
             image_hash: candidate.image_hash.into(),
@@ -234,7 +245,7 @@ pub fn worker_request_hash(task: &str, binding_hash: &str, params: &Value) -> Re
     Ok(crate::job_store::digest(&bytes))
 }
 
-pub(super) fn encode(value: &Value) -> Result<Vec<u8>> {
+pub(crate) fn encode(value: &Value) -> Result<Vec<u8>> {
     // gg-json-v1 要求所有对象键按 ASCII 升序；不能依赖 serde_json 的特性配置。
     fn canonical(value: &Value) -> Value {
         match value {
@@ -255,9 +266,12 @@ pub(super) fn encode(value: &Value) -> Result<Vec<u8>> {
 fn parse(raw: &[u8], op: Operation) -> Result<Value> {
     let value =
         core_host::wire::parse(raw, wire::MAX_ENVELOPE).map_err(|_| wire::INVALID_REQUEST)?;
-    let validator = VALIDATOR
+    let (validators, schema_bytes) = if value["protocol"] == TURN_PROTOCOL {
+        (&TURN_VALIDATOR, TURN_SCHEMA)
+    } else { (&VALIDATOR, SCHEMA) };
+    let validator = validators
         .get_or_init(|| {
-            let schema: Value = serde_json::from_slice(SCHEMA).map_err(|_| wire::UNAVAILABLE)?;
+            let schema: Value = serde_json::from_slice(schema_bytes).map_err(|_| wire::UNAVAILABLE)?;
             jsonschema::draft202012::options()
                 .with_retriever(wire::DenyRetriever)
                 .build(&schema)
@@ -281,4 +295,18 @@ fn valid_numbers(value: &Value) -> bool {
             _ => valid_numbers(field),
         })
     })
+}
+
+/// 完整 StageReceipt 在两次 verifyImage 中逐字段回查，落入旧发布表时才取持久字段。
+pub(super) fn stage_receipt(stage: &Value) -> Result<TurnReceipt> {
+    let marker = &stage["marker"];
+    let task = match marker["state"].as_str() {
+        Some("started") => super::android_image_store::TURN_START_TASK,
+        Some("completed") => super::android_image_store::TURN_RESULT_TASK,
+        _ => return Err(wire::INVALID_REQUEST.into()),
+    };
+    TurnReceipt::from_json(&json!({"task":task,"turnId":stage["turnId"],
+        "startRequestId":stage["startRequestId"],"planHash":stage["planHash"],
+        "userMessageId":marker["userMessageId"],"assistantMessageId":marker["assistantMessageId"],
+        "resultHash":marker["resultHash"]}))
 }

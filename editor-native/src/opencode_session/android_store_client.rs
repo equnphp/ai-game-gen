@@ -407,7 +407,7 @@ impl AndroidStoreSession {
             }
             _ => return Err(wire::INVALID_REQUEST.into()),
         };
-        super::project_messages(&messages).map_err(|error| format!("read-project:{error}"))
+        super::message_projection::project_bounded(&messages, super::android_turn_broker_wire::MAX_PIPE_BYTES).map_err(|error| format!("read-project:{error}"))
     }
 
     pub fn health(&mut self) -> Result<()> {
@@ -434,12 +434,27 @@ impl Drop for AndroidStoreSession {
     }
 }
 
+#[path = "android_turn_client.rs"]
+mod turn;
+
 fn exchange<T, F, H>(
+    transport: &Arc<BinderTransport>, queue: &CallbackQueue, deadline: Instant, operation: F, handler: H,
+) -> Result<T>
+where
+    T: Send,
+    F: FnOnce(&BinderTransport) -> Result<T> + Send,
+    H: FnMut(&mut CallbackInvocation) -> Result<CallbackReply>,
+{
+    exchange_with_pump(transport, queue, deadline, operation, handler, || Ok(()))
+}
+
+fn exchange_with_pump<T, F, H>(
     transport: &Arc<BinderTransport>,
     queue: &CallbackQueue,
     deadline: Instant,
     operation: F,
     mut handler: H,
+    mut pump: impl FnMut() -> Result<()>,
 ) -> Result<T>
 where
     T: Send,
@@ -454,6 +469,12 @@ where
         });
         let mut outcome = None;
         while outcome.is_none() {
+            // 两种反向回调都由持有 SQLite 的同一槽线程消费，不能跨线程共享原生数据库句柄。
+            if let Err(code) = pump() {
+                queue.revoke();
+                transport.close();
+                return Err(code);
+            }
             if let Ok(value) = result.try_recv() {
                 outcome = Some(value);
                 break;
@@ -623,4 +644,13 @@ pub fn describe(session: &AndroidStoreSession) -> serde_json::Value {
             "imageHash": value.image_hash,
         }))),
     })
+}
+
+/// 停止与恢复必须也能在服务进程不可用时找到原始上游身份。此处不创建会话、不发送请求。
+pub(crate) fn resolve_session(
+    host: &AndroidBinderHost, core: &CoreHost, private_root: &Path, scope: &wire::HandshakeScope,
+    local_id: &str,
+) -> Result<String> {
+    let installation = host.read_installation()?;
+    AndroidCreateJournal::open(core, private_root, &installation.installed, scope)?.upstream(local_id)
 }

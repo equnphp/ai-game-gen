@@ -1,12 +1,13 @@
 package com.aimeta.gamegen.opencode;
 
+import static com.aimeta.gamegen.opencode.OfflineTurnStore.fields;
+
 import android.content.Context;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
-import android.util.Log;
 
 import com.aimeta.gamegen.opencode.ipc.v1.IOpenCodeOfflineSession;
 import com.aimeta.gamegen.opencode.ipc.v1.OpenCodeReadReply;
@@ -14,14 +15,10 @@ import com.aimeta.gamegen.opencode.store.v1.IOpenCodeImageStore;
 import com.aimeta.gamegen.opencode.store.v1.IOpenCodeStoreControl;
 import com.aimeta.gamegen.opencode.store.v1.OpenCodeCheckoutReply;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -29,7 +26,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
-import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -53,48 +49,117 @@ public final class OfflineStoreControl {
     private static final String SCOPE = "OPENCODE_IPC_SCOPE_MISMATCH";
     private static final String NOT_FOUND = "OPENCODE_IPC_NOT_FOUND";
     private static final String LIMIT = "OPENCODE_IPC_LIMIT";
-    private static final ThreadPoolExecutor CONTROL = new ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS,
+    private final ThreadPoolExecutor CONTROL = new ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(1), runnable -> daemon("GameGenOpenCodeStoreControl", runnable),
             new ThreadPoolExecutor.AbortPolicy());
-    private static final ThreadPoolExecutor VERIFY = new ThreadPoolExecutor(0, 2, 30L, TimeUnit.SECONDS,
-            new SynchronousQueue<>(), runnable -> daemon("GameGenOpenCodeVerify", runnable),
+    private final ThreadPoolExecutor VERIFY = new ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(1), runnable -> daemon("GameGenOpenCodeVerify", runnable),
             new ThreadPoolExecutor.AbortPolicy());
 
     private final Context context;
     private final Map<IBinder, StoreSession> sessions = new ConcurrentHashMap<>();
     private final AtomicReference<StoreSession> active = new AtomicReference<>();
     private final AtomicBoolean verifyBusy = new AtomicBoolean();
+    private volatile boolean destroyed;
 
     public OfflineStoreControl(Context context) { this.context = context; }
 
     public IOpenCodeStoreControl binder() { return new Control(); }
 
+    /** 只复用本次 attach、握手和已验证的 readSession 对应关系。不能用新 epoch 承接旧回调。 */
+    public String requireTurnScope(int uid, String epoch, String bindingHash, String upstreamSessionId)
+            throws IOException {
+        StoreSession current = turnSession(uid, epoch, bindingHash);
+        if (upstreamSessionId == null) return null;
+        String local = current.localSessions.get(upstreamSessionId);
+        require(local != null && current == active.get() && epoch.equals(current.epoch), SCOPE);
+        return local;
+    }
+
+    /** startTurn 外层没有 bindingHash，只能从当代、同 UID 的已附着会话取得。 */
+    public String turnBinding(int uid, String epoch) throws IOException {
+        StoreSession current = active.get();
+        require(current != null && current.attached, STALE);
+        String binding = current.bindingHash;
+        require(current == turnSession(uid, epoch, binding), STALE);
+        current.requireTurnWorker();
+        return binding;
+    }
+
+    private StoreSession turnSession(int uid, String epoch, String bindingHash) throws IOException {
+        StoreSession current = active.get();
+        require(current != null && current.prepared && current.epoch.equals(epoch), STALE);
+        require(uid == current.ownerUid && current.bindingHash.equals(bindingHash), SCOPE);
+        current.assets.verifyCaller(context, uid);
+        current.requireActive();
+        return current;
+    }
+
+    /** 单次调用只领取一张票。params 不含 dbBinding，start 的 localSessionId 可由已读映射补齐。
+     * result 只在 persistTurnResult 时传规范 JSON 原字节。返回原 worker 的 data，禁止在这里等模型。 */
+    public Map<String, Object> turn(int uid, String epoch, String bindingHash, String requestId,
+            String task, Map<String, Object> params, byte[] result, long deadlineNanos) throws IOException {
+        require(Looper.myLooper() != Looper.getMainLooper() && uuid(requestId) && params != null, INVALID);
+        StoreSession session = turnSession(uid, epoch, bindingHash);
+        session.requireTurnWorker();
+        long now = System.nanoTime();
+        long remaining = Math.min(deadlineNanos - now, TimeUnit.SECONDS.toNanos(15));
+        require(remaining > 0, TIMEOUT);
+        long end = now + remaining;
+        Map<String, Object> fields = new LinkedHashMap<>(params);
+        require(!fields.containsKey("dbBinding"), INVALID);
+        if (OfflineTurnStore.START.equals(task)) {
+            String local = requireTurnScope(uid, epoch, bindingHash, text(fields, "upstreamSessionId"));
+            require(!fields.containsKey("localSessionId") || local.equals(fields.get("localSessionId")), SCOPE);
+            fields.put("localSessionId", local);
+        }
+        require(result == null || result.length <= 262144, LIMIT);
+        byte[] suffix = result == null ? null : result.clone();
+        return dispatch(CONTROL, end, session, () -> {
+            require(session == turnSession(uid, epoch, bindingHash) && session.headImage != null, STALE);
+            fields.put("dbBinding", session.dbBinding);
+            OfflineTurnStore grant = new OfflineTurnStore(session, epoch, bindingHash, requestId, task,
+                    fields, end, session::requireActive);
+            session.turnGrant = grant;
+            try {
+                return grant.execute(suffix);
+            } finally {
+                session.turnGrant = null;
+            }
+        });
+    }
+
     public void closeAll() {
+        destroyed = true;
         StoreSession current = active.getAndSet(null);
         if (current != null) current.close();
         for (StoreSession session : sessions.values()) session.close();
         sessions.clear();
+        for (Runnable pending : CONTROL.shutdownNow()) if (pending instanceof FutureTask<?> task) task.cancel(false);
+        for (Runnable pending : VERIFY.shutdownNow()) if (pending instanceof FutureTask<?> task) task.cancel(false);
     }
 
     private final class Control extends IOpenCodeStoreControl.Stub {
         @Override public IOpenCodeOfflineSession openSession(IBinder lifetime) {
-            if (lifetime == null) return null;
+            int uid = Binder.getCallingUid();
+            // 已安装 PIE 要求 API 28。低版本保留编辑器，不能尝试启动这个组件。
+            if (android.os.Build.VERSION.SDK_INT < 28 || destroyed || lifetime == null || lifetime instanceof Binder
+                    || uid / 100000 != android.os.Process.myUid() / 100000) return null;
             try {
                 if (Looper.myLooper() == Looper.getMainLooper()) return null;
                 OfflineServiceAssets assets = OfflineServiceAssets.load(context);
-                assets.verifyCaller(context, Binder.getCallingUid());
-                StoreSession session = new StoreSession(lifetime);
+                assets.verifyCaller(context, uid);
+                StoreSession session = new StoreSession(lifetime, uid);
+                lifetime.linkToDeath(session.death, 0);
                 sessions.put(session.asBinder(), session);
-                try {
-                    lifetime.linkToDeath(() -> {
-                        session.close();
-                        sessions.remove(session.asBinder());
-                    }, 0);
-                } catch (RemoteException error) {
+                if (destroyed || session.closed || !lifetime.isBinderAlive()) {
+                    sessions.remove(session.asBinder());
                     session.close();
                     return null;
                 }
                 return session;
+            } catch (RemoteException error) {
+                return null;
             } catch (IOException | RuntimeException error) {
                 return null;
             }
@@ -102,28 +167,78 @@ public final class OfflineStoreControl {
 
         @Override public byte[] attach(IOpenCodeOfflineSession session, byte[] request, IOpenCodeImageStore store) {
             int uid = Binder.getCallingUid();
-            return control(() -> OfflineStoreControl.this.attach(session, request, store, uid), 2000);
+            if (!(session instanceof StoreSession target)) return error(null, null, null, MISMATCH);
+            return control(target, () -> OfflineStoreControl.this.attach(session, request, store, uid), 2000);
         }
 
         @Override public byte[] prepareStore(byte[] request) {
             int uid = Binder.getCallingUid();
-            return control(() -> prepare(request, uid), 15000);
+            return control(active.get(), () -> prepare(request, uid), 15000);
         }
 
         @Override public byte[] verifyImage(byte[] request, ParcelFileDescriptor image) {
             int uid = Binder.getCallingUid();
-            return verification(() -> verify(request, image, uid), 15000);
+            StoreSession session = active.get();
+            OfflineTurnStore grant = session == null ? null : session.turnGrant;
+            if (grant != null) return verifyTurn(uid, session, grant, request, image);
+            // 迟到的 turn 回查只能失败，不能借旧协议的异常处理撤销一条新连接。
+            if (request != null && request.length <= MAX_ENVELOPE) {
+                try {
+                    if (OfflineTurnStore.PROTOCOL.equals(OfflineWorkerSession.readObject(request).get("protocol"))) {
+                        try (ParcelFileDescriptor unused = image) { return OfflineTurnStore.verifyFailure(STALE); }
+                    }
+                } catch (IOException ignored) {
+                    // 旧通道仍按原规则检查完整请求。
+                }
+            }
+            try (ParcelFileDescriptor owned = image) {
+                if (session == null || session.candidateDeadline == 0 || owned == null) {
+                    return error(null, null, null, STALE);
+                }
+                if (!verifyBusy.compareAndSet(false, true)) return error(null, null, null, BUSY);
+                try {
+                    return dispatch(VERIFY, session.candidateDeadline, null,
+                            () -> verify(session, request, owned, uid));
+                } finally {
+                    verifyBusy.set(false);
+                }
+            } catch (IOException error) {
+                return error(null, null, null, error.getMessage());
+            }
         }
 
         @Override public byte[] detach(byte[] request) {
             int uid = Binder.getCallingUid();
-            return control(() -> OfflineStoreControl.this.detach(request, uid), 2000);
+            return control(active.get(), () -> OfflineStoreControl.this.detach(request, uid), 2000);
+        }
+    }
+
+    /** 不能排入正在等待 callback.publish 的 CONTROL。复验沿用该张票的截止时间，不另开时间预算。 */
+    private byte[] verifyTurn(int uid, StoreSession session, OfflineTurnStore grant, byte[] request,
+            ParcelFileDescriptor image) {
+        try (ParcelFileDescriptor owned = image) {
+            if (owned == null || Looper.myLooper() == Looper.getMainLooper()) return OfflineTurnStore.verifyFailure(INVALID);
+            if (!verifyBusy.compareAndSet(false, true)) return OfflineTurnStore.verifyFailure(BUSY);
+            try {
+                return dispatch(VERIFY, grant.deadline, null, () -> {
+                    require(session == turnSession(uid, session.epoch, session.bindingHash)
+                            && session.turnGrant == grant, STALE);
+                    return grant.verify(request, owned);
+                });
+            } catch (IOException error) {
+                return OfflineTurnStore.verifyFailure(error.getMessage());
+            } finally {
+                verifyBusy.set(false);
+            }
+        } catch (IOException error) {
+            return OfflineTurnStore.verifyFailure(UNAVAILABLE);
         }
     }
 
     private byte[] attach(IOpenCodeOfflineSession session, byte[] raw, IOpenCodeImageStore store, int uid) throws IOException {
         StoreSession current = session instanceof StoreSession ? (StoreSession) session : null;
-        if (current == null || current != active.get() || store == null) throw new IOException(MISMATCH);
+        if (current == null || current != active.get() || store == null || uid != current.ownerUid
+                || current.closed || current.attached || sessions.get(current.asBinder()) != current) throw new IOException(MISMATCH);
         current.assets.verifyCaller(context, uid);
         Map<String, Object> value = storeRequest(raw, "attach", "requestId", "runEpoch", "bindingHash", "params");
         String requestId = text(value, "requestId");
@@ -137,14 +252,26 @@ public final class OfflineStoreControl {
                 && current.assets.migrationsHash.equals(text(params, "migrationsHash"))
                 && "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0".equals(text(params, "policyHash"))
                 && text(params, "challenge").matches("[0-9a-f]{64}"), SCOPE);
-        require(store.asBinder() != null && callbackDescriptor(store), MISMATCH);
+        require(store.asBinder() != null && !(store.asBinder() instanceof Binder) && callbackDescriptor(store), MISMATCH);
+        try {
+            store.asBinder().linkToDeath(current.death, 0);
+        } catch (RemoteException error) {
+            throw new IOException(UNAVAILABLE, error);
+        }
+        synchronized (current) {
+            if (!current.closed) current.callback = store;
+        }
+        if (current.closed) {
+            current.unlink(store.asBinder());
+            throw new IOException(STALE);
+        }
         byte[] confirm = storeRequestEnvelope("confirm", requestId, epoch, bindingHash, new LinkedHashMap<>(params));
         Map<String, Object> data;
         try { data = storeData(store.confirm(confirm), "confirm", requestId, epoch, bindingHash); }
         catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
         require(Boolean.TRUE.equals(data.get("accepted")) && text(params, "challenge").equals(text(data, "challenge")), MISMATCH);
         current.attached = true;
-        current.callback = store;
+        current.requireActive();
         Map<String, Object> response = new LinkedHashMap<>(params);
         response.put("attached", true);
         return storeEnvelope("attach", requestId, epoch, bindingHash, true, response);
@@ -172,7 +299,21 @@ public final class OfflineStoreControl {
         preimage.put("bindingHash", bindingHash);
         preimage.put("params", workerParams);
         String expectedHash = OfflineWorkerSession.digest(OfflineWorkerSession.canonical(preimage).getBytes(StandardCharsets.UTF_8));
-        require(expectedHash.equals(requestHash), SCOPE);
+        require(expectedHash.equals(requestHash) && current.ownerUid == uid, SCOPE);
+        require("initStore".equals(task) || "verifyStore".equals(task), INVALID);
+        current.requireActive();
+        // 握手只建身份；较慢的 PIE 校验及冷启动计入 prepareStore 的 15 秒，不能挤占 2 秒握手。
+        require(current.worker == null && !current.prepared, CONFLICT);
+        OfflineWorkerSession started = current.assets.startWorker(context, current.principal, current.project,
+                current.store, current.epoch, deadline());
+        synchronized (current) {
+            if (current.closed || Thread.currentThread().isInterrupted()) {
+                started.close();
+                throw new IOException(STALE);
+            }
+            current.worker = started;
+        }
+        current.requireActive();
         if ("initStore".equals(task)) {
             current.checkout(task, "write", requestHash, null, requestId);
             OfflineWorkerSession.WorkerReply reply = current.worker.call("initStore", requestId, bindingHash,
@@ -180,8 +321,10 @@ public final class OfflineStoreControl {
             require(current.assets.migrationsHash.equals(text(reply.data, "toMigrationsHash")) && reply.body.length >= 512, MISMATCH);
             current.publishCandidate(null, reply.body, task, requestId);
             current.release("finish", null, requestId);
+            current.requireActive();
+            current.prepared = true;
             return storeEnvelope("prepareStore", requestId, epoch, bindingHash, true,
-                    Map.of("task", task, "head", Map.of("generation", current.headGeneration, "imageHash", current.headHash),
+                    fields("task", task, "head", fields("generation", current.headGeneration, "imageHash", current.headHash),
                             "migrationsHash", current.assets.migrationsHash));
         }
         OpenCodeCheckoutReply checkout = current.checkout(task, "read", requestHash, null, requestId);
@@ -190,14 +333,16 @@ public final class OfflineStoreControl {
         require(Boolean.TRUE.equals(reply.data.get("storeValid"))
                 && current.assets.migrationsHash.equals(text(reply.data, "migrationsHash")), MISMATCH);
         current.release("read_complete", null, requestId);
+        current.requireActive();
+        current.prepared = true;
         return storeEnvelope("prepareStore", requestId, epoch, bindingHash, true,
-                Map.of("task", task, "head", Map.of("generation", current.headGeneration, "imageHash", current.headHash),
+                fields("task", task, "head", fields("generation", current.headGeneration, "imageHash", current.headHash),
                         "migrationsHash", current.assets.migrationsHash));
     }
 
-    private byte[] verify(byte[] raw, ParcelFileDescriptor image, int uid) throws IOException {
-        StoreSession current = active.get();
-        if (current == null || !current.attached || image == null) throw new IOException(STALE);
+    private byte[] verify(StoreSession current, byte[] raw, ParcelFileDescriptor image, int uid) throws IOException {
+        current.requireActive();
+        require(current.ownerUid == uid && current.candidateDeadline == deadline(), STALE);
         current.assets.verifyCaller(context, uid);
         Map<String, Object> value = storeRequest(raw, "verifyImage", "requestId", "runEpoch", "bindingHash", "params");
         String requestId = text(value, "requestId");
@@ -206,7 +351,8 @@ public final class OfflineStoreControl {
         Map<String, Object> params = strings(value.get("params"));
         keys(params, "ticket", "phase", "verifyId", "generation", "imageHash", "migrationsHash", "createReceipt", "bytes");
         require(current.epoch.equals(epoch) && current.bindingHash.equals(bindingHash)
-                && current.ticket.equals(params.get("ticket"))
+                && current.ticket.equals(params.get("ticket")) && requestId.equals(current.candidateRequestId)
+                && uuid(text(params, "verifyId")) && !params.get("verifyId").equals(current.candidateVerifyId)
                 && current.candidateGeneration != null && current.candidateGeneration.equals(text(params, "generation"))
                 && current.candidateHash.equals(text(params, "imageHash"))
                 && current.assets.migrationsHash.equals(text(params, "migrationsHash"))
@@ -216,7 +362,7 @@ public final class OfflineStoreControl {
         if ("candidate".equals(phase)) require(current.verificationPhase == null, CONFLICT);
         else if ("committed".equals(phase)) require("candidate".equals(current.verificationPhase), CONFLICT);
         else throw new IOException(INVALID);
-        byte[] bytes = readImage(image, current.candidateBytes);
+        byte[] bytes = OfflineTurnStorePipe.read(image, current.candidateBytes, deadline());
         require(current.candidateHash.equals(OfflineWorkerSession.digest(bytes)), MISMATCH);
         Map<String, Object> workerParams = new LinkedHashMap<>();
         workerParams.put("dbBinding", current.dbBinding);
@@ -225,7 +371,7 @@ public final class OfflineStoreControl {
                 current.stableBinding, current.candidateGeneration, current.candidateHash, workerParams, bytes, deadline());
         require(Boolean.TRUE.equals(reply.data.get("storeValid"))
                 && current.assets.migrationsHash.equals(text(reply.data, "migrationsHash")), MISMATCH);
-        if ("committed".equals(phase) && current.candidateReceipt != null) {
+        if (current.candidateReceipt != null) {
             Map<String, Object> statusParams = new LinkedHashMap<>();
             statusParams.put("dbBinding", current.dbBinding);
             statusParams.put("targetRequestId", current.candidateRequestId);
@@ -237,6 +383,9 @@ public final class OfflineStoreControl {
                     && current.candidateReceipt.get("upstreamSessionId").equals(text(statusReply.data, "upstreamSessionId"))
                     && current.candidateReceipt.get("originalRequestHash").equals(text(statusReply.data, "originalRequestHash")), MISMATCH);
         }
+        current.requireActive();
+        require(current.candidateDeadline == deadline(), STALE);
+        current.candidateVerifyId = text(params, "verifyId");
         current.verificationPhase = phase;
         Map<String, Object> response = new LinkedHashMap<>(params);
         // VerifyImageReply.data 不回显请求长度；严格 Schema 禁止额外 bytes 字段。
@@ -253,13 +402,19 @@ public final class OfflineStoreControl {
         String requestId = text(value, "requestId");
         String epoch = text(value, "runEpoch");
         String bindingHash = text(value, "bindingHash");
-        require(current.epoch.equals(epoch) && current.bindingHash.equals(bindingHash), SCOPE);
+        require(uid == current.ownerUid && current.epoch.equals(epoch) && current.bindingHash.equals(bindingHash), SCOPE);
         current.close();
-        return storeEnvelope("detach", requestId, epoch, bindingHash, true, Map.of("detached", true));
+        return storeEnvelope("detach", requestId, epoch, bindingHash, true, fields("detached", true));
     }
 
-    private final class StoreSession extends IOpenCodeOfflineSession.Stub {
+    final class StoreSession extends IOpenCodeOfflineSession.Stub {
+        final Map<String, String> localSessions = new ConcurrentHashMap<>();
+        volatile OfflineTurnStore turnGrant;
+        final int ownerUid;
         final IBinder lifetime;
+        final IBinder.DeathRecipient death = this::close;
+        volatile boolean prepared;
+        volatile boolean turnWorkerChecked;
         OfflineServiceAssets assets;
         OfflineWorkerSession worker;
         String epoch;
@@ -285,9 +440,24 @@ public final class OfflineStoreControl {
         int candidateBytes;
         String candidateRequestId;
         String candidateLocalSessionId;
-        String verificationPhase;
+        String candidateVerifyId;
+        volatile String verificationPhase;
+        volatile long candidateDeadline;
 
-        StoreSession(IBinder lifetime) { this.lifetime = lifetime; }
+        StoreSession(IBinder lifetime, int uid) { this.lifetime = lifetime; this.ownerUid = uid; }
+
+        void requireActive() throws IOException {
+            require(!destroyed && this == active.get() && attached && !closed && lifetime.isBinderAlive()
+                    && callback != null && callback.asBinder().isBinderAlive(), STALE);
+        }
+
+        void requireTurnWorker() throws IOException {
+            if (!turnWorkerChecked) {
+                OfflineTurnStore.checkWorkerProfile(context, assets);
+                turnWorkerChecked = true;
+            }
+            requireActive();
+        }
 
         @Override public byte[] handshake(byte[] request) {
             int uid = Binder.getCallingUid();
@@ -303,7 +473,11 @@ public final class OfflineStoreControl {
         }
         @Override public OpenCodeReadReply readSession(byte[] request) {
             int uid = Binder.getCallingUid();
-            return controlRead(() -> read(request, uid), 15000);
+            try {
+                return dispatch(CONTROL, endAfter(15000), this, () -> read(request, uid));
+            } catch (IOException error) {
+                return readFailure(error.getMessage());
+            }
         }
         @Override public byte[] getCreateStatus(byte[] request) {
             int uid = Binder.getCallingUid();
@@ -325,12 +499,10 @@ public final class OfflineStoreControl {
             loaded.verifyCaller(context, uid);
             Map<String, Object> expected = strings(value.get("expected"));
             require(loaded.binding.equals(expected), MISMATCH);
-            close();
+            require(ownerUid == uid && !closed && this.epoch == null && lifetime.isBinderAlive(), STALE);
             String epoch = UUID.randomUUID().toString();
             currentEpoch = epoch;
-            OfflineWorkerSession started = loaded.startWorker(context, principal, project, store, epoch, deadline());
             this.assets = loaded;
-            this.worker = started;
             this.epoch = epoch;
             this.handshakeId = requestId;
             this.principal = principal;
@@ -339,12 +511,14 @@ public final class OfflineStoreControl {
             this.bindingHash = loaded.bindingHash(principal, project, store);
             this.stableBinding = loaded.stableBinding(principal, project, store);
             this.dbBinding = loaded.dbBinding(principal, project, store);
-            this.attached = false;
-            this.closed = false;
-            this.headGeneration = "0";
-            this.headHash = null;
-            this.headImage = null;
-            active.set(this);
+            // 已撤销的子对象不能重激活；新连接必须携带独立 lifetime。只更换表项，不跨 Binder 持锁。
+            StoreSession previous;
+            synchronized (this) {
+                require(!destroyed && !closed && !Thread.currentThread().isInterrupted()
+                        && sessions.get(asBinder()) == this && lifetime.isBinderAlive(), STALE);
+                previous = active.getAndSet(this);
+            }
+            if (previous != null && previous != this) previous.close();
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("nonce", nonce);
             data.put("binding", expected);
@@ -358,7 +532,8 @@ public final class OfflineStoreControl {
             currentRequestId = requestId;
             currentEpoch = epoch;
             require(SESSION_PROTOCOL.equals(value.get("protocol")) && uuid(requestId) && uuid(epoch), INVALID);
-            require(!closed && epoch.equals(this.epoch), STALE);
+            require(prepared && uid == ownerUid && epoch.equals(this.epoch), STALE);
+            requireActive();
             assets.verifyCaller(context, uid);
             Map<String, Object> data = worker.health(requestId, deadline());
             Map<String, Object> projected = new LinkedHashMap<>();
@@ -369,7 +544,8 @@ public final class OfflineStoreControl {
         }
 
         private byte[] create(byte[] raw, int uid) throws IOException {
-            require(attached && headImage != null, UNAVAILABLE);
+            require(prepared && uid == ownerUid && headImage != null, UNAVAILABLE);
+            requireActive();
             assets.verifyCaller(context, uid);
             Map<String, Object> value = sessionRequest(raw, "protocol", "requestId", "runEpoch", "localSessionId");
             String requestId = text(value, "requestId");
@@ -382,22 +558,26 @@ public final class OfflineStoreControl {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("dbBinding", dbBinding);
             params.put("localSessionId", local);
+            // 先领取本次已授权 head，然后才生成候选。不可用握手时缓存的旧映像覆盖较新提交。
+            String original = OfflineWorkerSession.digest(OfflineWorkerSession.canonical(Arrays.asList(
+                    stableBinding, requestId, local)).getBytes(StandardCharsets.UTF_8));
+            checkout("createSession", "write", original, local, requestId);
             OfflineWorkerSession.WorkerReply reply = worker.call("createSession", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
             String upstream = text(reply.data, "upstreamSessionId");
             String outcome = text(reply.data, "outcome");
             if ("created".equals(outcome)) {
-                String original = OfflineWorkerSession.digest(OfflineWorkerSession.canonical(Arrays.asList(
-                        stableBinding, requestId, local)).getBytes(StandardCharsets.UTF_8));
                 Map<String, Object> receipt = new LinkedHashMap<>();
                 receipt.put("localSessionId", local);
                 receipt.put("upstreamSessionId", upstream);
                 receipt.put("originalRequestHash", original);
-                // 创建写票使用原始创建摘要 H([stableBinding, requestId, localSessionId])，与发布收据一致。
-                checkout("createSession", "write", original, local, requestId);
                 publishCandidate(receipt, reply.body, "createSession", requestId);
                 release("finish", null, requestId);
-            } else require("existing".equals(outcome), MISMATCH);
+            } else {
+                require("existing".equals(outcome), MISMATCH);
+                release("abandon", null, requestId);
+                throw new IOException(CONFLICT);
+            }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("localSessionId", local);
             data.put("upstreamSessionId", upstream);
@@ -405,7 +585,8 @@ public final class OfflineStoreControl {
         }
 
         private OpenCodeReadReply read(byte[] raw, int uid) throws IOException {
-            require(attached && headImage != null, UNAVAILABLE);
+            require(prepared && uid == ownerUid && headImage != null, UNAVAILABLE);
+            requireActive();
             assets.verifyCaller(context, uid);
             Map<String, Object> value = sessionRequest(raw, "protocol", "requestId", "runEpoch", "localSessionId", "upstreamSessionId", "limit");
             String requestId = text(value, "requestId");
@@ -431,14 +612,24 @@ public final class OfflineStoreControl {
                     local, requestId, limit, null, workerHash);
             OfflineWorkerSession.WorkerReply reply = worker.call("readSession", requestId, bindingHash,
                     stableBinding, headGeneration, headHash, params, headImage, deadline());
-            require(upstream.equals(text(reply.data, "upstreamSessionId")), SCOPE);
+            Object boundUpstream = storeData(checkout.envelope, "checkout", requestId, epoch, bindingHash)
+                    .get("upstreamSessionId");
+            // 旧只读协议允许 upstreamSessionId 为空，workerRequestHash 始终独立绑定了上游 ID。
+            require(upstream.equals(text(reply.data, "upstreamSessionId"))
+                    && (boundUpstream == null || upstream.equals(boundUpstream)), SCOPE);
             release("read_complete", null, requestId);
+            require(upstream.matches("ses[A-Za-z0-9_-]{1,125}") && uid == ownerUid && active.get() == this
+                    && attached && !closed && this.epoch.equals(epoch), SCOPE);
+            String previous = localSessions.get(upstream);
+            require(previous == null ? !localSessions.containsValue(local) : local.equals(previous), CONFLICT);
             OpenCodeReadReply response = new OpenCodeReadReply();
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("localSessionId", local);
             data.put("upstreamSessionId", upstream);
-            if (reply.body.length <= MAX_PAGE) {
-                data.put("page", Map.of("mode", "inline", "messages", OfflineWorkerSession.readArray(reply.body)));
+            // 较长的真实助手消息可能超过 Binder 封套上限，保留管道路径并限制正文总字节。
+            require(reply.body.length <= MAX_PAGE, LIMIT);
+            if (reply.body.length <= MAX_ENVELOPE - 512) {
+                data.put("page", fields("mode", "inline", "messages", OfflineWorkerSession.readArray(reply.body)));
                 response.envelope = envelope(requestId, epoch, true, data);
                 response.messagePage = null;
             } else {
@@ -448,13 +639,16 @@ public final class OfflineStoreControl {
                 page.put("sha256", OfflineWorkerSession.digest(reply.body));
                 data.put("page", page);
                 response.envelope = envelope(requestId, epoch, true, data);
-                response.messagePage = pipe(reply.body);
+                response.messagePage = OfflineTurnStorePipe.openPage(reply.body, deadline());
             }
+            // 只缓存宿主读票和 worker 都核过、且已完成回包的映射。关闭或重新握手时清空。
+            localSessions.put(upstream, local);
             return response;
         }
 
         private byte[] status(byte[] raw, int uid) throws IOException {
-            require(attached && headImage != null, UNAVAILABLE);
+            require(prepared && uid == ownerUid && headImage != null, UNAVAILABLE);
+            requireActive();
             assets.verifyCaller(context, uid);
             Map<String, Object> value = sessionRequest(raw, "protocol", "requestId", "runEpoch", "localSessionId", "targetRequestId");
             String requestId = text(value, "requestId");
@@ -500,31 +694,49 @@ public final class OfflineStoreControl {
             OpenCodeCheckoutReply reply;
             try { reply = callback.checkout(raw); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
-            Map<String, Object> data = storeData(reply.envelope, "checkout", requestId, epoch, bindingHash);
-            ticket = strings(data.get("ticket"));
-            String generation = text(data, "generation");
-            String returnedHash = data.get("sha256") == null ? null : text(data, "sha256");
-            long bytes = number(data, "bytes");
-            require(assets.migrationsHash.equals(text(data, "migrationsHash"))
-                    && workerHash.equals(text(data, "workerRequestHash")), CONFLICT);
-            if ("initStore".equals(task)) {
-                require("0".equals(generation) && returnedHash == null && bytes == 0 && reply.image == null, CONFLICT);
-                headGeneration = "0";
-                headHash = null;
-                headImage = null;
-            } else {
-                require(generation.matches("[1-9][0-9]{0,18}") && returnedHash != null
-                        && bytes >= 512 && bytes <= MAX_IMAGE && reply.image != null, CONFLICT);
-                byte[] image = readImage(reply.image, (int) bytes);
-                require(returnedHash.equals(OfflineWorkerSession.digest(image)), MISMATCH);
-                headGeneration = generation;
-                headHash = returnedHash;
-                headImage = image;
+            require(reply != null, UNAVAILABLE);
+            try (ParcelFileDescriptor fd = reply.image) {
+                Map<String, Object> data = storeData(reply.envelope, "checkout", requestId, epoch, bindingHash);
+                ticket = strings(data.get("ticket"));
+                require(hash.equals(ticket.get("requestHash")) && uuid(text(ticket, "leaseId")), MISMATCH);
+                String generation = text(data, "generation");
+                String returnedHash = data.get("sha256") == null ? null : text(data, "sha256");
+                long bytes = number(data, "bytes");
+                require(assets.migrationsHash.equals(text(data, "migrationsHash"))
+                        && workerHash.equals(text(data, "workerRequestHash")), CONFLICT);
+                if ("initStore".equals(task)) {
+                    require("0".equals(generation) && "0".equals(headGeneration)
+                            && returnedHash == null && bytes == 0 && fd == null, CONFLICT);
+                } else {
+                    require(generation.matches("[1-9][0-9]{0,18}") && returnedHash != null
+                            && bytes >= 512 && bytes <= MAX_IMAGE && fd != null, CONFLICT);
+                    byte[] image = OfflineTurnStorePipe.read(fd, (int) bytes, deadline());
+                    require(returnedHash.equals(OfflineWorkerSession.digest(image)), MISMATCH);
+                    updateHead(generation, returnedHash, image);
+                }
             }
             return reply;
         }
 
+        // 所有 head 写入都在 CONTROL 串行执行。复验线程只确认各自的 FD，从不修改当前 head。
+        void updateHead(String generation, String hash, byte[] image) throws IOException {
+            requireActive();
+            deadline();
+            try {
+                long next = Long.parseLong(generation);
+                long current = Long.parseLong(headGeneration);
+                require(next > current || (next == current && hash.equals(headHash)), CONFLICT);
+            } catch (NumberFormatException error) {
+                throw new IOException(INVALID, error);
+            }
+            headGeneration = generation;
+            headHash = hash;
+            headImage = image;
+        }
+
         private void publishCandidate(Map<String, Object> receipt, byte[] image, String task, String requestId) throws IOException {
+            requireActive();
+            require(image.length >= 512 && image.length <= MAX_IMAGE && Long.parseLong(headGeneration) < Long.MAX_VALUE, LIMIT);
             String hash = OfflineWorkerSession.digest(image);
             candidateGeneration = "initStore".equals(task) ? "1" : Long.toString(Long.parseLong(headGeneration) + 1);
             candidateHash = hash;
@@ -545,13 +757,20 @@ public final class OfflineStoreControl {
             params.put("createReceipt", receipt);
             byte[] raw = storeRequestEnvelope("publish", requestId, epoch, bindingHash, params);
             Map<String, Object> data;
-            try { data = storeData(callback.publish(raw, pipe(image)), "publish", requestId, epoch, bindingHash); }
-            catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
-            require(candidateGeneration.equals(text(data, "generation")) && hash.equals(text(data, "imageHash"))
-                    && java.util.Objects.equals(data.get("createReceipt"), receipt), MISMATCH);
-            headGeneration = candidateGeneration;
-            headHash = hash;
-            headImage = image;
+            candidateVerifyId = null;
+            candidateDeadline = deadline();
+            try {
+                byte[] response = OfflineTurnStorePipe.publish(callback, raw, image, candidateDeadline);
+                data = storeData(response, "publish", requestId, epoch, bindingHash);
+                require("committed".equals(verificationPhase) && ticket.equals(data.get("ticket"))
+                        && candidateGeneration.equals(text(data, "generation")) && hash.equals(text(data, "imageHash"))
+                        && java.util.Objects.equals(data.get("createReceipt"), receipt), MISMATCH);
+                updateHead(candidateGeneration, hash, image);
+            } catch (RemoteException error) {
+                throw new IOException(UNAVAILABLE, error);
+            } finally {
+                candidateDeadline = 0;
+            }
         }
 
         private void release(String reason, Map<String, Object> observation, String requestId) throws IOException {
@@ -563,6 +782,9 @@ public final class OfflineStoreControl {
             Map<String, Object> data;
             try { data = storeData(callback.release(raw), "release", requestId, epoch, bindingHash); }
             catch (RemoteException error) { throw new IOException(UNAVAILABLE, error); }
+            requireActive();
+            deadline();
+            require(ticket.equals(data.get("ticket")) && Boolean.TRUE.equals(data.get("released")), MISMATCH);
             String state = data.get("state") == null ? null : text(data, "state");
             if (params.get("observation") != null) {
                 // 状态查询必须回真实 observation 与 known/needs_confirmation，其余 release 的 state 为空。
@@ -572,8 +794,6 @@ public final class OfflineStoreControl {
             }
         }
 
-
-
         private String requestHash(String op, Map<String, Object> params) throws IOException {
             Map<String, Object> preimage = new LinkedHashMap<>();
             preimage.put("op", op);
@@ -582,131 +802,110 @@ public final class OfflineStoreControl {
             return OfflineWorkerSession.digest(OfflineWorkerSession.canonical(preimage).getBytes(StandardCharsets.UTF_8));
         }
 
+        private void unlink(IBinder binder) {
+            try { binder.unlinkToDeath(death, 0); }
+            catch (java.util.NoSuchElementException ignored) { /* 已收到死亡通知。 */ }
+        }
+
         void close() {
-            if (closed) return;
-            closed = true;
-            attached = false;
-            active.compareAndSet(this, null);
+            synchronized (this) {
+                if (closed) return;
+                closed = true;
+                attached = false;
+                prepared = false;
+                active.compareAndSet(this, null);
+                sessions.remove(asBinder(), this);
+                localSessions.clear();
+            }
+            // 先撤销本连接，回收进程和死亡通知时不持有会话锁。
             if (worker != null) worker.close();
+            if (callback != null) unlink(callback.asBinder());
+            unlink(lifetime);
         }
     }
 
     private interface StoreCall { byte[] run() throws IOException; }
 
-    private static final class StoreFailure extends IOException {
-        final byte[] envelope;
-        StoreFailure(byte[] envelope) { this.envelope = envelope; }
+    // 复验与普通命令分别排队。线程重用时必须清除本次截止，后续操作不能沿用上一笔的预算。
+    private static final ThreadLocal<Long> CALL_END = new ThreadLocal<>();
+
+    private static long endAfter(int millis) {
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
     }
 
-    private byte[] control(StoreCall call, int timeoutMillis) {
-        if (Looper.myLooper() == Looper.getMainLooper()) return error(null, null, null, INVALID);
-        FutureTask<byte[]> task = new FutureTask<>(() -> {
-            try { return call.run(); }
-            catch (StoreFailure failure) { return failure.envelope; }
-            catch (IOException failure) { Log.w("OpenCodeStore", "control failure=" + failure.getMessage()); abort(); return error(null, null, null, failure.getMessage()); }
-            catch (RuntimeException failure) { abort(); return error(null, null, null, UNAVAILABLE); }
+    private static long deadline() throws IOException {
+        Long end = CALL_END.get();
+        require(end != null && end - System.nanoTime() > 0 && !Thread.currentThread().isInterrupted(), TIMEOUT);
+        return end;
+    }
+
+    private static <T> T dispatch(ThreadPoolExecutor executor, long end, StoreSession owner,
+            Callable<T> run) throws IOException {
+        require(Looper.myLooper() != Looper.getMainLooper(), INVALID);
+        AtomicBoolean started = new AtomicBoolean();
+        FutureTask<T> task = new FutureTask<>(() -> {
+            CALL_END.set(end);
+            try {
+                started.set(true);
+                deadline();
+                return run.call();
+            } finally {
+                CALL_END.remove();
+            }
         });
         try {
-            CONTROL.execute(task);
-            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            return error(null, null, null, UNAVAILABLE);
-        } catch (java.util.concurrent.RejectedExecutionException error) {
-            return error(null, null, null, BUSY);
+            executor.execute(task);
+            return task.get(Math.max(0L, end - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw new IOException(STALE, cancelled);
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            throw new IOException(BUSY, busy);
         } catch (ExecutionException error) {
-            return error(null, null, null, UNAVAILABLE);
-        } catch (TimeoutException error) {
+            if (error.getCause() instanceof IOException io) throw io;
+            throw new IOException(UNAVAILABLE, error);
+        } catch (InterruptedException | TimeoutException error) {
             task.cancel(true);
-            StoreSession session = active.getAndSet(null);
-            if (session != null) session.close();
-            return error(null, null, null, TIMEOUT);
-        } finally {
+            executor.remove(task);
+            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+            // 超时只撤销实际启动的原会话。迟到的取消不能读取 active 并关闭其他连接。
+            if (owner != null && started.get()) owner.close();
+            throw new IOException(error instanceof TimeoutException ? TIMEOUT : UNAVAILABLE, error);
         }
     }
 
-    private OpenCodeReadReply controlRead(java.util.concurrent.Callable<OpenCodeReadReply> call, int timeoutMillis) {
-        OpenCodeReadReply failureReply = new OpenCodeReadReply();
-        failureReply.envelope = readError(INVALID);
-        failureReply.messagePage = null;
-        if (Looper.myLooper() == Looper.getMainLooper()) return failureReply;
-        FutureTask<OpenCodeReadReply> task = new FutureTask<>(() -> {
-            try { return call.call(); }
-            catch (IOException failure) { abort(); return readFailure(failure.getMessage()); }
-            catch (RuntimeException failure) { abort(); return readFailure(UNAVAILABLE); }
-        });
+    private byte[] control(StoreSession target, StoreCall call, int timeoutMillis) {
         try {
-            CONTROL.execute(task);
-            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            return readFailure(UNAVAILABLE);
-        } catch (java.util.concurrent.RejectedExecutionException error) {
-            return readFailure(BUSY);
-        } catch (ExecutionException error) {
-            return readFailure(UNAVAILABLE);
-        } catch (TimeoutException error) {
-            task.cancel(true);
-            StoreSession session = active.getAndSet(null);
-            if (session != null) session.close();
-            return readFailure(TIMEOUT);
-        } finally {
+            return dispatch(CONTROL, endAfter(timeoutMillis), target, () -> {
+                require(target != null && target == active.get() && !target.closed, STALE);
+                try {
+                    return call.run();
+                } catch (IOException | RuntimeException failure) {
+                    // 已登记死亡通知或已启动 PIE 后，确认或建库中断必须撤销这次半开的连接。
+                    if ((!target.attached && target.callback != null) || (!target.prepared && target.worker != null)) {
+                        target.close();
+                    }
+                    throw failure;
+                }
+            });
+        } catch (IOException failure) {
+            return error(null, null, null, failure.getMessage());
         }
-    }
-
-    private void abort() {
-        StoreSession current = active.getAndSet(null);
-        if (current != null) current.close();
     }
 
     private byte[] sessionControl(StoreSession session, StoreCall call, int timeoutMillis) {
-        if (Looper.myLooper() == Looper.getMainLooper()) return sessionError(null, null, INVALID);
-        FutureTask<byte[]> task = new FutureTask<>(() -> {
-            try { return call.run(); }
-            catch (IOException failure) { return sessionError(session.currentRequestId, session.currentEpoch, failure.getMessage()); }
-            catch (RuntimeException failure) { return sessionError(session.currentRequestId, session.currentEpoch, UNAVAILABLE); }
-        });
         try {
-            CONTROL.execute(task);
-            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            return sessionError(session.currentRequestId, session.currentEpoch, UNAVAILABLE);
-        } catch (java.util.concurrent.RejectedExecutionException error) {
-            return sessionError(session.currentRequestId, session.currentEpoch, BUSY);
-        } catch (ExecutionException error) {
-            return sessionError(session.currentRequestId, session.currentEpoch, UNAVAILABLE);
-        } catch (TimeoutException error) {
-            task.cancel(true);
-            session.close();
-            return sessionError(session.currentRequestId, session.currentEpoch, TIMEOUT);
-        }
-    }
-
-    private byte[] verification(StoreCall call, int timeoutMillis) {
-        if (Looper.myLooper() == Looper.getMainLooper()) return error(null, null, null, INVALID);
-        if (!verifyBusy.compareAndSet(false, true)) return error(null, null, null, BUSY);
-        FutureTask<byte[]> task = new FutureTask<>(() -> {
-            try { return call.run(); }
-            catch (StoreFailure failure) { return failure.envelope; }
-            catch (IOException failure) { Log.w("OpenCodeStore", "control failure=" + failure.getMessage()); abort(); return error(null, null, null, failure.getMessage()); }
-            catch (RuntimeException failure) { abort(); return error(null, null, null, UNAVAILABLE); }
-        });
-        try {
-            VERIFY.execute(task);
-            return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            return error(null, null, null, UNAVAILABLE);
-        } catch (java.util.concurrent.RejectedExecutionException error) {
-            return error(null, null, null, BUSY);
-        } catch (ExecutionException error) {
-            return error(null, null, null, UNAVAILABLE);
-        } catch (TimeoutException error) {
-            task.cancel(true);
-            return error(null, null, null, TIMEOUT);
-        } finally {
-            verifyBusy.set(false);
+            return dispatch(CONTROL, endAfter(timeoutMillis), session, () -> {
+                session.currentRequestId = null;
+                session.currentEpoch = null;
+                try {
+                    return call.run();
+                } catch (IOException failure) {
+                    return sessionError(session.currentRequestId, session.currentEpoch, failure.getMessage());
+                }
+            });
+        } catch (IOException failure) {
+            // 仍在队列或已超时的调用拿不到可信身份，不能回显共享线程的另一笔请求。
+            return sessionError(null, null, failure.getMessage());
         }
     }
 
@@ -786,7 +985,7 @@ public final class OfflineStoreControl {
         value.put("runEpoch", epoch);
         value.put("bindingHash", bindingHash);
         value.put("ok", false);
-        value.put("error", Map.of("code", code));
+        value.put("error", fields("code", code));
         return encode(value);
     }
 
@@ -803,7 +1002,7 @@ public final class OfflineStoreControl {
         value.put("requestId", requestId);
         value.put("runEpoch", epoch);
         value.put("ok", false);
-        value.put("error", Map.of("code", code));
+        value.put("error", fields("code", code));
         return encode(value);
     }
 
@@ -813,7 +1012,7 @@ public final class OfflineStoreControl {
         value.put("requestId", null);
         value.put("runEpoch", null);
         value.put("ok", false);
-        value.put("error", Map.of("code", code));
+        value.put("error", fields("code", code));
         return encode(value);
     }
 
@@ -823,37 +1022,6 @@ public final class OfflineStoreControl {
         return raw;
     }
 
-    private static byte[] readImage(ParcelFileDescriptor fd, int expected) throws IOException {
-        try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            for (int count; (count = input.read(buffer)) > 0; ) {
-                if (output.size() + count > expected) throw new IOException(LIMIT);
-                output.write(buffer, 0, count);
-            }
-            if (output.size() != expected) throw new IOException(MISMATCH);
-            return output.toByteArray();
-        }
-    }
-
-    private static ParcelFileDescriptor pipe(byte[] bytes) throws IOException {
-        try {
-            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
-            Thread writer = daemon("GameGenOpenCodePipe", () -> {
-                try (var output = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
-                    output.write(bytes);
-                } catch (IOException ignored) {
-                    // 消费者失败时会关闭管道，生产者不重试。
-                }
-            });
-            writer.start();
-            return pipe[0];
-        } catch (IOException error) {
-            throw new IOException(UNAVAILABLE, error);
-        }
-    }
-
-    private static long deadline() { return System.nanoTime() + TimeUnit.SECONDS.toNanos(20); }
     private static Thread daemon(String name, Runnable work) { Thread thread = new Thread(work, name); thread.setDaemon(true); return thread; }
     private static String text(Map<String, Object> value, String key) throws IOException { if (!(value.get(key) instanceof String text)) throw new IOException(INVALID); return text; }
     private static long number(Map<String, Object> value, String key) throws IOException { if (!(value.get(key) instanceof Long)) throw new IOException(INVALID); return (Long) value.get(key); }

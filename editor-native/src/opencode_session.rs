@@ -18,7 +18,7 @@ mod turn;
 #[cfg(windows)]
 pub use turn::{StoredTurn, TurnIntent, TurnState};
 #[path = "opencode_session/android_wire.rs"]
-mod android_wire;
+pub(crate) mod android_wire;
 pub use android_wire::*;
 #[cfg(target_os = "android")]
 #[path = "opencode_session/android_client.rs"]
@@ -55,6 +55,12 @@ pub mod android_turn;
 #[cfg(any(target_os = "android", test))]
 #[path = "opencode_session/android_turn_journal.rs"]
 pub mod android_turn_journal;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_model_callback.rs"]
+pub mod android_model_callback;
+#[cfg(any(target_os = "android", test))]
+#[path = "opencode_session/android_chat_endpoint.rs"]
+pub mod android_chat_endpoint;
 #[cfg(any(target_os = "android", test))]
 #[path = "opencode_session/android_store_callback.rs"]
 pub mod android_store_callback;

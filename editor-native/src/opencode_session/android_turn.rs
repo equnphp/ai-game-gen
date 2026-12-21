@@ -67,13 +67,22 @@ impl TurnPlan {
     /// 持久原请求摘要覆盖 startTurn.params；grantHash 仍由独立预像计算。
     pub fn request_hash(&self) -> Result<String> {
         self.validate()?;
-        let bytes = crate::opencode_session::android_store_binder::encode(&json!({
+        let bytes = crate::opencode_session::android_store_binder::encode(&self.start_params())?;
+        Ok(digest(&bytes))
+    }
+
+    pub fn key(&self) -> ModelKey {
+        ModelKey { turn_id:self.turn_id.clone(), start_request_id:self.start_request_id.clone(),
+            plan_hash:self.plan_hash.clone(), model_call_id:self.model_call_id.clone(), input_hash:self.input_hash.clone() }
+    }
+
+    pub(crate) fn start_params(&self) -> serde_json::Value {
+        json!({
             "turnId":self.turn_id,"startRequestId":self.start_request_id,"planHash":self.plan_hash,
             "planId":self.plan_id,"upstreamSessionId":self.upstream_session_id,
             "userMessageId":self.user_message_id,"userText":self.user_text,
             "modelCallId":self.model_call_id,"inputHash":self.input_hash,"grantHash":self.grant_hash,
-        }))?;
-        Ok(digest(&bytes))
+        })
     }
 }
 
@@ -113,14 +122,14 @@ pub struct ModelResult {
 impl ModelResult {
     pub fn validate(&self) -> Result<()> {
         check_upstream_id(&self.assistant_message_id, "msg")?;
-        let chars = self.proposal_json.chars().count();
-        if !sha(&self.result_hash) || chars == 0 || chars > 16384 {
+        if !sha(&self.result_hash) || self.proposal_json.is_empty() || self.proposal_json.contains('\0') {
             return Err(wire::INVALID_REQUEST.into());
         }
         // resultHash 固定的是规范 {proposalJson} 对象，不是助手消息或任意模型文本。
         let bytes = crate::opencode_session::android_store_binder::encode(&json!({
             "proposalJson": self.proposal_json,
         }))?;
+        if bytes.len() > super::android_turn_broker_wire::MAX_PIPE_BYTES { return Err(wire::LIMIT.into()); }
         if digest(&bytes) != self.result_hash {
             return Err(wire::IDENTITY_MISMATCH.into());
         }

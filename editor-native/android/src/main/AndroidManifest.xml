@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 导出的游戏 APK 由用户在系统确认后安装；是否允许来自本应用的安装由用户在系统设置中决定。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 只有宿主使用已批准的模型端点。隔离服务不继承应用权限。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:allowBackup="false"
         android:extractNativeLibs="true"

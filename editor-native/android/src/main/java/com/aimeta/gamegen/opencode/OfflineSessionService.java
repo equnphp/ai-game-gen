@@ -68,12 +68,18 @@ public final class OfflineSessionService extends Service {
     };
 
     private OfflineStoreControl storeControl;
+    private OfflineTurnControl turnControl;
 
     @Override public IBinder onBind(Intent intent) {
         if (intent == null) return null;
         String action = intent.getAction();
         if (IOpenCodeOfflineSession.class.getName().equals(action)) return session;
-        // store 控制面在存储服务端接入前保持不可用，不返回另一个未实现的 Binder。
+        // 同一隔离服务内复用存储槽和握手代次，禁止另起 worker 绕过 attach。
+        if ("com.aimeta.gamegen.opencode.action.BIND_TURN_V1".equals(action)) {
+            if (storeControl == null) storeControl = new OfflineStoreControl(this);
+            if (turnControl == null) turnControl = new OfflineTurnControl(storeControl);
+            return turnControl;
+        }
         if (IOpenCodeStoreControl.class.getName().equals(action)
                 || "com.aimeta.gamegen.opencode.action.BIND_STORE_V1".equals(action)) {
             if (storeControl == null) storeControl = new OfflineStoreControl(this);
@@ -251,6 +257,7 @@ public final class OfflineSessionService extends Service {
     }
     @Override public void onDestroy() {
         closeConnection();
+        if (turnControl != null) turnControl.close();
         if (storeControl != null) storeControl.closeAll();
         WORKER.shutdownNow();
         super.onDestroy();

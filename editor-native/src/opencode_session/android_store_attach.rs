@@ -177,6 +177,15 @@ impl AttachAuthority {
         )
     }
 
+    /// 模型反向调用只能来自本次映像回调已确认的隔离 UID 和用户。
+    pub(crate) fn attached_origin(&self) -> Result<CallbackOrigin> {
+        self.still_attached()?;
+        match *self.phase.lock().map_err(|_| wire::UNAVAILABLE)? {
+            Phase::Attached(origin) => Ok(origin),
+            _ => Err(wire::STALE_EPOCH.into()),
+        }
+    }
+
     pub fn still_attached(&self) -> Result<()> {
         if !matches!(
             *self.phase.lock().map_err(|_| wire::UNAVAILABLE)?,

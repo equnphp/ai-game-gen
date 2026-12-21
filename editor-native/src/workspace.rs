@@ -746,8 +746,20 @@ impl Editor {
             self.opencode_notice = Some(("OPENCODE_PROMPT_INVALID".into(), self.map_copy.t("chat.offline.assistant.1").into()));
             return;
         }
+        #[cfg(target_os="android")]
+        if !matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
+            // 未绑定一次性授权前不新建空会话，也不清掉输入框的草稿。
+            let failure=match &self.opencode_capabilities {
+                Some(Err(error))=>Some(error.clone()),
+                Some(Ok(value))=>value.failure.clone(),
+                None=>None,
+            }.unwrap_or_else(||gamegen_editor_native::opencode_agent::Failure::not_submitted("OPENCODE_IPC_UNAVAILABLE"));
+            self.chat.set_input(text);
+            self.show_opencode_failure(&failure);
+            return;
+        }
         let local_session_id = self.opencode_local_session.unwrap_or_else(Uuid::new_v4);
-        self.submit_opencode(local_session_id, Some(text), true);
+        self.submit_opencode(local_session_id, Some(text), self.opencode_local_session.is_none());
     }
 
     fn submit_opencode(&mut self, local_session_id: Uuid, text: Option<String>, creating: bool) {
@@ -798,14 +810,22 @@ impl Editor {
         if self.opencode_project != project {
             self.opencode = None;
             self.opencode_project = project;
+            self.chat_messages.clear();
             self.opencode_capabilities = None;
             self.opencode_local_session = None;
             self.opencode_pending = None;
             self.opencode_notice = None;
         }
         if project.is_some() && self.opencode.is_none() && self.place == shell::Place::Chat {
-            let Some(private_root) = self.projects_root.parent() else { return };
-            self.opencode = Some(gamegen_editor_native::opencode_agent::Controller::start(private_root.to_path_buf(), None));
+            #[cfg(target_os="android")]
+            if let Some(id)=project {
+                self.opencode=Some(gamegen_editor_native::opencode_agent::Controller::start_android(self.projects_root.clone(),id));
+            }
+            #[cfg(not(target_os="android"))]
+            {
+                let Some(private_root) = self.projects_root.parent() else { return };
+                self.opencode = Some(gamegen_editor_native::opencode_agent::Controller::start(private_root.to_path_buf(), None));
+            }
         }
         let Some(controller) = self.opencode.as_mut() else { return };
         for response in controller.poll() {

@@ -36,13 +36,18 @@ pub struct ProjectedMessage {
 /// 只识别 `role` 为 user/assistant 的消息；没有任何非空文本的消息（纯工具/步骤消息）
 /// 被忽略，但其身份与结构仍必须通过全部校验。任一消息不合法即返回错误码并放弃整体结果。
 pub(super) fn project(messages: &[Value]) -> Result<Vec<ProjectedMessage>> {
+    project_bounded(messages, MAX_MESSAGE_TEXT_BYTES)
+}
+
+/// 仅 Android 模型轮次的助手结果采用管道预算，其他调用与用户消息继续使用 64 KiB。
+pub(super) fn project_bounded(messages: &[Value], assistant_limit: usize) -> Result<Vec<ProjectedMessage>> {
     // 全部消息校验通过才产生输出；中途失败时已收集的内容随 Err 一并丢弃。
     let mut seen_message_ids = BTreeSet::new();
     let mut seen_part_ids = BTreeSet::new();
     let mut projected = Vec::with_capacity(messages.len());
     let mut total_bytes = 0usize;
     for message in messages {
-        let Some(item) = project_message(message, &mut seen_message_ids, &mut seen_part_ids)?
+        let Some(item) = project_message(message, &mut seen_message_ids, &mut seen_part_ids, assistant_limit)?
         else {
             continue;
         };
@@ -61,6 +66,7 @@ fn project_message(
     message: &Value,
     seen_message_ids: &mut BTreeSet<String>,
     seen_part_ids: &mut BTreeSet<String>,
+    assistant_limit: usize,
 ) -> Result<Option<ProjectedMessage>> {
     // 信封必须具备 {info 对象, parts 数组} 形状；上游管线已核对过，这里做纵深防御。
     let info = message
@@ -77,6 +83,7 @@ fn project_message(
         Some("assistant") => ProjectionSpeaker::Assistant,
         _ => return Err("OPENCODE_PROJECTION_ROLE_UNKNOWN".into()),
     };
+    let limit = if speaker == ProjectionSpeaker::Assistant { assistant_limit } else { MAX_MESSAGE_TEXT_BYTES };
     // 消息身份三元组（role/sessionID/id）缺一不可；ID 形状与上游管线规则一致。
     let session_id = info
         .get("sessionID")
@@ -135,7 +142,7 @@ fn project_message(
             continue;
         }
         // 单段预算先做提前拦截，最终预算仍按拼接后的整条文本核算。
-        if text.len() > MAX_MESSAGE_TEXT_BYTES {
+        if text.len() > limit {
             return Err("OPENCODE_PROJECTION_TEXT_TOO_LARGE".into());
         }
         paragraphs.push(text);
@@ -146,7 +153,7 @@ fn project_message(
     }
     // 同一条消息的多个文本段落按 parts 顺序用换行拼接为一段对话文本。
     let text = paragraphs.join("\n");
-    if text.len() > MAX_MESSAGE_TEXT_BYTES {
+    if text.len() > limit {
         return Err("OPENCODE_PROJECTION_TEXT_TOO_LARGE".into());
     }
     Ok(Some(ProjectedMessage { speaker, text }))
