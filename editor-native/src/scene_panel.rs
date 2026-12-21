@@ -262,7 +262,7 @@ fn round_corners(painter: &egui::Painter, rect: egui::Rect, radius: f32, fill: C
     ] {
         let square = egui::Rect::from_two_pos(corner, center);
         painter.rect_filled(square, 0, design::CANVAS);
-        let clipped = painter.with_clip_rect(rect);
+        let clipped = painter.with_clip_rect(square);
         clipped.circle_filled(center, radius, fill);
         clipped.circle_stroke(center, radius - 0.5, Stroke::new(1., VIEW_BORDER));
     }
@@ -1032,9 +1032,13 @@ impl ScenePanel {
             let width = ui.available_width();
             let top = frame(PANEL, Color32::TRANSPARENT, 0, [9, 7]).show(ui, |ui| {
                 ui.set_width(width - 18.);
-                ui.set_min_height(31.);
-                ui.set_max_height(31.);
+                // 与 stage_height 同一阈值。窄屏第二组工具另占一行，避免盖住缩放按钮。
+                let stacked=width-18.<470.;
+                let height=if stacked {70.}else{31.};
+                ui.set_min_height(height);
+                ui.set_max_height(height);
                 ui.horizontal_top(|ui| {
+                    let start=ui.cursor().min;
                     ui.spacing_mut().item_spacing.x = 8.;
                     for (tool, label, icon) in [(Tool::Move, index.tool, "移动"), (Tool::Rotate, index.tool + 1, "旋转"),
                         (Tool::Scale, index.tool + 2, "缩放")] {
@@ -1044,7 +1048,11 @@ impl ScenePanel {
                     }
                     // 右侧工具组限定在 31 px 高的子区内，不占用整列的剩余高度。
                     let remaining = ui.available_rect_before_wrap();
-                    let right_rect = egui::Rect::from_min_size(remaining.min, egui::vec2(remaining.width(), 31.));
+                    let right_rect=if stacked {
+                        egui::Rect::from_min_size(start+egui::vec2(0.,39.),egui::vec2(width-18.,31.))
+                    }else{
+                        egui::Rect::from_min_size(remaining.min,egui::vec2(remaining.width(),31.))
+                    };
                     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(right_rect)
                         .layout(egui::Layout::right_to_left(egui::Align::Center)));
                     row.spacing_mut().item_spacing.x = 8.;
@@ -1072,6 +1080,11 @@ impl ScenePanel {
             record("scene.viewport", viewport);
             let painter = ui.painter();
             painter.rect_filled(viewport, 0, VIEWPORT);
+            // 首帧尚无纹理，但必须先把尺寸交给渲染器，后续帧才能取得离屏图像。
+            if !unavailable && !interactive {
+                self.viewport_input=Some((viewport,ui.ctx().pixels_per_point(),ViewportInput::default()));
+                ui.ctx().request_repaint();
+            }
             if interactive && let Some(image) = facts.viewport_image {
                 // 只显示本帧实际写入纹理的区域；渲染与采样在同一队列上先写后读。
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(
@@ -1159,7 +1172,7 @@ impl ScenePanel {
             record("scene.viewfoot", foot.rect);
         }).response;
         record("scene.stage", area.rect);
-        round_corners(ui.painter(), area.rect, 10., VIEW_DECK);
+        round_corners(ui.painter(), area.rect, 10., PANEL);
     }
 
     fn set_draft_text(&mut self, field: Field, axis: usize, value: String) {

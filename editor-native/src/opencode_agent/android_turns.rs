@@ -18,7 +18,7 @@ fn id() -> String {
 }
 
 // 同一份原请求在重开时复用全部标识，禁止按重连时间或 epoch 派生新轮次。
-fn stable_id(label: &str, start: &str, plan: &str) -> String {
+pub(super) fn stable_id(label: &str, start: &str, plan: &str) -> String {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(format!("gg-turn-v1/{label}/{start}/{plan}").as_bytes());
     let mut bytes = [0; 16];

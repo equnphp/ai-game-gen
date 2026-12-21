@@ -32,19 +32,20 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d, animation_1, animation_2 };
+enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d, animation_1, animation_2, fps_rules };
 inline bool includes_animation(ModelRegistry registry) {
     return registry == ModelRegistry::animation_1 || registry == ModelRegistry::animation_2;
 }
 inline bool includes_maps(ModelRegistry registry) {
-    return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export || registry == ModelRegistry::public_offline || registry == ModelRegistry::scene3d || includes_animation(registry);
+    return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export || registry == ModelRegistry::public_offline || registry == ModelRegistry::scene3d || registry == ModelRegistry::fps_rules || includes_animation(registry);
 }
 inline bool export_config(const Document& doc) { return doc.kind=="project.export" && doc.schema==2; }
 ModelRegistry active_author_registry();
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest);
 void validate_document(const Document& document,ModelRegistry registry);
 inline void validate_document(const Document& document) {
-    validate_document(document,active_author_registry());
+    validate_document(document,document.kind=="scene3d.fps_rules"?ModelRegistry::fps_rules:
+                       document.kind=="scene3d"?ModelRegistry::scene3d:active_author_registry());
 }
 void validate_state(const State& state, const std::string& settings_id,ModelRegistry registry);
 void apply_operations(State& state, const Json& operations);

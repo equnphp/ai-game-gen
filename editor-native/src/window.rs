@@ -62,6 +62,10 @@ pub(crate) fn open(
                 opencode_pending: None,
                 #[cfg(target_os = "android")]
                 opencode_unconfirmed: None,
+                #[cfg(target_os="android")]
+                range_candidate: None,
+                #[cfg(target_os="android")]
+                reviewing_range: false,
                 opencode_notice: None,
                 scene: Default::default(),
                 workflow: Default::default(),
@@ -162,6 +166,10 @@ struct Editor {
     opencode_pending: Option<OpenCodePending>,
     #[cfg(target_os = "android")]
     opencode_unconfirmed: Option<OpenCodePending>,
+    #[cfg(target_os="android")]
+    range_candidate: Option<crate::range_adoption::Candidate>,
+    #[cfg(target_os="android")]
+    reviewing_range: bool,
     opencode_notice: Option<(String, String)>,
     /// 3D 场景页的树选择、工具与变换草稿。
     scene: scene_panel::ScenePanel,

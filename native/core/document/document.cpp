@@ -4,6 +4,7 @@
 #include "core/document/model_v2.hpp"
 #include "core/document/animation_model.hpp"
 #include "core/document/scene3d_model.hpp"
+#include "core/document/scene3d_fps.hpp"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -29,7 +30,7 @@ bool known_entity(const Json& e) {
 }
 void validate_document_impl(const Document& d,ModelRegistry registry) {
     if (scene3d_model::supports(d)) {
-        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::fps_rules || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
         scene3d_model::validate(d); return;
     }
     if (registered_model(d)) { validate_model(d,registry); return; }
@@ -62,6 +63,7 @@ void validate_document_impl(const Document& d,ModelRegistry registry) {
     }
 }
 std::vector<std::string> field_path(const Document& d, const std::string& p, bool remove) {
+    require(!fps_rules::supports(d),"INVALID_PATH");
     if (scene3d_model::supports(d)) return scene3d_model::field_path(d,p,remove);
     if (registered_model(d)) return model_field_path(d, p, remove);
     require(!p.empty() && p[0] == '/' && p.find('~') == std::string::npos, "INVALID_PATH");
@@ -165,6 +167,7 @@ void validate_state(const State& s, const std::string& settings_id,ModelRegistry
                 }
             }
     // C 的几何及资源规则依赖完整候选，须等全局身份和引用全部解析完再执行。
+    if(registry==ModelRegistry::fps_rules)fps_rules::validate_links(s);
     if(includes_maps(registry))map_model::validate_state(s);
     if(includes_animation(registry))animation_model::validate_state(s,registry);
 }
@@ -174,6 +177,7 @@ void apply_operations(State& s, const Json& operations) {
         if (kind == "create_document") {
             require(!s.documents.contains(id), "INVALID_REFERENCE");
             Document document{id,"",text(op.at("documentKind")),"",op.at("schemaVersion").get<int>(),op.at("body")};
+            if(fps_rules::supports(document))fps_rules::validate(document);
             if(scene3d_model::supports(document)) {
                 require(scene3d_model::available() && s.format==2,"UNSUPPORTED_SCHEMA");
                 scene3d_model::canonicalize(document);

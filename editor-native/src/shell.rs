@@ -127,7 +127,7 @@ pub(crate) fn set_board_page(key: &'static str) {
 
 /// 取走本帧登记的画板标题键。
 pub(crate) fn take_board_page() -> Option<&'static str> {
-    BOARD_PAGE.with_borrow_mut(|slot| *slot)
+    BOARD_PAGE.with_borrow_mut(|slot| slot.take())
 }
 
 /// 单行文本；超出可用宽度时逐字符截断并补省略号。style 用同一样式重建文本。

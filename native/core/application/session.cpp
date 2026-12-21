@@ -34,6 +34,9 @@ std::string host_platform() {
 bool scene3d_creation_host() {
 #if defined(_WIN64) && !defined(_M_ARM64EC) && !defined(__arm64ec__)
     return host_platform() == "windows-x64";
+#elif defined(__ANDROID__) && defined(__aarch64__)
+    // 安卓只在场景注册可用时开放创作。运行物理与导出仍各自检查能力。
+    return host_platform() == "android-arm64-v8a";
 #else
     return false;
 #endif
@@ -145,8 +148,9 @@ const std::string& Session::author_registry_hash() const {
     // 活动发现和提案共用本机构建身份；3D工程使用其独立作者注册。
     if(format_==2 && is_open()) {
         const auto state=const_cast<Session*>(this)->load_state();
-        for(const auto& [id,document]:state.documents)
-            if(scene3d_model::supports(document))return registry_hash(ModelRegistry::scene3d);
+        const auto generation=minimum_registry(state);
+        if(generation==ModelRegistry::scene3d || generation==ModelRegistry::fps_rules)
+            return registry_hash(generation);
     }
     return registry_hash(format_==2?active_author_registry():ModelRegistry::legacy);
 }
@@ -190,7 +194,8 @@ void Session::open_metadata() {
         if (!known_document(d)) known = false;
         else if (registered_model(d)) {
             // 未安装的组件/节点或未来闭合字段只读保留，不能通过打开工程抹掉原文。
-            try {validate_model(d,scene3d_model::supports(d)?ModelRegistry::scene3d:active_author_registry());}catch(const Error&){known=false;}
+            try {validate_model(d,d.kind=="scene3d.fps_rules"?ModelRegistry::fps_rules:
+                scene3d_model::supports(d)?ModelRegistry::scene3d:active_author_registry());}catch(const Error&){known=false;}
         }
     }
     if (known) validate_state(state,settings_);

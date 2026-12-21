@@ -18,6 +18,9 @@ use crate::{
 use serde_json::{Value, json};
 #[path = "android_turns.rs"]
 mod turns;
+#[path = "desktop_range.rs"]
+mod desktop_range;
+pub(crate) use desktop_range::{paired,last_range};
 #[path = "android_chat.rs"]
 mod chat;
 pub use chat::approved_limit;
@@ -145,6 +148,10 @@ impl AndroidAgentHost {
 
 impl AgentHost for AndroidAgentHost {
     fn capabilities(&self) -> Result<Capabilities, Failure> {
+        if self.slot.is_none() {
+            return Ok(Capabilities {runtime_ready:false,model_ready:false,
+                failure:Some(Failure::not_submitted("OPENCODE_MODEL_UNAVAILABLE"))});
+        }
         match self.open_session() {
             Ok(mut session) => match session.health() {
                 Ok(()) => {
@@ -189,6 +196,8 @@ impl AgentHost for AndroidAgentHost {
                     "ok":true,"data":{"revision":receipt.revision,"profileId":receipt.profile_id,
                         "profileHash":receipt.profile_hash}}))
             }
+            Method::DesktopRange { local_session_id, text, branch, revision, snapshot, catalog } =>
+                self.desktop_range(request,*local_session_id,text,branch,revision,snapshot,catalog),
             Method::CreateSession { local_session_id } => {
                 let mut session = self.enable_session(&request.request_id.to_string(), &local_session_id.to_string())
                     .map_err(Failure::not_submitted)?;

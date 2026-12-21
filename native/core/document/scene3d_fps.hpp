@@ -1,0 +1,76 @@
+#pragma once
+#include "core/document/scene3d_model.hpp"
+#include <set>
+
+// 规则单独注册。没有规则的场景继续使用历史 scene3d 注册和原有快照摘要。
+namespace gg::fps_rules {
+inline bool supports(const Document& d) {
+    return d.kind=="scene3d.fps_rules" && d.schema==1 && d.body.is_object();
+}
+inline const Json& schema() {
+    static const Json value=parse(R"json({
+      "type":"object","additionalProperties":false,"required":["kind","schemaVersion","body"],
+      "properties":{"kind":{"const":"scene3d.fps_rules"},"schemaVersion":{"const":1},
+        "body":{"type":"object","additionalProperties":false,
+          "required":["sceneDocumentId","playerObjectId","targetObjectIds","goal","yawCdeg"],
+          "properties":{"sceneDocumentId":{"$ref":"#/$defs/Uuid"},"playerObjectId":{"$ref":"#/$defs/Uuid"},
+            "targetObjectIds":{"type":"array","minItems":2,"maxItems":12,"uniqueItems":true,"items":{"$ref":"#/$defs/Uuid"}},
+            "goal":{"const":"hit_all_targets"},"yawCdeg":{"type":"integer","minimum":-18000,"maximum":17999}}}},
+      "$defs":{"Uuid":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}
+    })json");
+    return value;
+}
+inline Json describe() {
+    return {{"kind","scene3d.fps_rules"},{"schemaVersion",1},{"namespace","document"},{"status","implemented"},
+        {"schemaJson",schema()},{"schemaHash",hash(schema().dump())},{"mutablePaths",Json::array()},
+        {"mutationPaths",{{"set_field",Json::array()},{"remove_field",Json::array()}}},
+        {"referenceRules",Json::array({"/sceneDocumentId","/playerObjectId","/targetObjectIds/*"})},
+        {"componentTypes",Json::array()},{"runtimeProfiles",Json::array()},{"writerProfiles",Json::array()},
+        {"fieldUnits",{{"/yawCdeg","centidegree"}}},{"semanticRuleIds",{"core-model.scene3d.fps_rules.1"}},
+        {"limits",{{"bytes",4096},{"operations",64},{"targets",12}}}};
+}
+inline const std::string& identity() {
+    const auto& base=scene3d_model::bound_registry_hash();
+    require(base.has_value(),"UNSUPPORTED_SCHEMA");
+    static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe()}}.dump());
+    return value;
+}
+inline void validate(const Document& d) {
+    require(supports(d) && uuid(d.id) && d.body.dump().size()<=4096,"UNSUPPORTED_SCHEMA");
+    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},schema());
+    require(d.body.at("yawCdeg").is_number_integer(),"TYPE_MISMATCH");
+}
+inline std::vector<Reference> references(const Document& d) {
+    validate(d);
+    const auto scene=text(d.body.at("sceneDocumentId"));
+    std::vector<Reference> refs={{"/sceneDocumentId","document",scene,"scene3d",""},
+        {"/playerObjectId","subobject",text(d.body.at("playerObjectId")),"scene3d.object",scene}};
+    unsigned i=0;
+    for(const auto& id:d.body.at("targetObjectIds"))
+        refs.push_back({"/targetObjectIds/"+std::to_string(i++),"subobject",text(id),"scene3d.object",scene});
+    return refs;
+}
+// 通用引用检查保证 UUID、文档类型和归属，此处再核对角色和靶体的具体组件。
+inline void validate_links(const State& state) {
+    std::set<std::string> scenes;
+    for(const auto& [id,rules]:state.documents) if(supports(rules)) {
+        const auto& body=rules.body;
+        const auto scene=text(body.at("sceneDocumentId"));
+        require(scenes.insert(scene).second && state.documents.contains(scene),"INVALID_REFERENCE");
+        const auto& source=state.documents.at(scene);
+        require(scene3d_model::supports(source),"INVALID_REFERENCE");
+        std::set<std::string> targets;
+        for(const auto& target:body.at("targetObjectIds"))require(targets.insert(text(target)).second,"INVALID_REFERENCE");
+        unsigned players=0;
+        for(const auto& object:source.body.at("objects")) {
+            if(object.at("kind")=="character") {
+                require(object.at("id")==body.at("playerObjectId"),"INVALID_REFERENCE");
+                ++players;
+            }
+            if(targets.erase(text(object.at("id"))))
+                require(object.at("kind")=="static" && object.at("collider").at("shape")=="box","INVALID_REFERENCE");
+        }
+        require(players==1 && targets.empty(),"INVALID_REFERENCE");
+    }
+}
+}

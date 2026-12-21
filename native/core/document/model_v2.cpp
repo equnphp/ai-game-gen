@@ -2,6 +2,7 @@
 #include "core/document/model_v2.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/scene3d_model.hpp"
+#include "core/document/scene3d_fps.hpp"
 #include "core/document/animation_registry.hpp"
 #include "core/document/animation_model.hpp"
 #include "engine/math2d.hpp"
@@ -126,6 +127,7 @@ const std::string& registry_hash(ModelRegistry registry) {
         require(value.has_value(),"UNSUPPORTED_SCHEMA");
         return *value;
     }
+    if(registry==ModelRegistry::fps_rules)return fps_rules::identity();
     if(registry==ModelRegistry::scene3d) {
         const auto& scene3d=scene3d_model::bound_registry_hash();
         require(scene3d.has_value(),"UNSUPPORTED_SCHEMA");
@@ -147,6 +149,7 @@ std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(const auto& animation=animation_registry::bound_registry_hash();animation && digest==*animation)return ModelRegistry::animation_1;
     if(const auto& tint=animation_registry::bound_tint_registry_hash();tint && digest==*tint)return ModelRegistry::animation_2;
     // 三条 scene3d 注册（现行与两条历史行）都识别为 scene3d；写入恒取现行哈希（registry_hash）。
+    if(scene3d_model::available() && digest==fps_rules::identity())return ModelRegistry::fps_rules;
     if(scene3d_model::known_registry_hash(std::string(digest)))return ModelRegistry::scene3d;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
     if(digest==registry_hash(ModelRegistry::graph2))return ModelRegistry::graph2;
@@ -172,10 +175,11 @@ bool component_container(const Document& doc) {
 ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
     const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d || includes_animation(generation);
     // 组件即使停用也选动画注册；未登记的 3D 混合状态不能写入。
-    bool animation=false, tint=false, scene3d=false;
+    bool animation=false, tint=false, scene3d=false, fps=false;
     for(const auto& [id,doc]:state.documents) {
         animation |= animation_model::supports(doc);
         tint |= animation_model::has_tint_track(doc);
+        fps |= fps_rules::supports(doc);
         scene3d |= scene3d_model::supports(doc);
         if(doc.kind!="scene" || doc.schema!=2)continue;
         // 选表可收到未校验候选；完整结构仍由作者 Schema 提供错误定位。
@@ -196,6 +200,10 @@ ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
         }
     }
     require(!((animation || tint) && scene3d),"UNSUPPORTED_SCHEMA");
+    if(fps) {
+        require(scene3d && state.format==2,"INVALID_REFERENCE");
+        return ModelRegistry::fps_rules;
+    }
     if(tint)return ModelRegistry::animation_2;
     if(animation)return ModelRegistry::animation_1;
     if(scene3d)return ModelRegistry::scene3d;
@@ -427,11 +435,15 @@ void scene_rules(const Document& doc,ModelRegistry registry) {
     }
 }
 }
-bool registered_model(const Document& doc) { return scene3d_model::supports(doc) || animation_model::supports(doc) || descriptor(doc) != nullptr; }
+bool registered_model(const Document& doc) { return fps_rules::supports(doc) || scene3d_model::supports(doc) || animation_model::supports(doc) || descriptor(doc) != nullptr; }
 void validate_model(const Document& doc,ModelRegistry registry) {
     require(uuid(doc.id) && registered_model(doc), "UNSUPPORTED_SCHEMA");
+    if(fps_rules::supports(doc)) {
+        require(registry==ModelRegistry::fps_rules && scene3d_model::available(),"UNSUPPORTED_SCHEMA");
+        fps_rules::validate(doc); return;
+    }
     if(scene3d_model::supports(doc)) {
-        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::fps_rules || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
         scene3d_model::validate(doc);
         return;
     }
@@ -507,6 +519,7 @@ std::vector<ObjectIdentity> model_identities(const Document& doc) {
     return output;
 }
 std::vector<Reference> model_references(const Document& doc) {
+    if(fps_rules::supports(doc))return fps_rules::references(doc);
     if(scene3d_model::supports(doc))return scene3d_model::references(doc);
     if(animation_model::supports(doc))return animation_model::references(doc);
     if(export_config(doc))return {{"/entryScene","document",text(doc.body.at("entryScene").at("id")),"scene",""}};
@@ -605,6 +618,7 @@ void mutable_paths(const Json& input,const Json& root,const std::string& prefix,
 }
 }
 Json describe_model(const std::string& kind,int version) {
+    if(kind=="scene3d.fps_rules" && version==1 && scene3d_model::available())return fps_rules::describe();
     if(kind=="scene3d" && version==1)return scene3d_model::describe();
     if(kind=="asset.metadata" && version==1)return {{"kind",kind},{"schemaVersion",1},{"namespace","asset_metadata"},
         {"schemaJson",asset_metadata_schema()},{"schemaHash",hash(asset_metadata_schema().dump())},
@@ -673,6 +687,10 @@ Json list_models(const Json& params) {
     if(scene3d_model::available()) {
         auto scene3d=describe_model("scene3d",1);scene3d.erase("schemaJson");
         entries.emplace("scene3d@1",std::move(scene3d));
+        if(registry==ModelRegistry::fps_rules) {
+            auto rules=fps_rules::describe(); rules.erase("schemaJson");
+            entries.emplace("scene3d.fps_rules@1",std::move(rules));
+        }
     }
     if(includes_animation(registry)) {
         auto clip=describe_model("animation.clip",1);clip.erase("schemaJson");

@@ -423,7 +423,7 @@
                       },
                       "documentKind": {
                         "type": "string",
-                        "pattern": "^[a-z][a-z0-9.]*$"
+                        "pattern": "^([a-z][a-z0-9.]*|scene3d[.]fps_rules)$"
                       }
                     },
                     "required": [

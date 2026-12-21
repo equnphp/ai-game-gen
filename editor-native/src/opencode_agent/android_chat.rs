@@ -36,7 +36,7 @@ fn submitted(code: String) -> Failure {
     }
 }
 
-fn response(request: &Request, local: &str, turn: &TurnSummary) -> Value {
+pub(super) fn response(request: &Request, local: &str, turn: &TurnSummary) -> Value {
     json!({"protocolVersion":PROTOCOL_VERSION,"requestId":request.request_id.to_string(),"ok":true,
         "data":{"localSessionId":local,"turnId":turn.turn_id,"startRequestId":turn.start_request_id,
         "planHash":turn.plan_hash,"phase":turn.phase,"lastEventSeq":turn.last_event_seq,
@@ -126,7 +126,7 @@ impl AndroidAgentHost {
     }
 
     // 网络期间不持 SQLite 事务。进程级互斥只用于区分仍在发送与已经失联的原号，停止不等这把锁。
-    fn sender_lock(&self) -> Result<File, String> {
+    pub(super) fn sender_lock(&self) -> Result<File, String> {
         let path = self.private_root.join(format!(
             "opencode-send-{}.lock",
             self.scope()?.service_store_id
@@ -242,6 +242,9 @@ impl AndroidAgentHost {
                 &plan.user_text, turn.result_hash.as_deref().ok_or(wire::NOT_FOUND)?,
             )?;
             value["data"]["messages"] = super::message_page(messages);
+            value["data"]["sourceSnapshot"]=json!(stored.plan.context.snapshot_hash);
+            value["data"]["sourceBranch"]=json!(stored.plan.branch_id);
+            value["data"]["proposalSchema"]=json!(stored.plan.context.proposal_schema_hash);
         }
         Ok(value)
     }

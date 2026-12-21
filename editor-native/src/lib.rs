@@ -70,6 +70,10 @@ pub mod opencode_archive;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod opencode_install;
 pub mod opencode_session;
+#[cfg(target_os="android")]
+mod range_objects;
+#[cfg(target_os="android")]
+mod range_adoption;
 
 use core_host::CoreHost;
 use serde_json::{Value, json};

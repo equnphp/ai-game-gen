@@ -161,7 +161,8 @@ fn actions(ui: &mut egui::Ui, copy: map_copy::Copy, phase: ChatPhase, facts: Cha
         };
         match phase {
             ChatPhase::Consult => {
-                let button = action(ui, copy.t("chat.consult.open"), Some("叠层"), ButtonKind::Default, enabled);
+                let key=if facts.stages.is_empty() {"chat.consult.open"} else {"shell.nav.scene"};
+                let button = action(ui, copy.t(key), Some("叠层"), ButtonKind::Default, enabled);
                 on(button, ChatIntent::OpenTemplate);
             }
             ChatPhase::Scope => {
@@ -220,8 +221,10 @@ fn card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.;
-            if let Some((phase, _)) = tail {
-                let (key, tone) = phase.pill();
+            if let Some((phase, facts)) = tail {
+                let (key, tone) = if !facts.stages.is_empty() {
+                    if phase==ChatPhase::Plan {("chat.state.plan", Tone::Info)} else {("scene.state.edit",Tone::Ok)}
+                } else {phase.pill()};
                 let response = design::pill(ui, copy.t(key), tone);
                 record("chat.pill", response.rect);
                 record_text("chat.pill.key", key);

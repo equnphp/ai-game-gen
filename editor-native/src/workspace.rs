@@ -61,6 +61,7 @@ impl Editor {
             return;
         }
         self.place = place;
+        let _=shell::take_board_page();
         // 3D 画板直接读场景及资源。初始化旧面板会抢占外层窗口，导致画板下一帧消失。
         if self.project_dimension() == "3D" {
             ctx.request_repaint();
@@ -144,7 +145,10 @@ impl Editor {
         let title = self.page_title();
         // 页面在绘制状态画板时登记标题键，下一帧工作区栏换成画板抬头。
         self.board_heading = shell::take_board_page().map(|key| self.map_copy.t(key).to_owned());
-        let board = self.board_heading.take();
+        let board = self.board_heading.take().filter(|_| {
+            self.place!=Place::Chat && (self.place!=Place::Scene || !self.view.selected.as_ref()
+                .is_some_and(|d|d["body"]["objects"].as_array().is_some_and(|rows|!rows.is_empty())))
+        });
         let mut play = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(design::PAPER))
@@ -711,6 +715,9 @@ impl Editor {
             });
         }
         let revision = format!("r{}", self.view.head);
+        #[cfg(target_os="android")]
+        let stages=self.range_stages(ui);
+        #[cfg(not(target_os="android"))]
         let stages = Vec::new();
         let facts = ChatFacts {
             saved_revision: &revision,
@@ -719,11 +726,23 @@ impl Editor {
             busy: self.busy || self.opencode_pending.is_some(),
             read_scope: ReadScope::Project,
         };
+        if self.opencode_pending.is_some(){ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));}
         let intent = self.chat.show(ui, copy, &self.chat_messages, facts);
         match intent {
             Some(ChatIntent::Send(text)) => self.start_opencode_turn(text),
             #[cfg(target_os = "android")]
             Some(ChatIntent::CheckOriginalTask) => self.check_original(),
+            #[cfg(target_os="android")]
+            Some(ChatIntent::OpenTemplate) if self.range_candidate.as_ref().is_some_and(|c|c.present(&self.view)) => {
+                self.go(Place::Scene,ui.ctx());
+            }
+            #[cfg(target_os="android")]
+            Some(ChatIntent::OpenSceneProposal) => {
+                if let Some(c)=self.range_candidate.clone().filter(|c|c.current(&self.view)) {
+                    self.reviewing_range=true;
+                    self.send(Action::InspectRange(c));
+                }
+            }
             _ => {}
         }
         for text in [self.opencode_notice.as_ref().map(|(_, text)| text.as_str()),
@@ -738,7 +757,7 @@ impl Editor {
 
     fn start_opencode_turn(&mut self, text: String) {
         self.opencode_notice = None;
-        let Some(_) = self.view.project_id.as_deref().and_then(|value| Uuid::parse_str(value).ok()) else {
+        let Some(_project) = self.view.project_id.as_deref().and_then(|value| Uuid::parse_str(value).ok()) else {
             self.opencode_notice = Some(("PROJECT_REQUIRED".into(), self.map_copy.t("chat.error.component").into()));
             self.chat.set_input(text);
             return;
@@ -762,15 +781,20 @@ impl Editor {
         }
         #[cfg(target_os = "android")]
         if !matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
-            // 未绑定一次性授权前不新建空会话，也不清掉输入框的草稿。
-            let failure=match &self.opencode_capabilities {
-                Some(Err(error))=>Some(error.clone()),
-                Some(Ok(value))=>value.failure.clone(),
-                None=>None,
-            }.unwrap_or_else(||gamegen_editor_native::opencode_agent::Failure::not_submitted("OPENCODE_IPC_UNAVAILABLE"));
-            self.chat.set_input(text);
-            self.show_opencode_failure(&failure);
-            return;
+
+            // 首次发送尚无工程槽。先绑定用户在电脑确认的同文授权，再创建，不在打开页时分配。
+            let grant=gamegen_editor_native::opencode_agent::android::paired(&self.projects_root,_project,&text);
+            if let Err(code)=grant.and_then(|_|self.view.range_context.as_ref().map(|_|()).ok_or("OPENCODE_SNAPSHOT_UNAVAILABLE".into())) {
+                self.chat.set_input(text);
+                self.show_opencode_failure(&gamegen_editor_native::opencode_agent::Failure::not_submitted(code));
+                return;
+            }
+        }
+        #[cfg(target_os="android")]
+        {
+            self.range_candidate=None;
+            self.chat.set_phase(chat_panel::ChatPhase::Consult);
+            self.chat_messages=vec![ChatMessage{speaker:Speaker::User,text:text.clone()}];
         }
         let local_session_id = self.opencode_local_session.unwrap_or_else(Uuid::new_v4);
         self.submit_opencode(local_session_id, Some(text), self.opencode_local_session.is_none());
@@ -793,6 +817,17 @@ impl Editor {
             self.opencode_notice = Some(("PROJECT_REQUIRED".into(), self.map_copy.t("chat.error.component").into()));
             return;
         };
+        #[cfg(target_os="android")]
+        let method=if !creating && !matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
+            let Some((snapshot,catalog))=self.view.range_context.clone() else {
+                self.chat.set_input(text.unwrap_or_default());
+                return self.show_opencode_failure(&gamegen_editor_native::opencode_agent::Failure::not_submitted("OPENCODE_SNAPSHOT_UNAVAILABLE"));
+            };
+            gamegen_editor_native::opencode_agent::Method::DesktopRange{
+                local_session_id,text:text.clone().unwrap_or_default(),branch:self.view.branch_id.clone().unwrap_or_default(),
+                revision:self.view.head.clone(),snapshot,catalog,
+            }
+        } else {method};
         let request = gamegen_editor_native::opencode_agent::Request { request_id, project_id: project, method };
         let pending = OpenCodePending {
             local_session_id, request_id, text, creating,
@@ -835,6 +870,8 @@ impl Editor {
             #[cfg(target_os = "android")]
             {
                 self.opencode_unconfirmed = None;
+                self.range_candidate=None;
+                self.reviewing_range=false;
                 self.chat.set_phase(chat_panel::ChatPhase::Offline);
             }
             self.opencode_notice = None;
@@ -843,6 +880,12 @@ impl Editor {
             #[cfg(target_os="android")]
             if let Some(id)=project {
                 self.opencode=Some(gamegen_editor_native::opencode_agent::Controller::start_android(self.projects_root.clone(),id));
+                if self.opencode_local_session.is_none() && self.opencode_unconfirmed.is_none()
+                    && let Some((local_session_id,request_id))=gamegen_editor_native::opencode_agent::android::last_range(&self.projects_root,id) {
+                    self.opencode_unconfirmed=Some(OpenCodePending{local_session_id,request_id,
+                        creating:false,text:None,original_request_id:None});
+                    self.check_original();
+                }
             }
             #[cfg(not(target_os="android"))]
             {

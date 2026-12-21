@@ -4,6 +4,10 @@ use std::{fs, path::Path, sync::mpsc, thread};
 use uuid::Uuid;
 
 pub enum Action {
+    #[cfg(target_os="android")]
+    InspectRange(crate::range_adoption::Candidate),
+    #[cfg(target_os="android")]
+    AdoptRange(Uuid),
     #[cfg(all(windows, target_arch = "x86_64"))]
     H5(crate::h5_panel::Command),
     /// Android：以当前修订固定快照并启动 APK 导出作业；进度事件由窗口线程接收。
@@ -163,6 +167,10 @@ pub struct Snapshot {
     pub selected: Option<Value>,
     pub undo: bool,
     pub redo: bool,
+    #[cfg(target_os="android")]
+    pub range_context: Option<(String,String)>,
+    #[cfg(target_os="android")]
+    pub range_review: Option<crate::range_adoption::Review>,
     pub map_registry: bool,
     pub map_observation: Option<crate::map_adoption::Observation>,
     /// None 表示当前 Core 没有回答新建能力查询；此时只允许沿旧入口新建 2D 工程。
@@ -250,6 +258,25 @@ impl Snapshot {
                 return Err("CORE_CONTRACT_VIOLATION".into());
             }
             params["afterId"] = json!(next);
+        }
+        #[cfg(target_os="android")]
+        {
+            // 只引用 Core 已提交的同修订快照。不向模型外发文档正文或资源。
+            self.range_context=None;
+            if let Some(catalog)=info["schemaCatalogHash"].as_str() {
+                let mut query=json!({"limit":100});
+                loop {
+                    let Ok(page)=request(host,"snapshot.list",Some(id),None,query.clone()) else {break};
+                    if let Some(hash)=page["snapshots"].as_array().and_then(|items|items.iter()
+                        .find(|row|row["revision"]==self.head)).and_then(|row|row["manifestHash"].as_str()){
+                        self.range_context=Some((hash.to_owned(),catalog.to_owned()));
+                        break;
+                    }
+                    let Some(next)=page["nextAfterId"].as_str() else {break};
+                    if next<=query["afterId"].as_str().unwrap_or_default(){break}
+                    query["afterId"]=json!(next);
+                }
+            }
         }
         self.documents = docs;
         let prior = self
@@ -377,6 +404,17 @@ impl Snapshot {
                 self.version_diff = None;
             }
             #[cfg(target_os = "android")]
+            Action::InspectRange(c) => {
+                self.range_review=None;
+                self.range_review=Some(c.inspect(host,self)?);
+            }
+            #[cfg(target_os="android")]
+            Action::AdoptRange(start) => {
+                let review=self.range_review.take().filter(|r|r.candidate.start==start).ok_or("PROPOSAL_EXPIRED")?;
+                review.adopt(host,self)?;
+                self.desired_selection=Some(review.scene);
+            }
+            #[cfg(target_os="android")]
             Action::ApkFacts => {
                 self.apk = crate::apk_export::runner::collect_facts(host, id.ok_or("PROJECT_REQUIRED")?, &self.documents);
                 return Ok(String::new());

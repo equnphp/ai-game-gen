@@ -92,6 +92,15 @@ pub enum Method {
         local_session_id: Uuid,
         text: String,
     },
+    #[cfg(target_os = "android")]
+    DesktopRange {
+        local_session_id: Uuid,
+        text: String,
+        branch: String,
+        revision: String,
+        snapshot: String,
+        catalog: String,
+    },
     /// 编辑器内部按原号对账。和发送方法分离，禁止因点击查询获得新的模型调用权。
     #[cfg(target_os = "android")]
     CheckOriginal {
