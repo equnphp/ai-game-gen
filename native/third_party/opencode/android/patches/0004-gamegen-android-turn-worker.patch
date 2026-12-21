@@ -506,7 +506,7 @@ diff --git a/packages/opencode/src/session/offline-image.ts b/packages/opencode/
  import { readLatestPage } from "./message-page-core"
 +import { inspectTurn, persistTurnResult, persistTurnStart, prepareTurnResult } from "./gamegen-turn"
  import type { SessionID } from "./schema"
- 
+
  const maxImage = 8 * 1024 * 1024
 @@ -137,6 +138,35 @@
          client.close()
@@ -556,10 +556,10 @@ diff --git a/packages/opencode/src/session/projectors.ts b/packages/opencode/src
 +import { writeMessageRow, writePartRow } from "./message-write-core"
  import { ProjectTable } from "../project/project.sql"
  import { Log } from "../util/log"
- 
+
 @@ -85,15 +86,7 @@
      const { id, sessionID, ...rest } = data.info
- 
+
      try {
 -      db.insert(MessageTable)
 -        .values({
@@ -576,7 +576,7 @@ diff --git a/packages/opencode/src/session/projectors.ts b/packages/opencode/src
        log.warn("ignored late message update", { messageID: id, sessionID })
 @@ -116,16 +109,7 @@
      const { id, messageID, sessionID, ...rest } = data.part
- 
+
      try {
 -      db.insert(PartTable)
 -        .values({

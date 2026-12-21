@@ -126,7 +126,7 @@
     },
     {
       "path": "patches/0004-gamegen-android-turn-worker.patch",
-      "sha256": "2c1a783eadcb665dd9f7c8d495c3e8c202a7726b6f606b79961c3be70eb97960",
+      "sha256": "a62d2cb03448b7f29a735783780bbbb69825e2e87b707224c7ffff0a10369a58",
       "files": [
         {
           "path": "packages/opencode/src/session/message-write-core.ts",
