@@ -321,7 +321,13 @@ impl AndroidAgentHost {
         {
             return Err(wire::INVALID_REQUEST.into());
         }
-        // 外部编程任务只接受这个固定移动靶的结构。额外文本、命令和跨任务内容均不发布。
+        // 由预先登记的题目选择校验器。绝不根据外部回复猜测类型或回退到较宽的结构。
+        if text == crate::opencode_session::RANGE_TASK {
+            let raw = data["proposalJson"].as_str().ok_or(wire::INVALID_REQUEST)?;
+            crate::opencode_session::android_fps::validate(raw)?;
+            return Ok(data);
+        }
+        // 单靶题仍只接受原有四字段。
         let target = crate::core_host::wire::parse(
             data["proposalJson"].as_str().ok_or(wire::INVALID_REQUEST)?.as_bytes(), 8192,
         ).map_err(|_| wire::INVALID_REQUEST)?;

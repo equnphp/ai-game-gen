@@ -469,7 +469,8 @@ impl ChatPanel {
                     .font(egui::TextStyle::Body)
                     .hint_text(copy.t("chat.input.placeholder"));
                 let response = ui
-                    .add_sized([ui.available_width(), 39.], edit)
+                    // Android 的组合文字和选区由系统输入法回传，聊天框必须使用同一多行输入桥。
+                    .add_sized([ui.available_width(), 39.], crate::editor_text::field(edit, true))
                     .labelled_by(label.id);
                 focused = response.has_focus();
             })

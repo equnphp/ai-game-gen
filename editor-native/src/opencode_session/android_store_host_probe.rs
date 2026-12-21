@@ -19,6 +19,27 @@ use jni::{
 use serde_json::json;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+// 调试参数只能选择两种固定编程题。前缀不进任务号、文件名或 Binder。
+#[derive(Clone, Copy)]
+enum CodingProbe {
+    Target(uuid::Uuid),
+    Range(uuid::Uuid),
+}
+
+impl CodingProbe {
+    fn id(self) -> uuid::Uuid {
+        match self { Self::Target(id) | Self::Range(id) => id }
+    }
+
+    fn parse(raw: &str) -> Result<Option<Self>, String> {
+        if raw.is_empty() { return Ok(None); }
+        let (id, range) = raw.strip_prefix("range:").map_or((raw, false), |s| (s, true));
+        if !crate::job_store::uuid_text(id) { return Err(wire::INVALID_REQUEST.into()); }
+        let id = uuid::Uuid::parse_str(id).map_err(|_|wire::INVALID_REQUEST)?;
+        Ok(Some(if range { Self::Range(id) } else { Self::Target(id) }))
+    }
+}
+
 fn run(
     vm: jni::JavaVM,
     context: Global<JObject<'static>>,
@@ -26,7 +47,7 @@ fn run(
     private_root: String,
     scope_root: String,
     project: String,
-    coding_task: Option<uuid::Uuid>,
+    coding_task: Option<CodingProbe>,
     original_task: Option<uuid::Uuid>,
 ) -> std::result::Result<String, String> {
     let private_root = std::path::PathBuf::from(private_root);
@@ -136,7 +157,10 @@ fn run(
         return Err("OPENCODE_SCOPE_PROJECT_GUARD_FAILED".into());
     }
     // 仅验证本地计划登记与原号恢复；合成授权不触发模型或费用。
-    let user_text = if coding_task.is_some() {
+    let range = matches!(coding_task, Some(CodingProbe::Range(_)));
+    let user_text = if range {
+        super::RANGE_TASK
+    } else if coding_task.is_some() {
         "为横屏3D FPS训练场编写一个移动靶的JSON关卡配置。仅输出一行合法JSON，字段严格为name(中文短名)、position(米，三个整数)、speed(1至5整数)、score(正整数)。不使用工具，不输出解释或代码围栏。"
     } else { "为横屏练习场生成一个方形目标" };
     let model = if coding_task.is_some() { "external-code-result" } else { "model" };
@@ -149,6 +173,10 @@ fn run(
         "timeoutMs":60000,"pricingVersion":null,"currency":null,"maxMinorUnits":null,"payer":"self_managed"});
     let expires = crate::job_store::now() + 600_000;
     let plan_id = uuid::Uuid::new_v4().to_string();
+    // 仅整关探针绑定已核对的 fps-proposal.schema.json 原始内容。旧探针格式不变。
+    let proposal_hash = if range {
+        "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd".to_owned()
+    } else { crate::job_store::digest(b"proposal") };
     let plan_value = json!({
         "schema":"gg-android-opencode-turn-plan/1","planId":plan_id,
         "binding":{"localPrincipalId":slot.scope.local_principal_id,"projectId":slot.scope.project_id,
@@ -162,7 +190,7 @@ fn run(
             "protocol":"chat_completions","egress":"owned_local","credentialVersion":null},
         "context":{"snapshotHash":crate::job_store::digest(b"snapshot"),"contextHash":crate::job_store::digest(b"context"),
             "schemaCatalogHash":crate::job_store::digest(b"schema"),"skillVersions":[],
-            "egressScopeHash":crate::job_store::digest(b"egress"),"proposalSchemaHash":crate::job_store::digest(b"proposal")},
+            "egressScopeHash":crate::job_store::digest(b"egress"),"proposalSchemaHash":proposal_hash},
         "promptHash":crate::job_store::digest(user_text.as_bytes()),"inputHash":crate::job_store::digest(input),
         "allowedTools":[],"limit":limit,"expiresAtUnixMs":expires,
     });
@@ -191,7 +219,7 @@ fn run(
     { return Err("OPENCODE_TURN_PREPARE_RECOVERY_INVALID".into()); }
 
     // 专用夹具仅提供已知内容，不连接模型。其余步骤必须经过正式 Binder、两阶段发布及宿主账本。
-    let turn = agent.probe_turn(&plan_id, user_text, coding_task).map_err(|code| format!("turn-binder:{code}"))?;
+    let turn = agent.probe_turn(&plan_id, user_text, coding_task.map(CodingProbe::id)).map_err(|code| format!("turn-binder:{code}"))?;
     // 用户侧同号重发、正文冲突和结束后停止，必须全部走受管适配器，禁止重新外发。
     let initial=uuid::Uuid::parse_str(turn["startRequestId"].as_str().ok_or(wire::NOT_FOUND)?)
         .map_err(|_|wire::INVALID_REQUEST)?;
@@ -295,10 +323,7 @@ extern "system" fn Java_com_aimeta_gamegen_OfflineStoreHostProbeInstrumentation_
         let task_id = coding_task.try_to_string(env)?;
         let original_id = original_task.try_to_string(env)?;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let task = if task_id.is_empty() { None } else {
-                if !crate::job_store::uuid_text(&task_id) { return Err(wire::INVALID_REQUEST.into()); }
-                Some(uuid::Uuid::parse_str(&task_id).map_err(|_|wire::INVALID_REQUEST)?)
-            };
+            let task = CodingProbe::parse(&task_id)?;
             let original = if original_id.is_empty() { None } else {
                 if !crate::job_store::uuid_text(&original_id) { return Err(wire::INVALID_REQUEST.into()); }
                 Some(uuid::Uuid::parse_str(&original_id).map_err(|_|wire::INVALID_REQUEST)?)
