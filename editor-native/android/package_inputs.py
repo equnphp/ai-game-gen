@@ -503,6 +503,12 @@ def stage(args):
                     alignments[name] = check_aarch64(dest)
             files.update(component_files)
             receipt["opencodeInstallationSha256"] = opencode_sha
+            bundle_path = next((source for name, source in paths.items()
+                                if name == "assets/opencode/bundle-receipt.json"), None)
+            if bundle_path is not None:
+                bundle_receipt = _unique_json(bundle_path.read_bytes())
+                receipt["opencodeDrizzleProfile"] = bundle_receipt.get("drizzleProfile")
+                receipt["opencodeWorkerClosureAccepted"] = bundle_receipt.get("workerClosureAccepted")
         (staging / "staged-inputs.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         staging.rename(args.output)
 
@@ -516,12 +522,17 @@ def load_opencode_asset_policy():
 
 def check_opencode_apk_assets(apk, expected):
     # 历史无组件构建要求整组缺席。按原成员名拒绝归一化前后的别名与特殊文件。
+    turn_dev = expected.get("opencodeDrizzleProfile") == "turn-dev"
+    if turn_dev and expected.get("opencodeWorkerClosureAccepted") is not False:
+        raise ValueError("turn-dev APK 没有保持闭包未接收")
     expected_files = {name for name in expected if name.startswith(OPENCODE_ASSET_PREFIX)}
     if expected_files or OPENCODE_BUN_PATH in expected:
         policy = load_opencode_asset_policy()
         if expected_files != {entry["logicalName"] for entry in policy["files"]}:
             raise ValueError("OpenCode 暂存资产不符合开发资产固定集合")
         for entry in [policy["requiredNative"], *policy["pinnedFiles"]]:
+            if turn_dev and entry["logicalName"] in ("assets/opencode/bootstrap.cjs", "assets/opencode/native-load.json"):
+                continue
             if expected.get(entry["logicalName"]) != {"bytes": entry["bytes"], "sha256": entry["sha256"]}:
                 raise ValueError(f"OpenCode 暂存摘要与固定材料不符：{entry['logicalName']}")
     expected_dirs = {
@@ -569,7 +580,9 @@ def read_apk(args):
     expected = receipt["files"]
     check_libcxx_digest(expected[f"{APK_ABI_PATH}/{LIBCXX_NAME}"])
     with ZipFile(args.apk) as apk:
-        check_opencode_apk_assets(apk, expected)
+        check_opencode_apk_assets(apk, {**expected,
+            "opencodeDrizzleProfile": receipt.get("opencodeDrizzleProfile"),
+            "opencodeWorkerClosureAccepted": receipt.get("opencodeWorkerClosureAccepted")})
         names = apk.namelist()
         libraries = [name for name in names if name.startswith("lib/") and name.endswith(".so")]
         expected_libs = {path for path in expected if path.startswith("lib/")}

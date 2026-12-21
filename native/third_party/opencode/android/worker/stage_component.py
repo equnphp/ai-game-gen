@@ -186,11 +186,18 @@ def write_component(args):
         [logical_names[role] for role in dynamic],
         args.worker_manifest_sha256,
     )
-    # staging 按回执显式选档；旧 strict 组件保持原路径，dev-2 才读取新策略。
+    # staging 按回执显式选档；turn-dev 仅用于开发候选，绝不提升闭包接受状态。
     bundle_receipt, bundle_receipt_raw = load_document(args.worker_output / "bundle-receipt.json")
     packages_receipt, packages_receipt_raw = load_document(args.worker_output / "packages-receipt.json")
     receipt_pins = None
-    if bundle_receipt.get("drizzleProfile") is not None or "drizzleGraph" in bundle_receipt:
+    if getattr(args, "turn_dev", False):
+        if bundle_receipt.get("drizzleProfile") != "turn-dev" or packages_receipt.get("drizzleProfile") not in (None, "turn-dev"):
+            raise ValueError("turn-dev 组件必须使用同代 turn-dev 回执")
+        bootstrap_raw = (WORKER / "bootstrap.cjs").read_bytes()
+        pins["assets/opencode/bootstrap.cjs"] = {
+            "logicalName": "assets/opencode/bootstrap.cjs", "bytes": len(bootstrap_raw), "sha256": digest(bootstrap_raw),
+        }
+    elif bundle_receipt.get("drizzleProfile") is not None or "drizzleGraph" in bundle_receipt:
         from drizzle_policy import PROFILE_ID
         if bundle_receipt.get("drizzleProfile") != PROFILE_ID:
             raise ValueError("未知 OpenCode 依赖图策略，禁止回退或混用")
@@ -300,6 +307,7 @@ def main():
     parser.add_argument("--bun-zip", type=Path, required=True)
     parser.add_argument("--dev-signer-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--turn-dev", action="store_true", help="仅暂存 turn-dev 开发候选，不接受闭包")
     write_component(parser.parse_args())
 
 

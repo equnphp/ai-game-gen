@@ -7,6 +7,7 @@ const maxHeader = 32 * 1024;
 const maxImage = 8 * 1024 * 1024;
 const maxBundle = 32 * 1024 * 1024;
 const maxPage = 2 * 1024 * 1024;
+const maxResultImage = 8650752;
 const maxGeneration = 9223372036854775807n;
 const maxSequence = 18446744073709551615n;
 const headerKeys = "protocolVersion runEpoch seq type requestId bindingHash baseGeneration baseImageHash requestHash op";
@@ -14,6 +15,7 @@ const sha = /^sha256:[0-9a-f]{64}$/u;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const counter = /^(0|[1-9][0-9]{0,18})$/u;
 const upstream = /^ses[A-Za-z0-9_-]{1,125}$/u;
+const message = /^msg[A-Za-z0-9_-]{1,125}$/u;
 const empty = { kind: "none", bytes: 0, sha256: null };
 const cjsHeader = "// @bun @bun-cjs\n";
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -126,7 +128,8 @@ function readFrame() {
     requireThat(headBytes > 0 && headBytes <= maxHeader);
     const header = readHeader(readBytes(headBytes));
     const info = header.payload;
-    exactKeys(info, "kind bytes sha256");
+    exactKeys(info, info.kind === "turn_result_image"
+        ? "kind bytes sha256 imageBytes imageSha256 resultSha256" : "kind bytes sha256");
     requireThat(info.bytes === bodyBytes);
     switch (info.kind) {
         case "worker_bundle":
@@ -134,6 +137,10 @@ function readFrame() {
             break;
         case "sqlite_image":
             requireThat(header.type === "call" && bodyBytes >= 512 && bodyBytes <= maxImage);
+            break;
+        case "turn_result_image":
+            requireThat(header.type === "call" && header.op === "persistTurnResult"
+                && bodyBytes >= 513 && bodyBytes <= maxResultImage);
             break;
         case "none":
             requireThat(header.type === "call" && bodyBytes === 0 && info.sha256 === null);
@@ -195,7 +202,8 @@ function loadWorker() {
     factory(module.exports, bundleRequire, module, "/gamegen-opencode/runtime.cjs", "/gamegen-opencode");
     const runtime = module.exports.runtime;
     requireThat(runtime && match(sha, runtime.migrationsHash)
-        && ["initStore", "verifyStore", "createSession", "readSession", "getCreateStatus"]
+        && ["initStore", "verifyStore", "createSession", "readSession", "getCreateStatus",
+            "persistTurnStart", "persistTurnResult", "inspectTurn"]
             .every(name => typeof runtime[name] === "function"));
     send({ ...header, type: "bootAck" });
     return { boot: header, runtime };
@@ -246,13 +254,50 @@ function checkCall(header, boot, seq) {
             exactKeys(params, "dbBinding targetRequestId localSessionId");
             requireThat(match(uuid, params.targetRequestId) && match(uuid, params.localSessionId));
             break;
+        case "persistTurnStart":
+            exactKeys(params, "dbBinding turnId startRequestId planHash localSessionId upstreamSessionId userMessageId userText modelCallId inputHash grantHash startParamsHash");
+            requireThat(match(uuid, params.turnId) && match(uuid, params.startRequestId)
+                && match(sha, params.planHash) && match(uuid, params.localSessionId)
+                && match(upstream, params.upstreamSessionId) && match(message, params.userMessageId)
+                && typeof params.userText === "string" && params.userText.length > 0
+                && params.userText.length <= 8192 && match(uuid, params.modelCallId)
+                && match(sha, params.inputHash) && match(sha, params.grantHash)
+                && match(sha, params.startParamsHash));
+            break;
+        case "persistTurnResult":
+            exactKeys(params, "dbBinding turnId startRequestId planHash resultHash resultBytes");
+            requireThat(match(uuid, params.turnId) && match(uuid, params.startRequestId)
+                && match(sha, params.planHash) && match(sha, params.resultHash)
+                && Number.isInteger(params.resultBytes) && params.resultBytes > 0
+                && params.resultBytes <= 262144);
+            break;
+        case "inspectTurn":
+            exactKeys(params, "dbBinding turnId startRequestId planHash");
+            requireThat(match(uuid, params.turnId) && match(uuid, params.startRequestId)
+                && match(sha, params.planHash));
+            break;
         default:
             throw new Error("OPENCODE_WORKER_PROTOCOL");
     }
     const noImage = header.op === "health" || header.op === "initStore";
-    requireThat(noImage === (header.baseGeneration === "0")
-        && header.payload.kind === (noImage ? "none" : "sqlite_image")
-        && header.baseImageHash === header.payload.sha256);
+    const turnResult = header.op === "persistTurnResult";
+    if (turnResult) {
+        exactKeys(header.payload, "kind bytes sha256 imageBytes imageSha256 resultSha256");
+        requireThat(header.payload.kind === "turn_result_image"
+            && header.baseGeneration !== "0"
+            && Number.isInteger(header.payload.imageBytes)
+            && header.payload.imageBytes >= 512 && header.payload.imageBytes <= maxImage
+            && header.payload.bytes === header.payload.imageBytes + params.resultBytes
+            && header.baseImageHash === header.payload.imageSha256
+            && match(sha, header.payload.sha256) && match(sha, header.payload.imageSha256)
+            && match(sha, header.payload.resultSha256)
+            && header.payload.resultSha256 === params.resultHash);
+    } else {
+        requireThat(noImage === (header.baseGeneration === "0")
+            && header.payload.kind === (noImage ? "none" : "sqlite_image")
+            && header.baseImageHash === header.payload.sha256
+            && (noImage || header.baseGeneration !== "0"));
+    }
     const stable = header.op === "health" ? null : bindingFor(header, boot.runtimeBuild);
     const preimage = header.op === "createSession"
         ? [stable, header.requestId, params.localSessionId]
@@ -267,7 +312,7 @@ const errorCodes = new Set([
     "OPENCODE_DB_IMAGE_INVALID", "OPENCODE_MIGRATION_MISMATCH",
 ]);
 
-function executeCall(runtime, boot, { header, body }) {
+async function executeCall(runtime, boot, { header, body }) {
     const { params, payload: _payload, ...anchor } = header;
     const reply = { ...anchor, type: "reply", ok: true };
     let kind = "none";
@@ -313,11 +358,38 @@ function executeCall(runtime, boot, { header, body }) {
                 }),
             };
             break;
+        case "persistTurnStart": {
+            const result = runtime.persistTurnStart(body, params, header.requestHash);
+            reply.data = { outcome: result.outcome, receipt: result.receipt, modelDispatch: result.modelDispatch };
+            if (result.outcome === "written") {
+                kind = "sqlite_image";
+                bytes = result.image;
+            }
+            break;
+        }
+        case "persistTurnResult": {
+            const split = header.payload.imageBytes;
+            const image = body.subarray(0, split);
+            const suffix = body.subarray(split);
+            requireThat(digest(image) === header.payload.imageSha256
+                && digest(suffix) === header.payload.resultSha256
+                && suffix.length === params.resultBytes);
+            const result = await runtime.persistTurnResult(image, params, suffix, header.requestHash);
+            reply.data = { outcome: result.outcome, receipt: result.receipt };
+            if (result.outcome === "written") {
+                kind = "sqlite_image";
+                bytes = result.image;
+            }
+            break;
+        }
+        case "inspectTurn":
+            reply.data = runtime.inspectTurn(body, params);
+            break;
     }
     return { reply, kind, bytes };
 }
 
-function main() {
+async function main() {
     const { boot, runtime } = loadWorker();
     for (let seq = 2n; seq <= maxSequence; seq++) {
         const frame = readFrame();
@@ -325,7 +397,7 @@ function main() {
         checkCall(frame.header, boot, seq);
         let response;
         try {
-            response = executeCall(runtime, boot, frame);
+            response = await executeCall(runtime, boot, frame);
         } catch (error) {
             const code = error instanceof Error && errorCodes.has(error.message)
                 ? error.message : "OPENCODE_IPC_UNAVAILABLE";
@@ -337,9 +409,7 @@ function main() {
     }
 }
 
-try {
-    main();
-} catch {
+main().catch(() => {
     // 不把原始请求、项目标识、库或上游错误写入诊断流。
     process.exitCode = 2;
-}
+});

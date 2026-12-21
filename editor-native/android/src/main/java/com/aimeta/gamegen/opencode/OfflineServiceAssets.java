@@ -127,6 +127,10 @@ public final class OfflineServiceAssets {
                 principal, project, store, binding.get("componentId"), binding.get("generation"), binding.get("runtimeBuild")));
     }
 
+    public String migrationsHash() {
+        return migrationsHash;
+    }
+
     public String bindingHash(String principal, String project, String store) throws IOException {
         return OfflineWorkerSession.digest(stableBinding(principal, project, store).getBytes(StandardCharsets.UTF_8));
     }

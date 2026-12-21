@@ -14,4 +14,9 @@
         android:targetPackage="com.aimeta.gamegen"
         android:functionalTest="true"
         android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.aimeta.gamegen.OfflineTurnWorkerProbeInstrumentation"
+        android:targetPackage="com.aimeta.gamegen"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
 </manifest>

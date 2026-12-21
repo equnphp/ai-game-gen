@@ -154,7 +154,8 @@ public final class OfflineWorkerSession implements AutoCloseable {
     public synchronized WorkerReply call(String op, String requestId, String bindingHash, String stableBinding,
             String baseGeneration, String baseImageHash, Map<String, Object> params, byte[] image,
             long deadlineNanos) throws IOException {
-        require(Arrays.asList("initStore", "verifyStore", "createSession", "readSession", "getCreateStatus").contains(op), INVALID);
+        require(Arrays.asList("initStore", "verifyStore", "createSession", "readSession", "getCreateStatus",
+                "persistTurnStart", "persistTurnResult", "inspectTurn").contains(op), INVALID);
         require(requestId != null && requestId.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"), INVALID);
         boolean noImage = "initStore".equals(op);
         require(noImage == (image.length == 0) && noImage == ("0".equals(baseGeneration))
@@ -217,6 +218,63 @@ public final class OfflineWorkerSession implements AutoCloseable {
         }
     }
 
+    /** 结果写帧携带基础映像和规范结果两段字节；摘要和长度在发送前独立核对。 */
+    public synchronized WorkerReply callTurnResult(String requestId, String bindingHash, String stableBinding,
+            String baseGeneration, String baseImageHash, Map<String, Object> params, byte[] image,
+            byte[] resultSuffix, String resultHash, long deadlineNanos) throws IOException {
+        require(requestId != null && requestId.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"), INVALID);
+        require(baseGeneration != null && baseGeneration.matches("[1-9][0-9]{0,18}")
+                && baseImageHash != null && baseImageHash.matches("sha256:[0-9a-f]{64}")
+                && image.length >= 512 && resultSuffix.length > 0 && resultSuffix.length <= 262144
+                && resultHash != null && resultHash.matches("sha256:[0-9a-f]{64}"), INVALID);
+        Map<String, Object> preimage = new LinkedHashMap<>();
+        preimage.put("op", "persistTurnResult");
+        preimage.put("bindingHash", bindingHash);
+        preimage.put("params", params);
+        String requestHash = digest(canonical(preimage).getBytes(StandardCharsets.UTF_8));
+        byte[] body = new byte[image.length + resultSuffix.length];
+        System.arraycopy(image, 0, body, 0, image.length);
+        System.arraycopy(resultSuffix, 0, body, image.length, resultSuffix.length);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("kind", "turn_result_image");
+        payload.put("bytes", body.length);
+        payload.put("sha256", digest(body));
+        payload.put("imageBytes", image.length);
+        payload.put("imageSha256", baseImageHash);
+        payload.put("resultSha256", resultHash);
+        Map<String, Object> header = new LinkedHashMap<>();
+        header.put("protocolVersion", PROTOCOL);
+        header.put("runEpoch", epoch);
+        header.put("seq", Long.toString(sequence));
+        header.put("type", "call");
+        header.put("requestId", requestId);
+        header.put("bindingHash", bindingHash);
+        header.put("baseGeneration", baseGeneration);
+        header.put("baseImageHash", baseImageHash);
+        header.put("requestHash", requestHash);
+        header.put("op", "persistTurnResult");
+        header.put("params", params);
+        header.put("payload", payload);
+        try {
+            Frame reply = parse(worker.exchange(frame(header, body), deadlineNanos));
+            require(REPLY_KEYS.equals(reply.header.keySet()) && "reply".equals(reply.header.get("type")), INVALID);
+            for (String key : Arrays.asList("protocolVersion", "runEpoch", "seq", "requestId", "bindingHash",
+                    "baseGeneration", "baseImageHash", "requestHash", "op")) {
+                require(Objects.equals(header.get(key), reply.header.get(key)), MISMATCH);
+            }
+            if (!Boolean.TRUE.equals(reply.header.get("ok"))) {
+                Map<?, ?> error = object(reply.header.get("error"));
+                throw new IOException(String.valueOf(error.get("code")));
+            }
+            sequence = Math.addExact(sequence, 1);
+            return new WorkerReply(strings(object(reply.header.get("data"))), reply.body);
+        } catch (IOException | RuntimeException error) {
+            close();
+            if (error instanceof IOException io) throw io;
+            throw new IOException(INVALID, error);
+        }
+    }
+
     public static final class WorkerReply {
         public final Map<String, Object> data;
         public final byte[] body;
@@ -246,9 +304,20 @@ public final class OfflineWorkerSession implements AutoCloseable {
         Map<String, Object> header = readObject(headerBytes);
         byte[] bodyBytes = Arrays.copyOfRange(raw, 8 + head, raw.length);
         Map<?, ?> payload = object(header.get("payload"));
-        if (payload.size() != 3 || !(payload.get("bytes") instanceof Long bytes)
+        String kind = String.valueOf(payload.get("kind"));
+        if ("turn_result_image".equals(kind)) {
+            if (payload.size() != 6 || !(payload.get("bytes") instanceof Long bytes)
+                    || bytes.intValue() != body || !(payload.get("imageBytes") instanceof Long imageBytes)
+                    || imageBytes < 512 || imageBytes > 8 * 1024 * 1024
+                    || imageBytes.intValue() >= body
+                    || !digest(bodyBytes).equals(payload.get("sha256"))
+                    || !digest(Arrays.copyOfRange(bodyBytes, 0, imageBytes.intValue())).equals(payload.get("imageSha256"))
+                    || !digest(Arrays.copyOfRange(bodyBytes, imageBytes.intValue(), body)).equals(payload.get("resultSha256"))) {
+                throw new IOException(MISMATCH);
+            }
+        } else if (payload.size() != 3 || !(payload.get("bytes") instanceof Long bytes)
                 || bytes.intValue() != body
-                || ("none".equals(payload.get("kind"))
+                || ("none".equals(kind)
                     ? body != 0 || payload.get("sha256") != null
                     : !digest(bodyBytes).equals(payload.get("sha256")))) {
             throw new IOException(MISMATCH);

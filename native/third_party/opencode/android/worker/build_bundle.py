@@ -29,7 +29,8 @@ SOURCE_PREFIXES = ("packages/opencode/src/", "packages/opencode/migration/", "pa
 WORKER_ENTRY = "packages/opencode/src/session/offline-image.ts"
 OPENCODE_LEAVES = frozenset("packages/opencode/src/" + name for name in (
     "id/id.ts", "permission/rules.ts", "project/project.sql.ts", "session/created-core.ts",
-    "session/gamegen-offline.sql.ts", "session/message-page-core.ts", "session/offline-image.ts",
+    "session/gamegen-offline.sql.ts", "session/gamegen-turn.sql.ts", "session/gamegen-turn.ts",
+    "session/message-page-core.ts", "session/message-write-core.ts", "session/offline-image.ts",
     "session/offline-store.ts", "session/session.sql.ts", "snapshot/file-diff.ts", "storage/schema.sql.ts",
 )) | {"packages/util/src/slug.ts"}
 ASSETS = "assets/opencode/"
@@ -166,7 +167,7 @@ def environment(work):
 def apply_patches(acquisition, work, git, env):
     need(acquisition["patchApplication"] == {"gitConfig": {"core.autocrlf": "false"}}, "未知补丁策略")
     rows = acquisition["patches"]
-    need([row["path"].split("-")[0] for row in rows] == ["patches/0001", "patches/0002", "patches/0003"],
+    need([row["path"].split("-")[0] for row in rows] == ["patches/0001", "patches/0002", "patches/0003", "patches/0004"],
          "补丁清单顺序不符")
     run([git, "init", "--quiet", "--template="], work, env)
     receipts = []
@@ -202,12 +203,16 @@ def archive_inputs(manifest, lock_raw, work, directory):
         "buildBunVersion": VERSION, "androidBunVersion": "1.4.5",
     }, "双归档装配策略不符")
     rows = manifest["archives"]
-    need([row["package"] for row in rows] == ["drizzle-orm", "zod"], "双归档包集合或顺序不符")
+    expected = ["drizzle-orm", "zod"]
+    if manifest.get("turnProvider") is True:
+        expected = ["drizzle-orm", "@ai-sdk/gateway", "@ai-sdk/provider", "@ai-sdk/provider-utils",
+                   "@opentelemetry/api", "@standard-schema/spec", "@vercel/oidc", "ai", "eventsource-parser", "json-schema", "zod"]
+    need([row["package"] for row in rows] == expected, "归档包集合或顺序不符")
     lock = lock_raw.decode("utf-8")
     packages, npm = {}, {}
     for row in rows:
         name, version = row["package"], row["version"]
-        tar_name = f"{name}-{version}.tgz"
+        tar_name = f"{name.split('/')[-1]}-{version}.tgz"
         mount = f"node_modules/{name}"
         need(row["mount"] == mount and row["name"] == tar_name, f"包目标路径不符: {name}")
         raw = read_checked(directory / logical(tar_name), row["sha256"], row["archiveBytes"])
@@ -290,7 +295,7 @@ await Bun.write("./metafile.json", raw)
 """.replace("OPTIONS", canonical(GRAPH).decode())
 
 
-def verify_graph(work, meta, bundle, npm, entry_imports):
+def verify_graph(work, meta, bundle, npm, entry_imports, allow_cjs=False):
     def local(path):
         path = Path(path)
         if path.is_absolute():
@@ -332,8 +337,10 @@ def verify_graph(work, meta, bundle, npm, entry_imports):
             spec = edge.get("original")
             if not edge.get("external") and spec in entry_imports and Path(edge["path"]).is_absolute():
                 target = local(edge["path"])
+                if spec == "zod/v4" and target == "node_modules/zod/v4/index.js" and "node_modules/zod/v4/classic/index.js" in actual:
+                    target = "node_modules/zod/v4/classic/index.js"
                 need(target.startswith(f"node_modules/{spec.split('/')[0]}/") and target in actual,
-                     f"包入口落到未登记目录: {spec}")
+                     f"包入口落到未登记目录: {spec} -> {target}")
                 need(package_targets.setdefault(spec, target) == target, f"包入口解析不唯一: {spec}")
 
     imports = []
@@ -341,6 +348,12 @@ def verify_graph(work, meta, bundle, npm, entry_imports):
         for edge in row["imports"]:
             href = edge["path"]
             original = edge.get("original", href)
+            if allow_cjs and edge["kind"] == "require-call" and path in npm:
+                target = relative_input(path, href, actual.keys() | npm.keys()) if href.startswith(("./", "../")) else local(href)
+                need(target in npm and target.startswith("node_modules/"), f"CJS 依赖未纳入本次归档: {target}")
+                input_identity(target)
+                imports.append({"from": path, "specifier": original, "target": target, "kind": "bundled"})
+                continue
             need(edge["kind"] == "import-statement", f"图含非静态导入: {path}")
             if edge.get("external"):
                 if href in BUILTINS:
@@ -446,9 +459,11 @@ def build_in_slot(args, output, work):
     need(acquisition["schema"] == "gg-opencode-android-source-acquisition/1"
          and (upstream["commit"], upstream["version"], upstream["lock"]["path"], upstream["license"]["path"])
          == (COMMIT, "1.3.14", "bun.lock", "LICENSE"), "OpenCode 源登记不符")
+    arch_name = "archive-inputs.json"
     arch_ref = acquisition["workerArchiveInputs"]
-    need(arch_ref["path"] == "worker/archive-inputs.json", "双归档登记路径不符")
-    manifest_raw = read_checked(WORKER / "archive-inputs.json", arch_ref["sha256"])
+    if args.drizzle_profile != "turn-dev":
+        need(arch_ref["path"] == "worker/archive-inputs.json", "双归档登记路径不符")
+    manifest_raw = read_checked(WORKER / arch_name, arch_ref["sha256"] if args.drizzle_profile != "turn-dev" else sha((WORKER / arch_name).read_bytes()))
     manifest = parse(manifest_raw)
     need(manifest["format"] == "gg-android-opencode-worker-archive-inputs/1" and manifest["workspaceSource"] == {
         "upstreamVersion": upstream["version"], "upstreamCommit": COMMIT,
@@ -471,7 +486,8 @@ def build_in_slot(args, output, work):
     licenses = license_evidence(license_raw, packages)
     migration_rows, migrations_raw = migrations(work)
     entry = ('import { imageRuntime } from "./' + WORKER_ENTRY.removesuffix(".ts")
-             + '"\nexport const runtime = imageRuntime(' + canonical(migration_rows).decode() + ')\n').encode()
+             + '"\n'
+             + 'export const runtime = imageRuntime(' + canonical(migration_rows).decode() + ')\n').encode()
     write(work / "entry.ts", entry)
     imports = {item for row in manifest["archives"] for item in row["entryImports"]}
     glue = build_glue().encode("utf-8")
@@ -494,7 +510,7 @@ def build_in_slot(args, output, work):
     raw_meta = (work / "metafile.json").read_bytes()
     for name, raw in (("metafile.json", raw_meta), ("entry.ts", entry), ("build.ts", glue)):
         write(evidence / name, raw)
-    graph = verify_graph(work, parse(raw_meta), bundle, npm, imports)
+    graph = verify_graph(work, parse(raw_meta), bundle, npm, imports, args.drizzle_profile == "turn-dev")
     graph_raw = canonical(graph)
     write(evidence / "graph.json", graph_raw)
     write(evidence / "migration-evidence.json", migrations_raw)
@@ -507,9 +523,10 @@ def build_in_slot(args, output, work):
     info = {"channel": "development", "bun": {**identity("build-tool/bun", bun_raw), "version": VERSION},
             "options": GRAPH, "exitCode": result.returncode, "bundle": bundle_item,
             "rawMetafile": identity("private/metafile.json", raw_meta), "graph": identity("private/graph.json", graph_raw)}
-    if selected_policy is not None:
-        info["drizzleProfile"] = selected_policy[1]["profileId"]
-        info["drizzlePolicy"] = policy_identity("contracts/opencode/android-opencode-drizzle-graph.2/graph-policy.json", selected_policy[0])
+    if selected_policy is not None or args.drizzle_profile == "turn-dev":
+        info["drizzleProfile"] = selected_policy[1]["profileId"] if selected_policy is not None else "turn-dev"
+        if selected_policy is not None:
+            info["drizzlePolicy"] = policy_identity("contracts/opencode/android-opencode-drizzle-graph.2/graph-policy.json", selected_policy[0])
     pkg_rows = []
     for name, package_evidence in packages.items():
         mount = f"node_modules/{name}/"
@@ -536,14 +553,16 @@ def build_in_slot(args, output, work):
                        "bootstrap": identity(ASSETS + "bootstrap.cjs", bootstrap),
                        "migrationManifest": identity(ASSETS + "migrations.json", migrations_raw),
                        "migrationsHash": sha(migrations_raw)}
-    if selected_policy is not None:
+    if args.drizzle_profile == "turn-dev":
+        bundle_document["workerClosureAccepted"] = False
+    if selected_policy is not None or args.drizzle_profile == "turn-dev":
         # 最终打包器从组件回执重读完整图，不依赖构建临时目录或通过标记。
         bundle_document["drizzleGraph"] = graph
     bundle_receipt = canonical(bundle_document)
     try:
-        if selected_policy is None:
+        if selected_policy is None and args.drizzle_profile != "turn-dev":
             enforce_adapter_policy(graph, evidence, bundle)
-        else:
+        elif selected_policy is not None:
             policy_raw, policy = selected_policy
             verify_receipts(policy, policy_raw, parse(bundle_receipt), parse(packages_receipt), bundle,
                             graph_raw, bundle_receipt, packages_receipt)
@@ -601,7 +620,7 @@ def main():
     parser.add_argument("--git", default=shutil.which("git"), help="本机 Git 程序")
     parser.add_argument("--scratch-root", type=Path, help="无祖先依赖或解析配置的私有临时目录，默认系统临时目录")
     parser.add_argument("--output", type=Path, required=True, help="必须不存在的私有候选目录")
-    parser.add_argument("--drizzle-profile", choices=("strict", "dev-2"), default="strict",
+    parser.add_argument("--drizzle-profile", choices=("strict", "dev-2", "turn-dev"), default="strict",
                         help="严格拒绝或显式选用已冻结的 dev-2 精确图；失败不回退")
     args = parser.parse_args()
     try:

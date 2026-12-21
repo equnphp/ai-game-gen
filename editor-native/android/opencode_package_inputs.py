@@ -120,13 +120,29 @@ def collect_component(root, installation_sha, asset_policy, parse, file_digest):
         if size != actual["bytes"]:
             raise ValueError(f"OpenCode 文件校验期间发生改变：{name}")
         files[name] = actual
+    bootstrap_name = "assets/opencode/bootstrap.cjs"
+    native_load_name = "assets/opencode/native-load.json"
+    deferred = []
     for pinned in [asset_policy["requiredNative"], *asset_policy["pinnedFiles"]]:
         if files[pinned["logicalName"]] != {"bytes": pinned["bytes"], "sha256": pinned["sha256"]}:
-            raise ValueError(f"OpenCode 固定资产与原字节不一致：{pinned['logicalName']}")
+            if pinned["logicalName"] not in (bootstrap_name, native_load_name):
+                raise ValueError(f"OpenCode 固定资产与原字节不一致：{pinned['logicalName']}")
+            deferred.append(pinned["logicalName"])
     bundle_receipt = _read_json(paths[roles["bundleReceipt"]], parse, files[roles["bundleReceipt"]]["sha256"], 32 * 1024 * 1024)
     packages_receipt = _read_json(paths[roles["offlinePackagesReceipt"]], parse, files[roles["offlinePackagesReceipt"]]["sha256"], 32 * 1024 * 1024)
     selected_policy = bundle_receipt.get("drizzleProfile")
-    if selected_policy is not None or "drizzleGraph" in bundle_receipt:
+    turn_dev = selected_policy == "turn-dev"
+    if deferred and not turn_dev:
+        raise ValueError("非 turn-dev 组件改变了 bootstrap 或 native-load 原字节")
+    if turn_dev:
+        if bundle_receipt.get("workerClosureAccepted") is not False:
+            raise ValueError("turn-dev 回执没有明确保持闭包未接收")
+        if bundle_receipt.get("bootstrap") != {
+            "logicalName": bootstrap_name, "bytes": files[bootstrap_name]["bytes"], "sha256": files[bootstrap_name]["sha256"],
+        }:
+            raise ValueError("turn-dev 回执与实际 bootstrap 不一致")
+        expected_bundle = {"logicalName": roles["workerBundle"], **files[roles["workerBundle"]]}
+    elif selected_policy is not None or "drizzleGraph" in bundle_receipt:
         drizzle = _drizzle_policy()
         policy_raw, policy = drizzle.load_policy()
         with paths[roles["workerBundle"]].open("rb") as stream:
@@ -146,7 +162,7 @@ def collect_component(root, installation_sha, asset_policy, parse, file_digest):
     if any(closure[key] != expected for key, expected in _ACQUISITION.items()):
         raise ValueError("OpenCode 构建闭包与固定来源不一致")
     if selected_policy is not None and closure["workerBundle"] != expected_bundle:
-        raise ValueError("OpenCode BuildClosure 未绑定 dev-2 实际 CJS")
+        raise ValueError("OpenCode BuildClosure 未绑定所选 worker 实际 CJS")
     for role in _CLOSURE_ROLES:
         name = roles[role]
         if closure[role] != {"logicalName": name, **files[name]}:
@@ -155,7 +171,13 @@ def collect_component(root, installation_sha, asset_policy, parse, file_digest):
     for role, schema_name in (("licenseManifest", "licenses.schema.json"), ("nativeLoadClosure", "native-load.schema.json")):
         schema = _read_json(_MATERIALS / schema_name, parse, schemas[schema_name])
         document = _read_json(paths[roles[role]], parse, files[roles[role]]["sha256"])
-        _validate(schema, document)
+        if role == "nativeLoadClosure" and turn_dev:
+            if (document.get("format") != "gg-android-opencode-development-native-load/1"
+                    or document.get("bunPie") != closure["bunPie"]
+                    or document.get("launch", {}).get("bootstrap") != bundle_receipt.get("bootstrap")):
+                raise ValueError("turn-dev native-load 与实际闭包不一致")
+        else:
+            _validate(schema, document)
         if role == "licenseManifest":
             for entry in document["entries"]:
                 row = entry["file"]

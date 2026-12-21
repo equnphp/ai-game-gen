@@ -1,0 +1,594 @@
+diff --git a/packages/opencode/src/session/message-write-core.ts b/packages/opencode/src/session/message-write-core.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/message-write-core.ts
+@@ -0,0 +1,26 @@
++import { MessageTable, PartTable } from "./session.sql"
++import type { Database } from "../storage/db"
++
++// 消息投影的唯一物理写入口；运行时 projector 和受管 turn 事务共用，避免分叉。
++export function writeMessageRow(
++  db: Database.TxOrDb,
++  row: { id: string; sessionID: string; time_created: number; data: Record<string, unknown> },
++) {
++  return db.insert(MessageTable)
++    .values({ id: row.id, session_id: row.sessionID, time_created: row.time_created, data: row.data as any })
++    .onConflictDoUpdate({ target: MessageTable.id, set: { data: row.data as any } })
++    .run()
++}
++
++export function writePartRow(
++  db: Database.TxOrDb,
++  row: { id: string; messageID: string; sessionID: string; time_created: number; data: Record<string, unknown> },
++) {
++  return db.insert(PartTable)
++    .values({
++      id: row.id, message_id: row.messageID, session_id: row.sessionID,
++      time_created: row.time_created, data: row.data as any,
++    })
++    .onConflictDoUpdate({ target: PartTable.id, set: { data: row.data as any } })
++    .run()
++}
+diff --git a/packages/opencode/migration/20260324000000_gamegen_android_turn/migration.sql b/packages/opencode/migration/20260324000000_gamegen_android_turn/migration.sql
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/migration/20260324000000_gamegen_android_turn/migration.sql
+@@ -0,0 +1,40 @@
++CREATE TABLE `gg_turn_start` (
++	`turn_id` text PRIMARY KEY NOT NULL,
++	`start_request_id` text NOT NULL,
++	`plan_hash` text NOT NULL,
++	`local_session_id` text NOT NULL,
++	`upstream_session_id` text NOT NULL,
++	`user_message_id` text NOT NULL,
++	`user_text` text NOT NULL,
++	`model_call_id` text NOT NULL,
++	`input_hash` text NOT NULL,
++	`grant_hash` text NOT NULL,
++	`start_params_hash` text NOT NULL,
++	`worker_request_hash` text NOT NULL,
++	`created_at` integer NOT NULL,
++	CONSTRAINT `gg_turn_start_start_request_id_unique` UNIQUE(`start_request_id`),
++	CONSTRAINT `gg_turn_start_user_message_id_unique` UNIQUE(`user_message_id`),
++	CONSTRAINT `gg_turn_start_model_call_id_unique` UNIQUE(`model_call_id`),
++	FOREIGN KEY (`upstream_session_id`) REFERENCES `session`(`id`) ON UPDATE no action ON DELETE restrict,
++	FOREIGN KEY (`user_message_id`) REFERENCES `message`(`id`) ON UPDATE no action ON DELETE restrict
++);
++--> statement-breakpoint
++CREATE INDEX `gg_turn_start_session_idx` ON `gg_turn_start` (`upstream_session_id`);
++--> statement-breakpoint
++CREATE TABLE `gg_turn_result` (
++	`turn_id` text PRIMARY KEY NOT NULL,
++	`start_request_id` text NOT NULL,
++	`plan_hash` text NOT NULL,
++	`model_call_id` text NOT NULL,
++	`input_hash` text NOT NULL,
++	`assistant_message_id` text NOT NULL,
++	`result_hash` text NOT NULL,
++	`result_json` text NOT NULL,
++	`worker_request_hash` text NOT NULL,
++	`completed_at` integer NOT NULL,
++	CONSTRAINT `gg_turn_result_assistant_message_id_unique` UNIQUE(`assistant_message_id`),
++	FOREIGN KEY (`turn_id`) REFERENCES `gg_turn_start`(`turn_id`) ON UPDATE no action ON DELETE restrict,
++	FOREIGN KEY (`assistant_message_id`) REFERENCES `message`(`id`) ON UPDATE no action ON DELETE restrict
++);
++--> statement-breakpoint
++CREATE INDEX `gg_turn_result_message_idx` ON `gg_turn_result` (`assistant_message_id`);
+diff --git a/packages/opencode/src/session/gamegen-turn.sql.ts b/packages/opencode/src/session/gamegen-turn.sql.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/gamegen-turn.sql.ts
+@@ -0,0 +1,36 @@
++import { sqliteTable, text, integer } from "drizzle-orm/sqlite-core"
++import { SessionTable, MessageTable } from "./session.sql"
++
++// 每轮开始与完成标记和真实 OpenCode 消息同库，原号与模型调用号唯一。
++export const GameGenTurnStart = sqliteTable("gg_turn_start", {
++  turn_id: text().primaryKey(),
++  start_request_id: text().notNull().unique(),
++  plan_hash: text().notNull(),
++  local_session_id: text().notNull(),
++  upstream_session_id: text().notNull()
++    .references(() => SessionTable.id, { onDelete: "restrict" }),
++  user_message_id: text().notNull().unique()
++    .references(() => MessageTable.id, { onDelete: "restrict" }),
++  user_text: text().notNull(),
++  model_call_id: text().notNull().unique(),
++  input_hash: text().notNull(),
++  grant_hash: text().notNull(),
++  start_params_hash: text().notNull(),
++  worker_request_hash: text().notNull(),
++  created_at: integer().notNull(),
++})
++
++export const GameGenTurnResult = sqliteTable("gg_turn_result", {
++  turn_id: text().primaryKey()
++    .references(() => GameGenTurnStart.turn_id, { onDelete: "restrict" }),
++  start_request_id: text().notNull(),
++  plan_hash: text().notNull(),
++  model_call_id: text().notNull(),
++  input_hash: text().notNull(),
++  assistant_message_id: text().notNull().unique()
++    .references(() => MessageTable.id, { onDelete: "restrict" }),
++  result_hash: text().notNull(),
++  result_json: text().notNull(),
++  worker_request_hash: text().notNull(),
++  completed_at: integer().notNull(),
++})
+diff --git a/packages/opencode/src/session/gamegen-turn.ts b/packages/opencode/src/session/gamegen-turn.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/opencode/src/session/gamegen-turn.ts
+@@ -0,0 +1,377 @@
++import { createHash } from "node:crypto"
++import type { LanguageModelV3 } from "@ai-sdk/provider"
++import { and, eq } from "drizzle-orm/sql/expressions/conditions"
++import z from "zod"
++import { Identifier } from "../id/id"
++import type { Database } from "../storage/db"
++import type { MessageID, PartID, SessionID } from "./schema"
++import { MessageTable, PartTable } from "./session.sql"
++import { GameGenOfflineCreate } from "./gamegen-offline.sql"
++import { GameGenTurnResult, GameGenTurnStart } from "./gamegen-turn.sql"
++import { identity, verifyBoundSession } from "./offline-store"
++import { writeMessageRow, writePartRow } from "./message-write-core"
++
++const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
++const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/)
++const sessionID = z.string().regex(/^ses[A-Za-z0-9_-]{1,125}$/)
++const messageID = z.string().regex(/^msg[A-Za-z0-9_-]{1,125}$/)
++const startInput = z.strictObject({
++  dbBinding: identity,
++  turnId: uuid,
++  startRequestId: uuid,
++  planHash: digest,
++  localSessionId: uuid,
++  upstreamSessionId: sessionID,
++  userMessageId: messageID,
++  userText: z.string().min(1).max(8192),
++  modelCallId: uuid,
++  inputHash: digest,
++  grantHash: digest,
++  startParamsHash: digest,
++})
++const resultInput = z.strictObject({
++  dbBinding: identity,
++  turnId: uuid,
++  startRequestId: uuid,
++  planHash: digest,
++  resultHash: digest,
++  resultBytes: z.number().int().min(1).max(262144),
++})
++const inspectInput = z.strictObject({
++  dbBinding: identity,
++  turnId: uuid,
++  startRequestId: uuid,
++  planHash: digest,
++})
++const resultDocument = z.strictObject({ proposalJson: z.string().min(1).max(16384) })
++type Transaction = Database.TxOrDb
++type StartRow = typeof GameGenTurnStart.$inferSelect
++type ResultRow = typeof GameGenTurnResult.$inferSelect
++
++export class GameGenTurnConflict extends Error {
++  constructor() { super("OPENCODE_IPC_CONFLICT") }
++}
++
++// 受管 provider 适配：结果帧只消费同一 broker 已核文本，不自行联网或选工具。
++class GameGenTurnLanguageModel implements LanguageModelV3 {
++  readonly specificationVersion = "v3" as const
++  readonly provider = "gamegen"
++  readonly modelId = "android-turn"
++  readonly supportedUrls = {}
++  constructor(private readonly text: string) {}
++
++  doGenerate() {
++    return {
++      content: [{ type: "text" as const, text: this.text }],
++      finishReason: { unified: "stop" as const, raw: "stop" },
++      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, reasoningTokens: 0, cachedInputTokens: 0 },
++      warnings: [],
++    }
++  }
++
++  doStream() {
++    const text = this.text
++    const id = "msg_gamegen_turn"
++    return {
++      stream: new ReadableStream({
++        start(controller) {
++          controller.enqueue({ type: "stream-start", warnings: [] })
++          controller.enqueue({ type: "text-start", id })
++          controller.enqueue({ type: "text-delta", id, delta: text })
++          controller.enqueue({ type: "text-end", id })
++          controller.enqueue({
++            type: "finish",
++            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, reasoningTokens: 0, cachedInputTokens: 0 },
++            finishReason: { unified: "stop", raw: "stop" },
++          })
++          controller.close()
++        },
++      }),
++    }
++  }
++}
++
++function canonical(value: unknown): string {
++  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]"
++  if (value && typeof value === "object") {
++    return "{" + Object.keys(value).sort().map((key) =>
++      JSON.stringify(key) + ":" + canonical((value as Record<string, unknown>)[key])).join(",") + "}"
++  }
++  return JSON.stringify(value)
++}
++
++function sha(value: string | Uint8Array) {
++  return "sha256:" + createHash("sha256").update(value).digest("hex")
++}
++
++function dispatch(row: StartRow) {
++  return {
++    turnId: row.turn_id,
++    startRequestId: row.start_request_id,
++    planHash: row.plan_hash,
++    modelCallId: row.model_call_id,
++    inputHash: row.input_hash,
++    upstreamSessionId: row.upstream_session_id,
++    userMessageId: row.user_message_id,
++  }
++}
++
++function startReceipt(row: StartRow) {
++  return {
++    turnId: row.turn_id,
++    startRequestId: row.start_request_id,
++    planHash: row.plan_hash,
++    modelCallId: row.model_call_id,
++    inputHash: row.input_hash,
++    requestHash: row.worker_request_hash,
++    upstreamSessionId: row.upstream_session_id,
++    marker: {
++      userMessageId: row.user_message_id,
++      assistantMessageId: null,
++      resultHash: null,
++      state: "started" as const,
++    },
++  }
++}
++
++function resultReceipt(row: ResultRow, start: StartRow) {
++  return {
++    turnId: row.turn_id,
++    startRequestId: row.start_request_id,
++    planHash: row.plan_hash,
++    modelCallId: row.model_call_id,
++    inputHash: row.input_hash,
++    requestHash: row.worker_request_hash,
++    upstreamSessionId: start.upstream_session_id,
++    marker: {
++      userMessageId: start.user_message_id,
++      assistantMessageId: row.assistant_message_id,
++      resultHash: row.result_hash,
++      state: "completed" as const,
++    },
++  }
++}
++
++function readUser(tx: Transaction, row: StartRow) {
++  const message = tx.select().from(MessageTable).where(and(
++    eq(MessageTable.id, row.user_message_id),
++    eq(MessageTable.session_id, row.upstream_session_id as SessionID),
++  )).get()
++  const part = tx.select().from(PartTable).where(and(
++    eq(PartTable.message_id, row.user_message_id),
++    eq(PartTable.session_id, row.upstream_session_id as SessionID),
++  )).get()
++  if (!message || !part || part.data.type !== "text" || part.data.text !== row.user_text) {
++    throw new GameGenTurnConflict()
++  }
++  return { message, part }
++}
++
++function readResult(tx: Transaction, start: StartRow, row: ResultRow) {
++  const message = tx.select().from(MessageTable).where(and(
++    eq(MessageTable.id, row.assistant_message_id),
++    eq(MessageTable.session_id, start.upstream_session_id as SessionID),
++  )).get()
++  const part = tx.select().from(PartTable).where(and(
++    eq(PartTable.message_id, row.assistant_message_id),
++    eq(PartTable.session_id, start.upstream_session_id as SessionID),
++  )).get()
++  if (!message || !part || message.data.role !== "assistant"
++    || message.data.parentID !== start.user_message_id
++    || part.data.type !== "text" || part.data.text !== row.result_json
++  ) {
++    throw new GameGenTurnConflict()
++  }
++  return { message, part }
++}
++
++function sameStart(row: StartRow, input: z.infer<typeof startInput>, requestHash: string) {
++  return row.start_request_id === input.startRequestId
++    && row.plan_hash === input.planHash
++    && row.local_session_id === input.localSessionId
++    && row.upstream_session_id === input.upstreamSessionId
++    && row.user_message_id === input.userMessageId
++    && row.user_text === input.userText
++    && row.model_call_id === input.modelCallId
++    && row.input_hash === input.inputHash
++    && row.grant_hash === input.grantHash
++    && row.start_params_hash === input.startParamsHash
++    && row.worker_request_hash === requestHash
++}
++
++export function persistTurnStart(tx: Transaction, raw: unknown, requestHash: string) {
++  const input = startInput.parse(raw)
++  verifyBoundSession(tx, input.dbBinding, input.upstreamSessionId as SessionID)
++  const local = tx.select().from(GameGenOfflineCreate).where(and(
++    eq(GameGenOfflineCreate.local_session_id, input.localSessionId),
++    eq(GameGenOfflineCreate.upstream_session_id, input.upstreamSessionId as SessionID),
++  )).get()
++  if (!local) throw new GameGenTurnConflict()
++  const existing = tx.select().from(GameGenTurnStart).where(eq(GameGenTurnStart.turn_id, input.turnId)).get()
++  if (existing) {
++    if (!sameStart(existing, input, requestHash)) throw new GameGenTurnConflict()
++    readUser(tx, existing)
++    return { outcome: "existing" as const, receipt: startReceipt(existing), modelDispatch: null }
++  }
++  const occupied = tx.select({ id: GameGenTurnStart.turn_id }).from(GameGenTurnStart).where(and(
++    eq(GameGenTurnStart.start_request_id, input.startRequestId),
++  )).get()
++  const occupiedCall = tx.select({ id: GameGenTurnStart.turn_id }).from(GameGenTurnStart).where(and(
++    eq(GameGenTurnStart.model_call_id, input.modelCallId),
++  )).get()
++  const occupiedMessage = tx.select({ id: GameGenTurnStart.turn_id }).from(GameGenTurnStart).where(and(
++    eq(GameGenTurnStart.user_message_id, input.userMessageId),
++  )).get()
++  if (occupied || occupiedCall || occupiedMessage) throw new GameGenTurnConflict()
++  const now = Date.now()
++  const userPart = Identifier.ascending("part") as PartID
++  const userData = {
++    role: "user" as const,
++    time: { created: now },
++    agent: "gamegen",
++    model: { providerID: new GameGenTurnLanguageModel("").provider, modelID: new GameGenTurnLanguageModel("").modelId },
++    system: [],
++    tools: {},
++  }
++  writeMessageRow(tx, {
++    id: input.userMessageId,
++    sessionID: input.upstreamSessionId,
++    time_created: now,
++    data: userData,
++  })
++  writePartRow(tx, {
++    id: userPart,
++    messageID: input.userMessageId,
++    sessionID: input.upstreamSessionId,
++    time_created: now,
++    data: { type: "text", text: input.userText },
++  })
++  const row: StartRow = {
++    turn_id: input.turnId,
++    start_request_id: input.startRequestId,
++    plan_hash: input.planHash,
++    local_session_id: input.localSessionId,
++    upstream_session_id: input.upstreamSessionId,
++    user_message_id: input.userMessageId,
++    user_text: input.userText,
++    model_call_id: input.modelCallId,
++    input_hash: input.inputHash,
++    grant_hash: input.grantHash,
++    start_params_hash: input.startParamsHash,
++    worker_request_hash: requestHash,
++    created_at: now,
++  }
++  const inserted = tx.insert(GameGenTurnStart).values(row).run()
++  if (inserted.changes !== 1) throw new GameGenTurnConflict()
++  return { outcome: "written" as const, receipt: startReceipt(row), modelDispatch: dispatch(row) }
++}
++
++type PreparedTurnResult = {
++  input: z.infer<typeof resultInput>
++  start: StartRow
++  parsed: z.infer<typeof resultDocument>
++  generatedText: string
++}
++
++export async function prepareTurnResult(db: Transaction, raw: unknown, resultSuffix: Uint8Array): Promise<PreparedTurnResult> {
++  const input = resultInput.parse(raw)
++  const start = db.select().from(GameGenTurnStart).where(and(
++    eq(GameGenTurnStart.turn_id, input.turnId),
++    eq(GameGenTurnStart.start_request_id, input.startRequestId),
++    eq(GameGenTurnStart.plan_hash, input.planHash),
++  )).get()
++  if (!start) throw new GameGenTurnConflict()
++  verifyBoundSession(db, input.dbBinding, start.upstream_session_id as SessionID)
++  if (resultSuffix.length !== input.resultBytes) throw new GameGenTurnConflict()
++  const suffix = Buffer.from(resultSuffix)
++  if (sha(suffix) !== input.resultHash) throw new GameGenTurnConflict()
++  const parsed = resultDocument.parse(JSON.parse(decoder.decode(suffix)))
++  const canonicalResult = canonical(parsed)
++  if (canonicalResult !== decoder.decode(suffix)) throw new GameGenTurnConflict()
++  const computed = "sha256:" + createHash("sha256").update(canonicalResult).digest("hex")
++  if (computed !== input.resultHash) throw new GameGenTurnConflict()
++  // 网络结果已在宿主 broker 持久化；worker 只通过窄 LanguageModelV3 流接口消费同一文本。
++  const generated = await new GameGenTurnLanguageModel(parsed.proposalJson).doStream({
++    prompt: [{ role: "user", content: start.user_text }],
++  })
++  let generatedText = ""
++  for await (const part of generated.stream) {
++    if (part.type === "text-delta") generatedText += part.delta
++  }
++  if (generatedText !== parsed.proposalJson) throw new GameGenTurnConflict()
++  return { input, start, parsed, generatedText }
++}
++
++export function persistTurnResult(tx: Transaction, prepared: PreparedTurnResult, requestHash: string) {
++  const { input, start, parsed, generatedText } = prepared
++  if (generatedText !== parsed.proposalJson) throw new GameGenTurnConflict()
++  const existing = tx.select().from(GameGenTurnResult).where(eq(GameGenTurnResult.turn_id, input.turnId)).get()
++  if (existing) {
++    if (existing.start_request_id !== input.startRequestId || existing.plan_hash !== input.planHash
++      || existing.model_call_id !== start.model_call_id || existing.input_hash !== start.input_hash
++      || existing.result_hash !== input.resultHash || existing.result_json !== parsed.proposalJson
++    ) throw new GameGenTurnConflict()
++    readResult(tx, start, existing)
++    return { outcome: "existing" as const, receipt: resultReceipt(existing, start) }
++  }
++  const now = Date.now()
++  const assistantID = Identifier.ascending("message") as MessageID
++  const partID = Identifier.ascending("part") as PartID
++  const assistantData = {
++    role: "assistant" as const,
++    time: { created: now, completed: now },
++    parentID: start.user_message_id,
++    modelID: "android-turn",
++    providerID: "gamegen",
++    mode: "build",
++    agent: "gamegen",
++    path: { cwd: "/gamegen-opencode/" + input.dbBinding.serviceStoreId, root: "/gamegen-opencode/" + input.dbBinding.serviceStoreId },
++    cost: 0,
++    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
++    finish: "stop",
++  }
++  writeMessageRow(tx, {
++    id: assistantID, sessionID: start.upstream_session_id, time_created: now, data: assistantData,
++  })
++  writePartRow(tx, {
++    id: partID, messageID: assistantID, sessionID: start.upstream_session_id,
++    time_created: now, data: { type: "text", text: parsed.proposalJson },
++  })
++  const row: ResultRow = {
++    turn_id: input.turnId,
++    start_request_id: input.startRequestId,
++    plan_hash: input.planHash,
++    model_call_id: start.model_call_id,
++    input_hash: start.input_hash,
++    assistant_message_id: assistantID,
++    result_hash: input.resultHash,
++    result_json: parsed.proposalJson,
++    worker_request_hash: requestHash,
++    completed_at: now,
++  }
++  const inserted = tx.insert(GameGenTurnResult).values(row).run()
++  if (inserted.changes !== 1) throw new GameGenTurnConflict()
++  return { outcome: "written" as const, receipt: resultReceipt(row, start) }
++}
++
++const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
++
++export function inspectTurn(tx: Transaction, raw: unknown) {
++  const input = inspectInput.parse(raw)
++  const start = tx.select().from(GameGenTurnStart).where(and(
++    eq(GameGenTurnStart.turn_id, input.turnId),
++    eq(GameGenTurnStart.start_request_id, input.startRequestId),
++    eq(GameGenTurnStart.plan_hash, input.planHash),
++  )).get()
++  if (!start) {
++    const orphan = tx.select().from(GameGenTurnResult).where(eq(GameGenTurnResult.turn_id, input.turnId)).get()
++    if (orphan) throw new GameGenTurnConflict()
++    return { start: null, completion: null }
++  }
++  verifyBoundSession(tx, input.dbBinding, start.upstream_session_id as SessionID)
++  readUser(tx, start)
++  const completion = tx.select().from(GameGenTurnResult).where(eq(GameGenTurnResult.turn_id, input.turnId)).get()
++  if (!completion) return { start: startReceipt(start), completion: null }
++  readResult(tx, start, completion)
++  return { start: startReceipt(start), completion: resultReceipt(completion, start) }
++}
+diff --git a/packages/opencode/src/session/offline-image.ts b/packages/opencode/src/session/offline-image.ts
+--- a/packages/opencode/src/session/offline-image.ts
++++ b/packages/opencode/src/session/offline-image.ts
+@@ -3,6 +3,7 @@
+ import { createHash } from "node:crypto"
+ import { initialize, identity, createOffline, offlineStatus, verifyBoundSession, boundProject } from "./offline-store"
+ import { readLatestPage } from "./message-page-core"
++import { inspectTurn, persistTurnResult, persistTurnStart, prepareTurnResult } from "./gamegen-turn"
+ import type { SessionID } from "./schema"
+ 
+ const maxImage = 8 * 1024 * 1024
+@@ -137,6 +138,35 @@
+         client.close()
+       }
+     },
++    persistTurnStart(bytes: Uint8Array, input: unknown, requestHash: string) {
++      const client = openImage(bytes, false, migrations)
++      try {
++        const db = drizzle({ client })
++        const result = db.transaction((tx) => persistTurnStart(tx, input, requestHash), { behavior: "immediate" })
++        return { ...result, image: result.outcome === "written" ? writeImage(client) : null }
++      } finally {
++        client.close()
++      }
++    },
++    async persistTurnResult(bytes: Uint8Array, input: unknown, suffix: Uint8Array, requestHash: string) {
++      const client = openImage(bytes, false, migrations)
++      try {
++        const db = drizzle({ client })
++        const prepared = await prepareTurnResult(db, input, suffix)
++        const result = db.transaction((tx) => persistTurnResult(tx, prepared, requestHash), { behavior: "immediate" })
++        return { ...result, image: result.outcome === "written" ? writeImage(client) : null }
++      } finally {
++        client.close()
++      }
++    },
++    inspectTurn(bytes: Uint8Array, input: unknown) {
++      const client = openImage(bytes, true, migrations)
++      try {
++        return inspectTurn(drizzle({ client }), input)
++      } finally {
++        client.close()
++      }
++    },
+     verifyStore(bytes: Uint8Array, rawBinding: unknown, expectedMigrationsHash: string) {
+       if (expectedMigrationsHash !== migrationsHash) throw new Error("OPENCODE_DB_IMAGE_INVALID")
+       const binding = identity.parse(rawBinding)
+diff --git a/packages/opencode/src/session/projectors.ts b/packages/opencode/src/session/projectors.ts
+--- a/packages/opencode/src/session/projectors.ts
++++ b/packages/opencode/src/session/projectors.ts
+@@ -3,7 +3,8 @@
+ import { SyncEvent } from "@/sync"
+ import { Session } from "./index"
+ import { MessageV2 } from "./message-v2"
+-import { SessionTable, MessageTable, PartTable } from "./session.sql"
++import { SessionTable } from "./session.sql"
++import { writeMessageRow, writePartRow } from "./message-write-core"
+ import { ProjectTable } from "../project/project.sql"
+ import { Log } from "../util/log"
+ 
+@@ -85,15 +86,7 @@
+     const { id, sessionID, ...rest } = data.info
+ 
+     try {
+-      db.insert(MessageTable)
+-        .values({
+-          id,
+-          session_id: sessionID,
+-          time_created,
+-          data: rest,
+-        })
+-        .onConflictDoUpdate({ target: MessageTable.id, set: { data: rest } })
+-        .run()
++      writeMessageRow(db, { id, sessionID, time_created, data: rest })
+     } catch (err) {
+       if (!foreign(err)) throw err
+       log.warn("ignored late message update", { messageID: id, sessionID })
+@@ -116,16 +109,7 @@
+     const { id, messageID, sessionID, ...rest } = data.part
+ 
+     try {
+-      db.insert(PartTable)
+-        .values({
+-          id,
+-          message_id: messageID,
+-          session_id: sessionID,
+-          time_created: data.time,
+-          data: rest,
+-        })
+-        .onConflictDoUpdate({ target: PartTable.id, set: { data: rest } })
+-        .run()
++      writePartRow(db, { id, messageID, sessionID, time_created: data.time, data: rest })
+     } catch (err) {
+       if (!foreign(err)) throw err
+       log.warn("ignored late part update", { partID: id, messageID, sessionID })

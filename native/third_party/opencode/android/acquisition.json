@@ -123,6 +123,42 @@
           "patchedSha256": "806998d50f976d7dcd2408839d3a2192fd08806cdc3f781d0eeab9c6d93d61e8"
         }
       ]
+    },
+    {
+      "path": "patches/0004-gamegen-android-turn-worker.patch",
+      "sha256": "2c1a783eadcb665dd9f7c8d495c3e8c202a7726b6f606b79961c3be70eb97960",
+      "files": [
+        {
+          "path": "packages/opencode/src/session/message-write-core.ts",
+          "originalSha256": null,
+          "patchedSha256": "d91272b79e2dca14f1f1189bc9be0c814d409c8445a053d48b2d3b899ca3660a"
+        },
+        {
+          "path": "packages/opencode/migration/20260324000000_gamegen_android_turn/migration.sql",
+          "originalSha256": null,
+          "patchedSha256": "3138e949de13418a9ead8f02a5a990b20dd3efa1babd186fc0f52ff0eb706719"
+        },
+        {
+          "path": "packages/opencode/src/session/gamegen-turn.sql.ts",
+          "originalSha256": null,
+          "patchedSha256": "d26fa8f3846405efbe15cd252924676b96a7ff16e52ae268cccf228a2e62ec5f"
+        },
+        {
+          "path": "packages/opencode/src/session/gamegen-turn.ts",
+          "originalSha256": null,
+          "patchedSha256": "980e9d5d2a30a06d69351fb5c91533f7add58fd74b156d7bc66383db1e6e692a"
+        },
+        {
+          "path": "packages/opencode/src/session/offline-image.ts",
+          "originalSha256": "806998d50f976d7dcd2408839d3a2192fd08806cdc3f781d0eeab9c6d93d61e8",
+          "patchedSha256": "ba454244a9f76357252dbefa5f91392223b897e73179738e7859913003ada4f3"
+        },
+        {
+          "path": "packages/opencode/src/session/projectors.ts",
+          "originalSha256": "549222f77132486ce59a7ba21be5d8c40597c660e7d191c5d8ecd12b0042880e",
+          "patchedSha256": "49986511fe76da247cf86c8b4990848aca0e5b0d35bc73250e6045230be05e94"
+        }
+      ]
     }
   ],
   "runtimeBuild": null,
@@ -138,7 +174,7 @@
   },
   "workerBootstrap": {
     "path": "worker/bootstrap.cjs",
-    "bytes": 14667,
-    "sha256": "ffebc1da16280ce62ed418b9933d7e3fd1a73a6bd050b41ae4db1c532922f3c9"
+    "bytes": 18788,
+    "sha256": "7ad152a81207cb2430190b7913040c5b06653b06dcc991429897d3b64e1bd4dd"
   }
 }
