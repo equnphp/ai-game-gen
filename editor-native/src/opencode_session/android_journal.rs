@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::{fs::File, path::Path};
 
 const DB_NAME: &str = "opencode-android-creates-v1.sqlite";
+const ROLLBACK_NAME: &str = "opencode-android-creates-v1.sqlite-journal";
 const APPLICATION_ID: i64 = 0x47474f41;
 const SCHEMA: &str = "
 CREATE TABLE android_store(
@@ -43,6 +44,59 @@ pub struct AndroidCreateJournal {
 }
 
 impl AndroidCreateJournal {
+    /// 在登记新槽之前查原号和本地会话号。无槽只允许全新的请求，不能接管旧槽的意图。
+    pub(crate) fn check_create_owner(
+        core: &CoreHost,
+        private_root: &Path,
+        store_id: Option<&str>,
+        original: &str,
+        local: &str,
+    ) -> Result<()> {
+        if store_id.is_some_and(|id| !uuid_text(id)) || !uuid_text(original) || !uuid_text(local) {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        let Some((db, _directory)) = existing_database(core, private_root, true)? else {
+            return Ok(());
+        };
+        existing_dispatch(&db, store_id, original, local).map(|_| ())
+    }
+
+    /// 恢复只能打开既有绑定。连接保留写权限供原请求确认使用，打开时不初始化库或插入槽。
+    pub(crate) fn open_existing(
+        core: &CoreHost,
+        private_root: &Path,
+        installed: &wire::InstalledBinding,
+        scope: &wire::HandshakeScope,
+    ) -> Result<Self> {
+        let identity = identity(installed, scope)?;
+        let (db, directory) =
+            existing_database(core, private_root, false)?.ok_or(wire::NOT_FOUND)?;
+        let rows = db.query(
+            "SELECT binding FROM android_store WHERE store_id=? LIMIT 2",
+            &[json!(scope.service_store_id)],
+        )?;
+        match rows.as_slice() {
+            [] => return Err(wire::NOT_FOUND.into()),
+            [row] if row.as_slice() == [json!(identity)] => {}
+            _ => return Err(wire::SCOPE_MISMATCH.into()),
+        }
+        Ok(Self {
+            db,
+            _directory: directory,
+            identity,
+            store_id: scope.service_store_id.clone(),
+        })
+    }
+
+    /// 未收到创建回执也可能已经提交，不能用空映像覆盖待对账的历史。
+    pub(super) fn has_creates(&self) -> Result<bool> {
+        let rows = self.db.query(
+            "SELECT 1 FROM android_create WHERE store_id=? LIMIT 1",
+            &[json!(self.store_id)],
+        )?;
+        Ok(!rows.is_empty())
+    }
+
     /// private_root 是 GameGen 宿主拥有的私有目录。受管组件、工程和 SAF 均无需访问此目录。
     pub fn open(
         core: &CoreHost,
@@ -52,7 +106,7 @@ impl AndroidCreateJournal {
     ) -> Result<Self> {
         let identity = identity(installed, scope)?;
         let directory = directory_lease(private_root)?;
-        for filename in [DB_NAME, "opencode-android-creates-v1.sqlite-journal"] {
+        for filename in [DB_NAME, ROLLBACK_NAME] {
             node(&private_root.join(filename), false)?;
         }
         let db = Sqlite::open(
@@ -105,35 +159,22 @@ impl AndroidCreateJournal {
         Ok(())
     }
 
-    /// IMMEDIATE 串行化同一存储槽的并发插入。只对首次持久插入返回 First。
+    /// 预查与执行之间可有其他连接插入，须在同一个 IMMEDIATE 写事务内再次跨槽查重。
     pub(super) fn begin(&mut self, request_id: &str, local_id: &str) -> Result<Dispatch> {
         if !uuid_text(request_id) || !uuid_text(local_id) {
             return Err(wire::INVALID_REQUEST.into());
         }
         self.db.transaction(|db| {
-            let rows = db.query(
-                "SELECT request_id,local_id,upstream_id FROM android_create
-                 WHERE store_id=? AND (request_id=? OR local_id=?)",
+            if let Some(dispatch) =
+                existing_dispatch(db, Some(&self.store_id), request_id, local_id)?
+            {
+                return Ok(dispatch);
+            }
+            db.run(
+                "INSERT INTO android_create(store_id,request_id,local_id) VALUES(?,?,?)",
                 &[json!(self.store_id), json!(request_id), json!(local_id)],
             )?;
-            match rows.as_slice() {
-                [] => {
-                    db.run(
-                        "INSERT INTO android_create(store_id,request_id,local_id) VALUES(?,?,?)",
-                        &[json!(self.store_id), json!(request_id), json!(local_id)],
-                    )?;
-                    Ok(Dispatch::First)
-                }
-                [row] if row[0] == request_id && row[1] == local_id => match &row[2] {
-                    Value::Null => Ok(Dispatch::Reconcile),
-                    Value::String(upstream) => {
-                        super::check_upstream_id(upstream, "ses")?;
-                        Ok(Dispatch::Known(upstream.clone()))
-                    }
-                    _ => Err(wire::UNAVAILABLE.into()),
-                },
-                _ => Err(wire::CONFLICT.into()),
-            }
+            Ok(Dispatch::First)
         })
     }
 
@@ -180,6 +221,88 @@ impl AndroidCreateJournal {
             }
             _ => Err(wire::NOT_FOUND.into()),
         }
+    }
+}
+
+/// 只接受已登记的 v1 两表结构。禁止 CREATE 标志，即使检查路径后库恰好消失也不能另建。
+fn existing_database(
+    core: &CoreHost,
+    private_root: &Path,
+    read_only: bool,
+) -> Result<Option<(Sqlite, File)>> {
+    let directory = directory_lease(private_root)?;
+    let path = private_root.join(DB_NAME);
+    let rollback = node(&private_root.join(ROLLBACK_NAME), false)?;
+    if !node(&path, false)? {
+        // 孤立回滚日志不等于从未建库。
+        if rollback {
+            return Err(wire::UNAVAILABLE.into());
+        }
+        return Ok(None);
+    }
+    let db = Sqlite::open(
+        SqliteApi::from_provider(core.sqlite_provider()?)?,
+        &path,
+        false,
+        read_only,
+    )?;
+    if read_only {
+        db.exec("PRAGMA query_only=ON;")?;
+    } else {
+        db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+    }
+    if scalar(&db, "PRAGMA application_id")? != APPLICATION_ID
+        || scalar(&db, "PRAGMA user_version")? != 1
+        || scalar(
+            &db,
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='table'
+             AND name IN ('android_store','android_create')",
+        )? != 2
+    {
+        return Err(wire::UNAVAILABLE.into());
+    }
+    Ok(Some((db, directory)))
+}
+
+/// v1 的唯一键均含 store_id，不能先按当前槽过滤。历史重复、两个 ID 分属不同行均拒绝。
+fn existing_dispatch(
+    db: &Sqlite,
+    store_id: Option<&str>,
+    original: &str,
+    local: &str,
+) -> Result<Option<Dispatch>> {
+    let rows = db.query(
+        "SELECT c.store_id,c.request_id,c.local_id,c.upstream_id,s.binding
+         FROM android_create c LEFT JOIN android_store s ON s.store_id=c.store_id
+         WHERE c.request_id=? OR c.local_id=? LIMIT 2",
+        &[json!(original), json!(local)],
+    )?;
+    let row = match rows.as_slice() {
+        [] => return Ok(None),
+        [row] => row,
+        _ => return Err(wire::CONFLICT.into()),
+    };
+    let owner = store_id.ok_or("OPENCODE_SCOPE_UNAVAILABLE")?;
+    if row[0] != owner {
+        return Err(wire::SCOPE_MISMATCH.into());
+    }
+    if row[1] != original || row[2] != local {
+        return Err(wire::CONFLICT.into());
+    }
+    // LEFT JOIN 保留孤立意图并拒绝恢复，不能因槽行丢失就把历史当作首次创建。
+    let binding = row[4].as_str().ok_or(wire::SCOPE_MISMATCH)?;
+    let (installed, scope): (wire::InstalledBinding, wire::HandshakeScope) =
+        serde_json::from_str(binding).map_err(|_| wire::SCOPE_MISMATCH)?;
+    if scope.service_store_id != owner || identity(&installed, &scope)? != binding {
+        return Err(wire::SCOPE_MISMATCH.into());
+    }
+    match &row[3] {
+        Value::Null => Ok(Some(Dispatch::Reconcile)),
+        Value::String(upstream) => {
+            super::check_upstream_id(upstream, "ses")?;
+            Ok(Some(Dispatch::Known(upstream.clone())))
+        }
+        _ => Err(wire::UNAVAILABLE.into()),
     }
 }
 
@@ -253,17 +376,63 @@ mod tests {
         };
         let request_id = uid();
         let local_id = uid();
+        let check = |owner: Option<&str>, request: &str, local: &str| {
+            AndroidCreateJournal::check_create_owner(&core, &directory, owner, request, local)
+        };
+        check(None, &request_id, &local_id).unwrap();
+        assert!(matches!(
+            AndroidCreateJournal::open_existing(&core, &directory, &installation, &scope),
+            Err(code) if code == wire::NOT_FOUND
+        ));
+        assert!(!directory.join(DB_NAME).exists());
+        let mut other = scope.clone();
+        other.service_store_id = uid();
         let mut journal =
             AndroidCreateJournal::open(&core, &directory, &installation, &scope).unwrap();
+        assert!(!journal.has_creates().unwrap());
+        assert!(matches!(
+            AndroidCreateJournal::open_existing(&core, &directory, &installation, &other),
+            Err(code) if code == wire::NOT_FOUND
+        ));
+        assert_eq!(
+            scalar(&journal.db, "SELECT COUNT(*) FROM android_store").unwrap(),
+            1
+        );
+        // 两边预查时均无记录。一个连接先提交后，另一个连接的 begin 必须重新查重。
+        let mut second =
+            AndroidCreateJournal::open(&core, &directory, &installation, &other).unwrap();
+        check(Some(&other.service_store_id), &request_id, &local_id).unwrap();
         assert!(matches!(
             journal.begin(&request_id, &local_id),
             Ok(Dispatch::First)
         ));
+        assert!(journal.has_creates().unwrap());
+        assert!(matches!(
+            second.begin(&request_id, &local_id),
+            Err(code) if code == wire::SCOPE_MISMATCH
+        ));
+        assert!(!second.has_creates().unwrap());
+        check(Some(&scope.service_store_id), &request_id, &local_id).unwrap();
+        assert_eq!(
+            check(None, &request_id, &local_id).unwrap_err(),
+            "OPENCODE_SCOPE_UNAVAILABLE"
+        );
+        for (request, local) in [(request_id.clone(), uid()), (uid(), local_id.clone())] {
+            assert_eq!(
+                check(Some(&other.service_store_id), &request, &local).unwrap_err(),
+                wire::SCOPE_MISMATCH
+            );
+            assert_eq!(
+                check(Some(&scope.service_store_id), &request, &local).unwrap_err(),
+                wire::CONFLICT
+            );
+        }
         assert_eq!(journal.upstream(&local_id).unwrap_err(), wire::NOT_FOUND);
         drop(journal);
 
+        // 无创建权限的打开路径仍可把待确认意图更新为已核回执。
         let mut journal =
-            AndroidCreateJournal::open(&core, &directory, &installation, &scope).unwrap();
+            AndroidCreateJournal::open_existing(&core, &directory, &installation, &scope).unwrap();
         assert!(matches!(
             journal.begin(&request_id, &local_id),
             Ok(Dispatch::Reconcile)
@@ -287,7 +456,27 @@ mod tests {
             matches!(journal.begin(&request_id, &local_id), Ok(Dispatch::Known(id)) if id == upstream)
         );
         assert_eq!(journal.upstream(&local_id).unwrap(), upstream);
+        // 模拟旧版可写出的跨槽重复行。必须整体拒绝，不能优先取当前槽。
+        second
+            .db
+            .run(
+                "INSERT INTO android_create(store_id,request_id,local_id) VALUES(?,?,?)",
+                &[json!(other.service_store_id), json!(request_id), json!(local_id)],
+            )
+            .unwrap();
+        assert_eq!(
+            check(Some(&scope.service_store_id), &request_id, &local_id).unwrap_err(),
+            wire::CONFLICT
+        );
+        assert!(matches!(
+            journal.begin(&request_id, &local_id),
+            Err(code) if code == wire::CONFLICT
+        ));
         installation.binding.generation = "g2".into();
+        assert!(matches!(
+            AndroidCreateJournal::open_existing(&core, &directory, &installation, &scope),
+            Err(code) if code == wire::SCOPE_MISMATCH
+        ));
         assert!(
             matches!(AndroidCreateJournal::open(&core, &directory, &installation, &scope), Err(code) if code == wire::SCOPE_MISMATCH)
         );

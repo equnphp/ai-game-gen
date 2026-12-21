@@ -60,6 +60,8 @@ pub(crate) fn open(
                 opencode_capabilities: None,
                 opencode_local_session: None,
                 opencode_pending: None,
+                #[cfg(target_os = "android")]
+                opencode_unconfirmed: None,
                 opencode_notice: None,
                 scene: Default::default(),
                 workflow: Default::default(),
@@ -158,6 +160,8 @@ struct Editor {
         gamegen_editor_native::opencode_agent::Failure>>,
     opencode_local_session: Option<Uuid>,
     opencode_pending: Option<OpenCodePending>,
+    #[cfg(target_os = "android")]
+    opencode_unconfirmed: Option<OpenCodePending>,
     opencode_notice: Option<(String, String)>,
     /// 3D 场景页的树选择、工具与变换草稿。
     scene: scene_panel::ScenePanel,
@@ -210,6 +214,9 @@ struct OpenCodePending {
     request_id: Uuid,
     text: Option<String>,
     creating: bool,
+    /// 查询请求有自己的请求号，不能替换原始创建或发送号。
+    #[cfg(target_os = "android")]
+    original_request_id: Option<Uuid>,
 }
 
 impl Editor {

@@ -75,7 +75,7 @@ public final class OfflineSessionService extends Service {
         String action = intent.getAction();
         if (IOpenCodeOfflineSession.class.getName().equals(action)) return session;
         // 同一隔离服务内复用存储槽和握手代次，禁止另起 worker 绕过 attach。
-        if ("com.aimeta.gamegen.opencode.action.BIND_TURN_V1".equals(action)) {
+        if (TurnInstallation.ACTION.equals(action)) {
             if (storeControl == null) storeControl = new OfflineStoreControl(this);
             if (turnControl == null) turnControl = new OfflineTurnControl(storeControl);
             return turnControl;

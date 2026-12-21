@@ -85,8 +85,17 @@ public final class OpenCodeStoreCallback extends IOpenCodeImageStore.Stub {
 
     /** 从已签 APK assets 读取原始安装行；独立连接仍需向 PackageManager 复核实际安装。 */
     public static byte[] readInstallation(Context context) throws IOException {
+        return readBinding(context, "opencode/installation.json");
+    }
+
+    /** 模型代独立登记；旧安装可以没有此材料，不能借用基础安装行替代。 */
+    public static byte[] readTurnInstallation(Context context) throws IOException {
+        return readBinding(context, "gamegen-turn-installation.json");
+    }
+
+    private static byte[] readBinding(Context context, String name) throws IOException {
         if (context == null) throw new IOException(INVALID);
-        try (InputStream input = context.getAssets().open("opencode/installation.json")) {
+        try (InputStream input = context.getAssets().open(name)) {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             for (int count; (count = input.read(buffer)) >= 0; ) {

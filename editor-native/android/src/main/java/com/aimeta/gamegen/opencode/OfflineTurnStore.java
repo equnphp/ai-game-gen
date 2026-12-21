@@ -78,6 +78,7 @@ final class OfflineTurnStore {
     /** 已核基础安装可继续使用旧五方法。仅在同代开发回执、迁移及运行组件一致时开放三条新命令。 */
     static void checkWorkerProfile(android.content.Context context, OfflineServiceAssets assets) throws IOException {
         require(android.os.Build.VERSION.SDK_INT >= 28, UNAVAILABLE);
+        TurnInstallation.verify(context, assets);
         Map<String, Object> descriptor = object(assets.closure.get("bundleReceipt"));
         long size = count(descriptor, "bytes");
         require(size > 0 && size <= 2 * 1024 * 1024
@@ -431,7 +432,7 @@ final class OfflineTurnStore {
         return canonical(value).getBytes(StandardCharsets.UTF_8);
     }
 
-    private static Map<String, Object> decode(byte[] raw, int limit) throws IOException {
+    static Map<String, Object> decode(byte[] raw, int limit) throws IOException {
         require(raw != null && raw.length > 0 && raw.length <= limit, INVALID);
         // JsonReader 默认会替换损坏的 UTF-8，协议层须先拒绝不可解码的原字节。
         StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw));

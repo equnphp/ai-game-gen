@@ -12,10 +12,12 @@ import java.io.InputStream;
 /** 在目标 APK 进程内执行真实 Rust connect_store，不使用测试存储回调。 */
 public final class OfflineStoreHostProbeInstrumentation extends Instrumentation {
     private String codingTaskId;
+    private String originalTaskId;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         // 只接收非敏感任务号。测试参数永远不承载外部地址、授权头或模型正文。
         codingTaskId = arguments == null ? "" : arguments.getString("codingTaskId", "");
+        originalTaskId = arguments == null ? "" : arguments.getString("originalTaskId", "");
         start();
     }
 
@@ -46,8 +48,12 @@ public final class OfflineStoreHostProbeInstrumentation extends Instrumentation 
                 if (!scopeRoot.isDirectory() && !scopeRoot.mkdirs()) {
                     throw new IllegalStateException("scope directory unavailable");
                 }
+                // 查询使用单独参数。已经完成的任务只允许回读，不允许回退成新任务。
+                if (!originalTaskId.isEmpty() && !codingTaskId.isEmpty()) {
+                    throw new IllegalArgumentException("conflicting probe modes");
+                }
                 report = runProbe(target, manifest, privateRoot.getCanonicalPath(),
-                        scopeRoot.getCanonicalPath(), "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a80", codingTaskId);
+                        scopeRoot.getCanonicalPath(), "01a1d8ab-37ad-4652-a9b5-5ab0d0ef7a80", codingTaskId, originalTaskId);
             } catch (Throwable error) {
                 report = "OPENCODE_STORE_HOST_PROBE_FAILED: " + error;
             }
@@ -58,5 +64,5 @@ public final class OfflineStoreHostProbeInstrumentation extends Instrumentation 
     }
 
     private static native String runProbe(Context context, byte[] manifest, String privateRoot,
-            String scopeRoot, String projectId, String codingTaskId);
+            String scopeRoot, String projectId, String codingTaskId, String originalTaskId);
 }

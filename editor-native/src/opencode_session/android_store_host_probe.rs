@@ -27,6 +27,7 @@ fn run(
     scope_root: String,
     project: String,
     coding_task: Option<uuid::Uuid>,
+    original_task: Option<uuid::Uuid>,
 ) -> std::result::Result<String, String> {
     let private_root = std::path::PathBuf::from(private_root);
     let projects = private_root.join("projects");
@@ -36,7 +37,39 @@ fn run(
     let core = CoreHost::open_installed(&projects)?;
     let project_uuid = uuid::Uuid::parse_str(&project).map_err(|error| error.to_string())?;
     // 生产主体与槽来自持久登记；设备探针不再注入测试 UUID。
+    if host.scope_root()? != std::path::Path::new(&scope_root) {return Err(wire::SCOPE_MISMATCH.into());}
     let installation = host.read_installation()?;
+    // 不改动设备安装。用同一基础行追加空白模拟字节代次变化，另验缺项和额外字段。
+    let base = host.installation_asset(false)?;
+    let extension = host.installation_asset(true)?;
+    let verify = super::android_client::validate_turn_installation;
+    verify(&base, &extension)?;
+    let mut different = base.clone();
+    different.push(b' ');
+    let mut extra: serde_json::Value = serde_json::from_slice(&extension).map_err(|_| wire::INVALID_REQUEST)?;
+    extra["unregistered"] = json!(true);
+    if verify(&different, &extension).is_ok() || verify(&base, b"{}").is_ok()
+        || verify(&base, &super::android_store_binder::encode(&extra)?).is_ok()
+    {
+        return Err("OPENCODE_TURN_INSTALLATION_GUARD_FAILED".into());
+    }
+    if let Some(start) = original_task {
+        // 独立进程验收只进入已发布结果读取，不经过创建、模拟结果或外部任务文件通道。
+        if coding_task.is_some() { return Err(wire::INVALID_REQUEST.into()); }
+        drop(core);
+        let agent = AndroidAgentHost::for_project(host, projects, project_uuid)?;
+        let (turn, messages) = agent.read_published(start)?;
+        if messages.len() != 2 || messages[0].speaker != super::ProjectionSpeaker::User
+            || messages[1].speaker != super::ProjectionSpeaker::Assistant
+        { return Err(wire::IDENTITY_MISMATCH.into()); }
+        return Ok(json!({
+            "status":"OPENCODE_PUBLISHED_REOPEN_OK","startRequestId":start.to_string(),
+            "turnId":turn.turn_id,"assistantMessageId":turn.assistant_message_id,
+            "resultHash":turn.result_hash,"events":turn.last_event_seq,
+            "messages":messages.len(),"proposalBytes":messages[1].text.len(),
+            "proposalHash":crate::job_store::digest(messages[1].text.as_bytes()),
+        }).to_string());
+    }
     let mut scopes = AndroidScopeStore::open(&core, std::path::Path::new(&scope_root))?;
     let slot = scopes.get_or_create(&installation.installed, &project)?;
     let scope = slot.scope.clone();
@@ -56,6 +89,13 @@ fn run(
         wire::CreateStatusOutcome::Known { upstream_session_id } => upstream_session_id,
         wire::CreateStatusOutcome::NeedsConfirmation => return Err("OPENCODE_CREATE_NEEDS_CONFIRMATION".into()),
     };
+    // 校验槽登记丢失和错槽时的原请求归属；不能靠新建空会话推进原任务。
+    for owner in [None, Some("00000000-0000-4000-8000-000000000001")] {
+        if super::AndroidCreateJournal::check_create_owner(&core, &private_root, owner, &original, &local).is_ok() {
+            return Err("OPENCODE_CREATE_OWNER_GUARD_FAILED".into());
+        }
+    }
+    super::AndroidCreateJournal::check_create_owner(&core, &private_root, Some(&scope.service_store_id), &original, &local)?;
     let messages = session.read_messages(&local, 100).map_err(|error| format!("read:{error}"))?;
     if !messages.is_empty() {
         return Err("OPENCODE_NEW_SESSION_NOT_EMPTY".into());
@@ -77,7 +117,6 @@ fn run(
     drop(session);
     drop(core);
 
-    if host.scope_root()? != std::path::Path::new(&scope_root) {return Err(wire::SCOPE_MISMATCH.into());}
     let mut agent = AndroidAgentHost::for_project(host, projects, project_uuid)?;
     let capabilities = agent.capabilities().map_err(|error| error.code)?;
     if !capabilities.runtime_ready {
@@ -101,10 +140,12 @@ fn run(
         "为横屏3D FPS训练场编写一个移动靶的JSON关卡配置。仅输出一行合法JSON，字段严格为name(中文短名)、position(米，三个整数)、speed(1至5整数)、score(正整数)。不使用工具，不输出解释或代码围栏。"
     } else { "为横屏练习场生成一个方形目标" };
     let model = if coding_task.is_some() { "external-code-result" } else { "model" };
+    // 调试验收只核外部工具结果，生产 HTTPS 的预算仍从实际授权读取。
+    let (max_input, max_output) = if coding_task.is_some() { (32768, 512) } else { (1024, 1024) };
     let input = &super::android_store_binder::encode(&json!({
-        "messages":[{"role":"user","content":user_text}],"stream":false,"max_tokens":1024,"model":model
+        "messages":[{"role":"user","content":user_text}],"stream":false,"max_tokens":max_output,"model":model
     }))?;
-    let limit = json!({"maxCalls":1,"maxInputTokens":1024,"maxOutputTokens":1024,
+    let limit = json!({"maxCalls":1,"maxInputTokens":max_input,"maxOutputTokens":max_output,
         "timeoutMs":60000,"pricingVersion":null,"currency":null,"maxMinorUnits":null,"payer":"self_managed"});
     let expires = crate::job_store::now() + 600_000;
     let plan_id = uuid::Uuid::new_v4().to_string();
@@ -161,6 +202,26 @@ fn run(
     if replay["data"]["resultHash"]!=turn["resultHash"] || replay["data"]["phase"]!="succeeded"
         || agent.invoke(&retry("different")).err().map(|err|err.code).as_deref()!=Some(wire::CONFLICT)
     {return Err("OPENCODE_REPLAY_MISMATCH".into());}
+    // 真实聊天页通过只读查询获得整页消息，不能拿最后一条文本猜测归属。
+    let check = |creating, original_request_id| Request {
+        request_id: uuid::Uuid::new_v4(), project_id: project_uuid,
+        method: Method::CheckOriginal { local_session_id: session_id, original_request_id, creating },
+    };
+    let checked = agent.invoke(&check(false, initial)).map_err(|e| format!("check-turn:{}",e.code))?;
+    let data = &checked["data"];
+    if data["phase"] != "succeeded" || data["startRequestId"] != initial.to_string()
+        || data["assistantMessageId"] != turn["assistantMessageId"] || data["resultHash"] != turn["resultHash"]
+        || !data["messages"].as_array().is_some_and(|messages| messages.len() == 2)
+        || data["messages"][0]["speaker"] != "user" || data["messages"][0]["text"] != user_text
+        || data["messages"][1]["speaker"] != "assistant"
+        || !data["messages"][1]["text"].as_str().is_some_and(|text| text.len() as u64 == turn["proposalBytes"])
+    { return Err("OPENCODE_AGENT_PAGE_MISMATCH".into()); }
+    let creation = uuid::Uuid::parse_str(&original).map_err(|_|wire::INVALID_REQUEST)?;
+    let checked = agent.invoke(&check(true, creation)).map_err(|e| format!("check-create:{}",e.code))?;
+    if checked["data"]["upstreamSessionId"] != upstream || checked["data"]["originalRequestId"] != original
+        || agent.invoke(&check(false, uuid::Uuid::new_v4())).is_ok() {
+        return Err("OPENCODE_AGENT_ORIGINAL_MISMATCH".into());
+    }
     let stop=agent.invoke(&Request {request_id:uuid::Uuid::new_v4(),project_id:project_uuid,
         method:Method::Stop{local_session_id:session_id}}).map_err(|err|format!("agent-stop:{}",err.code))?;
     if stop["data"]["assistantMessageId"]!=turn["assistantMessageId"] || stop["data"]["lastEventSeq"]!=turn["events"] {
@@ -189,7 +250,7 @@ fn run(
         method: Method::ReadSession { local_session_id: agent_local, limit: 100 },
     };
     let result = agent.invoke(&read).map_err(|error| format!("agent-read:{}", error.code))?;
-    if result["ok"] != true || result["data"]["messages"].as_array().is_some_and(|items| !items.is_empty()) {
+    if result["ok"] != true || !result["data"]["messages"].as_array().is_some_and(|items| items.is_empty()) {
         return Err("OPENCODE_AGENT_READ_INVALID".into());
     }
     Ok(json!({
@@ -200,7 +261,7 @@ fn run(
         "identityHash":identity_hash,
         "readMessages":messages.len(),
         "recovered":true,
-        "agentCreate":true,
+        "agentCreate":true,"agentOriginalCheck":true,"agentVerifiedPage":true,"turnInstallationGuard":true,"createOwnerGuard":true,
         "agentRead":true,"agentPagination":true,"agentReplay":true,"agentConflict":true,"agentStop":true,
         "scopeRegistered":true,
         "scopeRecovered":true,
@@ -221,6 +282,7 @@ extern "system" fn Java_com_aimeta_gamegen_OfflineStoreHostProbeInstrumentation_
     scope_root: JString<'caller>,
     project: JString<'caller>,
     coding_task: JString<'caller>,
+    original_task: JString<'caller>,
 ) -> JString<'caller> {
     unowned.with_env(|env| -> jni::errors::Result<_> {
         let vm = env.get_java_vm()?;
@@ -231,12 +293,17 @@ extern "system" fn Java_com_aimeta_gamegen_OfflineStoreHostProbeInstrumentation_
         let project = project.try_to_string(env)?;
 
         let task_id = coding_task.try_to_string(env)?;
+        let original_id = original_task.try_to_string(env)?;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let task = if task_id.is_empty() { None } else {
                 if !crate::job_store::uuid_text(&task_id) { return Err(wire::INVALID_REQUEST.into()); }
                 Some(uuid::Uuid::parse_str(&task_id).map_err(|_|wire::INVALID_REQUEST)?)
             };
-            run(vm, context, manifest, private_root, scope_root, project, task)
+            let original = if original_id.is_empty() { None } else {
+                if !crate::job_store::uuid_text(&original_id) { return Err(wire::INVALID_REQUEST.into()); }
+                Some(uuid::Uuid::parse_str(&original_id).map_err(|_|wire::INVALID_REQUEST)?)
+            };
+            run(vm, context, manifest, private_root, scope_root, project, task, original)
         }));
         let text = match outcome {
             Ok(Ok(value)) => value,

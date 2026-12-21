@@ -324,6 +324,37 @@ impl AndroidImageStore {
         scope: &wire::HandshakeScope,
         migrations_hash: &str,
     ) -> Result<Self> {
+        Self::open_mode(core, private_root, installed, scope, migrations_hash, true, true)
+    }
+
+    /// 查询或恢复可使用已登记的存储，不能新建映像数据库、插入空槽或触发迁移。
+    pub(super) fn open_existing(
+        core: &CoreHost,
+        private_root: &Path,
+        installed: &wire::InstalledBinding,
+        scope: &wire::HandshakeScope,
+        migrations_hash: &str,
+    ) -> Result<Self> {
+        Self::open_mode(core, private_root, installed, scope, migrations_hash, false, false)
+    }
+
+    /// 已有创建记录的旧档首次显式启用时可升级表，仍禁止新建文件、重置旧槽。
+    pub(super) fn upgrade_existing(
+        core: &CoreHost, private_root: &Path, installed: &wire::InstalledBinding,
+        scope: &wire::HandshakeScope, migrations_hash: &str,
+    ) -> Result<Self> {
+        Self::open_mode(core, private_root, installed, scope, migrations_hash, false, true)
+    }
+
+    fn open_mode(
+        core: &CoreHost,
+        private_root: &Path,
+        installed: &wire::InstalledBinding,
+        scope: &wire::HandshakeScope,
+        migrations_hash: &str,
+        create: bool,
+        migrate: bool,
+    ) -> Result<Self> {
         let installation = android_journal::identity(installed, scope)?;
         if !sha256(migrations_hash) {
             return Err(wire::INVALID_REQUEST.into());
@@ -338,29 +369,31 @@ impl AndroidImageStore {
         ])?;
         let binding_hash = digest(binding.as_bytes());
         let directory = directory_lease(private_root)?;
-        node(&private_root.join(DB_NAME), false)?;
+        if !node(&private_root.join(DB_NAME), false)? && !create {
+            return Err(wire::NOT_FOUND.into());
+        }
         node(&private_root.join(format!("{DB_NAME}-journal")), false)?;
         let db = Sqlite::open(
             SqliteApi::from_provider(core.sqlite_provider()?)?,
             &private_root.join(DB_NAME),
-            true,
+            create,
             false,
         )?;
         db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;")?;
         db.transaction(|db| {
             match (scalar(db, "PRAGMA application_id")?, scalar(db, "PRAGMA user_version")?) {
-                (0, 0) if scalar(db, "SELECT count(*) FROM sqlite_schema")? == 0 => {
+                (0, 0) if create && scalar(db, "SELECT count(*) FROM sqlite_schema")? == 0 => {
                     db.exec(SCHEMA)?;
                     db.exec(TURN_SCHEMA)?;
                     db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=3;"))?;
                 }
                 // v1→v2 迁移只追加 turn 账本，既有映像与 create 发布历史保持原值。
-                (APPLICATION_ID, 1) => {
+                (APPLICATION_ID, 1) if migrate => {
                     db.exec(TURN_SCHEMA)?;
                     db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=3;"))?;
                 }
                 // 相同正文可以属于不同轮次。保留旧映像及发布外键，仅去掉正文摘要的全槽唯一约束。
-                (APPLICATION_ID, 2) => {
+                (APPLICATION_ID, 2) if migrate => {
                     db.exec("ALTER TABLE turn_receipt RENAME TO turn_receipt_v2;")?;
                     db.exec(TURN_SCHEMA)?;
                     db.exec("INSERT INTO turn_receipt SELECT * FROM turn_receipt_v2;
@@ -376,7 +409,7 @@ impl AndroidImageStore {
                 std::slice::from_ref(&id),
             )?;
             match rows.as_slice() {
-                [] => db.run(
+                [] if create => db.run(
                     "INSERT INTO image_store(store_id,installation,binding_hash,migrations_hash) VALUES(?,?,?,?)",
                     &[id, fields[0].clone(), fields[1].clone(), fields[2].clone()],
                 ),

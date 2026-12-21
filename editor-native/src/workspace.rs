@@ -18,6 +18,10 @@ use crate::{
     shell::{self, Place, ShellState},
 };
 use uuid::Uuid;
+
+#[cfg(target_os = "android")]
+#[path = "workspace_opencode_android.rs"]
+mod android_chat;
 use eframe::egui::{self, RichText};
 
 #[cfg(target_os = "android")]
@@ -716,8 +720,11 @@ impl Editor {
             read_scope: ReadScope::Project,
         };
         let intent = self.chat.show(ui, copy, &self.chat_messages, facts);
-        if let Some(ChatIntent::Send(text)) = intent {
-            self.start_opencode_turn(text);
+        match intent {
+            Some(ChatIntent::Send(text)) => self.start_opencode_turn(text),
+            #[cfg(target_os = "android")]
+            Some(ChatIntent::CheckOriginalTask) => self.check_original(),
+            _ => {}
         }
         for text in [self.opencode_notice.as_ref().map(|(_, text)| text.as_str()),
                      (!self.notice.is_empty()).then_some(self.notice.as_str())].into_iter().flatten() {
@@ -747,6 +754,13 @@ impl Editor {
             return;
         }
         #[cfg(target_os="android")]
+        if self.opencode_unconfirmed.is_some() {
+            // 结果未明时保留新草稿，但不允许分配另一启动号。
+            self.chat.set_input(text);
+            self.chat.set_phase(chat_panel::ChatPhase::Unknown);
+            return;
+        }
+        #[cfg(target_os = "android")]
         if !matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
             // 未绑定一次性授权前不新建空会话，也不清掉输入框的草稿。
             let failure=match &self.opencode_capabilities {
@@ -780,7 +794,11 @@ impl Editor {
             return;
         };
         let request = gamegen_editor_native::opencode_agent::Request { request_id, project_id: project, method };
-        let pending = OpenCodePending { local_session_id, request_id, text, creating };
+        let pending = OpenCodePending {
+            local_session_id, request_id, text, creating,
+            #[cfg(target_os = "android")]
+            original_request_id: None,
+        };
         let submitted = self.opencode.as_ref().map(|controller| controller.submit(request));
         match submitted {
             Some(Ok(())) => self.opencode_pending = Some(pending),
@@ -814,6 +832,11 @@ impl Editor {
             self.opencode_capabilities = None;
             self.opencode_local_session = None;
             self.opencode_pending = None;
+            #[cfg(target_os = "android")]
+            {
+                self.opencode_unconfirmed = None;
+                self.chat.set_phase(chat_panel::ChatPhase::Offline);
+            }
             self.opencode_notice = None;
         }
         if project.is_some() && self.opencode.is_none() && self.place == shell::Place::Chat {
@@ -828,7 +851,10 @@ impl Editor {
             }
         }
         let Some(controller) = self.opencode.as_mut() else { return };
-        for response in controller.poll() {
+        let responses = controller.poll();
+        #[cfg(target_os = "android")]
+        let disconnected = controller.disconnected();
+        for response in responses {
             match response {
                 gamegen_editor_native::opencode_agent::Response::Capabilities(result) => {
                     if matches!(&result, Ok(value) if value.runtime_ready && value.model_ready)
@@ -839,6 +865,9 @@ impl Editor {
                 }
                 gamegen_editor_native::opencode_agent::Response::Finished { request_id, result } => {
                     let Some(pending) = self.opencode_pending.take_if(|value| value.request_id == request_id) else { continue };
+                    #[cfg(target_os = "android")]
+                    self.finish_android_chat(pending, result);
+                    #[cfg(not(target_os = "android"))]
                     match result {
                         Err(failure) => {
                             if failure.outcome == gamegen_editor_native::opencode_agent::Submission::NotSubmitted {
@@ -866,6 +895,13 @@ impl Editor {
                     }
                 }
             }
+        }
+        #[cfg(target_os = "android")]
+        if disconnected && let Some(pending) = self.opencode_pending.take() {
+            // 后台已收件但断开，不能当作未提交。重建控制器仅用于用户发起的查询。
+            self.opencode = None;
+            self.opencode_capabilities = None;
+            self.keep_original(pending, "OPENCODE_HOST_UNAVAILABLE".into());
         }
     }
 

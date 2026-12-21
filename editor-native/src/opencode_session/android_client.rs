@@ -85,16 +85,29 @@ impl AndroidBinderHost {
     }
 
     pub(crate) fn read_installation(&self) -> Result<wire::ServiceInstallation> {
-        let raw = self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+        wire::parse_installation(&self.installation_asset(false)?)
+    }
+
+    pub(super) fn installation_asset(&self, turn: bool) -> Result<Vec<u8>> {
+        self.vm.attach_current_thread(|env| -> std::result::Result<_, TransportError> {
+            let method = if turn { jni_str!("readTurnInstallation") } else { jni_str!("readInstallation") };
             let value = env.call_static_method(
-                self.callback_class.as_ref(), jni_str!("readInstallation"),
+                self.callback_class.as_ref(), method,
                 jni_sig!("(Landroid/content/Context;)[B"), &[JValue::Object(&self.context)],
             );
             let value = transport_result(env, value)?.l()?;
             let array = env.cast_local::<JByteArray>(value)?;
             Ok(env.convert_byte_array(&array)?)
-        }).map_err(|error| error.0)?;
-        wire::parse_installation(&raw)
+        }).map_err(|error| error.0.into())
+    }
+
+    /// 只选取同一签名安装代的模型扩展。摘要绑定原始安装字节，不能改用规范化 JSON。
+    pub(crate) fn check_turn_installation(&self, base: &wire::ServiceInstallation) -> Result<()> {
+        let raw = self.installation_asset(false)?;
+        if base.channel != wire::Channel::Development || wire::parse_installation(&raw)? != *base {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        validate_turn_installation(&raw, &self.installation_asset(true)?)
     }
 
     /// 沿用应用自己的 ClassLoader，避免后台原生线程在引导类加载器中找不到回调类。
@@ -723,3 +736,26 @@ pub(super) fn nonce() -> Result<String> {
 }
 #[path = "android_client_http.rs"]
 mod http;
+
+// 附加合同与三份 AIDL 的身份在该协议代固定。只从已核 APK 取安装行，不接受工程传入摘要或地址。
+pub(super) fn validate_turn_installation(base: &[u8], extension: &[u8]) -> Result<()> {
+    use crate::job_store::digest;
+    let row = crate::core_host::wire::parse(extension, 32768).map_err(|_| wire::INVALID_REQUEST)?;
+    let expected = serde_json::json!({
+        "schema":"gg-android-opencode-turn-install/1",
+        "installedBindingHash":digest(base),
+        "turnSchemaHash":digest(include_bytes!("../../../native/contracts/opencode/android-opencode-model-turn.1/android-turn.schema.json")),
+        "turnAidlSha256":"sha256:eee5864ad56dea2f316c5681acd7587793eb5a70fdcea75bee98ba2e6a74787f",
+        "supplementSchemaHash":"sha256:111fdf3a4665c230e4e2566c05d86f122f893ffd3ab7398a3d8b992cb74959ec",
+        "scopeSchemaHash":"sha256:884b7cd32f2cbb7f0ac576638b171809304d6f8350abf6e4505c87e5c3f35715",
+        "workerSchemaHash":digest(include_bytes!("../../../native/contracts/opencode/android-opencode-pie-store.1/worker.schema.json")),
+        "storePolicyHash":super::android_store_binder::POLICY_HASH,
+        "turnAction":"com.aimeta.gamegen.opencode.action.BIND_TURN_V1",
+        "turnDescriptor":"com.aimeta.gamegen.opencode.turn.v1.IOpenCodeTurnSession",
+        "brokerDescriptor":"com.aimeta.gamegen.opencode.turn.v1.IOpenCodeModelBroker"
+    });
+    if row != expected {
+        return Err(wire::IDENTITY_MISMATCH.into());
+    }
+    Ok(())
+}

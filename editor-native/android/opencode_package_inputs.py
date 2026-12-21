@@ -16,6 +16,15 @@ _INSTALL_SCHEMA = _CONTRACTS / "android-opencode-service-install.1/service-insta
 _WORKER_SCHEMA = _CONTRACTS / "android-opencode-pie-store.1/worker.schema.json"
 _INSTALL_SCHEMA_SHA = "sha256:6f9e7c39f6117f8b82159828375fb41cedac73a449fb516486a69a8561a20a6d"
 _WORKER_SCHEMA_SHA = "sha256:a2b8bf60ed2aaa825c9571d8d2150b488ba8664c35f3c584fba926c3d380e4c8"
+_TURN_SCHEMA = _CONTRACTS / "android-opencode-model-turn.1/android-turn.schema.json"
+_STORE_POLICY = _CONTRACTS / "android-opencode-store-binder.1/store-policy.json"
+_TURN_AIDL = Path(__file__).resolve().parent / "src/main/aidl/com/aimeta/gamegen/opencode/turn/v1"
+_TURN_INPUTS = {
+    "turnSchemaHash": (_TURN_SCHEMA, "sha256:6ae723d2a69d8bb585e5c3737c765e36b9b813712d2c5fd6e857065658272e0e"),
+    "workerSchemaHash": (_WORKER_SCHEMA, _WORKER_SCHEMA_SHA),
+    "storePolicyHash": (_STORE_POLICY, "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0"),
+}
+_TURN_AIDL_SHA = "sha256:eee5864ad56dea2f316c5681acd7587793eb5a70fdcea75bee98ba2e6a74787f"
 _HASH = re.compile(r"sha256:[0-9a-f]{64}")
 _CLOSURE_ROLES = (
     "bunPie", "bootstrap", "workerBundle", "bundleReceipt", "offlinePackagesReceipt",
@@ -35,6 +44,34 @@ _DRIZZLE_PATH = _CONTRACTS.parents[1] / "third_party/opencode/android/worker/dri
 
 def _hash(raw):
     return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def turn_installation(installation_sha):
+    """只绑定已验收的基础安装行原字节，不把扩展写回基础安装或构建闭包。"""
+    if not _HASH.fullmatch(installation_sha):
+        raise ValueError("turn-dev 缺少基础安装行原字节摘要")
+    # FPS 约定使用声明次序和两个单字节 NUL，禁止目录排序、转码或补末尾分隔符。
+    names = ("IOpenCodeTurnSession.aidl", "IOpenCodeModelBroker.aidl", "OpenCodeModelReply.aidl")
+    aidl = _hash(b"\0".join((_TURN_AIDL / name).read_bytes() for name in names))
+    if aidl != _TURN_AIDL_SHA:
+        raise ValueError("turn-dev AIDL 原字节与冻结身份不符")
+    row = {
+        "schema": "gg-android-opencode-turn-install/1",
+        "installedBindingHash": installation_sha,
+        "turnAidlSha256": aidl,
+        # 研发构建不依赖产品交接目录。固定 worker-store 和 host 两份合同的原字节身份。
+        "supplementSchemaHash": "sha256:111fdf3a4665c230e4e2566c05d86f122f893ffd3ab7398a3d8b992cb74959ec",
+        "scopeSchemaHash": "sha256:884b7cd32f2cbb7f0ac576638b171809304d6f8350abf6e4505c87e5c3f35715",
+        "turnAction": "com.aimeta.gamegen.opencode.action.BIND_TURN_V1",
+        "turnDescriptor": "com.aimeta.gamegen.opencode.turn.v1.IOpenCodeTurnSession",
+        "brokerDescriptor": "com.aimeta.gamegen.opencode.turn.v1.IOpenCodeModelBroker",
+    }
+    for field, (path, expected) in _TURN_INPUTS.items():
+        actual = _hash(path.read_bytes())
+        if actual != expected:
+            raise ValueError(f"turn-dev 安装合同原字节与冻结身份不符：{field}")
+        row[field] = actual
+    return json.dumps(row, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def _canonical_hash(value):
@@ -101,7 +138,13 @@ def _inventory(root, names):
 
 
 def collect_component(root, installation_sha, asset_policy, parse, file_digest):
-    """返回已核资产与源路径。调用者复制后须重新比对实际字节，再发布暂存目录。"""
+    """保留原有两项返回值，旧调用方只读取基础安装集合。"""
+    paths, files, _ = collect_component_with_profile(root, installation_sha, asset_policy, parse, file_digest)
+    return paths, files
+
+
+def collect_component_with_profile(root, installation_sha, asset_policy, parse, file_digest):
+    """档位直接来自已验的组件回执。调用者复制后还须重新比对实际字节。"""
     if not root.is_absolute() or not _HASH.fullmatch(installation_sha):
         raise ValueError("须提供绝对 OpenCode 开发组件路径和独立的安装行 SHA-256")
     install_schema = _read_json(_INSTALL_SCHEMA, parse, _INSTALL_SCHEMA_SHA)
@@ -151,6 +194,8 @@ def collect_component(root, installation_sha, asset_policy, parse, file_digest):
         expected_bundle = {key: policy["output"][key] for key in ("logicalName", "bytes", "sha256")}
     elif "drizzleProfile" in packages_receipt:
         raise ValueError("OpenCode 两份回执的策略代次不一致")
+    if files[roles["installation"]]["sha256"] != installation_sha:
+        raise ValueError("OpenCode 基础安装行与独立原字节摘要不一致")
     installation = _read_json(paths[roles["installation"]], parse, installation_sha)
     _validate(install_schema, installation, "Installation")
     installed = installation["installed"]
@@ -208,4 +253,7 @@ def collect_component(root, installation_sha, asset_policy, parse, file_digest):
             or binding["openApiSha256"] != closure["openApiHash"]
             or installed["runtimeArtifactSha256"] != files[roles["bunPie"]]["sha256"]):
         raise ValueError("OpenCode 安装原字节、构建代次或技术摘要不一致")
-    return paths, files
+    return paths, files, {
+        "opencodeDrizzleProfile": selected_policy,
+        "opencodeWorkerClosureAccepted": bundle_receipt.get("workerClosureAccepted"),
+    }

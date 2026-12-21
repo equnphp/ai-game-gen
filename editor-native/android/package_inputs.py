@@ -30,6 +30,9 @@ ELF_HEADER_BYTES = 64
 PAGE_BYTES = 16_384
 ASSEMBLER_NAME = "libgg_android_player_assembler.so"
 OPENCODE_ASSET_PREFIX = "assets/opencode/"
+OPENCODE_BASE_INSTALLATION = "assets/opencode/installation.json"
+OPENCODE_TURN_PREFIX = "assets/gamegen-turn-"
+OPENCODE_TURN_INSTALLATION = OPENCODE_TURN_PREFIX + "installation.json"
 OPENCODE_BUN_PATH = f"{APK_ABI_PATH}/libgg_opencode_bun.so"
 OPENCODE_POLICY_PATH = (
     Path(__file__).resolve().parents[2] / "native/contracts/opencode"
@@ -486,10 +489,10 @@ def stage(args):
             files.update(generated)
             receipt["editorDex"] = dex
         if opencode_component:
-            from opencode_package_inputs import collect_component
+            from opencode_package_inputs import collect_component_with_profile, turn_installation
 
             policy = load_opencode_asset_policy()
-            paths, component_files = collect_component(
+            paths, component_files, profile = collect_component_with_profile(
                 opencode_component, opencode_sha, policy, _unique_json, digest
             )
             for name, source in paths.items():
@@ -503,12 +506,18 @@ def stage(args):
                     alignments[name] = check_aarch64(dest)
             files.update(component_files)
             receipt["opencodeInstallationSha256"] = opencode_sha
-            bundle_path = next((source for name, source in paths.items()
-                                if name == "assets/opencode/bundle-receipt.json"), None)
-            if bundle_path is not None:
-                bundle_receipt = _unique_json(bundle_path.read_bytes())
-                receipt["opencodeDrizzleProfile"] = bundle_receipt.get("drizzleProfile")
-                receipt["opencodeWorkerClosureAccepted"] = bundle_receipt.get("workerClosureAccepted")
+            receipt.update(profile)
+            if profile["opencodeDrizzleProfile"] == "turn-dev":
+                # 扩展由打包器生成，基础组件的固定文件集合和安装原件保持不变。
+                extension = turn_installation(component_files[OPENCODE_BASE_INSTALLATION]["sha256"])
+                target = staging / OPENCODE_TURN_INSTALLATION
+                with target.open("xb") as output:
+                    output.write(extension)
+                if target.read_bytes() != extension:
+                    raise ValueError("turn-dev 安装扩展暂存字节不符")
+                files[OPENCODE_TURN_INSTALLATION] = {
+                    "bytes": len(extension), "sha256": "sha256:" + hashlib.sha256(extension).hexdigest()
+                }
         (staging / "staged-inputs.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         staging.rename(args.output)
 
@@ -525,6 +534,10 @@ def check_opencode_apk_assets(apk, expected):
     turn_dev = expected.get("opencodeDrizzleProfile") == "turn-dev"
     if turn_dev and expected.get("opencodeWorkerClosureAccepted") is not False:
         raise ValueError("turn-dev APK 没有保持闭包未接收")
+    if turn_dev != (OPENCODE_TURN_INSTALLATION in expected):
+        raise ValueError("OpenCode 档位和暂存安装扩展不一致")
+    if turn_dev and OPENCODE_BUN_PATH not in expected:
+        raise ValueError("turn-dev 安装扩展缺少基础组件")
     expected_files = {name for name in expected if name.startswith(OPENCODE_ASSET_PREFIX)}
     if expected_files or OPENCODE_BUN_PATH in expected:
         policy = load_opencode_asset_policy()
@@ -535,6 +548,18 @@ def check_opencode_apk_assets(apk, expected):
                 continue
             if expected.get(entry["logicalName"]) != {"bytes": entry["bytes"], "sha256": entry["sha256"]}:
                 raise ValueError(f"OpenCode 暂存摘要与固定材料不符：{entry['logicalName']}")
+    if turn_dev:
+        from opencode_package_inputs import turn_installation
+
+        # 从基础安装的独立字节身份重建，不能仅凭 APK 或暂存文件自报的扩展摘要放行。
+        base = expected[OPENCODE_BASE_INSTALLATION]
+        if not isinstance(base, dict) or not isinstance(base.get("sha256"), str):
+            raise ValueError("turn-dev 暂存基础安装行缺少原字节摘要")
+        extension = turn_installation(base["sha256"])
+        if expected[OPENCODE_TURN_INSTALLATION] != {
+            "bytes": len(extension), "sha256": "sha256:" + hashlib.sha256(extension).hexdigest()
+        }:
+            raise ValueError("turn-dev 暂存安装扩展与冻结合同或基础安装行不一致")
     expected_dirs = {
         f"{parent.as_posix()}/"
         for name in expected_files for parent in Path(name).parents
@@ -544,9 +569,19 @@ def check_opencode_apk_assets(apk, expected):
     found = set()
     for member in apk.infolist():
         name = member.orig_filename
-        lower = name.replace("\\", "/").casefold()
+        # ZipInfo.filename 会在 NUL 处截断，先按可见前缀归类，再用完整原名拒绝别名。
+        lower = name.partition("\0")[0].replace("\\", "/").casefold()
         normalized = posixpath.normpath("/" + lower.lstrip("/")).lstrip("/")
         kind = stat.S_IFMT(member.external_attr >> 16) if member.create_system == 3 else 0
+        # 独立命名空间只允许模型档的一份普通文件，包括旧档在内都拒绝别名、子项和附加材料。
+        if lower.startswith(OPENCODE_TURN_PREFIX) or normalized.startswith(OPENCODE_TURN_PREFIX):
+            if (not turn_dev or name != OPENCODE_TURN_INSTALLATION or member.filename != name
+                    or name in seen or kind not in (0, stat.S_IFREG) or member.is_dir()):
+                raise ValueError("APK 含未登记、重复或路径无效的 OpenCode 安装扩展")
+            if member.file_size != len(extension) or apk.read(member) != extension:
+                raise ValueError("APK turn-dev 安装扩展原字节不符")
+            seen.add(name)
+            continue
         if normalized == OPENCODE_BUN_PATH:
             if (name != OPENCODE_BUN_PATH or name in seen or name not in expected
                     or kind not in (0, stat.S_IFREG)):
@@ -568,6 +603,8 @@ def check_opencode_apk_assets(apk, expected):
             raise ValueError(f"APK 含未登记的 OpenCode 资产：{name}")
         else:
             found.add(name)
+    if turn_dev and OPENCODE_TURN_INSTALLATION not in seen:
+        raise ValueError("APK 缺少 turn-dev 安装扩展")
     if found != expected_files:
         raise ValueError("APK 缺少登记的 OpenCode 资产")
     if OPENCODE_BUN_PATH in expected and OPENCODE_BUN_PATH not in seen:
@@ -576,7 +613,7 @@ def check_opencode_apk_assets(apk, expected):
 
 def read_apk(args):
     # 读回五份库和清单，防止 AGP 默认 strip 或依赖引入额外 ABI。
-    receipt = json.loads((args.stage / "staged-inputs.json").read_text(encoding="utf-8"))
+    receipt = _unique_json((args.stage / "staged-inputs.json").read_bytes())
     expected = receipt["files"]
     check_libcxx_digest(expected[f"{APK_ABI_PATH}/{LIBCXX_NAME}"])
     with ZipFile(args.apk) as apk:
@@ -595,7 +632,7 @@ def read_apk(args):
                 if digest(stream) != info:
                     raise ValueError(f"APK 条目与验证输入不符：{name}")
         if OPENCODE_BUN_PATH in expected:
-            from opencode_package_inputs import collect_component
+            from opencode_package_inputs import collect_component_with_profile
 
             opencode_sha = receipt.get("opencodeInstallationSha256")
             if not opencode_sha:
@@ -608,7 +645,12 @@ def read_apk(args):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         with apk.open(name) as source, target.open("xb") as output:
                             shutil.copyfileobj(source, output)
-                collect_component(root, opencode_sha, load_opencode_asset_policy(), _unique_json, digest)
+                _, _, profile = collect_component_with_profile(
+                    root, opencode_sha, load_opencode_asset_policy(), _unique_json, digest
+                )
+                # 重验 APK 内的实际回执，禁止通过同时改档位和文件清单来移除或注入扩展。
+                if any(receipt.get(key) != value for key, value in profile.items()):
+                    raise ValueError("APK OpenCode 组件回执与暂存档位不符")
                 check_aarch64(root / OPENCODE_BUN_PATH)
         if "editorDex" in receipt:
             expected_assets = {name for name in expected if name.startswith("assets/apk-export/")}

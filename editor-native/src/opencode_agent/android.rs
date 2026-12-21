@@ -9,7 +9,9 @@ use crate::{
         android_client::AndroidBinderHost,
         android_host_plan::{HostAuthorization, HostPlan},
         android_plan_store::{AndroidPlanStore, SavePlanOutcome},
-        android_store_client::{AndroidStoreSession, connect_store},
+        android_store_client::{AndroidStoreSession, connect_store, connect_existing},
+        android_scope_store::{AndroidScopeStore, ScopeSlot},
+        AndroidCreateJournal,
         CreateStatusOutcome, HandshakeScope,
     },
 };
@@ -26,19 +28,56 @@ pub struct AndroidAgentHost {
     host: AndroidBinderHost,
     projects_root: PathBuf,
     private_root: PathBuf,
-    scope: HandshakeScope,
+    project_id: String,
+    slot: Option<ScopeSlot>,
     approved: Option<chat::ApprovedCall>,
 }
 
 impl AndroidAgentHost {
-    pub(crate) fn for_project(host: AndroidBinderHost, projects_root: PathBuf, project: uuid::Uuid)
-        -> Result<Self,String> {
-        let core=CoreHost::open_installed(&projects_root)?;
-        let installed=host.read_installation()?;
-        let private_root=projects_root.parent().ok_or("OPENCODE_IPC_UNAVAILABLE")?.to_path_buf();
-        let mut scopes=crate::opencode_session::android_scope_store::AndroidScopeStore::open(&core,&host.scope_root()?)?;
-        let slot=scopes.get_or_create(&installed.installed,&project.to_string())?;
-        Self::new(host,projects_root,private_root,slot.scope)
+    /// 打开聊天页只探测已登记槽。没有槽时仍可读取配置，不能因查询能力而分配新主体。
+    pub(crate) fn for_project(
+        host: AndroidBinderHost,
+        projects_root: PathBuf,
+        project: uuid::Uuid,
+    ) -> Result<Self, String> {
+        let core = CoreHost::open_installed(&projects_root)?;
+        let installation = host.read_installation()?;
+        let project_id = project.to_string();
+        let private_root = projects_root.parent().ok_or("OPENCODE_IPC_UNAVAILABLE")?.to_path_buf();
+        let scopes = AndroidScopeStore::open_existing(
+            &core, &host.scope_root()?,
+        )?;
+        let slot = match scopes {
+            Some(scopes) => scopes.lookup(&installation.installed, &project_id)?,
+            None => None,
+        };
+        Ok(Self { host, projects_root, private_root, project_id, slot, approved: None })
+    }
+
+    fn scope(&self) -> Result<&HandshakeScope, String> {
+        let slot = self.slot.as_ref().ok_or("OPENCODE_SCOPE_UNAVAILABLE")?;
+        // 按当前签名安装重新登记核对，不能凭进程里缓存的三个 UUID 恢复已丢失的槽。
+        let core = CoreHost::open_installed(&self.projects_root)?;
+        let installation = self.host.read_installation()?;
+        let scopes = AndroidScopeStore::open_existing(&core, &self.host.scope_root()?)?
+            .ok_or("OPENCODE_SCOPE_UNAVAILABLE")?;
+        if scopes.lookup(&installation.installed, &self.project_id)?.as_ref() != Some(slot) {
+            return Err("OPENCODE_IPC_SCOPE_MISMATCH".into());
+        }
+        Ok(&slot.scope)
+    }
+
+    /// 仅用户明确创建会话才允许登记。原号属于另一代时，不能在新槽再次创建。
+    fn enable_session(&mut self, original: &str, local: &str) -> Result<AndroidStoreSession, String> {
+        let core = CoreHost::open_installed(&self.projects_root)?;
+        let installation = self.host.read_installation()?;
+        let owner = self.slot.as_ref().map(|slot| slot.scope.service_store_id.as_str());
+        AndroidCreateJournal::check_create_owner(&core, &self.private_root, owner, original, local)?;
+        if self.slot.is_none() {
+            let mut scopes = AndroidScopeStore::open(&core, &self.host.scope_root()?)?;
+            self.slot = Some(scopes.get_or_create(&installation.installed, &self.project_id)?);
+        }
+        connect_store(&self.host, &core, &self.private_root, self.scope()?)
     }
 
     pub fn new(
@@ -47,17 +86,18 @@ impl AndroidAgentHost {
         private_root: PathBuf,
         scope: HandshakeScope,
     ) -> Result<Self, String> {
-        std::fs::create_dir_all(&projects_root).map_err(|error| error.to_string())?;
-        let projects_root = std::fs::canonicalize(projects_root).map_err(|error| error.to_string())?;
-        let private_root = std::fs::canonicalize(private_root).map_err(|error| error.to_string())?;
-        Ok(Self { host, projects_root, private_root, scope, approved: None })
+        let project = uuid::Uuid::parse_str(&scope.project_id).map_err(|_| "OPENCODE_IPC_SCOPE_MISMATCH")?;
+        let host = Self::for_project(host, projects_root, project)?;
+        if host.private_root != private_root || host.scope()? != &scope {
+            return Err("OPENCODE_IPC_SCOPE_MISMATCH".into());
+        }
+        Ok(host)
     }
 
     fn open_session(&self) -> Result<AndroidStoreSession, Failure> {
-        let core = CoreHost::open_installed(&self.projects_root)
-            .map_err(|error| Failure::not_submitted(error))?;
-        connect_store(&self.host, &core, &self.private_root, &self.scope)
-            .map_err(|error| Failure::not_submitted(error))
+        let scope = self.scope().map_err(Failure::not_submitted)?;
+        let core = CoreHost::open_installed(&self.projects_root).map_err(Failure::not_submitted)?;
+        connect_existing(&self.host, &core, &self.private_root, scope).map_err(Failure::not_submitted)
     }
 
     fn profiles(&self) -> Result<ProfileStore, Failure> {
@@ -75,11 +115,13 @@ impl AndroidAgentHost {
         let authorization = HostAuthorization::from_value(authorization_value)
             .map_err(Failure::not_submitted)?;
         // 计划必须属于当前 AgentHost 的工程、主体、槽和实际安装代次。
+        let scope = self.scope().map_err(Failure::not_submitted)?;
         if plan.binding.project_id != request.project_id.to_string()
-            || plan.binding.local_principal_id != self.scope.local_principal_id
-            || plan.binding.service_store_id != self.scope.service_store_id
+            || plan.binding.local_principal_id != scope.local_principal_id
+            || plan.binding.service_store_id != scope.service_store_id
         { return Err(Failure::not_submitted("OPENCODE_IPC_SCOPE_MISMATCH")); }
         let installation = self.host.read_installation().map_err(Failure::not_submitted)?;
+        self.host.check_turn_installation(&installation).map_err(Failure::not_submitted)?;
         if plan.binding.component_id != installation.installed.binding.component_id
             || plan.binding.generation != installation.installed.binding.generation
             || plan.binding.runtime_build != installation.installed.binding.runtime_build
@@ -129,7 +171,7 @@ impl AgentHost for AndroidAgentHost {
 
     fn invoke(&mut self, request: &Request) -> Result<Value, Failure> {
         // 请求必须属于已登记的同一工程，禁止把旧主体或槽用于其他工程。
-        if request.project_id.to_string() != self.scope.project_id {
+        if request.project_id.to_string() != self.project_id {
             return Err(Failure::not_submitted("OPENCODE_IPC_SCOPE_MISMATCH"));
         }
         match &request.method {
@@ -148,7 +190,8 @@ impl AgentHost for AndroidAgentHost {
                         "profileHash":receipt.profile_hash}}))
             }
             Method::CreateSession { local_session_id } => {
-                let mut session = self.open_session()?;
+                let mut session = self.enable_session(&request.request_id.to_string(), &local_session_id.to_string())
+                    .map_err(Failure::not_submitted)?;
                 match session.create_or_recover(&request.request_id.to_string(), &local_session_id.to_string()) {
                     Ok(CreateStatusOutcome::Known { upstream_session_id }) => Ok(json!({
                         "protocolVersion":PROTOCOL_VERSION,"requestId":request.request_id.to_string(),
@@ -163,17 +206,30 @@ impl AgentHost for AndroidAgentHost {
                     }),
                 }
             }
+            Method::CheckOriginal { local_session_id, original_request_id, creating } => {
+                let original = original_request_id.to_string();
+                let local = local_session_id.to_string();
+                if !creating {
+                    return self.check_turn(request, &local, &original).map_err(Failure::not_submitted);
+                }
+                // 只走 getCreateStatus。没有创建记录时，不能补发 createSession 或发送草稿。
+                let mut session = self.open_session()?;
+                let status = session.reconcile_create(&original, &local).map_err(Failure::not_submitted)?;
+                let CreateStatusOutcome::Known { upstream_session_id } = status else {
+                    return Err(Failure {
+                        code: "OPENCODE_CREATE_NEEDS_CONFIRMATION".into(),
+                        outcome: Submission::SubmittedUnknown, retryable: false,
+                    });
+                };
+                Ok(json!({"protocolVersion":PROTOCOL_VERSION,"requestId":request.request_id.to_string(),
+                    "ok":true,"data":{"localSessionId":local,"originalRequestId":original,
+                        "upstreamSessionId":upstream_session_id,"state":"known"}}))
+            }
             Method::ReadSession { local_session_id, limit } => {
                 let mut session = self.open_session()?;
                 let messages = session.read_messages(&local_session_id.to_string(), *limit)
                     .map_err(|error| Failure::not_submitted(error))?;
-                let messages: Vec<Value> = messages.into_iter().map(|message| json!({
-                    "speaker":match message.speaker {
-                        ProjectionSpeaker::User => "user",
-                        ProjectionSpeaker::Assistant => "assistant",
-                    },
-                    "text":message.text,
-                })).collect();
+                let messages = message_page(messages);
                 Ok(json!({"protocolVersion":PROTOCOL_VERSION,"requestId":request.request_id.to_string(),
                     "ok":true,"data":{"localSessionId":local_session_id.to_string(),"messages":messages}}))
             }
@@ -188,4 +244,13 @@ impl AgentHost for AndroidAgentHost {
             }
         }
     }
+}
+fn message_page(messages: Vec<crate::opencode_session::ProjectedMessage>) -> Value {
+    Value::Array(messages.into_iter().map(|message| json!({
+        "speaker":match message.speaker {
+            ProjectionSpeaker::User => "user",
+            ProjectionSpeaker::Assistant => "assistant",
+        },
+        "text":message.text,
+    })).collect())
 }

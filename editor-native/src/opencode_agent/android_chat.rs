@@ -88,6 +88,7 @@ impl AndroidAgentHost {
         fraction_digits: u32,
     ) -> Result<(), String> {
         self.approved = None;
+        self.host.check_turn_installation(&self.host.read_installation()?)?;
         let (journal, stored) = self.turn_state(plan_id)?;
         let plan = &stored.plan;
         let raw = crate::core_host::wire::parse(&stored.input, 65536).map_err(|_| DENIED)?;
@@ -128,7 +129,7 @@ impl AndroidAgentHost {
     fn sender_lock(&self) -> Result<File, String> {
         let path = self.private_root.join(format!(
             "opencode-send-{}.lock",
-            self.scope.service_store_id
+            self.scope()?.service_store_id
         ));
         crate::job_store::journal::node(&path, false)?;
         let file = OpenOptions::new()
@@ -147,21 +148,22 @@ impl AndroidAgentHost {
         local: &str,
         original: Option<&str>,
     ) -> Result<(AndroidTurnJournal, StoredPlan, TurnPlan), String> {
+        let scope = self.scope()?;
         let core = CoreHost::open_installed(&self.projects_root)?;
-        let upstream = resolve_session(&self.host, &core, &self.private_root, &self.scope, local)?;
+        let upstream = resolve_session(&self.host, &core, &self.private_root, scope, local)?;
         let install = self.host.read_installation()?;
         let journal =
-            AndroidTurnJournal::open(&core, &self.private_root, &install.installed, &self.scope)?;
+            AndroidTurnJournal::open_existing(&core, &self.private_root, &install.installed, scope)?;
         let (id, start) = match original {
             Some(start) => (journal.session_plan(&upstream, start)?, start.to_owned()),
             None => journal.session_start(&upstream)?,
         };
-        let stored = AndroidPlanStore::open(&core, &self.private_root)?.load_for_recovery(&id)?;
+        let stored = AndroidPlanStore::open_existing(&core, &self.private_root)?.load_for_recovery(&id)?;
         if stored.plan.local_session_id != local
             || stored.plan.upstream_session_id != upstream
-            || stored.plan.binding.project_id != self.scope.project_id
-            || stored.plan.binding.local_principal_id != self.scope.local_principal_id
-            || stored.plan.binding.service_store_id != self.scope.service_store_id
+            || stored.plan.binding.project_id != scope.project_id
+            || stored.plan.binding.local_principal_id != scope.local_principal_id
+            || stored.plan.binding.service_store_id != scope.service_store_id
         {
             return Err(wire::SCOPE_MISMATCH.into());
         }
@@ -175,6 +177,41 @@ impl AndroidAgentHost {
         Ok((journal, stored, plan))
     }
 
+    /// 进程重启后仅凭原启动号定位已经发布的结果。不接收本地会话号、提示或模型凭据，
+    /// 不重放请求，不补写结果，调用方只得到当前工程内可展示的消息与原回执。
+    pub fn read_published(
+        &self, start: Uuid,
+    ) -> Result<(TurnSummary, Vec<crate::opencode_session::ProjectedMessage>), String> {
+        let original = start.to_string();
+        let local = {
+            let core = CoreHost::open_installed(&self.projects_root)?;
+            let installation = self.host.read_installation()?;
+            self.host.check_turn_installation(&installation)?;
+            let journal = AndroidTurnJournal::open_existing(
+                &core, &self.private_root, &installation.installed, self.scope()?,
+            )?;
+            let id = journal.original_plan_id(&original)?;
+            let plans = AndroidPlanStore::open_existing(&core, &self.private_root)?;
+            let stored = plans.load_for_recovery(&id)?;
+            if stored.plan.plan_hash()? != journal.lookup_start(&original)?.plan_hash {
+                return Err(wire::IDENTITY_MISMATCH.into());
+            }
+            stored.plan.local_session_id
+        };
+        let (journal, _, plan) = self.saved_turn(&local, Some(&original))?;
+        let turn = journal.verify_existing(&plan)?;
+        if turn.phase != "succeeded" || turn.start_request_id != original {
+            return Err(wire::NOT_FOUND.into());
+        }
+        let mut session = self.open_session().map_err(|error| error.code)?;
+        let messages = session.read_published_turn(
+            &local, &plan.user_message_id,
+            turn.assistant_message_id.as_deref().ok_or(wire::NOT_FOUND)?,
+            &plan.user_text, turn.result_hash.as_deref().ok_or(wire::NOT_FOUND)?,
+        )?;
+        Ok((turn, messages))
+    }
+
     /// 原号恢复绝不走 HTTP，包括已过期计划。结果落库后中断，只允许补写未发布的助手消息。
     fn recover(&self, request: &Request, local: &str, text: &str) -> Result<Value, String> {
         let (mut journal, stored, plan) =
@@ -182,6 +219,36 @@ impl AndroidAgentHost {
         if plan.start_request_id != request.request_id.to_string() || plan.user_text != text {
             return Err(wire::CONFLICT.into());
         }
+        let turn = self.reconcile_turn(local, &mut journal, &stored, &plan)?;
+        Ok(response(request, local, &turn))
+    }
+
+    /// 查询和首轮发送持有同一把锁。只能补写已入账的结果，不能抢占正在外发的调用。
+    pub(super) fn check_turn(
+        &self, request: &Request, local: &str, original: &str,
+    ) -> Result<Value, String> {
+        let _lock = self.sender_lock()?;
+        let (mut journal, stored, plan) = self.saved_turn(local, Some(original))?;
+        if plan.start_request_id != original {
+            return Err(wire::CONFLICT.into());
+        }
+        let turn = self.reconcile_turn(local, &mut journal, &stored, &plan)?;
+        let mut value = response(request, local, &turn);
+        if turn.phase == "succeeded" {
+            let mut session = self.open_session().map_err(|e| e.code)?;
+            let messages = session.read_published_turn(
+                local, &plan.user_message_id,
+                turn.assistant_message_id.as_deref().ok_or(wire::NOT_FOUND)?,
+                &plan.user_text, turn.result_hash.as_deref().ok_or(wire::NOT_FOUND)?,
+            )?;
+            value["data"]["messages"] = super::message_page(messages);
+        }
+        Ok(value)
+    }
+
+    fn reconcile_turn(
+        &self, local: &str, journal: &mut AndroidTurnJournal, stored: &StoredPlan, plan: &TurnPlan,
+    ) -> Result<TurnSummary, String> {
         let key = plan.key();
         let phase = journal.read_model(&key)?.0.phase;
         if phase == ModelPhase::InFlight {
@@ -192,15 +259,15 @@ impl AndroidAgentHost {
         }
         if phase != ModelPhase::Cancelled && phase != ModelPhase::Queued {
             let mut session = self.open_session().map_err(|e| e.code)?;
-            session.inspect_turn(&mut journal, &plan, local, false)?;
+            session.inspect_turn(journal, plan, local, false)?;
         }
         if phase == ModelPhase::Succeeded
             && !journal.is_stopped(&key)?
             && !journal.result_published(&key)?
         {
-            self.finish_stage(&mut journal, &stored, &plan)?;
+            self.finish_stage(journal, stored, plan)?;
         }
-        Ok(response(request, local, &journal.verify_existing(&plan)?))
+        journal.verify_existing(plan)
     }
 
     /// 查询用宿主分配的持久事件号。不得把隔离端两条写入标记当成用户的计费或取消事件。

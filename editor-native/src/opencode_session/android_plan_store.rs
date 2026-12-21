@@ -50,18 +50,28 @@ pub struct AndroidPlanStore {
 
 impl AndroidPlanStore {
     pub fn open(core: &CoreHost, private_root: &Path) -> Result<Self> {
+        Self::open_mode(core, private_root, true)
+    }
+
+    pub(crate) fn open_existing(core: &CoreHost, private_root: &Path) -> Result<Self> {
+        Self::open_mode(core, private_root, false)
+    }
+
+    fn open_mode(core: &CoreHost, private_root: &Path, create: bool) -> Result<Self> {
         let lease = directory_lease(private_root)?;
         for filename in [DB_NAME, "plans-v1.sqlite-journal"] {
-            node(&private_root.join(filename), false)?;
+            if !node(&private_root.join(filename), false)? && filename == DB_NAME && !create {
+                return Err(wire::NOT_FOUND.into());
+            }
         }
         let db = Sqlite::open(
             SqliteApi::from_provider(core.sqlite_provider()?)?,
-            &private_root.join(DB_NAME), true, false,
+            &private_root.join(DB_NAME), create, false,
         )?;
         db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;")?;
         db.transaction(|db| {
             match (scalar(db, "PRAGMA application_id")?, scalar(db, "PRAGMA user_version")?) {
-                (0, 0) if scalar(db, "SELECT COUNT(*) FROM sqlite_schema")? == 0 => {
+                (0, 0) if create && scalar(db, "SELECT COUNT(*) FROM sqlite_schema")? == 0 => {
                     db.exec(SCHEMA)?;
                     db.exec(&format!("PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version=1;"))?;
                 }

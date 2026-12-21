@@ -31,6 +31,7 @@ pub struct AndroidStoreSession {
     journal: AndroidCreateJournal,
     _callback: Global<JObject<'static>>,
     queue: CallbackQueue,
+    turn_installation: Result<()>,
     pub epoch: wire::VerifiedEpoch,
     pub identity: String,
 }
@@ -43,15 +44,46 @@ pub fn connect_store(
     private_root: &Path,
     scope: &wire::HandshakeScope,
 ) -> Result<AndroidStoreSession> {
+    connect_mode(host, core, private_root, scope, true)
+}
+
+/// 已有会话的读取和任务对账不允许重新初始化数据库。
+pub(crate) fn connect_existing(
+    host: &AndroidBinderHost,
+    core: &CoreHost,
+    private_root: &Path,
+    scope: &wire::HandshakeScope,
+) -> Result<AndroidStoreSession> {
+    connect_mode(host, core, private_root, scope, false)
+}
+
+fn connect_mode(
+    host: &AndroidBinderHost,
+    core: &CoreHost,
+    private_root: &Path,
+    scope: &wire::HandshakeScope,
+    initialize: bool,
+) -> Result<AndroidStoreSession> {
     let installation = host.read_installation()?;
-    let store = AndroidImageStore::open(
-        core,
-        private_root,
-        &installation.installed,
-        scope,
-        &installation.technical.migrations_hash,
-    )?;
-    let journal = AndroidCreateJournal::open(core, private_root, &installation.installed, scope)?;
+    let journal = if initialize {
+        AndroidCreateJournal::open(core, private_root, &installation.installed, scope)?
+    } else {
+        AndroidCreateJournal::open_existing(core, private_root, &installation.installed, scope)?
+    };
+    // 只要有过创建意图，缺失映像就意味着存储损坏。拒绝用新的空映像覆盖历史。
+    let can_initialize = initialize && !journal.has_creates()?;
+    let open_store = if can_initialize {
+        AndroidImageStore::open
+    } else if initialize {
+        AndroidImageStore::upgrade_existing
+    } else {
+        AndroidImageStore::open_existing
+    };
+    let store = open_store(core, private_root, &installation.installed, scope,
+        &installation.technical.migrations_hash)?;
+    if !can_initialize && store.committed_head()?.is_none() {
+        return Err(wire::UNAVAILABLE.into());
+    }
     let identity = identity(&installation.installed, scope)?;
     let transport = Arc::new(host.connect_store_transport(&installation.installed, &installation.runtime_filename)?);
     let handshake_id = request_id();
@@ -109,6 +141,7 @@ pub fn connect_store(
     queue.arm(prepare_deadline)?;
     let prepare_id = request_id();
     let head = match store.committed_head()? {
+        None if !can_initialize => return Err(wire::UNAVAILABLE.into()),
         None => {
             let (mut prepare, request) = InitPreparation::start(
                 &authority, &store, &prepare_id, prepare_deadline,
@@ -140,6 +173,8 @@ pub fn connect_store(
         return Err(wire::IDENTITY_MISMATCH.into());
     }
     let mut session = AndroidStoreSession {
+        // 旧代安装继续提供五方法。模型通路在绑定第二个 Binder 之前必须独立验真。
+        turn_installation: host.check_turn_installation(&installation),
         transport,
         authority,
         store,
@@ -232,7 +267,7 @@ impl AndroidStoreSession {
         }
     }
 
-    fn reconcile_create(
+    pub(crate) fn reconcile_create(
         &mut self,
         original_request_id: &str,
         local_session_id: &str,
@@ -347,12 +382,45 @@ impl AndroidStoreSession {
         Ok(state)
     }
 
-    /// 回读只接受 journal 已核对的上游映射；内联和管道都重新校验归属与页摘要。
     pub fn read_messages(
         &mut self,
         local_session_id: &str,
         limit: u16,
     ) -> Result<Vec<super::ProjectedMessage>> {
+        project_page(&self.read_message_page(local_session_id, limit)?)
+    }
+
+    /// 只在同一份已核原始页上确认本轮，再返回整页纯文本。旧轮次不在最近 100 条时
+    /// 返回未找到，禁止按尾条位置、相同提问或投影后的数组下标猜测关联。
+    pub(crate) fn read_published_turn(
+        &mut self,
+        local: &str,
+        user_id: &str,
+        assistant_id: &str,
+        user_text: &str,
+        result_hash: &str,
+    ) -> Result<Vec<super::ProjectedMessage>> {
+        self.turn_installation.clone()?;
+        if user_id == assistant_id {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        let page = self.read_message_page(local, 100)?;
+        let user = published_message_text(&page, user_id, "user", None)?;
+        let assistant = published_message_text(&page, assistant_id, "assistant", Some(user_id))?;
+        let result = super::android_store_binder::encode(&json!({"proposalJson": assistant}))?;
+        if user != user_text || crate::job_store::digest(&result) != result_hash {
+            return Err(wire::IDENTITY_MISMATCH.into());
+        }
+        project_page(&page)
+    }
+
+    /// 回读只接受 journal 已核对的上游映射。内联和管道共用 wire 的归属、
+    /// 消息与段落 ID 唯一性校验，未投影的原始页只在本模块内使用。
+    fn read_message_page(
+        &mut self,
+        local_session_id: &str,
+        limit: u16,
+    ) -> Result<Vec<serde_json::Value>> {
         self.journal.check_binding(&self.identity)?;
         let known_upstream = self.journal.upstream(local_session_id)?;
         let outer_request_id = request_id();
@@ -407,7 +475,7 @@ impl AndroidStoreSession {
             }
             _ => return Err(wire::INVALID_REQUEST.into()),
         };
-        super::message_projection::project_bounded(&messages, super::android_turn_broker_wire::MAX_PIPE_BYTES).map_err(|error| format!("read-project:{error}"))
+        Ok(messages)
     }
 
     pub fn health(&mut self) -> Result<()> {
@@ -424,6 +492,41 @@ impl AndroidStoreSession {
         self.transport.check_current(deadline)?;
         self.authority.still_attached()
     }
+}
+
+fn project_page(messages: &[serde_json::Value]) -> Result<Vec<super::ProjectedMessage>> {
+    super::message_projection::project_bounded(messages, super::android_turn_broker_wire::MAX_PIPE_BYTES)
+        .map_err(|error| format!("read-project:{error}"))
+}
+
+fn published_message_text<'a>(
+    page: &'a [serde_json::Value],
+    id: &str,
+    role: &str,
+    parent: Option<&str>,
+) -> Result<&'a str> {
+    let message = page.iter()
+        .find(|message| message["info"]["id"].as_str() == Some(id))
+        .ok_or(wire::NOT_FOUND)?;
+    let info = &message["info"];
+    let parent_matches = match parent {
+        Some(user_id) => info["parentID"].as_str() == Some(user_id),
+        None => info.get("parentID").is_none(),
+    };
+    if info["role"].as_str() != Some(role) || !parent_matches {
+        return Err(wire::IDENTITY_MISMATCH.into());
+    }
+    // 当前 worker 为本轮两条消息各写一段原文。多段拼接会凭空插入换行，
+    // 合成段也不会进入页面，二者都不能作为本轮正文的凭据。
+    let [part] = message["parts"].as_array().ok_or(wire::INVALID_REQUEST)?.as_slice() else {
+        return Err(wire::INVALID_REQUEST.into());
+    };
+    if part["type"] != "text" || part.get("synthetic").is_some_and(|flag| flag.as_bool() != Some(false)) {
+        return Err(wire::INVALID_REQUEST.into());
+    }
+    part["text"].as_str()
+        .filter(|text| !text.trim().is_empty() && !text.contains('\0'))
+        .ok_or_else(|| wire::INVALID_REQUEST.into())
 }
 
 impl Drop for AndroidStoreSession {
@@ -652,5 +755,5 @@ pub(crate) fn resolve_session(
     local_id: &str,
 ) -> Result<String> {
     let installation = host.read_installation()?;
-    AndroidCreateJournal::open(core, private_root, &installation.installed, scope)?.upstream(local_id)
+    AndroidCreateJournal::open_existing(core, private_root, &installation.installed, scope)?.upstream(local_id)
 }

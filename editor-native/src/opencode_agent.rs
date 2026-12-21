@@ -92,6 +92,13 @@ pub enum Method {
         local_session_id: Uuid,
         text: String,
     },
+    /// 编辑器内部按原号对账。和发送方法分离，禁止因点击查询获得新的模型调用权。
+    #[cfg(target_os = "android")]
+    CheckOriginal {
+        local_session_id: Uuid,
+        original_request_id: Uuid,
+        creating: bool,
+    },
     ReadSession {
         local_session_id: Uuid,
         limit: u16,
@@ -196,6 +203,7 @@ pub fn discover(private_root: &std::path::Path) -> Result<Capabilities, Failure>
 pub struct Controller {
     input: mpsc::Sender<Request>,
     output: mpsc::Receiver<Response>,
+    disconnected: bool,
 }
 
 impl Controller {
@@ -242,7 +250,7 @@ impl Controller {
                 }
             }
         });
-        Self { input, output }
+        Self { input, output, disconnected: false }
     }
 
     /// 只有确认没有入队时才返回 not_submitted；入队后的失联由调用方按原请求对账。
@@ -254,10 +262,21 @@ impl Controller {
 
     pub fn poll(&mut self) -> Vec<Response> {
         let mut responses = Vec::new();
-        while let Ok(response) = self.output.try_recv() {
-            responses.push(response);
+        loop {
+            match self.output.try_recv() {
+                Ok(response) => responses.push(response),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.disconnected = true;
+                    break;
+                }
+            }
         }
         responses
+    }
+
+    pub fn disconnected(&self) -> bool {
+        self.disconnected
     }
 }
 

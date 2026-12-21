@@ -169,6 +169,7 @@ impl AndroidStoreSession {
         expires: i64,
     ) -> Result<()> {
         plan.validate().map_err(|e| format!("turn-plan:{e}"))?;
+        self.turn_installation.clone()?;
         journal.check_binding(&self.identity)?;
         if self.journal.upstream(local)? != plan.upstream_session_id {
             return Err(wire::SCOPE_MISMATCH.into());
@@ -311,6 +312,7 @@ impl AndroidStoreSession {
         local: &str,
         stop: bool,
     ) -> Result<()> {
+        self.turn_installation.clone()?;
         journal.check_binding(&self.identity)?;
         if self.journal.upstream(local)? != plan.upstream_session_id {
             return Err(wire::SCOPE_MISMATCH.into());

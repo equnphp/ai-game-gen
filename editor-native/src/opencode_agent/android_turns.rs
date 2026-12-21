@@ -68,19 +68,20 @@ impl AndroidAgentHost {
         &self,
         plan_id: &str,
     ) -> Result<(AndroidTurnJournal, StoredPlan), String> {
+        let scope = self.scope()?;
         let core = CoreHost::open_installed(&self.projects_root)?;
         let installation = self.host.read_installation()?;
         let journal = AndroidTurnJournal::open(
             &core,
             &self.private_root,
             &installation.installed,
-            &self.scope,
+            scope,
         )?;
         let plans = AndroidPlanStore::open(&core, &self.private_root)?;
         let stored = plans.load(plan_id, now())?;
-        if stored.plan.binding.local_principal_id != self.scope.local_principal_id
-            || stored.plan.binding.project_id != self.scope.project_id
-            || stored.plan.binding.service_store_id != self.scope.service_store_id
+        if stored.plan.binding.local_principal_id != scope.local_principal_id
+            || stored.plan.binding.project_id != scope.project_id
+            || stored.plan.binding.service_store_id != scope.service_store_id
         {
             return Err(wire::SCOPE_MISMATCH.into());
         }
@@ -310,13 +311,28 @@ impl AndroidAgentHost {
                 .is_some_and(|id| id.starts_with("msg_") && id.len() <= 256)
             || !data["inputTokens"]
                 .as_u64()
-                .is_some_and(|n| (1..=131072).contains(&n))
+                .is_some_and(|n| (1..=32768).contains(&n))
             || !data["outputTokens"]
                 .as_u64()
-                .is_some_and(|n| (1..=128).contains(&n))
+                .is_some_and(|n| (1..=512).contains(&n))
             || !data["proposalJson"].as_str().is_some_and(|text| {
                 !text.trim().is_empty() && text.len() <= 8192 && !text.contains('\0')
             })
+        {
+            return Err(wire::INVALID_REQUEST.into());
+        }
+        // 外部编程任务只接受这个固定移动靶的结构。额外文本、命令和跨任务内容均不发布。
+        let target = crate::core_host::wire::parse(
+            data["proposalJson"].as_str().ok_or(wire::INVALID_REQUEST)?.as_bytes(), 8192,
+        ).map_err(|_| wire::INVALID_REQUEST)?;
+        crate::core_host::wire::shape(&target, &["name", "position", "speed", "score"])
+            .map_err(|_| wire::INVALID_REQUEST)?;
+        if !target["name"].as_str().is_some_and(|name|
+            !name.trim().is_empty() && name.chars().count() <= 24 && !name.chars().any(char::is_control))
+            || !target["position"].as_array().is_some_and(|xyz|
+                xyz.len() == 3 && xyz.iter().all(|n| n.as_i64().is_some_and(|i| i32::try_from(i).is_ok())))
+            || !target["speed"].as_u64().is_some_and(|n| (1..=5).contains(&n))
+            || !target["score"].as_u64().is_some_and(|n| (1..=1_000_000).contains(&n))
         {
             return Err(wire::INVALID_REQUEST.into());
         }

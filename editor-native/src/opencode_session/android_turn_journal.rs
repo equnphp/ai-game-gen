@@ -177,20 +177,45 @@ impl AndroidTurnJournal {
         installed: &wire::InstalledBinding,
         scope: &wire::HandshakeScope,
     ) -> Result<Self> {
+        Self::open_mode(core, private_root, installed, scope, true)
+    }
+
+    /// 原号查询查缺即返回，禁止重建日志或给新代安装分配轮次。
+    pub(crate) fn open_existing(
+        core: &CoreHost,
+        private_root: &Path,
+        installed: &wire::InstalledBinding,
+        scope: &wire::HandshakeScope,
+    ) -> Result<Self> {
+        Self::open_mode(core, private_root, installed, scope, false)
+    }
+
+    fn open_mode(
+        core: &CoreHost,
+        private_root: &Path,
+        installed: &wire::InstalledBinding,
+        scope: &wire::HandshakeScope,
+        create: bool,
+    ) -> Result<Self> {
         let identity = identity(installed, scope)?;
         let directory = directory_lease(private_root)?;
         for filename in [DB_NAME, "opencode-android-turns-v1.sqlite-journal"] {
-            node(&private_root.join(filename), false)?;
+            if !node(&private_root.join(filename), false)? && filename == DB_NAME && !create {
+                return Err(wire::NOT_FOUND.into());
+            }
         }
         let db = Sqlite::open(
             SqliteApi::from_provider(core.sqlite_provider()?)?,
             &private_root.join(DB_NAME),
-            true,
+            create,
             false,
         )?;
         db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;")?;
         db.transaction(|db| {
             let version = scalar(db, "PRAGMA user_version", &[])?;
+            if !create && version != 4 {
+                return Err(wire::UNAVAILABLE.into());
+            }
             match (scalar(db, "PRAGMA application_id", &[])?, version) {
                 (0, 0) if scalar(db, "SELECT COUNT(*) FROM sqlite_schema", &[])? == 0 => {
                     db.exec(BASE_SCHEMA)?;
@@ -212,7 +237,7 @@ impl AndroidTurnJournal {
                 std::slice::from_ref(&slot),
             )?;
             match rows.as_slice() {
-                [] => db.run(
+                [] if create => db.run(
                     "INSERT INTO turn_scope(store_id,binding) VALUES(?,?)",
                     &[slot, json!(identity)],
                 ),
@@ -568,6 +593,19 @@ impl AndroidTurnJournal {
             return Err(wire::CONFLICT.into());
         }
         Ok(key)
+    }
+
+    /// 重启后不依赖最近一次会话。这里只返回当前持久槽内的候选计划，调用方仍须复核原始授权与消息。
+    pub(crate) fn original_plan_id(&self, start: &str) -> Result<String> {
+        if !uuid_text(start) { return Err(wire::INVALID_REQUEST.into()); }
+        let rows = self.db.query(
+            "SELECT plan_id FROM turn WHERE store_id=? AND start_request_id=?",
+            &[self.slot(), json!(start)],
+        )?;
+        let [row] = rows.as_slice() else { return Err(wire::NOT_FOUND.into()); };
+        let id = text(&row[0])?;
+        if !uuid_text(&id) { return Err(wire::UNAVAILABLE.into()); }
+        Ok(id)
     }
 
     pub fn lookup_start(&self, start_request_id: &str) -> Result<ModelKey> {

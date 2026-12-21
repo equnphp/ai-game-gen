@@ -82,7 +82,6 @@ public final class OfflineStoreControl {
         require(current != null && current.attached, STALE);
         String binding = current.bindingHash;
         require(current == turnSession(uid, epoch, binding), STALE);
-        current.requireTurnWorker();
         return binding;
     }
 
@@ -92,6 +91,8 @@ public final class OfflineStoreControl {
         require(uid == current.ownerUid && current.bindingHash.equals(bindingHash), SCOPE);
         current.assets.verifyCaller(context, uid);
         current.requireActive();
+        // 首次合法轮次调用才读取扩展，作用域查询及复验也必须经过同一入口。
+        current.requireTurnWorker();
         return current;
     }
 
@@ -101,7 +102,6 @@ public final class OfflineStoreControl {
             String task, Map<String, Object> params, byte[] result, long deadlineNanos) throws IOException {
         require(Looper.myLooper() != Looper.getMainLooper() && uuid(requestId) && params != null, INVALID);
         StoreSession session = turnSession(uid, epoch, bindingHash);
-        session.requireTurnWorker();
         long now = System.nanoTime();
         long remaining = Math.min(deadlineNanos - now, TimeUnit.SECONDS.toNanos(15));
         require(remaining > 0, TIMEOUT);
