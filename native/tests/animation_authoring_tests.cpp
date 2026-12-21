@@ -129,6 +129,21 @@ int main(int argc, char** argv) {
         const auto dir = std::filesystem::absolute(argv[1]) / ("animation-author-" + random_uuid());
         std::filesystem::create_directories(dir);
         Harness h(dir.string());
+        // 无正文的类型查询也必须认出动画文档，不能阻断同目录下的地图等其他文档。
+        const auto catalog = h.data(request("schema.catalog.list", {{"after",nullptr},{"limit",100}}));
+        const auto clip_info = h.data(request("schema.describe", {{"kind","animation.clip"},{"schemaVersion",1}}));
+        check(clip_info.at("schemaHash")==hash(clip_info.at("schemaJson").dump()) &&
+              clip_info.at("mutablePaths")==Json::array({"/durationTicks","/events","/loop","/tracks"}) &&
+              clip_info.at("referenceRules").size()==2, "动画目录缺少写路径或目标引用");
+        int clips=0, maps=0;
+        for(const auto& row:catalog.at("items")) {
+            if(row.at("kind")=="animation.clip" && row.at("schemaVersion")==1) {
+                ++clips;
+                check(row.at("schemaHash")==clip_info.at("schemaHash"),"动画目录与描述不一致");
+            }
+            if(row.at("kind")=="map.navigation" && row.at("schemaVersion")==1)++maps;
+        }
+        check(clips==1 && maps==1, "动画和地图必须在同一个作者目录中可见");
         auto created = h.data(request("project.create", {{"directory", "Author.ggproject"}, {"name", "动画作者测试"},
             {"projectId", random_uuid()}, {"defaultSceneId", random_uuid()}, {"settingsId", random_uuid()}, {"authoringMode", "2d"}}));
         const std::string project = created.at("projectId"), scene = created.at("entrySceneId");

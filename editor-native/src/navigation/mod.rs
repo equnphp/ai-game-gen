@@ -1,6 +1,6 @@
 //! RPG 点地移动与 FPS 追击复用基础寻路。路线跟随器不读取时钟；暂停、重开由世界控制。
 pub mod grid;
-use grid::{Access, Cell, route, search};
+use grid::{Access, Cell, MAX_STATES, route, search};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Travel {
     Idle,
@@ -16,6 +16,7 @@ pub struct Walker {
     access: Vec<Access>,
     keyed: bool,
     current: Cell,
+    returning_from: Option<Cell>,
     goal: Option<Cell>,
     path: Vec<Cell>,
     next: usize,
@@ -33,6 +34,7 @@ impl Walker {
             access: Vec::new(),
             keyed: false,
             current: spawn,
+            returning_from: None,
             goal: None,
             path: vec![spawn],
             next: 1,
@@ -43,7 +45,8 @@ impl Walker {
     }
     /// 由玩法显式启用通用钥匙规则。只在真实走到钥匙格时获得能力，规划和取消都不会先行拾取。
     pub fn with_access(mut self, access: Vec<Access>) -> Option<Self> {
-        if access.len() != self.costs.len() {
+        if access.len() != self.costs.len() || access.len() > MAX_STATES / 2 || self.goal.is_some()
+        {
             return None;
         }
         let start = self.current.1 * self.size.0 + self.current.0;
@@ -62,7 +65,7 @@ impl Walker {
     }
     pub fn segment(&self) -> (Cell, Cell, f32) {
         (
-            self.current,
+            self.returning_from.unwrap_or(self.current),
             self.path.get(self.next).copied().unwrap_or(self.current),
             self.fraction,
         )
@@ -71,6 +74,7 @@ impl Walker {
         &self.path[self.next..]
     }
     pub fn cancel(&mut self) {
+        self.returning_from = None;
         self.goal = None;
         self.state = Travel::Idle;
         self.path.clear();
@@ -80,6 +84,12 @@ impl Walker {
     }
     // 交互对象（箱、门）不可直接站立。只到代价最低的相邻可站格，不伪造已经开门或到达物体。
     pub fn walk_to(&mut self, goal: Cell, interaction: bool) -> Travel {
+        let (from, to, t) = self.segment();
+        let (partial, progress) = if self.returning_from.is_some() {
+            (from, 1. - t)
+        } else {
+            (to, t)
+        };
         self.cancel();
         self.interaction = interaction;
         let (w, h) = self.size;
@@ -123,6 +133,17 @@ impl Walker {
         if let Some(path) = planned {
             self.path = path;
             self.goal = Some(goal);
+            // 同方向改点保留已走距离。转弯时沿已走的线段退回上一个格心，
+            // 不能瞬移、斜切墙角，或把尚未走到的钥匙格当作到达。
+            if progress > 0. {
+                if self.path.get(1) == Some(&partial) {
+                    self.fraction = progress;
+                } else {
+                    self.returning_from = Some(partial);
+                    self.next = 0;
+                    self.fraction = 1. - progress;
+                }
+            }
             self.state = if self.next < self.path.len() {
                 Travel::Moving
             } else if interaction {
@@ -154,8 +175,8 @@ impl Walker {
             return self.state;
         }
         while self.state == Travel::Moving && distance > 0. {
-            let target = self.path[self.next];
-            let length = if self.current.0 != target.0 && self.current.1 != target.1 {
+            let (from, target, _) = self.segment();
+            let length = if from.0 != target.0 && from.1 != target.1 {
                 std::f32::consts::SQRT_2
             } else {
                 1.
@@ -167,6 +188,7 @@ impl Walker {
             }
             distance -= left;
             self.current = target;
+            self.returning_from = None;
             self.keyed |= self.access.get(target.1 * self.size.0 + target.0) == Some(&Access::Key);
             self.next += 1;
             self.fraction = 0.;
@@ -273,5 +295,41 @@ mod tests {
         p.advance(5.);
         assert!(p.has_key());
         assert_eq!(p.cell(), (6, 0));
+    }
+
+    #[test]
+    fn retarget_does_not_teleport_or_claim_key() {
+        use Access::*;
+        let mut w = Walker::new((3, 2), vec![1; 6], (0, 0), false)
+            .unwrap()
+            .with_access(vec![Open, Key, Open, Open, Open, Open])
+            .unwrap();
+        w.walk_to((2, 0), false);
+        w.advance(0.75);
+        w.walk_to((1, 0), false);
+        assert_eq!(w.segment(), ((0, 0), (1, 0), 0.75));
+        w.walk_to((0, 1), false);
+        assert_eq!(w.segment(), ((1, 0), (0, 0), 0.25));
+        w.advance(0.25);
+        w.walk_to((1, 0), false);
+        assert_eq!(w.segment(), ((0, 0), (1, 0), 0.5));
+        w.walk_to((0, 0), false);
+        assert_eq!(w.advance(0.5), Travel::Arrived);
+        assert!(!w.has_key());
+        w.walk_to((0, 1), false);
+        assert_eq!(w.advance(1.), Travel::Arrived);
+    }
+    #[test]
+    fn replan_same_first_edge_keeps_progress() {
+        let mut w = Walker::new((4, 2), vec![1; 8], (0, 0), false).unwrap();
+        w.walk_to((3, 0), false);
+        w.advance(0.5);
+        w.change((3, 1), 0);
+        assert_eq!(w.segment(), ((0, 0), (1, 0), 0.5));
+        w.change((1, 0), 0);
+        assert_eq!(w.remaining()[..2], [(0, 0), (0, 1)]);
+        assert_eq!(w.advance(0.5), Travel::Moving);
+        assert_eq!(w.cell(), (0, 0));
+        assert_eq!(w.advance(10.), Travel::Arrived);
     }
 }

@@ -625,6 +625,23 @@ Json describe_model(const std::string& kind,int version) {
         {"registeredImportProfiles",import_profiles().at("profiles")},{"processorAvailable",false},
         {"semanticRuleIds",{"asset.provenance.1",path_key_version}},{"referenceRules",Json::array()},
         {"limits",{{"bytes",262144}}}};
+    // 目录请求只有 kind 和版本。动画处理器要求对象正文，不能让空的类型探针
+    // 落到普通文档分支，导致整个目录（包括地图）无法读取。真实文档仍走完整校验。
+    if(kind=="animation.clip" && version==1) {
+        require(animation_model::available(),"UNSUPPORTED_SCHEMA");
+        auto result=animation_model::describe();
+        const auto& clip=animation_clip_schema();
+        const auto& registration=animation_registry::registration();
+        const auto& paths=registration.at("document").at("mutablePaths");
+        Json refs=Json::array();
+        for(const auto& ref:registration.at("references"))
+            if(ref.at("from")=="animation.clip@1")refs.push_back(ref);
+        result.update({{"schemaJson",clip},{"schemaHash",hash(clip.dump())},{"mutablePaths",paths},
+                       {"mutationPaths",{{"set_field",paths},{"remove_field",Json::array()}}},
+                       {"componentTypes",Json::array()},{"runtimeProfiles",Json::array()},{"writerProfiles",Json::array()},
+                       {"referenceRules",refs},{"limits",{{"bytes",1048576},{"operations",64}}}});
+        return result;
+    }
     Document document;document.kind=kind;document.schema=version;
     const auto* schema=descriptor(document);require(schema,"UNSUPPORTED_SCHEMA");
     const auto& root=schema_root(document);
