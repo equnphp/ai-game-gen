@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 #[path = "map_receipt.rs"]
 mod map_receipt;
+#[path = "map_playback.rs"]
+pub(crate) mod playback;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdoptionState {
@@ -21,7 +23,7 @@ pub enum AdoptionState {
     Unavailable,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Observation {
     pub scope: Scope,
     pub token: String,

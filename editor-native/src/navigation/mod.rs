@@ -95,6 +95,12 @@ impl Walker {
         let (w, h) = self.size;
         let (x, y) = goal;
         self.state = Travel::Blocked;
+        // 无路径也保留当前的连续位置。退回到已提交格心后仍报告阻挡，不触发到达和拾取。
+        if progress > 0. {
+            self.returning_from = Some(partial);
+            self.next = 0;
+            self.fraction = 1. - progress;
+        }
         if x >= w || y >= h {
             return self.state;
         }
@@ -133,6 +139,8 @@ impl Walker {
         if let Some(path) = planned {
             self.path = path;
             self.goal = Some(goal);
+            self.returning_from = None;
+            self.next = 1;
             // 同方向改点保留已走距离。转弯时沿已走的线段退回上一个格心，
             // 不能瞬移、斜切墙角，或把尚未走到的钥匙格当作到达。
             if progress > 0. {
@@ -174,7 +182,7 @@ impl Walker {
         if !distance.is_finite() || distance <= 0. {
             return self.state;
         }
-        while self.state == Travel::Moving && distance > 0. {
+        while (self.state == Travel::Moving || self.returning_from.is_some()) && distance > 0. {
             let (from, target, _) = self.segment();
             let length = if from.0 != target.0 && from.1 != target.1 {
                 std::f32::consts::SQRT_2
@@ -189,6 +197,11 @@ impl Walker {
             distance -= left;
             self.current = target;
             self.returning_from = None;
+            if self.state == Travel::Blocked {
+                self.next = self.path.len();
+                self.fraction = 0.;
+                break;
+            }
             self.keyed |= self.access.get(target.1 * self.size.0 + target.0) == Some(&Access::Key);
             self.next += 1;
             self.fraction = 0.;
@@ -333,3 +346,7 @@ mod tests {
         assert_eq!(w.advance(10.), Travel::Arrived);
     }
 }
+
+#[cfg(test)]
+#[path = "route_oracle_tests.rs"]
+mod route_oracle_tests;

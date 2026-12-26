@@ -105,9 +105,7 @@ pub(super) fn grid(
     if let Some(play) = play.as_deref_mut() {
         let active = editable && ui.input(|i| i.focused);
         let dt = ui.input(|i| i.unstable_dt);
-        if active && dt < 0.3 {
-            play.step(dt.min(0.1));
-        }
+        play.step(if active { dt } else { -1. });
         if active && !play.actor.remaining().is_empty() {
             ui.ctx().request_repaint();
         }

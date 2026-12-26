@@ -51,6 +51,7 @@ pub struct Workspace {
     parsed: Preview,
     center_preview: bool,
     walking: Option<map_walk::Play>,
+    terrain_reply: Option<Receiver<Result<crate::map_adoption::playback::Terrain, String>>>,
     job: Option<Receiver<Result<Reply, String>>>,
     readable: bool,
     error: Option<(&'static str, String)>,
@@ -87,6 +88,7 @@ impl Workspace {
             parsed: Preview::read(&form),
             center_preview:false,
             walking: None,
+            terrain_reply: None,
             clean: form.clone(),
             form,
             token: None,
@@ -111,7 +113,7 @@ impl Workspace {
         self.form != self.clean
     }
     pub fn blocks_close(&self) -> bool {
-        self.job.is_some() || self.dirty()
+        self.job.is_some() || self.terrain_reply.is_some() || self.dirty()
     }
 
     fn saved_token(&self) -> Option<&str> {
@@ -185,6 +187,26 @@ impl Workspace {
             && observation.token == token
             && observation.head == head)
             .then_some(&observation.state)
+    }
+
+    // 读取结束前用户可能换稿。仅当前作用域与回执完全相同才接纳结果，不降级成草稿试玩。
+    fn receive_terrain(&mut self, current: Option<&Observation>) {
+        let Some(rx) = self.terrain_reply.as_ref() else { return };
+        let result = match rx.try_recv() {
+            Ok(data) => data,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("MAP_PREVIEW_DISCONNECTED".into()),
+        };
+        self.terrain_reply = None;
+        let loaded = result.and_then(|terrain| {
+            if current != Some(&terrain.source) { return Err("MAP_PREVIEW_CHANGED".into()); }
+            map_walk::Play::start(&self.parsed, self.form.isometric, &self.scope.draft, Some(terrain))
+                .ok_or_else(|| "MAP_PREVIEW_INVALID".into())
+        });
+        match loaded {
+            Ok(play) => { self.error = None; self.walking = Some(play); }
+            Err(e) => { self.error = Some(("load_failed", e)); self.refresh_requested = true; }
+        }
     }
 
     fn dispatch(&mut self, command: Read, ctx: &egui::Context) {
@@ -274,6 +296,8 @@ impl Workspace {
         }
     }
     fn replace(&mut self, draft: Draft, token: Option<String>) {
+        self.terrain_reply = None;
+        self.walking = None;
         self.clean = draft.clone();
         self.form = draft;
         self.token = token;

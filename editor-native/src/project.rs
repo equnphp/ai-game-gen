@@ -78,6 +78,10 @@ pub enum Action {
     Rename(String),
     Undo,
     Redo,
+    PlayMap {
+        source: crate::map_adoption::Observation,
+        reply: mpsc::Sender<Result<crate::map_adoption::playback::Terrain, String>>,
+    },
     InspectMap {
         scope: crate::map_draft_store::Scope,
         token: String,
@@ -591,6 +595,18 @@ impl Snapshot {
                 }
                 self.map_observation = None;
             }
+            Action::PlayMap { source, reply } => {
+                // 每次点按固定一份当前工程头，在工作线程读取和释放，窗口不持有 Core 句柄。
+                let result = if self.map_observation.as_ref() == Some(&source)
+                    && id == Some(&source.scope.project)
+                    && self.branch_id.as_ref() == Some(&source.scope.branch)
+                    && source.head == self.head && !self.read_only && self.map_registry
+                {
+                    crate::map_adoption::playback::capture(host, root, &source, &self.documents)
+                } else { Err("MAP_PREVIEW_CHANGED".to_owned()) };
+                let _ = reply.send(result);
+                return Ok(String::new());
+            }
             Action::InspectMap { scope, token } => {
                 use crate::map_adoption::{AdoptionState, Observation};
                 let result = (|| {
@@ -792,7 +808,7 @@ pub fn connect(
         #[cfg(all(windows, target_arch = "x86_64"))]
         let mut exporter = None;
         for action in commands {
-            let inspecting = matches!(action, Action::InspectMap { .. });
+            let inspecting = matches!(action, Action::InspectMap { .. } | Action::PlayMap { .. });
             #[cfg(target_os = "android")]
             let refresh = !inspecting && !matches!(action, Action::ApkAuthorizeOpen { .. });
             #[cfg(not(target_os = "android"))]

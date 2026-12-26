@@ -256,6 +256,12 @@ impl Copy {
         self.locale
     }
 
+    // 独立玩家从关卡取已校验的语言索引，复用试玩界面文案，不读取编辑器偏好。
+    #[cfg(gg_android_fps)]
+    pub(crate) fn for_player(locale: usize) -> Self {
+        Self { locale: if locale < LANGUAGES.len() { locale } else { 0 } }
+    }
+
     // 基础自测直接指定语言，不读取用户本机的语言配置。
     #[cfg(test)]
     pub(crate) fn for_test(locale: usize) -> Self {

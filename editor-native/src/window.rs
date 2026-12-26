@@ -1098,6 +1098,7 @@ self.receive();
                         self.go(place,ui.ctx());
                     }
                 }
+                ReviewIntent::Play { source, reply } => self.send(Action::PlayMap { source, reply }),
                 ReviewIntent::Adopt { scope, draft } => {
                     map.invalidate_inspection();
                     self.send(Action::AdoptMap { scope, draft })

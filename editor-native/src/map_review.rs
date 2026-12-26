@@ -71,6 +71,10 @@ pub enum ReviewIntent {
     None,
     Back,
     Navigate(crate::shell::Place),
+    Play {
+        source: Observation,
+        reply: std::sync::mpsc::Sender<Result<crate::map_adoption::playback::Terrain, String>>,
+    },
     Adopt { scope: Scope, draft: Draft },
 }
 
@@ -655,7 +659,7 @@ impl Workspace {
         {
             return ReviewIntent::Back;
         }
-        if compact {
+        let walk = if compact {
             let source = page.rect(left, map_y + 357.0 + compact_target_space, work, 227.0);
             self.source(ui, source, copy, busy, true);
             ui.expand_to_include_rect(source);
@@ -665,7 +669,7 @@ impl Workspace {
                     Some(egui::Align::Center),
                 );
             }
-            self.preview(ui, page, copy, left, map_y, work, 233.0, busy);
+            self.preview(ui, page, copy, left, map_y, work, 233.0, busy, facts)
         } else {
             self.source(
                 ui,
@@ -683,8 +687,9 @@ impl Workspace {
                 work - layout_w - 15.0,
                 315.0,
                 busy,
-            );
-        }
+                facts,
+            )
+        };
         if self.details
             || self.legend_open
             || self.error.is_some()
@@ -705,7 +710,8 @@ impl Workspace {
             ui.expand_to_include_rect(child.min_rect());
         }
         self.stages(ui, page, copy, facts, left, status_y, work, compact);
-        self.actions(ui, page, copy, facts, action_x, side)
+        let intent = self.actions(ui, page, copy, facts, action_x, side);
+        walk.unwrap_or(intent)
     }
 
     fn stages(
@@ -801,7 +807,15 @@ impl Workspace {
                 )
                 .on_hover_text(revision);
             }
-            if i == 1 && retry {
+            if i == 2 && let Some(play) = &self.walking {
+                // 这里只显示本局的即时反馈，不能把一次到达当成整关通过或已保存的验收结论。
+                let status = play.label(copy.locale());
+                ui.put(
+                    page.rect(x + 10.0, y + 50.0, w - 20.0, 22.0),
+                    egui::Label::new(RichText::new(status).font(font(copy, 11.0, false)).color(INK))
+                        .truncate().halign(egui::Align::Min),
+                ).on_hover_text(status);
+            } else if i == 1 && retry {
                 if button(
                     ui,
                     copy,
@@ -1242,12 +1256,18 @@ impl Workspace {
         width: f32,
         height: f32,
         busy: bool,
-    ) {
-        // 试玩状态与草稿、出口诊断隔离，地图内容或投影变更时重新从出生点开始。
+        facts: &MapContext<'_>,
+    ) -> Option<ReviewIntent> {
+        // 旧版地形、回执和新草稿不能混读。已采用的版本需要真正读取快照，失配不静默回退。
+        let state = self.adoption_state(facts.revision, facts.observation);
+        let current = facts.observation.filter(|_| matches!(state, Some(AdoptionState::Current { .. })));
+        self.receive_terrain(current);
+        let mut intent = None;
+        let busy = busy || self.terrain_reply.is_some();
         if self
             .walking
             .as_ref()
-            .is_some_and(|w| !w.matches(&self.parsed, self.form.isometric, &self.scope.draft))
+            .is_some_and(|w| !w.matches(&self.parsed, self.form.isometric, &self.scope.draft, current))
         {
             self.walking = None;
         }
@@ -1315,7 +1335,11 @@ impl Workspace {
             }
         } else {
             let symbols = if let Some(w) = &self.walking {
-                w.label(i).to_owned()
+                if w.from_project() {
+                    format!("r{} · {}", facts.revision, w.label(i))
+                } else {
+                    w.label(i).to_owned()
+                }
             } else {
                 self.form
                     .legend
@@ -1379,18 +1403,22 @@ impl Workspace {
                     page.rect(x + width - 80., y + height - 46., 76., 44.)
                 },
                 label,
-                !busy,
+                !busy && !facts.inspecting && !self.refresh_requested
+                    && (self.walking.is_some() || (current.is_some() && facts.available)
+                        || self.saved_token().is_none() || matches!(state, Some(AdoptionState::Never))),
                 ButtonStyle::Plain,
             )
-            .clicked()
-            {
-                if self.walking.take().is_none() {
+            .clicked() && self.walking.take().is_none() {
+                if let Some(source) = current {
+                    let (reply, rx) = std::sync::mpsc::channel();
+                    self.terrain_reply = Some(rx);
+                    intent = Some(ReviewIntent::Play { source: source.clone(), reply });
+                } else {
                     self.walking = super::map_walk::Play::start(
-                        &self.parsed,
-                        self.form.isometric,
-                        &self.scope.draft,
+                        &self.parsed, self.form.isometric, &self.scope.draft, None,
                     );
                 }
+                ui.ctx().request_repaint();
             }
         }
         // RPG 位置卡跟随角色。结束时恢复作者选区，不把人物移动误记为编辑。
@@ -1482,6 +1510,7 @@ impl Workspace {
         {
             self.form.isometric = !self.form.isometric;
         }
+        intent
     }
 
     fn locate_cell(&mut self, cell: (usize, usize), ctx: &egui::Context) {

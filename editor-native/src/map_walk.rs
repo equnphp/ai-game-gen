@@ -10,23 +10,48 @@ pub(crate) struct Play {
     rows: Vec<Vec<Tile>>,
     isometric: bool,
     draft: String,
+    source: Option<crate::map_adoption::Observation>,
+    manifest: Option<String>,
+    elapsed: f64,
     pub actor: Walker,
 }
 impl Play {
-    pub fn start(p: &Preview, isometric: bool, draft: &str) -> Option<Self> {
+    pub fn start(
+        p: &Preview,
+        isometric: bool,
+        draft: &str,
+        saved: Option<crate::map_adoption::playback::Terrain>,
+    ) -> Option<Self> {
         let w = p.rows.first()?.len();
+        if p.issue.is_some() || w == 0 || p.rows.iter().any(|r| r.len() != w) {
+            return None;
+        }
         let spawn = p
             .rows
             .iter()
             .flatten()
             .position(|tile| *tile == Tile::Spawn)?;
-        let costs = p
-            .rows
-            .iter()
-            .flatten()
-            .map(|t| u8::from(!matches!(t, Tile::Wall | Tile::Chest)))
-            .collect();
-        // 投影不改变作者地图的四邻接语义。试玩中钥匙可重复开门，宝箱保留为交互目标。
+        let (mut costs, source, manifest) = match saved {
+            Some(terrain) => (terrain.cells, Some(terrain.source), Some(terrain.manifest)),
+            None => (
+                p.rows
+                    .iter()
+                    .flatten()
+                    .map(|t| u8::from(!matches!(t, Tile::Wall | Tile::Door | Tile::Chest)))
+                    .collect(),
+                None,
+                None,
+            ),
+        };
+        if costs.len() != w * p.rows.len() {
+            return None;
+        }
+        // 钥匙只解锁同版叠加规则中的门。地图原始通行面保持不变，箱体始终阻挡。
+        for (cost, tile) in costs.iter_mut().zip(p.rows.iter().flatten()) {
+            if *tile == Tile::Door {
+                *cost = 1;
+            }
+        }
         let access = p
             .rows
             .iter()
@@ -37,24 +62,53 @@ impl Play {
                 _ => Access::Open,
             })
             .collect();
-        let actor = Walker::new((w, p.rows.len()), costs, (spawn % w, spawn / w), false)?
+        let actor = Walker::new((w, p.rows.len()), costs, (spawn % w, spawn / w), isometric)?
             .with_access(access)?;
         Some(Self {
             actor,
+            source,
+            manifest,
+            elapsed: 0.,
             rows: p.rows.clone(),
             isometric,
             draft: draft.into(),
         })
     }
-    pub fn matches(&self, p: &Preview, isometric: bool, draft: &str) -> bool {
-        self.rows == p.rows && self.isometric == isometric && self.draft == draft
+    pub fn matches(
+        &self,
+        p: &Preview,
+        isometric: bool,
+        draft: &str,
+        current: Option<&crate::map_adoption::Observation>,
+    ) -> bool {
+        self.rows == p.rows
+            && self.isometric == isometric
+            && self.draft == draft
+            && self.source.as_ref() == current
+    }
+    pub fn from_project(&self) -> bool {
+        self.manifest.is_some()
     }
     pub fn click(&mut self, c: Cell) {
         let interaction = self.rows[c.1][c.0] == Tile::Chest;
         self.actor.walk_to(c, interaction);
     }
     pub fn step(&mut self, dt: f32) {
-        self.actor.advance(3.5 * dt);
+        // 同输入以 60 Hz 定步前进，丢弃失焦或卡顿积压时间。只为移动中的角色积累时间。
+        if self.actor.remaining().is_empty() || !dt.is_finite() || !(0.0..0.3).contains(&dt) {
+            self.elapsed = 0.;
+            return;
+        }
+        self.elapsed += f64::from(dt.min(0.1)) * 60.;
+        let steps = self.elapsed.floor() as usize;
+        self.elapsed -= steps as f64;
+        for _ in 0..steps {
+            self.actor.advance(3.5 / 60.);
+            if self.actor.remaining().is_empty() {
+                self.elapsed = 0.;
+                break;
+            }
+        }
     }
     pub fn label(&self, i: usize) -> &'static str {
         if self.actor.has_key() && self.actor.state == Travel::Moving {
@@ -120,3 +174,7 @@ impl Play {
         .unwrap_or("")
     }
 }
+
+#[cfg(test)]
+#[path = "map_walk_tests.rs"]
+mod tests;
