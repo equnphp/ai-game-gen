@@ -2,6 +2,7 @@
 
 import argparse
 from hashlib import sha256
+import importlib.util
 import json
 import math
 import os
@@ -9,10 +10,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import struct
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from zipfile import ZipFile, ZipInfo
+from zipfile import BadZipFile, ZipFile, ZipInfo
+import zlib
 
 ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
@@ -129,8 +132,16 @@ def stage(args, root):
     if args.template:
         level, name = None, "GameGen FPS"
     else:
-        with args.level.open("rb") as source:
-            raw = source.read(LIMIT + 1)
+        if getattr(args, "from_apk", None) is not None:
+            # 原包仅作为关卡来源，校验和原字节读取发生在同一 ZIP 会话。
+            spec = importlib.util.spec_from_file_location("fps_verify_export", ROOT / "verify_export.py")
+            require(spec is not None and spec.loader is not None, "FPS 核对工具不可用")
+            verifier = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(verifier)
+            raw = verifier.read_level_from_apk(args.from_apk)
+        else:
+            with args.level.open("rb") as source:
+                raw = source.read(LIMIT + 1)
         level, name = decode(raw)
     assets = root / "assets"
     values = root / "res/values"
@@ -297,19 +308,22 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--template", action="store_true", help="生成无签名、无关卡、无原生库的手机导出模板")
-    parser.add_argument("--level", type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--template", action="store_true", help="生成无签名、无关卡、无原生库的手机导出模板")
+    source.add_argument("--level", type=Path)
+    source.add_argument("--from-apk", type=Path, help="从已核 FPS APK 恢复关卡原字节")
     parser.add_argument("--rust", type=Path)
     for name in ("toolchain", "output", "sdk", "ndk"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
-    if (args.template and (args.level or args.rust)) or (not args.template and not (args.level and args.rust)):
-        parser.error("仅可指定 --template 或同时提供 --level 和 --rust")
+    if (args.template and args.rust) or (not args.template and not args.rust):
+        parser.error("--template 不接受 --rust；--level 或 --from-apk 必须提供 --rust")
     args.sdk = args.sdk.resolve(strict=True)
     args.ndk = args.ndk.resolve(strict=True)
     try:
         build(args)
-    except (ValueError, KeyError, OSError, TypeError, OverflowError, RecursionError) as error:
+    except (ValueError, KeyError, OSError, TypeError, OverflowError, RecursionError,
+            BadZipFile, EOFError, struct.error, zlib.error) as error:
         parser.error(str(error))
 
 

@@ -13,6 +13,15 @@ import com.google.androidgamesdk.GameActivity;
 
 /** 单局游戏壳。Rust 的 android_main 仅从本包 assets/fps-level.json 初始化游戏。 */
 public final class GameGenActivity extends GameActivity {
+    // 即使后台期间没有渲染帧，也要把这次暂停交给原生固定步循环。
+    private static native void gamePaused();
+
+    @Override
+    protected void onPause() {
+        gamePaused();
+        super.onPause();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);

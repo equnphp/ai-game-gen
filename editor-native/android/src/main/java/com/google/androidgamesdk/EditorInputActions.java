@@ -91,6 +91,19 @@ public final class EditorInputActions {
         }.setListener(owner);
     }
 
+    public static boolean commitKey(GameActivity.InputEnabledSurfaceView surface, int code) {
+        if (surface == null || surface.mInputConnection == null) return false;
+        InputConnection connection = surface.mInputConnection;
+        Editable value = connection.getEditable();
+        // 组合中的候选、控制键和快捷键仍交给系统。直接字符与软键盘共用缓冲和选区，
+        // 避免先经 egui 插入字符，再被较早的整段输入法快照覆盖。
+        if (value == null || BaseInputConnection.getComposingSpanStart(value) >= 0
+                || Selection.getSelectionStart(value) < 0 || Selection.getSelectionEnd(value) < 0) {
+            return false;
+        }
+        return connection.commitText(new String(Character.toChars(code)), 1);
+    }
+
     public static void apply(GameActivity owner, GameActivity.InputEnabledSurfaceView surface,
                              State value, boolean newField, boolean multiline) {
         if (surface == null) return;

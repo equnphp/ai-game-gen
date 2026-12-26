@@ -10,13 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod clock;
 mod combat;
 mod package;
 pub(crate) use package::standalone;
 const PROFILE: &str = "gg-native-scene3d-fps-dev-1";
 const INVALID: &str = "FPS_PREVIEW_INVALID";
 const FOV: f32 = 1.05;
-const STEP: f64 = 1. / 60.;
 #[used]
 static JOLT_NOTICE: &str = include_str!("../../android/fps/Jolt.LICENSE");
 
@@ -114,6 +114,8 @@ pub(crate) struct Player {
     run: Option<Run>,
     release: Option<String>,
     waiting: Option<Instant>,
+    // 切横屏过程中可能有多个尺寸、失焦和焦点恢复，不能在中间一帧建立战斗世界。
+    ready_surface: Option<(Rect, u64, Instant)>,
     combat: bool,
     game_only: bool,
     export: package::Export,
@@ -135,6 +137,7 @@ impl Player {
         self.pending = None;
         self.run = None;
         self.waiting = None;
+        self.ready_surface = None;
         if let Some(level) = self.level.take() {
             self.release = Some(level.consumer);
             crate::android_entry::preview_orientation(false);
@@ -147,7 +150,10 @@ impl Player {
         viewport: &mut Viewport,
         locale: usize,
     ) -> Result<(), String> {
-        ui.ctx().request_repaint();
+        // 暂停时等待下一次输入或系统唤醒，不让静止画面持续占用 GPU。
+        if self.run.as_ref().is_none_or(|r| !r.clock.paused()) || self.export.active() {
+            ui.ctx().request_repaint();
+        }
         if crate::android_entry::take_back() {
             self.close();
             return Ok(());
@@ -183,6 +189,7 @@ impl Player {
         }
         let rect = ui.max_rect();
         if rect.width() <= rect.height() {
+            self.ready_surface = None;
             if self
                 .waiting
                 .is_some_and(|at| at.elapsed() > Duration::from_secs(6))
@@ -192,15 +199,35 @@ impl Player {
             ui.spinner();
             return Ok(());
         }
-        self.waiting = None;
         let level = self.level.as_ref().ok_or(INVALID)?;
         if self.run.is_none() {
+            if !ui.input(|input| input.focused) {
+                self.ready_surface = None;
+                ui.spinner();
+                return Ok(());
+            }
+            if self.waiting.is_some() && !self.game_only {
+                // 编辑器主动切换方向时，首帧横屏可能仍处于窗口交接期。先等尺寸和焦点
+                // 在同一代次连续稳定 200ms，首次建局后便只按真实生命周期处理暂停。
+                let epoch = crate::android_entry::pause_epoch();
+                let ready = self.ready_surface.get_or_insert_with(|| (rect, epoch, Instant::now()));
+                if ready.0 != rect || ready.1 != epoch {
+                    *ready = (rect, epoch, Instant::now());
+                }
+                if ready.2.elapsed() < Duration::from_millis(200) {
+                    ui.spinner();
+                    return Ok(());
+                }
+            }
+            self.waiting = None;
+            self.ready_surface = None;
             self.run = Some(Run::open(level, self.combat)?)
         }
         if !self.game_only && self.export.show(ui, level, self.combat, locale)? {
             if let Some(run) = self.run.as_mut() {
                 run.last = Instant::now();
                 run.controls = Input::default();
+                run.clock.pause();
             }
             return Ok(());
         }
@@ -214,8 +241,12 @@ impl Player {
             !self.game_only,
         )? {
             Command::Exit => self.close(),
-            Command::Restart => self.run = Some(Run::open(level, self.combat)?),
+            Command::Restart => {
+                self.run = Some(Run::open(level, self.combat)?);
+                ui.ctx().request_repaint();
+            }
             Command::Switch => {
+                ui.ctx().request_repaint();
                 self.combat = !self.combat;
                 self.run = Some(Run::open(level, self.combat)?);
             }
@@ -259,7 +290,8 @@ struct Run {
     eye_height: f32,
     tick: u64,
     last: Instant,
-    elapsed: f64,
+    clock: clock::Clock,
+    pause_epoch: u64,
     controls: Input,
     flash: u64,
     hit_flash: u64,
@@ -360,7 +392,8 @@ impl Run {
             yaw: level.rules["yawCdeg"].as_i64().ok_or(INVALID)? as i32,
             pitch: 0,
             last: Instant::now(),
-            elapsed: 0.,
+            clock: clock::Clock::default(),
+            pause_epoch: crate::android_entry::pause_epoch(),
             tick: 0,
             controls: Input::default(),
             flash: 0,
@@ -510,23 +543,44 @@ impl Run {
         let mode = Rect::from_min_size(exit.right_top() + Vec2::new(8., 0.), Vec2::new(111., 44.));
         let export = Rect::from_min_size(mode.right_top() + Vec2::new(8., 0.), Vec2::new(59., 44.));
         let gun = Rect::from_center_size(fire - Vec2::new(0., 76.), Vec2::new(112., 44.));
-        let restart = Rect::from_center_size(center + Vec2::new(0., 40.), Vec2::new(158., 45.));
-        let frozen = self.completed() || self.dead() || self.tick >= 3600;
+        let restart = Rect::from_center_size(center + Vec2::new(0., 40.), Vec2::new(236., 45.));
+        let score = Rect::from_min_size(
+            rect.right_top() + Vec2::new(-200., 14.),
+            Vec2::new(180., 44.),
+        );
+        let terminal = self.completed() || self.dead() || self.tick >= 3600;
         let (focus, events) = ui.input(|s| (s.focused, s.raw.events.clone()));
-        if !focus || dt > 0.35 {
-            self.controls = Input::default();
-            self.elapsed = 0.;
+        let epoch = crate::android_entry::pause_epoch();
+        let interrupted = epoch != self.pause_epoch;
+        self.pause_epoch = epoch;
+        if interrupted || !focus {
+            self.clock.pause();
         }
-        if focus {
+        if self.clock.paused() || dt > 0.35 {
+            self.controls = Input::default();
+        }
+        // 生命周期跳变的这一帧忽略整批旧触点，防止切回应用的触摸被当作继续或开火。
+        if focus && !interrupted {
             use egui::TouchPhase::*;
             for ev in events {
                 if let egui::Event::Touch { id, phase, pos, .. } = ev {
                     match phase {
                         Start if exit.contains(pos) => return Ok(Command::Exit),
+                        Start if !terminal && self.clock.paused() && restart.contains(pos) => {
+                            self.clock.resume();
+                            ui.ctx().request_repaint();
+                            break;
+                        }
+                        _ if !terminal && self.clock.paused() => {}
                         Start if mode.contains(pos) => return Ok(Command::Switch),
                         Start if editor && export.contains(pos) => return Ok(Command::Export),
-                        Start if frozen && restart.contains(pos) => return Ok(Command::Restart),
-                        _ if frozen => {}
+                        Start if terminal && restart.contains(pos) => return Ok(Command::Restart),
+                        _ if terminal => {}
+                        Start if score.contains(pos) => {
+                            self.clock.pause();
+                            self.controls = Input::default();
+                            break;
+                        }
                         Start if gun.contains(pos) => {
                             self.heavy = !self.heavy;
                             self.event("weapon.changed", None);
@@ -575,15 +629,16 @@ impl Run {
                     }
                 }
             }
-            // 固定步从 1 开始，切后台后不补帧；到达本档 3600 步上限后可从同一快照重开。
-            if dt <= 0.35 && !frozen {
-                self.elapsed += dt.min(0.1);
-            }
-            while self.elapsed >= STEP && self.tick < 3600 && !self.completed() && !self.dead() {
-                self.step(rect)?;
-                self.elapsed -= STEP;
-            }
         }
+        // 继续点击只解除暂停。结算与最后一个固定步在同一帧显示，结算后永不推进。
+        for _ in 0..self.clock.advance(dt, focus, terminal) {
+            if self.tick >= 3600 || self.completed() || self.dead() {
+                break;
+            }
+            self.step(rect)?;
+        }
+        let frozen = self.completed() || self.dead() || self.tick >= 3600;
+        let paused = !frozen && self.clock.paused();
         let (eye, dir) = self.camera();
         let view = Mat4::look_at(eye, math::add(eye, dir), [0., 1., 0.]).ok_or(INVALID)?;
         let projection = Mat4::perspective(FOV, rect.aspect_ratio(), 0.05, 160.).ok_or(INVALID)?;
@@ -770,7 +825,7 @@ impl Run {
                 painter.rect_stroke(rect, 0., Stroke::new(5., orange), egui::StrokeKind::Inside);
             }
         }
-        if rect.width() > 645. {
+        if rect.width() > 742. {
             label(
                 rect.center_top() + Vec2::new(6., 36.),
                 Align2::CENTER_CENTER,
@@ -779,11 +834,19 @@ impl Run {
                 white,
             );
         }
-        let score = Rect::from_min_size(
-            rect.right_top() + Vec2::new(-200., 14.),
-            Vec2::new(169., 42.),
-        );
         painter.rect_filled(score, 10., panel);
+        if !frozen {
+            for x in [16., 22.] {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        score.right_center() - Vec2::new(x, 0.),
+                        Vec2::new(3., 14.),
+                    ),
+                    1.,
+                    white,
+                );
+            }
+        }
         label(
             score.left_center() + Vec2::new(14., 0.),
             Align2::LEFT_CENTER,
@@ -792,7 +855,7 @@ impl Run {
             glow,
         );
         label(
-            score.right_center() - Vec2::new(14., 0.),
+            score.right_center() - Vec2::new(39., 0.),
             Align2::RIGHT_CENTER,
             &format!("{:02} s", 60 - self.tick / 60),
             15.,
@@ -859,13 +922,18 @@ impl Run {
             panel,
         );
         painter.galley(tip - text.size() * 0.5, text, white);
-        if frozen {
+        if paused || frozen {
+            if paused {
+                painter.rect_filled(rect, 0., Color32::from_black_alpha(85));
+            }
             painter.rect_filled(
                 Rect::from_center_size(center, Vec2::new(320., 155.)),
                 17.,
                 Color32::from_black_alpha(225),
             );
-            let status = if self.dead() {
+            let status = if paused {
+                crate::map_copy::Copy::for_player(i).t("evidence.paused.banner.1")
+            } else if self.dead() {
                 [
                     "Defeated",
                     "战斗失败",
@@ -930,15 +998,19 @@ impl Run {
             label(
                 restart.center(),
                 Align2::CENTER_CENTER,
-                [
-                    "Restart",
-                    "重新开始",
-                    "重新開始",
-                    "再開",
-                    "재시작",
-                    "Reiniciar",
-                    "Recommencer",
-                ][i],
+                if paused {
+                    crate::map_copy::Copy::for_player(i).t("evidence.paused.action.1")
+                } else {
+                    [
+                        "Restart",
+                        "重新开始",
+                        "重新開始",
+                        "再開",
+                        "재시작",
+                        "Reiniciar",
+                        "Recommencer",
+                    ][i]
+                },
                 16.,
                 Color32::BLACK,
             );

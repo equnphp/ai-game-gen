@@ -16,6 +16,12 @@ final class EditorTextInput {
 
     EditorTextInput(GameGenActivity activity) { this.activity = activity; }
 
+    // 与切换字段、失焦共用一把锁。仅把虚拟键盘的直接字符提交给当前字段的真实输入连接。
+    synchronized boolean commitHardwareKey(int code) {
+        return receiving && !owner.isEmpty() && !initializationPending
+                && activity.commitTextKey(code);
+    }
+
     synchronized boolean receive(State value) {
         if (!receiving || value == null || value.text == null) return false;
         incoming = new State(value.text, value.selectionStart, value.selectionEnd,

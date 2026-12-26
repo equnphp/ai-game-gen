@@ -3,7 +3,10 @@ package com.aimeta.gamegen;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.KeyCharacterMap;
 import android.view.View;
+import java.util.HashSet;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -25,9 +28,45 @@ public final class GameGenActivity extends GameActivity {
 
     @Override
     protected InputEnabledSurfaceView createSurfaceView() {
-        InputEnabledSurfaceView surface = super.createSurfaceView();
+        InputEnabledSurfaceView surface = new InputEnabledSurfaceView(this) {
+            @Override public boolean dispatchKeyEventPreIme(KeyEvent event) {
+                // 系统转发虚拟键盘上的直接文本按键时，输入法可能截获部分按下而只送达抬键。
+                // 硬件键盘、真正的软键盘和组合输入始终走原有通道。
+                return routeTextKey(event) || super.dispatchKeyEventPreIme(event);
+            }
+        };
         EditorInputActions.install(this, surface);
         return surface;
+    }
+
+    // 即使后台期间没有渲染帧，也要把这次暂停交给原生固定步循环。
+    private static native void gamePaused();
+
+    @Override
+    protected void onPause() {
+        textKeys.clear();
+        gamePaused();
+        super.onPause();
+    }
+
+    private final HashSet<Integer> textKeys = new HashSet<>();
+
+    private boolean routeTextKey(KeyEvent event) {
+        // 与按下配对的抬键同样消费，避免光标与第二条输入通道重复处理。
+        if (event.getDeviceId() != KeyCharacterMap.VIRTUAL_KEYBOARD) return false;
+        int key = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_UP && textKeys.remove(key)) return true;
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && (event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0
+                && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
+            int code = event.getUnicodeChar();
+            if (code > 0 && Character.isValidCodePoint(code) && !Character.isISOControl(code)
+                    && textInput.commitHardwareKey(code)) {
+                textKeys.add(key);
+                return true;
+            }
+        }
+        return false;
     }
 
     private Integer previousOrientation;
@@ -55,6 +94,10 @@ public final class GameGenActivity extends GameActivity {
 
     public String editText(String message) {
         return textInput.exchange(message);
+    }
+
+    boolean commitTextKey(int code) {
+        return EditorInputActions.commitKey(mSurfaceView, code);
     }
 
     void applyText(State value, boolean newField, boolean multiline) {

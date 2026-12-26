@@ -83,6 +83,9 @@ pub(super) struct Export {
     status: String,
 }
 impl Export {
+    pub(super) fn active(&self) -> bool {
+        !self.status.is_empty()
+    }
     pub(super) fn confirm(&mut self) {
         self.status = "confirm".into();
     }

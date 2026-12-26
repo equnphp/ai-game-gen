@@ -13,6 +13,20 @@ use std::{
     sync::{Arc, OnceLock},
 };
 use winit::platform::android::activity::AndroidApp;
+// Android 可能在下一次 Rust 帧之前就已经恢复焦点。用代次保留生命周期边沿，不依赖时间阈值。
+static PAUSE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_aimeta_gamegen_GameGenActivity_gamePaused(
+    _: *mut jni::sys::JNIEnv, _: jni::sys::jclass,
+) {
+    PAUSE_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn pause_epoch() -> u64 {
+    PAUSE_EPOCH.load(Ordering::Acquire)
+}
+
 static BACK: AtomicBool = AtomicBool::new(false);
 static WINDOW: Mutex<Option<egui::Context>> = Mutex::new(None);
 
