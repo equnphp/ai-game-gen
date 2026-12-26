@@ -1,0 +1,270 @@
+use super::*;
+use crate::viewport::{math::Mat4, mesh::Mesh};
+
+fn box_object(id: &str, center: V, size: V) -> scene::DrawObject {
+    scene::DrawObject {
+        id: id.into(),
+        name: id.into(),
+        kind: "static".into(),
+        color: [0.5; 3],
+        world: Mat4::translation(center),
+        shape: scene::Shape::Solid {
+            mesh: Mesh::box_mesh(size),
+        },
+        pickable: true,
+    }
+}
+
+fn arena(
+    anchors: &[(&str, V)],
+    obstacles: Vec<scene::DrawObject>,
+    player: V,
+) -> (scene::Scene, Battle) {
+    arena_with_player_size(anchors, obstacles, player, [0.44, 1.8])
+}
+
+fn arena_with_player_size(
+    anchors: &[(&str, V)],
+    obstacles: Vec<scene::DrawObject>,
+    player: V,
+    player_size: [f32; 2],
+) -> (scene::Scene, Battle) {
+    let mut scene = scene::Scene::default();
+    scene
+        .objects
+        .push(box_object("floor", [0., -0.5, 0.], [20., 1., 20.]));
+    scene.objects.extend(obstacles);
+    for &(id, at) in anchors {
+        scene.objects.push(box_object(id, at, [0.3; 3]));
+    }
+    let ids = anchors.iter().map(|(id, _)| (*id).to_owned()).collect();
+    let battle =
+        Battle::open(&mut scene, &ids, player, player_size).expect("合成场地与出生点应有效");
+    (scene, battle)
+}
+
+#[test]
+fn range_floor_uses_top_surface_instead_of_thickness() {
+    for thickness in [0.1, 0.4, 1.0] {
+        let slab = box_object("base", [0., -0.5 * thickness, 0.], [20., thickness, 20.]);
+        assert!(is_floor(&bounds(&slab).unwrap()));
+    }
+    let ledge = box_object("ledge", [0., 1.5, 0.], [8., 0.1, 1.]);
+    assert!(!is_floor(&bounds(&ledge).unwrap()));
+}
+
+fn chest_at(battle: &Battle, index: usize) -> V {
+    math::add(battle.bots[index].at, [0., 1.20, 0.])
+}
+
+fn picked(scene: &scene::Scene, eye: V, point: V, expected: &str) {
+    let ray = Ray::between(eye, point).expect("射线两端应不同");
+    match pick::pick(scene, &ray) {
+        pick::PickOutcome::Hit(hit) => assert_eq!(hit.object_id, expected),
+        other => panic!("预期拾取 {expected}，实际为 {other:?}"),
+    }
+}
+
+#[test]
+fn visible_sentinel_really_damages_stationary_player() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut battle) = arena(&[("bot", [0., 0., 6.])], vec![], eye);
+    picked(&scene, eye, chest_at(&battle, 0), "bot");
+    let mut shots = 0u32;
+    for tick in 1..=2400 {
+        shots += u32::from(battle.step(&mut scene, eye, tick));
+        if shots > 0 {
+            break;
+        }
+    }
+    assert!(shots > 0, "可见哨兵在有限帧内应实际开火");
+    assert_eq!(battle.hp, 93);
+}
+
+#[test]
+fn cover_blocks_fire_while_ray_is_occluded() {
+    let eye = [0., 1.6, 0.];
+    let cover = box_object("cover", [0., 1.25, 3.], [4., 2.5, 0.4]);
+    let (mut scene, mut battle) = arena(&[("bot", [0., 0., 6.])], vec![cover], eye);
+    let fixed = battle.bots[0].at;
+    // 固定哨兵站位并重新投影每帧姿态，避免绕开掩体后误判为隔墙射击。
+    for tick in 1..=1200 {
+        battle.bots[0].at = fixed;
+        battle.animate(&mut scene, eye, tick);
+        picked(&scene, eye, chest_at(&battle, 0), "cover");
+        assert_eq!(battle.step(&mut scene, eye, tick), 0, "tick={tick}");
+        assert_eq!(battle.hp, 100);
+    }
+}
+
+#[test]
+fn moved_sentinel_pose_can_be_picked_and_fire() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut battle) = arena(&[("bot", [0., 0., 6.])], vec![], eye);
+    let initial = battle.bots[0].at;
+    let mut moved = false;
+    let mut fired_after_moving = false;
+    for tick in 1..=2400 {
+        let shots = battle.step(&mut scene, eye, tick);
+        if math::length(math::sub(battle.bots[0].at, initial)) > 0.15 {
+            moved = true;
+            // 槽首是胸部，世界坐标必须跟随真实当前位置。
+            let chest = scene.objects[battle.bots[0].slot]
+                .world
+                .transform_point([0.; 3]);
+            assert!(math::length(math::sub(chest, chest_at(&battle, 0))) < 0.001);
+            picked(&scene, eye, chest_at(&battle, 0), "bot");
+            if shots > 0 {
+                fired_after_moving = true;
+                break;
+            }
+        }
+    }
+    assert!(moved && fired_after_moving);
+    assert!(battle.hp < 100);
+}
+
+#[test]
+fn defeated_sentinel_stops_firing_and_cannot_be_picked() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut battle) = arena(&[("bot", [0., 0., 6.])], vec![], eye);
+    assert!(battle.damage("bot", 100, 1));
+    assert_eq!(battle.health("bot"), Some(0));
+    for tick in 2..=1200 {
+        assert_eq!(battle.step(&mut scene, eye, tick), 0);
+        assert_eq!(battle.hp, 100);
+    }
+    assert!(
+        scene
+            .objects
+            .iter()
+            .filter(|o| o.id == "bot")
+            .all(|o| !o.pickable)
+    );
+    assert!(!battle.damage("bot", 1, 1201));
+}
+
+#[test]
+fn sideways_and_pursuit_movement_respect_wall_collision() {
+    let eye = [-1.5, 1.6, 0.];
+    let wall = box_object("wall", [0., 1., 5.], [0.3, 2., 4.]);
+    let (mut scene, mut battle) = arena(&[("bot", [-1.5, 0., 5.])], vec![wall], eye);
+    let original = battle.bots[0].at;
+    let goal = battle.arena.nearest(eye).unwrap();
+    for tick in 1..=600 {
+        let motion = if tick <= 300 {
+            Motion::Left
+        } else {
+            Motion::Advance
+        };
+        battle.move_agent(0, eye, goal, motion, tick);
+        battle.animate(&mut scene, eye, tick);
+        let p = battle.bots[0].at;
+        // 允许绕过墙体两端，禁止角色中心进入实际墙体内部。
+        assert!(
+            !(p[0].abs() < 0.15 && p[2] > 3.0 && p[2] < 7.0),
+            "tick={tick} at={p:?}"
+        );
+    }
+    assert!(math::length(math::sub(battle.bots[0].at, original)) > 0.1);
+}
+
+#[test]
+fn two_living_sentinels_do_not_overlap_during_movement() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut battle) = arena(
+        &[("left", [-1., 0., 6.]), ("right", [1., 0., 6.])],
+        vec![],
+        eye,
+    );
+    let initial = [battle.bots[0].at, battle.bots[1].at];
+    for tick in 1..=1500 {
+        battle.step(&mut scene, eye, tick);
+        let separation = math::length(math::sub(battle.bots[0].at, battle.bots[1].at));
+        assert!(
+            separation >= 0.94 - 0.0001,
+            "tick={tick} separation={separation}"
+        );
+    }
+    assert!(
+        battle
+            .bots
+            .iter()
+            .zip(initial)
+            .any(|(bot, start)| math::length(math::sub(bot.at, start)) > 0.1)
+    );
+}
+
+#[test]
+fn expanded_obstacle_rejects_near_edge_and_allows_parallel_motion() {
+    let eye = [3., 1.6, -4.];
+    let wall = box_object("thin-wall", [0., 1., 0.], [0.5, 2., 2.]);
+    let (_scene, battle) = arena(&[("bot", [4., 0., 4.])], vec![wall], eye);
+    let start = [0.75, 0., 0.];
+    // 网格中心仍可通行，但候选点落在障碍右缘加 0.46 米的扩张范围内。
+    assert!(!battle.free(start, [0.5, 0., 0.], 0));
+    // 范围外沿墙平行移动不能被误判为碰撞。
+    assert!(battle.free(start, [0.75, 0., 0.1], 0));
+}
+
+#[test]
+fn player_motion_respects_living_sentinel_and_releases_when_down() {
+    let eye = [3., 1.6, -4.];
+    let (_scene, mut battle) = arena(&[("bot", [0., 0., 0.])], vec![], eye);
+    let bot = battle.bots[0].at;
+    let player = [bot[0] + 1.1, 0., bot[2]];
+    let step = 0.4;
+    let toward = [-1., 0.];
+    let adjusted = battle.player_motion(player, toward, step);
+    let next = [
+        player[0] + adjusted[0] * step,
+        player[2] + adjusted[1] * step,
+    ];
+    let distance = (next[0] - bot[0]).hypot(next[1] - bot[2]);
+    // 按实际返回的水平输入换算位置，验证本步不能侵入保护圆。
+    assert!(
+        distance >= 0.9 - 0.0001,
+        "adjusted={adjusted:?} distance={distance}"
+    );
+    assert_eq!(battle.player_motion(player, [1., 0.], step), [1., 0.]);
+    assert!(battle.damage("bot", 100, 1));
+    assert_eq!(battle.player_motion(player, toward, step), toward);
+}
+
+#[test]
+fn larger_player_collision_uses_radius_and_vertical_overlap() {
+    let eye = [4., 1.6, -4.];
+    let (_scene, battle) =
+        arena_with_player_size(&[("bot", [0., 0., 0.])], vec![], eye, [0.72, 2.0]);
+    let bot = battle.bots[0].at;
+    let toward = [-1., 0.];
+    let away = [1., 0.];
+    let step = 0.4;
+    // 角色脚底与哨兵竖直区间有交集时，使用两个实际半径之和裁剪。
+    for foot_y in [0.0, 1.94, -1.99] {
+        let player = [bot[0] + 1.4, foot_y, bot[2]];
+        let adjusted = battle.player_motion(player, toward, step);
+        let next_x = player[0] + adjusted[0] * step;
+        let next_z = player[2] + adjusted[1] * step;
+        let separation = (next_x - bot[0]).hypot(next_z - bot[2]);
+        assert!(
+            separation >= 0.72 + 0.46 - 0.0001,
+            "脚底高度={foot_y} 间距={separation}"
+        );
+        assert!(
+            adjusted[0] > -1.0 && adjusted[0] < 0.0,
+            "脚底高度={foot_y} 输入={adjusted:?}"
+        );
+        assert_eq!(battle.player_motion(player, away, step), away);
+    }
+    // 完全高于或低于哨兵时，水平投影重叠不应阻止通过。
+    for foot_y in [1.96, -2.01] {
+        let player = [bot[0] + 1.4, foot_y, bot[2]];
+        assert_eq!(
+            battle.player_motion(player, toward, step),
+            toward,
+            "脚底高度={foot_y}"
+        );
+        assert_eq!(battle.player_motion(player, away, step), away);
+    }
+}

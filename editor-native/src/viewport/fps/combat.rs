@@ -1,36 +1,47 @@
 //! 战斗是固定快照的可选玩法。训练目标只在本次运行中投影成机械哨兵，不改作者文档。
-use super::super::{Quat, mesh::Mesh};
-use super::{INVALID, Mat4, Ray, math, pick, scene};
+use super::{
+    INVALID, Ray, math, pick, scene, sentinel,
+    tactics::{Brain, Motion},
+};
 use crate::navigation::grid::{Cell, route};
 use std::collections::BTreeSet;
 type V = [f32; 3];
+
+const SENTINEL_RADIUS: f32 = 0.46;
+const SENTINEL_HEIGHT: f32 = 1.95;
+pub(super) const EYE_RATIO: f32 = 0.89;
+
+// 视觉和寻路共用世界坐标的地面判定，厚度与本地旋转均不能代替表面高度。
+pub(super) fn bounds(o: &scene::DrawObject) -> Result<[V; 2], String> {
+    let scene::Shape::Solid { mesh } = &o.shape else {
+        return Err(INVALID.into());
+    };
+    Ok(scene::world_bounds(&o.world, pick::local_bounds(mesh)))
+}
+pub(super) fn is_floor([lo, hi]: &[V; 2]) -> bool {
+    hi[1].abs() < 0.02 && lo[1] < 0.
+}
+fn overlaps_player(feet: f32, height: f32) -> bool {
+    feet < SENTINEL_HEIGHT && feet + height > 0.
+}
 
 struct Arena {
     origin: V,
     w: usize,
     h: usize,
     cost: Vec<u8>,
+    obstacles: Vec<[V; 2]>,
 }
 impl Arena {
     fn new(scene: &scene::Scene) -> Result<Self, String> {
         let mut boxes = Vec::new();
         for o in &scene.objects {
-            let scene::Shape::Solid { mesh } = &o.shape else {
-                return Err(INVALID.into());
-            };
-            let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for p in &mesh.positions {
-                for a in 0..3 {
-                    low[a] = low[a].min(p[a]);
-                    high[a] = high[a].max(p[a]);
-                }
-            }
-            boxes.push(scene::world_bounds(&o.world, [low, high]));
+            boxes.push(bounds(o)?);
         }
         let [origin, top] = boxes
             .iter()
             .copied()
-            .filter(|[lo, hi]| hi[1].abs() < 0.02 && lo[1] < 0.)
+            .filter(is_floor)
             .max_by(|[a, b], [c, d]| {
                 ((b[0] - a[0]) * (b[2] - a[2])).total_cmp(&((d[0] - c[0]) * (d[2] - c[2])))
             })
@@ -45,6 +56,10 @@ impl Arena {
             w,
             h,
             cost: vec![1; w * h],
+            obstacles: boxes
+                .into_iter()
+                .filter(|[a, b]| b[1] > 0.02 && a[1] < SENTINEL_HEIGHT)
+                .collect(),
         };
         // 以半米作为寻路单位。障碍外扩角色半径，网格边界留出同样余量。
         for y in 0..h {
@@ -54,13 +69,11 @@ impl Arena {
                     || y == 0
                     || x + 1 == w
                     || y + 1 == h
-                    || boxes.iter().any(|[a, b]| {
-                        b[1] > 0.02
-                            && a[1] < 1.95
-                            && px >= a[0] - 0.46
-                            && px <= b[0] + 0.46
-                            && pz >= a[2] - 0.46
-                            && pz <= b[2] + 0.46
+                    || arena.obstacles.iter().any(|[a, b]| {
+                        px >= a[0] - SENTINEL_RADIUS
+                            && px <= b[0] + SENTINEL_RADIUS
+                            && pz >= a[2] - SENTINEL_RADIUS
+                            && pz <= b[2] + SENTINEL_RADIUS
                     })
                 {
                     arena.cost[y * w + x] = 0;
@@ -79,6 +92,9 @@ impl Arena {
     fn nearest(&self, at: V) -> Option<Cell> {
         let idx = (((at[0] - self.origin[0]) * 2.).floor() as usize).min(self.w - 1);
         let row = (((at[2] - self.origin[2]) * 2.).floor() as usize).min(self.h - 1);
+        if self.cost[row * self.w + idx] != 0 {
+            return Some((idx, row));
+        }
         self.cost
             .iter()
             .enumerate()
@@ -93,7 +109,9 @@ struct Bot {
     hp: u8,
     slot: usize,
     phase: f32,
-    fire_at: u64,
+    brain: Brain,
+    aiming: bool,
+    motion: f32,
     flash: u64,
     hurt: u64,
     down: u64,
@@ -104,29 +122,16 @@ struct Bot {
 pub(super) struct Battle {
     arena: Arena,
     bots: Vec<Bot>,
+    player_size: [f32; 2],
     pub hp: u8,
     pub damage_until: u64,
 }
-const BODY: [([f32; 3], [f32; 3], [f32; 3]); 13] = [
-    ([0., 1.13, 0.], [0.68, 0.66, 0.43], [0.90, 0.23, 0.10]),
-    ([0., 1.69, 0.], [0.51, 0.42, 0.46], [0.86, 0.89, 0.92]),
-    ([0., 1.71, 0.237], [0.43, 0.18, 0.052], [0.08, 0.12, 0.18]),
-    ([0., 1.71, 0.27], [0.29, 0.066, 0.018], [1., 0.39, 0.08]),
-    ([0., 1.16, 0.23], [0.26, 0.24, 0.055], [0.16, 0.19, 0.26]),
-    ([0., 1.16, 0.27], [0.14, 0.14, 0.035], [1., 0.73, 0.11]),
-    ([-0.195, 0.5, 0.], [0.22, 0.71, 0.29], [0.19, 0.24, 0.30]),
-    ([0.195, 0.5, 0.], [0.22, 0.71, 0.29], [0.19, 0.24, 0.30]),
-    ([-0.195, 0.13, 0.06], [0.28, 0.23, 0.42], [0.83, 0.32, 0.13]),
-    ([0.195, 0.13, 0.06], [0.28, 0.23, 0.42], [0.83, 0.32, 0.13]),
-    ([-0.43, 1.29, 0.16], [0.19, 0.26, 0.54], [0.73, 0.80, 0.82]),
-    ([0.43, 1.29, 0.16], [0.19, 0.26, 0.54], [0.73, 0.80, 0.82]),
-    ([0.43, 1.29, 0.48], [0.14, 0.14, 0.22], [0.15, 0.17, 0.19]),
-];
 impl Battle {
     pub fn open(
         scene: &mut scene::Scene,
         ids: &BTreeSet<String>,
         player: V,
+        player_size: [f32; 2],
     ) -> Result<Self, String> {
         let anchors: Vec<_> = scene
             .objects
@@ -144,32 +149,23 @@ impl Battle {
             if bots
                 .iter()
                 .any(|other| math::length(math::sub(at, other.at)) < 0.91)
-                || math::length(math::sub(at, player)) < 1.
+                || (overlaps_player(player[1], player_size[1])
+                    && (at[0] - player[0]).hypot(at[2] - player[2])
+                        < (player_size[0] + SENTINEL_RADIUS).max(1.))
                 || route(arena.w, arena.h, &arena.cost, start, goal, true).is_none()
             {
                 return Err("FPS_UNREACHABLE_SPAWN".into());
             }
-            let slot = scene.objects.len();
-            for (_, size, color) in BODY {
-                scene.objects.push(scene::DrawObject {
-                    id: id.clone(),
-                    name: String::new(),
-                    kind: "sentinel".into(),
-                    color,
-                    world: Mat4::IDENTITY,
-                    pickable: true,
-                    shape: scene::Shape::Solid {
-                        mesh: Mesh::box_mesh(size),
-                    },
-                });
-            }
+            let slot = sentinel::spawn(scene, &id);
             bots.push(Bot {
                 id,
                 slot,
                 at,
                 hp: 100,
                 phase: 0.,
-                fire_at: 300 + 55 * i as u64,
+                brain: Brain::new(i),
+                motion: 0.,
+                aiming: false,
                 flash: 0,
                 hurt: 0,
                 down: 0,
@@ -180,6 +176,7 @@ impl Battle {
         }
         let result = Self {
             arena,
+            player_size,
             bots,
             hp: 100,
             damage_until: 0,
@@ -203,122 +200,219 @@ impl Battle {
     pub fn health(&self, id: &str) -> Option<u8> {
         self.bots.iter().find(|b| b.id == id).map(|b| b.hp)
     }
-    pub fn step(&mut self, scene: &mut scene::Scene, eye: V, tick: u64) -> u8 {
-        let mut shots = 0u8;
-        let goal = self.arena.nearest(eye);
-        for i in 0..self.bots.len() {
-            if self.bots[i].hp == 0 {
+    // 哨兵是运行期投影，不在固定物理快照内。先将本步位移裁到首个接触点，
+    // 再交给 Jolt 处理地形与掩体，不能事后仅改镜头坐标。已接触时允许向外走。
+    pub(super) fn player_motion(&self, at: V, input: [f32; 2], step_m: f32) -> [f32; 2] {
+        if !overlaps_player(at[1], self.player_size[1]) {
+            return input;
+        }
+        let radius = self.player_size[0] + SENTINEL_RADIUS;
+        let [dx, dz] = input.map(|v| v * step_m);
+        let a = dx * dx + dz * dz;
+        if !a.is_finite() || a <= 0. {
+            return [0.; 2];
+        }
+        let mut limit = 1.0_f32;
+        for bot in self.bots.iter().filter(|b| b.hp > 0) {
+            let x = at[0] - bot.at[0];
+            let z = at[2] - bot.at[2];
+            let dot = x * dx + z * dz;
+            if dot >= 0. {
                 continue;
             }
-            let at = self.bots[i].at;
-            let chest = math::add(at, [0., 1.20, 0.]);
-            let dist = math::length(math::sub(eye, chest));
-            // 同一帧使用玩家视线的首个三角形。墙、掩体和前排机器人都能挡住攻击。
-            let visible=Ray::between(eye,chest).is_some_and(|r|matches!(pick::pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==self.bots[i].id));
+            let c = x * x + z * z - radius * radius;
+            if c <= 0. {
+                return [0.; 2];
+            }
+            let disc = dot * dot - a * c;
+            if disc > 0. {
+                // 用较小根的等价形式，避免已贴近目标时相减损失精度。
+                limit = limit.min(c / (-dot + disc.sqrt()));
+            }
+        }
+        input.map(|v| v * limit)
+    }
+    fn free(&self, at: V, next: V, me: usize) -> bool {
+        let cell = |v: V| {
+            (
+                ((v[0] - self.arena.origin[0]) * 2.).floor() as isize,
+                ((v[2] - self.arena.origin[2]) * 2.).floor() as isize,
+            )
+        };
+        let open = |x: isize, y: isize| {
+            x >= 0
+                && y >= 0
+                && (x as usize) < self.arena.w
+                && (y as usize) < self.arena.h
+                && self.arena.cost[y as usize * self.arena.w + x as usize] != 0
+        };
+        let (x, y) = cell(next);
+        let (u, v) = cell(at);
+        // 单步小于半格，斜跨格边也须校验两个正交邻格，不能从掩体角穿过去。
+        open(x, y)
+            && open(u, y)
+            && open(x, v)
+            // 格心可走不保证整条位移安全，按连续线段与扩张后的掩体求交。
+            && !self.arena.obstacles.iter().any(|[a,b]| {
+                let (mut enter, mut exit) = (0_f32, 1_f32);
+                for axis in [0, 2] {
+                    let delta = next[axis] - at[axis];
+                    let lo = a[axis] - SENTINEL_RADIUS - at[axis];
+                    let hi = b[axis] + SENTINEL_RADIUS - at[axis];
+                    if delta == 0. {
+                        if lo > 0. || hi < 0. {return false;}
+                    } else {
+                        let (t, u) = (lo/delta, hi/delta);
+                        enter = enter.max(t.min(u));
+                        exit = exit.min(t.max(u));
+                        if enter > exit {return false;}
+                    }
+                }
+                true
+            })
+            && !self.bots.iter().enumerate().any(|(j, other)| {
+                j != me && other.hp > 0 && math::length(math::sub(other.at, next)) < 0.94
+            })
+    }
+
+    fn pursue(&mut self, i: usize, goal: Cell, tick: u64) -> Option<V> {
+        let bot = &mut self.bots[i];
+        if tick >= bot.next_plan && (bot.goal != Some(goal) || bot.waypoints.is_empty()) {
+            bot.next_plan = tick + 24;
+            bot.goal = Some(goal);
+            let start = self.arena.nearest(bot.at)?;
+            bot.waypoints = route(
+                self.arena.w,
+                self.arena.h,
+                &self.arena.cost,
+                start,
+                goal,
+                true,
+            )
+            .unwrap_or_default();
+            bot.waypoints.reverse();
+            bot.waypoints.pop();
+        }
+        let next = self.arena.center(*bot.waypoints.last()?);
+        let delta = math::sub(next, bot.at);
+        let len = math::length(delta);
+        if len <= 1.95 / 60. {
+            return Some(next);
+        }
+        Some(math::add(bot.at, math::scale(delta, (1.95 / 60.) / len)))
+    }
+
+    fn move_agent(&mut self, i: usize, eye: V, goal: Cell, motion: Motion, tick: u64) {
+        let at = self.bots[i].at;
+        let offset = math::sub(eye, at);
+        let dist = offset[0].hypot(offset[2]);
+        let dir = math::normalize([offset[0], 0., offset[2]]).unwrap_or([0., 0., 1.]);
+        let side = [dir[2], 0., -dir[0]];
+        let shift = |toward: V, step: f32| math::add(at, math::scale(toward, step / 60.));
+        let candidate = match motion {
+            Motion::Hold => return,
+            Motion::Advance => self.pursue(i, goal, tick),
+            Motion::Left => Some(shift(side, -1.48)),
+            Motion::Right => Some(shift(side, 1.48)),
+            Motion::Retreat => Some(shift(dir, -1.72)),
+        };
+        // 被同伴挡住时改走切向空位。每次横移都作废旧路，不能从侧面直接折返旧路径穿墙。
+        let overlap = overlaps_player(eye[1] - self.player_size[1] * EYE_RATIO, self.player_size[1]);
+        let contact = (self.player_size[0] + SENTINEL_RADIUS).max(1.1);
+        let viable = |p: &V| {
+            let separation = (eye[0] - p[0]).hypot(eye[2] - p[2]);
+            self.free(at, *p, i)
+                && (!overlap
+                    || (motion == Motion::Retreat && separation >= dist)
+                    || (dist >= 1.2 && separation >= contact))
+        };
+        let direct = candidate.filter(viable);
+        let direction = match motion {
+            Motion::Left => 1.,
+            Motion::Right => -1.,
+            _ if i % 2 == 0 => -1.,
+            _ => 1.,
+        };
+        let next = direct.or_else(|| Some(shift(side, direction * 1.20)).filter(viable));
+        let bot = &mut self.bots[i];
+        if direct.is_none() || motion != Motion::Advance {
+            bot.goal = None;
+            bot.waypoints.clear();
+        } else if let Some(&cell) = bot.waypoints.last()
+            && direct == Some(self.arena.center(cell))
+        {
+            bot.waypoints.pop();
+        }
+        if let Some(p) = next {
+            let stride = math::length(math::sub(p, at));
+            bot.at = p;
+            bot.phase += stride * 5.;
+            bot.motion = (bot.motion + stride * 12.).min(1.);
+        }
+    }
+
+    #[cfg(test)]
+    fn step(&mut self, scene: &mut scene::Scene, eye: V, tick: u64) -> u8 {
+        let bounds = pick::BoundsCache::new(scene);
+        self.step_with_bounds(scene, eye, tick, &bounds)
+    }
+    pub fn step_with_bounds(
+        &mut self,
+        scene: &mut scene::Scene,
+        eye: V,
+        tick: u64,
+        bounds: &pick::BoundsCache,
+    ) -> u8 {
+        let mut shots = 0u8;
+        let Some(goal) = self.arena.nearest(eye) else {
+            return 0;
+        };
+        for i in 0..self.bots.len() {
             let b = &mut self.bots[i];
-            if visible && dist < 15. && tick >= b.fire_at {
+            if b.hp == 0 {
+                continue;
+            }
+            let chest = math::add(b.at, [0., 1.20, 0.]);
+            let dist = math::length(math::sub(eye, chest));
+            // 超出交战距离时只寻路。瞄准与射击使用同一帧的遮挡结果，不能隔墙扣血。
+            let visible = dist < 15. && Ray::between(eye,chest).is_some_and(|r|
+                matches!(bounds.pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==b.id));
+            let d = b.brain.step(tick, dist, visible, tick < b.hurt);
+            b.aiming = d.aiming;
+            b.motion = (b.motion - 0.14).max(0.);
+            if d.fire {
                 self.hp = self.hp.saturating_sub(7);
                 self.damage_until = tick + 18;
-                b.fire_at = tick + 230;
                 b.flash = tick + 8;
                 shots += 1;
-            } else if !visible || dist >= 15. {
-                b.fire_at = b.fire_at.max(tick + 45);
             }
-            if dist < 1.55 || (visible && dist < 8.0) {
-                continue;
-            }
-            if let Some(goal) = goal
-                && tick >= b.next_plan
-                && (b.goal != Some(goal) || b.waypoints.is_empty())
-            {
-                b.next_plan = tick + 24;
-                b.goal = Some(goal);
-                if let Some(start) = self.arena.nearest(at) {
-                    b.waypoints = route(
-                        self.arena.w,
-                        self.arena.h,
-                        &self.arena.cost,
-                        start,
-                        goal,
-                        true,
-                    )
-                    .unwrap_or_default();
-                    b.waypoints.reverse();
-                    b.waypoints.pop();
-                }
-            }
-            let Some(cell) = b.waypoints.last().copied() else {
-                continue;
-            };
-            let delta = math::sub(self.arena.center(cell), at);
-            let len = math::length(delta);
-            let stride = len.min(1.95 / 60.);
-            let next = math::add(at, math::scale(delta, stride / len.max(1e-6)));
-            if self
-                .bots
-                .iter()
-                .enumerate()
-                .any(|(j, o)| j != i && o.hp > 0 && math::length(math::sub(o.at, next)) < 0.94)
-            {
-                continue;
-            }
-            let b = &mut self.bots[i];
-            if len <= stride {
-                b.waypoints.pop();
-            }
-            b.at = next;
-            b.phase += stride * 5.;
+            self.move_agent(i, eye, goal, d.movement, tick);
         }
         self.animate(scene, eye, tick);
         shots
     }
+
     pub fn animate(&self, scene: &mut scene::Scene, player: V, tick: u64) {
-        let rot = |phi| Mat4::from_trs([0.; 3], Quat::from_axis_x(phi), [1.; 3]);
-        let tr = Mat4::translation;
         for b in &self.bots {
-            let to = math::sub(player, b.at);
-            let fall = if b.hp == 0 {
-                (tick.saturating_sub(b.down) as f32 / 22.).min(1.)
-            } else {
-                0.
-            };
-            let root = Mat4::from_trs(
-                math::add(b.at, [0., 0.25 * fall, 0.]),
-                Quat::from_axis_angle([0., 1., 0.], to[0].atan2(to[2])),
-                [1.; 3],
-            ) * rot(-1.55 * fall);
-            let stride = b.phase.sin() * 0.48 * (1. - fall);
-            for (idx, (p, _, color)) in BODY.iter().enumerate() {
-                let obj = &mut scene.objects[b.slot + idx];
-                obj.pickable = b.hp > 0;
-                obj.color = if tick < b.hurt {
-                    [1., 0.77, 0.57]
-                } else if (idx == 12 || idx == 3)
-                    && b.hp > 0
-                    && (b.flash > tick || b.fire_at.saturating_sub(tick) < 32)
-                {
-                    [1., 1., 0.3]
-                } else if b.hp == 0 {
-                    [0.22, 0.29, 0.33]
-                } else {
-                    *color
-                };
-                let joint = match idx {
-                    6..=9 => {
-                        tr([0., 0.85, 0.])
-                            * rot(if idx % 2 == 0 { stride } else { -stride })
-                            * tr([0., -0.85, 0.])
-                    }
-                    10..=12 => {
-                        tr([0., 1.29, 0.])
-                            * rot(if tick < b.flash { -0.38 } else { 0.12 * stride })
-                            * tr([0., -1.29, 0.])
-                    }
-                    _ => Mat4::IDENTITY,
-                };
-                obj.world = root * joint * tr(*p);
-            }
+            sentinel::pose(
+                scene,
+                b.slot,
+                sentinel::Pose {
+                    at: b.at,
+                    player,
+                    phase: b.phase,
+                    motion: b.motion,
+                    tick,
+                    flash_until: b.flash,
+                    hurt_until: b.hurt,
+                    down_at: (b.hp == 0).then_some(b.down),
+                    aiming: b.aiming && b.hp > 0,
+                },
+            );
         }
     }
 }
+
+#[cfg(test)]
+#[path = "combat_tests.rs"]
+mod tests;

@@ -3,6 +3,7 @@
 
 use super::{
     math::{Ray, cross, dot, sub},
+    mesh::Mesh,
     scene::{PickHit, Scene, Shape, world_bounds},
 };
 
@@ -65,22 +66,59 @@ pub(crate) fn hits_bounds(ray: &Ray, bounds: [[f32; 3]; 2]) -> bool {
     true
 }
 
+pub(super) fn local_bounds(mesh: &Mesh) -> [[f32; 3]; 2] {
+    let mut bounds = [[f32::MAX; 3], [f32::MIN; 3]];
+    for position in &mesh.positions {
+        for axis in 0..3 {
+            bounds[0][axis] = bounds[0][axis].min(position[axis]);
+            bounds[1][axis] = bounds[1][axis].max(position[axis]);
+        }
+    }
+    bounds
+}
+
+/// 仅用于列表顺序和网格冻结的场景；矩阵、颜色与拾取开关仍按每次调用读取。
+pub(crate) struct BoundsCache {
+    bounds: Vec<Option<[[f32; 3]; 2]>>,
+}
+
+impl BoundsCache {
+    pub(crate) fn new(scene: &Scene) -> Self {
+        Self {
+            // 即使当前不可拾取也要缓存：战斗中的开关可随后发生变化。
+            bounds: scene.objects.iter().map(|object| match &object.shape {
+                Shape::Solid { mesh } => Some(local_bounds(mesh)),
+                Shape::Wire { .. } => None,
+            }).collect(),
+        }
+    }
+
+    pub(crate) fn pick(&self, scene: &Scene, ray: &Ray) -> PickOutcome {
+        self.pick_with_budget(scene, ray, TRIANGLE_BUDGET)
+    }
+
+    fn pick_with_budget(&self, scene: &Scene, ray: &Ray, budget: u64) -> PickOutcome {
+        // 长度变化不能再按槽位对应；不猜测新布局，退回原始路径。
+        let cached = (self.bounds.len() == scene.objects.len()).then_some(self.bounds.as_slice());
+        pick_impl(scene, ray, budget, cached)
+    }
+}
+
 /// 用给定三角形预算拾取；命中取离相机最近的对象。
-pub(crate) fn pick_with_budget(scene: &Scene, ray: &Ray, mut budget: u64) -> PickOutcome {
+pub(crate) fn pick_with_budget(scene: &Scene, ray: &Ray, budget: u64) -> PickOutcome {
+    pick_impl(scene, ray, budget, None)
+}
+
+fn pick_impl(scene: &Scene, ray: &Ray, mut budget: u64,
+             cached: Option<&[Option<[[f32; 3]; 2]>]>) -> PickOutcome {
     let mut best: Option<PickHit> = None;
     let mut best_t = f32::MAX;
-    for object in &scene.objects {
+    for (index, object) in scene.objects.iter().enumerate() {
         if !object.pickable {
             continue;
         }
         let Shape::Solid { mesh } = &object.shape else { continue };
-        let mut local = [[f32::MAX; 3], [f32::MIN; 3]];
-        for position in &mesh.positions {
-            for axis in 0..3 {
-                local[0][axis] = local[0][axis].min(position[axis]);
-                local[1][axis] = local[1][axis].max(position[axis]);
-            }
-        }
+        let local = cached.and_then(|bounds| bounds[index]).unwrap_or_else(|| local_bounds(mesh));
         if !hits_bounds(ray, world_bounds(&object.world, local)) {
             continue;
         }
@@ -180,6 +218,65 @@ mod tests {
         assert_eq!(pick(&scene, &ray_from([0., 5., 10.], [0., 0., -1.])), PickOutcome::Miss);
         assert_eq!(pick_with_budget(&scene, &ray, 0), PickOutcome::Limit);
         assert_eq!(pick_with_budget(&scene, &ray_from([0., 5., 10.], [0., 0., -1.]), 0), PickOutcome::Miss);
+    }
+
+    #[test]
+    fn cached_bounds_follow_motion_rotation_and_pickable_state() {
+        use crate::viewport::math::{Mat4, Quat};
+        let mut scene = build(Some(&json!({"body": {"objects": [
+            box_object(FRONT, [0., 0., 2.], [2., 1., 1.]),
+            box_object(BACK, [0., 0., -2.], [1., 2., 2.])
+        ]}})), None);
+        scene.objects[1].pickable = false;
+        let cache = BoundsCache::new(&scene);
+        let rays = [ray_from([0., 0., 10.], [0., 0., -1.]),
+                    ray_from([2., 0., 10.], [0., 0., -1.]),
+                    ray_from([0., 5., 10.], [0., 0., -1.])];
+        // 缓存建立之后允许变换、颜色和拾取开关变化，结果及预算必须与旧入口一致。
+        for turn in 0..4 {
+            scene.objects[0].world = Mat4::from_trs([turn as f32 * 0.5, 0., 2.],
+                Quat::from_axis_angle([0., 1., 0.], turn as f32 * 0.4), [1.; 3]);
+            scene.objects[1].pickable = turn % 2 != 0;
+            scene.objects[0].color = [0.1 * turn as f32, 0.2, 0.3];
+            for ray in &rays {
+                assert_eq!(cache.pick(&scene, ray), pick(&scene, ray));
+                for budget in [0, 1, 11, 12, 23, 24, 48] {
+                    assert_eq!(cache.pick_with_budget(&scene, ray, budget),
+                               pick_with_budget(&scene, ray, budget));
+                }
+            }
+        }
+        scene.objects[0].world = Mat4::translation([0., 0., 1.]);
+        scene.objects[1].world = scene.objects[0].world;
+        scene.objects[1].pickable = true;
+        // 让两份几何完全一致，等距命中仍由原始列表中较早的对象获胜。
+        scene.objects[1].shape = scene.objects[0].shape.clone();
+        // 改动网格后必须重建缓存；生产战斗列表在缓存生命周期内不允许这种变更。
+        let cache = BoundsCache::new(&scene);
+        let hit = cache.pick(&scene, &rays[0]);
+        assert!(matches!(hit, PickOutcome::Hit(ref h) if h.object_id == FRONT));
+        assert_eq!(hit, pick(&scene, &rays[0]));
+    }
+
+    #[test]
+    fn changed_object_count_falls_back_to_uncached_path() {
+        use crate::viewport::math::Mat4;
+        let mut scene = build(Some(&json!({"body": {"objects": [
+            box_object(FRONT, [0., 0., -2.], [2., 2., 2.])
+        ]}})), None);
+        let cache = BoundsCache::new(&scene);
+        let mut near = scene.objects[0].clone();
+        near.id = BACK.into();
+        near.world = Mat4::translation([0., 0., 2.]);
+        scene.objects.push(near);
+        let ray = ray_from([0., 0., 10.], [0., 0., -1.]);
+        assert!(matches!(cache.pick(&scene, &ray), PickOutcome::Hit(h) if h.object_id == BACK));
+        for budget in [0, 1, 12, 24, 48] {
+            assert_eq!(cache.pick_with_budget(&scene, &ray, budget),
+                       pick_with_budget(&scene, &ray, budget));
+        }
+        scene.objects.clear();
+        assert_eq!(cache.pick(&scene, &ray), PickOutcome::Miss);
     }
 
     #[test]

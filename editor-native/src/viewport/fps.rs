@@ -13,6 +13,9 @@ use std::{
 mod clock;
 mod combat;
 mod package;
+mod sentinel;
+mod tactics;
+mod weapon;
 pub(crate) use package::standalone;
 const PROFILE: &str = "gg-native-scene3d-fps-dev-1";
 const INVALID: &str = "FPS_PREVIEW_INVALID";
@@ -210,7 +213,9 @@ impl Player {
                 // 编辑器主动切换方向时，首帧横屏可能仍处于窗口交接期。先等尺寸和焦点
                 // 在同一代次连续稳定 200ms，首次建局后便只按真实生命周期处理暂停。
                 let epoch = crate::android_entry::pause_epoch();
-                let ready = self.ready_surface.get_or_insert_with(|| (rect, epoch, Instant::now()));
+                let ready = self
+                    .ready_surface
+                    .get_or_insert_with(|| (rect, epoch, Instant::now()));
                 if ready.0 != rect || ready.1 != epoch {
                     *ready = (rect, epoch, Instant::now());
                 }
@@ -279,7 +284,10 @@ struct Run {
     battle: Option<combat::Battle>,
     heavy: bool,
     next_fire: u64,
-    parts: Vec<Mat4>,
+    weapon: weapon::Weapon,
+    bounds: pick::BoundsCache,
+    step_m: f32,
+    finish_time: f64,
     scene: scene::Scene,
     physics: Physics,
     targets: BTreeSet<String>,
@@ -305,14 +313,18 @@ impl Run {
     fn open(level: &Level, combat: bool) -> Result<Self, String> {
         let body = &level.scene["body"];
         let objects = body["objects"].as_array().ok_or(INVALID)?;
-        let mut height = None;
+        let mut player_size = None;
         for obj in objects {
             if obj["kind"] == "character" && obj["id"] == level.rules["playerObjectId"] {
-                height = Some(obj["character"]["height"].as_f64().ok_or(INVALID)? as f32 * 0.89);
+                player_size = Some([
+                    obj["character"]["radius"].as_f64().ok_or(INVALID)? as f32,
+                    obj["character"]["height"].as_f64().ok_or(INVALID)? as f32,
+                ]);
             } else if obj["kind"] != "static" || obj["collider"]["shape"] != "box" {
                 return Err("FPS_PROFILE_UNSUPPORTED".into());
             }
         }
+        let player_size = player_size.ok_or(INVALID)?;
         let targets: BTreeSet<_> = level.rules["targetObjectIds"]
             .as_array()
             .ok_or(INVALID)?
@@ -339,14 +351,25 @@ impl Run {
                 objects.iter().find(|v| v["id"] == o.id).ok_or(INVALID)?["collider"]["size"]
                     .as_array()
                     .ok_or(INVALID)?;
-            let (x, y, z) = (
+            let (x, z) = (
                 extent[0].as_f64().ok_or(INVALID)?,
-                extent[1].as_f64().ok_or(INVALID)?,
                 extent[2].as_f64().ok_or(INVALID)?,
             );
+            let floor = combat::is_floor(&combat::bounds(o)?);
+            // 区分靶场表面、围墙、掩体与发光靶件，避免按 RGB 值反推材质。
+            o.kind = if targets.contains(&o.id) {
+                "range-target"
+            } else if floor {
+                "range-floor"
+            } else if x > 6. || z > 6. {
+                "range-wall"
+            } else {
+                "range-cover"
+            }
+            .into();
             o.color = if targets.contains(&o.id) {
                 [1., 0.25, 0.10]
-            } else if y < 0.3 {
+            } else if floor {
                 [0.27, 0.36, 0.45]
             } else if x > 6. {
                 [0.32, 0.47, 0.58]
@@ -372,23 +395,34 @@ impl Run {
         let ptr = unsafe { gg_fps_open(bytes.as_ptr(), bytes.len(), position.as_mut_ptr()) };
         let physics = Physics(std::ptr::NonNull::new(ptr).ok_or("FPS_PHYSICS_OPEN")?);
         let battle = if combat {
-            Some(combat::Battle::open(&mut scene, &targets, position)?)
+            Some(combat::Battle::open(
+                &mut scene,
+                &targets,
+                position,
+                player_size,
+            )?)
         } else {
             None
         };
         let key = key ^ if combat { u64::MAX } else { 0 };
-        let parts = emitter(&mut scene);
+        let weapon = weapon::Weapon::spawn(&mut scene);
+        // 几何及对象顺序从此固定。本局仅更新姿态、颜色和是否参与拾取。
+        let bounds = pick::BoundsCache::new(&scene);
+        let step_m = (body["moveSpeed"].as_f64().ok_or(INVALID)? / 60.) as f32;
         Ok(Self {
             battle,
             heavy: false,
             next_fire: 0,
-            parts,
+            weapon,
+            bounds,
+            step_m,
+            finish_time: 0.,
             scene,
             targets,
             hits: BTreeSet::new(),
             physics,
             position,
-            eye_height: height.ok_or(INVALID)?,
+            eye_height: player_size[1] * combat::EYE_RATIO,
             yaw: level.rules["yawCdeg"].as_i64().ok_or(INVALID)? as i32,
             pitch: 0,
             last: Instant::now(),
@@ -454,6 +488,9 @@ impl Run {
             x *= 0.99999 / mag;
             z *= 0.99999 / mag
         }
+        if let Some(b) = &self.battle {
+            [x, z] = b.player_motion(self.position, [x, z], self.step_m);
+        }
         let mut candidate = self.position;
         if unsafe { gg_fps_step(self.physics.0.as_ptr(), x, z, candidate.as_mut_ptr()) } != 1 {
             return Err("FPS_STEP_FAILED".into());
@@ -469,7 +506,7 @@ impl Run {
             self.event("shot.fired", None);
             let (eye, dir) = self.camera();
             let ray = Ray::between(eye, math::add(eye, dir)).ok_or(INVALID)?;
-            match pick::pick(&self.scene, &ray) {
+            match self.bounds.pick(&self.scene, &ray) {
                 pick::PickOutcome::Limit => return Err("VIEWPORT_PICK_LIMIT".into()),
                 pick::PickOutcome::Hit(hit)
                     if self.targets.contains(&hit.object_id)
@@ -512,8 +549,8 @@ impl Run {
         let tick = self.tick;
         if let Some(b) = self.battle.as_mut() {
             if self.hits.len() == self.targets.len() {
-                b.animate(&mut self.scene, eye, tick + 22);
-            } else if b.step(&mut self.scene, eye, tick) > 0 {
+                b.animate(&mut self.scene, eye, tick);
+            } else if b.step_with_bounds(&mut self.scene, eye, tick, &self.bounds) > 0 {
                 let died = b.hp == 0;
                 self.event("player.hit", None);
                 if died {
@@ -640,27 +677,35 @@ impl Run {
         let frozen = self.completed() || self.dead() || self.tick >= 3600;
         let paused = !frozen && self.clock.paused();
         let (eye, dir) = self.camera();
+        // 最后一击立即冻结计分和物理，只推进倒地表现。失焦和挂起时间不计入。
+        if self.completed()
+            && let Some(b) = &self.battle
+            && self.finish_time < 22.
+        {
+            if terminal && focus && !interrupted && dt < 0.35 {
+                self.finish_time = (self.finish_time + dt.min(0.1) * 60.).min(22.);
+            }
+            b.animate(
+                &mut self.scene,
+                eye,
+                self.tick + self.finish_time.floor() as u64,
+            );
+            if focus && self.finish_time < 22. {
+                ui.ctx().request_repaint();
+            }
+        }
         let view = Mat4::look_at(eye, math::add(eye, dir), [0., 1., 0.]).ok_or(INVALID)?;
         let projection = Mat4::perspective(FOV, rect.aspect_ratio(), 0.05, 160.).ok_or(INVALID)?;
         let vp = projection * view;
         let recoil = self.flash.saturating_sub(self.tick) as f32 / 5.;
-        let mount = view.inverse().ok_or(INVALID)?
-            * Mat4::translation([0.088, -0.102 + recoil * 0.006, -0.208 + recoil * 0.014]);
-        let first = self.scene.objects.len() - self.parts.len();
-        for (object, local) in self.scene.objects[first..].iter_mut().zip(&self.parts) {
-            object.world = mount
-                * Mat4::scaling(if self.heavy {
-                    [1.24, 1.12, 1.48]
-                } else {
-                    [1.; 3]
-                })
-                * *local;
-        }
-        self.scene.objects[first + 4].color = if self.heavy {
-            [0.92, 0.37, 0.14]
-        } else {
-            [0.79, 0.87, 0.90]
-        };
+        self.weapon.pose(
+            &mut self.scene,
+            view.inverse().ok_or(INVALID)?,
+            self.heavy,
+            self.tick,
+            recoil,
+            self.controls.motion.length(),
+        );
         let physical = (rect.size() * ui.ctx().pixels_per_point()).round();
         viewport
             .ensure_target(state, [physical.x as u32, physical.y as u32])
@@ -715,7 +760,7 @@ impl Run {
             let Some(ray) = Ray::between(eye, at) else {
                 continue;
             };
-            if !matches!(pick::pick(&self.scene,&ray),pick::PickOutcome::Hit(hit) if hit.object_id==o.id)
+            if !matches!(self.bounds.pick(&self.scene,&ray),pick::PickOutcome::Hit(hit) if hit.object_id==o.id)
             {
                 continue;
             }
@@ -1017,55 +1062,4 @@ impl Run {
         }
         Ok(Command::None)
     }
-}
-
-// 只用于第一人称表现的低多边形发射器。相机空间构造，不进作者文档、物理世界或命中列表。
-fn emitter(scene: &mut scene::Scene) -> Vec<Mat4> {
-    let graphite = [0.12, 0.18, 0.23];
-    let shell = [0.79, 0.87, 0.90];
-    let amber = [1., 0.5, 0.10];
-    let teal = [0.15, 1., 0.88];
-    let mut transforms = vec![];
-    let mut part = |p: [f32; 3], size: [f32; 3], color: [f32; 3]| {
-        transforms.push(Mat4::translation(p));
-        scene.objects.push(scene::DrawObject {
-            id: String::new(),
-            name: String::new(),
-            kind: "view".into(),
-            pickable: false,
-            color,
-            world: Mat4::IDENTITY,
-            shape: scene::Shape::Solid {
-                mesh: super::mesh::Mesh::box_mesh(size),
-            },
-        });
-    };
-    part([0., 0., 0.], [0.056, 0.047, 0.16], graphite);
-    part([0., 0.003, -0.089], [0.031, 0.031, 0.069], shell);
-    part([0., 0.003, -0.122], [0.037, 0.037, 0.019], graphite);
-    part([0., 0.003, -0.108], [0.035, 0.035, 0.006], amber);
-    part([0., 0.020, -0.008], [0.052, 0.013, 0.105], shell);
-    part([0., 0.028, -0.018], [0.016, 0.005, 0.084], graphite);
-    part([0., 0.031, -0.017], [0.004, 0.002, 0.062], teal);
-    for side in [-1., 1.] {
-        part([0.029 * side, 0.001, 0.013], [0.009, 0.034, 0.083], shell);
-        part([0.029 * side, 0.001, -0.040], [0.009, 0.037, 0.019], amber);
-        part(
-            [0.016 * side, 0.035, 0.015],
-            [0.005, 0.022, 0.012],
-            graphite,
-        );
-        part([0.016 * side, 0.041, 0.022], [0.003, 0.005, 0.002], teal);
-    }
-    part([0., 0.046, 0.015], [0.037, 0.005, 0.012], graphite);
-    part([0., 0.022, 0.057], [0.046, 0.010, 0.016], amber);
-    part([0., 0.005, 0.081], [0.037, 0.008, 0.002], teal);
-    for idx in 0..4 {
-        part(
-            [-0.034, 0.004, idx as f32 * 0.011 - 0.018],
-            [0.002, 0.010, 0.006],
-            graphite,
-        );
-    }
-    transforms
 }

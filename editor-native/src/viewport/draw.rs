@@ -13,6 +13,8 @@ use std::sync::Arc;
 use eframe::egui::mutex::RwLock;
 use wgpu::util::DeviceExt;
 
+mod arena;
+
 /// 每个绘制对象一段：模型矩阵、法线矩阵、颜色。
 const OBJECT_BYTES: u64 = 144;
 /// 每帧一段：view-proj、相机位置、光方向、粗线参数（线宽像素、视口像素宽高）。
@@ -262,6 +264,8 @@ pub(crate) struct Gpu {
     view: wgpu::TextureView,
     depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
+    lighting: Option<arena::Lighting>,
+    frame_layout: wgpu::BindGroupLayout,
     mesh_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     thick_pipeline: wgpu::RenderPipeline,
@@ -431,6 +435,8 @@ impl Gpu {
             view,
             depth,
             depth_view,
+            lighting: None,
+            frame_layout,
             mesh_pipeline,
             line_pipeline,
             thick_pipeline,
@@ -570,6 +576,13 @@ impl Gpu {
         let capacity = self.slots.saturating_sub(3 + (edges.len() + outlines.len() + handles.len()) as u64);
         let drawn = scene.objects.len().min(capacity as usize);
         self.rebuild_geometry(device, scene, key);
+        // 仅已接入第一人称的运行场景启用材质和阴影，普通视口的颜色、拾取和网格保持不变。
+        let fps = !guides && scene.objects.iter().any(|o| o.kind.starts_with("range-"));
+        if fps && self.lighting.is_none() {
+            self.lighting = Some(arena::Lighting::new(device, &self.frame_layout, &self.object_layout));
+        } else if !fps {
+            self.lighting = None;
+        }
 
         // 每帧 uniforms：view-proj、相机位置、光方向、粗线参数（线宽设备像素、视口像素宽、高）。
         // 衬边通道用两倍线宽单独写一次，亮线与手柄通道再写一次。
@@ -591,7 +604,8 @@ impl Gpu {
             objects.resize(objects.len() + (self.stride - OBJECT_BYTES) as usize, 0);
         };
         for object in scene.objects.iter().take(drawn) {
-            push_slot(&object.world, object.color, 1.);
+            let tag = if fps { arena::material(&object.kind) } else { 1. };
+            push_slot(&object.world, object.color, tag);
         }
         for color in [GRID_COLOR, AXIS_X_COLOR, AXIS_Z_COLOR] {
             push_slot(&Mat4::IDENTITY, color, 1.);
@@ -643,6 +657,9 @@ impl Gpu {
         };
         queue.write_buffer(&self.frame_buffer, 0, &frame_bytes(line_width_px * 2.));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.frame") });
+        if let (Some(light), Some(geo)) = (&self.lighting, self.geometry.as_ref().filter(|g| !g.meshes.is_empty())) {
+            light.project(&mut encoder, queue, scene, view_proj, geo, &self.object_bind_group, self.stride);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gamegen.viewport.pass"),
@@ -657,12 +674,19 @@ impl Gpu {
             // 没有对应几何时不绑定空缓冲：wgpu 不允许空缓冲切片。
             if let Some(geometry) = self.geometry.as_ref().filter(|geometry| !geometry.meshes.is_empty()) {
                 // 不透明网格先画，深度测试遮挡后面的对象。
-                pass.set_pipeline(&self.mesh_pipeline);
+                if let Some(light) = &self.lighting {
+                    light.bind(&mut pass);
+                } else {
+                    pass.set_pipeline(&self.mesh_pipeline);
+                }
                 pass.set_vertex_buffer(0, geometry.vertex.slice(..));
                 pass.set_index_buffer(geometry.index.slice(..), wgpu::IndexFormat::Uint32);
                 for draw in &geometry.meshes {
                     pass.set_bind_group(1, &self.object_bind_group, &[(draw.slot * self.stride) as u32]);
                     pass.draw_indexed(draw.range.clone(), 0, 0..1);
+                }
+                if let Some(light) = &self.lighting {
+                    light.sky(&mut pass);
                 }
             }
             pass.set_pipeline(&self.line_pipeline);

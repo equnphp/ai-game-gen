@@ -1,0 +1,128 @@
+// 仅在 FPS 运行时使用，作者视口保留原始材质和坐标参考线。
+// 第一个通道用光源矩阵替代相机矩阵。两个通道共享同一批模型与同一帧的关节姿态。
+struct Frame { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, screen: vec4<f32> }
+struct Model { world: mat4x4<f32>, normal: mat4x4<f32>, tint: vec4<f32> }
+struct Sun { vp: mat4x4<f32>, inverse: mat4x4<f32>, direction: vec4<f32> }
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(1) @binding(0) var<uniform> obj: Model;
+@group(2) @binding(0) var<uniform> sun: Sun;
+@group(2) @binding(1) var depth_map: texture_depth_2d;
+@group(2) @binding(2) var shadow_sampler: sampler_comparison;
+
+struct Vertex { @location(0) p: vec3f, @location(1) n: vec3f }
+struct Surface { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) local: vec3f }
+@vertex fn shadow(v: Vertex) -> @builtin(position) vec4f {
+    return frame.vp * (obj.world * vec4f(v.p,1.));
+}
+@vertex fn surface(v: Vertex) -> Surface {
+    let w = obj.world * vec4f(v.p,1.);
+    return Surface(frame.vp*w,w.xyz,(obj.normal*vec4f(v.n,0.)).xyz,v.p);
+}
+
+fn srgb(c: vec3f) -> vec3f {
+    let l = max(c,vec3f(0.));
+    return select(l*12.92, 1.055*pow(l,vec3f(1./2.4))-0.055, l>vec3f(0.0031308));
+}
+fn shadow_factor(p:vec3f,n:vec3f)->f32 {
+    // 接收面沿法线小幅偏移，硬件比较采样双线性过滤四个深度值。
+    let clip = sun.vp * vec4f(p + n*sun.direction.w, 1.);
+    let uv = clip.xy * vec2f(0.5,-0.5) + 0.5;
+    let s = textureSampleCompareLevel(depth_map,shadow_sampler,uv,clip.z - 0.00012);
+    return select(1.,s,all(uv>=vec2f(0.)) && all(uv<=vec2f(1.)) && clip.z>0. && clip.z<1.);
+}
+fn stripe(d:f32,r:f32,aa:f32)->f32 {
+    return 1.-smoothstep(max(0.,r-aa),r+aa,abs(d));
+}
+fn seam(p:vec2f, pitch:vec2f, width:f32, aa:f32)->f32 {
+    let d = abs(fract(p / pitch + 0.5) - 0.5)*pitch;
+    return stripe(min(d.x,d.y),width,aa);
+}
+
+@fragment fn lit(v: Surface) -> @location(0) vec4f {
+    let p = v.world;
+    let delta = frame.eye.xyz-p;
+    let distance = max(length(delta),0.001);
+    let view = delta/distance;
+    let n = normalize(select(-v.normal,v.normal,dot(v.normal,view)>=0.));
+    let l = sun.direction.xyz;
+    let key = obj.tint.a;
+    let hand = key>=6.;
+    let emissive = key==5. || key==7.;
+    let aa = clamp(max(length(dpdx(p)),length(dpdy(p)))*0.68,0.001,0.13);
+    var albedo = obj.tint.rgb;
+    var glow = vec3f(0.);
+    // 一米和两米世界刻度的混凝土接缝，远处逐渐退掉细节，避免移动时高频闪烁。
+    let near = 1.-smoothstep(0.018,0.095,aa);
+    if key==1. {
+        let tile = floor(p.xz/2.);
+        let tint = fract(dot(tile,vec2f(0.219,0.417)));
+        let joint = seam(p.xz,vec2f(2.),0.012,aa);
+        let edge = seam(p.xz+vec2f(0.024),vec2f(2.),0.016,aa);
+        albedo = mix(vec3f(0.39,0.45,0.49),vec3f(0.54,0.56,0.55),tint*0.45);
+        albedo *= (1.+near*(0.12*edge-0.34*joint));
+        let lane = stripe(abs(p.x)-3.92,0.048,aa);
+        let dash = stripe(abs(p.x)-3.72,0.035,aa)*step(0.6,fract(p.z*0.5));
+        let ring = stripe(length(p.xz)-2.48,0.057,aa);
+        let tick = stripe(abs(p.x)-0.45,0.25,aa)*stripe(abs(p.z)-2.75,0.045,aa);
+        albedo = mix(albedo,vec3f(0.97,0.72,0.27),max(max(lane,dash),max(ring,tick))*0.90);
+        albedo = mix(albedo,vec3f(0.26,0.33,0.38),smoothstep(5.,5.2,abs(p.x))*0.7);
+    } else if key==2. || key==3. {
+        let wall = key==2.;
+        let u = select(p.z,p.x,abs(n.z)>0.5);
+        let uv = vec2f(u,p.y);
+        let metal = seam(uv,vec2f(3.,1.4),0.023,aa);
+        let band = stripe(p.y-1.08,0.16,aa);
+        let dash = step(0.52,fract((u+p.y)*1.7));
+        let foot = 1.-smoothstep(0.,0.46,p.y);
+        if wall {
+            albedo = mix(vec3f(0.20,0.30,0.38), vec3f(0.50,0.60,0.65), smoothstep(0.7,2.5,p.y));
+            let support = stripe((fract(u/3.+0.5)-0.5)*3.,0.115,aa);
+            albedo *= (1.-0.42*support-0.29*metal-0.26*foot);
+            albedo = mix(albedo,vec3f(0.79,0.44,0.15),band*0.65);
+            let strip = stripe(p.y-1.38,0.024,aa)*step(0.08,fract(u/3.));
+            glow = vec3f(0.12,0.63,0.77)*strip;
+        } else {
+            let rib = stripe(fract(u+0.5)-0.5,0.045,aa);
+            let trim = max(foot,band*dash);
+            albedo = mix(vec3f(0.82,0.43,0.14),vec3f(0.12,0.17,0.19),max(trim,0.6*rib));
+            albedo *= (1.-0.28*metal);
+        }
+    }
+    // 冷色环境反射、偏暖太阳光及视角相关的边缘高光，全在线性空间叠加。
+    let shadowing = select(shadow_factor(p,n),1.,hand);
+    let ndl=max(dot(n,l),0.);
+    let ndv=clamp(dot(n,view),0.,1.);
+    let half_dir = (l+view)*inverseSqrt(max(dot(l+view,l+view),0.0001));
+    let hard = key>=4.;
+    let gloss = select(24.,76.,hard);
+    let spec = pow(clamp(dot(half_dir,n),0.,1.),gloss)*select(0.045,0.54,hard);
+    let fresnel = pow(1.-ndv,4.)*select(0.035,0.18,hard);
+    let ambient = mix(vec3f(0.21,0.17,0.15),vec3f(0.44,0.55,0.70),clamp(n.y*0.5+0.5,0.,1.));
+    let base = pow(max(albedo,vec3f(0.)),vec3f(2.2));
+    var linear = base*ambient + (base+vec3f(spec))*vec3f(1.31,1.14,0.91)*ndl*shadowing;
+    linear += vec3f(0.56,0.76,0.93)*fresnel + glow;
+    if emissive { linear += base*1.35; }
+    let fog = 1.-exp(-0.00032*distance*distance);
+    return vec4f(srgb(mix(linear,vec3f(0.42,0.58,0.69),fog)),1.);
+}
+
+struct Sky { @builtin(position) p:vec4f, @location(0) ray:vec3f }
+@vertex fn sky_vertex(@builtin(vertex_index) index:u32)->Sky {
+    let xy = vec2f(f32((index<<1u)&2u),f32(index&2u))*2.-1.;
+    let far = sun.inverse * vec4f(xy,1.,1.);
+    return Sky(vec4f(xy,1.,1.),far.xyz-frame.eye.xyz*far.w);
+}
+@fragment fn sky_color(v:Sky)->@location(0) vec4f {
+    let d=normalize(v.ray);
+    let horizon=vec3f(0.84,0.82,0.72);
+    var c=mix(horizon,vec3f(0.09,0.34,0.65),smoothstep(-0.06,0.63,d.y));
+    let light=clamp(dot(d,sun.direction.xyz),0.,1.);
+    c += vec3f(1.,0.80,0.52)*(0.38*pow(light,14.)+1.6*pow(light,500.));
+    // 远景仅随相机方向变化，不参与命中或导航。
+    let a = d.x*6. + d.z*3.;
+    let ridge = 0.105+0.045*sin(a*2.)+0.018*sin(a*5.)+0.009*sin(a*17.);
+    c = mix(c,vec3f(0.35,0.49,0.59),1.-smoothstep(ridge,ridge+0.002,d.y));
+    let low = 0.069+0.021*sin(a*3.)+0.015*cos(a*8.);
+    c = mix(c,vec3f(0.22,0.35,0.42),1.-smoothstep(low,low+0.002,d.y));
+    return vec4f(srgb(c),1.);
+}
