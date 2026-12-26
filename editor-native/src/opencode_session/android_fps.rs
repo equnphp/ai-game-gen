@@ -237,4 +237,51 @@ mod tests {
         p["arena"]["cover"][0]["widthM"] = json!(6);
         assert!(validate(&p.to_string()).is_ok());
     }
+
+    #[test]
+    fn distinct_editable_ranges_pass_geometry_and_reachability() {
+        // 两种结构都使用用户可编辑的数据，不约束场地名称的语言或风格。
+        let open = json!({
+            "format": "gg-scene3d-target-range-proposal/1", "name": "Open deck",
+            "arena": {"widthM": 18, "depthM": 22, "cover": []},
+            "spawn": {"xM": 0, "zM": 8, "yawCdeg": 0},
+            "targets": [
+                {"xM": -4, "zM": -6, "centerYM": 1.4, "halfExtentM": 0.5},
+                {"xM": 5, "zM": -5, "centerYM": 1.6, "halfExtentM": 0.4}
+            ],
+            "goal": "hit_all_targets"
+        });
+        let covered = json!({
+            "format": "gg-scene3d-target-range-proposal/1", "name": "另一处场地",
+            "arena": {"widthM": 20, "depthM": 18, "cover": [
+                {"xM": 4, "zM": 3, "widthM": 2, "heightM": 2, "depthM": 1}
+            ]},
+            "spawn": {"xM": -6, "zM": 6, "yawCdeg": 4500},
+            "targets": [
+                {"xM": -5, "zM": -5, "centerYM": 1.4, "halfExtentM": 0.4},
+                {"xM": -1, "zM": -6, "centerYM": 1.4, "halfExtentM": 0.4},
+                {"xM": 3, "zM": -5, "centerYM": 1.4, "halfExtentM": 0.4},
+                {"xM": 6, "zM": -2, "centerYM": 1.4, "halfExtentM": 0.4}
+            ],
+            "goal": "hit_all_targets"
+        });
+        assert_ne!(open["arena"]["widthM"], json!(24));
+        assert_ne!(open["spawn"], covered["spawn"]);
+        assert_eq!(open["arena"]["cover"].as_array().unwrap().len(), 0);
+        assert_eq!(open["targets"].as_array().unwrap().len(), 2);
+        assert_eq!(covered["arena"]["cover"].as_array().unwrap().len(), 1);
+        assert_eq!(covered["targets"].as_array().unwrap().len(), 4);
+        assert_eq!(validate(&open.to_string()).unwrap(), open);
+        assert_eq!(validate(&covered.to_string()).unwrap(), covered);
+    }
+
+    #[test]
+    fn otherwise_valid_range_rejects_out_of_bounds_cover() {
+        let mut proposal = range();
+        // 掩体中心在场地内，但宽度使其一端越过边界；不能仅检查中心。
+        proposal["arena"]["cover"] = json!([
+            {"xM": 3.5, "zM": 0, "widthM": 2, "heightM": 2, "depthM": 1}
+        ]);
+        assert_eq!(validate(&proposal.to_string()).unwrap_err(), "FPS_GEOMETRY");
+    }
 }

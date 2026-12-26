@@ -14,6 +14,7 @@ use eframe::egui::mutex::RwLock;
 use wgpu::util::DeviceExt;
 
 mod arena;
+mod bursts;
 
 /// 每个绘制对象一段：模型矩阵、法线矩阵、颜色。
 const OBJECT_BYTES: u64 = 144;
@@ -558,8 +559,10 @@ impl Gpu {
         view_proj: &Mat4,
         eye: [f32; 3],
         key: u64,
-        guides: bool,
+        effects: Option<&super::effects::Batch>,
     ) -> (usize, bool) {
+        // 由调用方明示运行场景，开发视口即便出现同名标签也保留原导线和材质。
+        let guides = effects.is_none();
         let edge_base = scene.objects.len() as u64;
         let outline_base = edge_base + edges.len() as u64;
         let handle_base = outline_base + outlines.len() as u64;
@@ -577,7 +580,7 @@ impl Gpu {
         let drawn = scene.objects.len().min(capacity as usize);
         self.rebuild_geometry(device, scene, key);
         // 仅已接入第一人称的运行场景启用材质和阴影，普通视口的颜色、拾取和网格保持不变。
-        let fps = !guides && scene.objects.iter().any(|o| o.kind.starts_with("range-"));
+        let fps = effects.is_some();
         if fps && self.lighting.is_none() {
             self.lighting = Some(arena::Lighting::new(device, &self.frame_layout, &self.object_layout));
         } else if !fps {
@@ -687,6 +690,9 @@ impl Gpu {
                 }
                 if let Some(light) = &self.lighting {
                     light.sky(&mut pass);
+                    if let Some(batch) = effects {
+                        light.bursts.draw(&mut pass, queue, &self.frame_bind_group, batch);
+                    }
                 }
             }
             pass.set_pipeline(&self.line_pipeline);
@@ -915,7 +921,7 @@ mod tests {
             "transform": {"translation": [0, -0.5, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}]}})), None);
         let camera = Camera::frame(scene.bounds);
         let view_projection = camera.view_projection(width as f32 / height as f32, true).unwrap();
-        let (drawn, skipped) = gpu.render(&device, &queue, &scene, &[], &[], &[], 2., &view_projection, camera.eye(), 7,true);
+        let (drawn, skipped) = gpu.render(&device, &queue, &scene, &[], &[], &[], 2., &view_projection, camera.eye(), 7,None);
         assert_eq!((drawn, skipped), (1, false));
         let row = ((width * 4 + 255) / 256) * 256;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {

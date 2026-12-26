@@ -73,7 +73,8 @@ pub mod android_store_client;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android_fps;
 #[cfg(any(target_os = "android", test))]
-pub(crate) const RANGE_TASK: &str = "为原创横屏3D FPS游戏设计完整练习关卡。只输出一行严格JSON，禁止代码围栏、解释、工具或链接。根对象字段仅format固定gg-scene3d-target-range-proposal/1，name中文短名，arena，spawn，targets，goal固定hit_all_targets。arena含widthM为24、depthM为32、cover数组含2个掩体。每个掩体仅xM,zM,widthM,depthM,heightM。spawn仅xM为0,zM为12,yawCdeg为0，朝负Z。targets数组含3个不同靶，每个靶仅xM,zM,centerYM,halfExtentM。自由设计关名及布局。掩体在两侧，中心x绝对值7到9，z在0到6，宽深高1到2。靶分左中右，x在-5到5，z在-10到-3，中心高1到2，半边0.5。各物体间距大于2米，全部坐标和尺寸均用数字。";
+// 手机和开发机配对共用同一份约束；按实发字节绑定，更新后不能复用旧授权。
+pub(crate) const RANGE_TASK: &str = include_str!("opencode_session/range_task.txt");
 #[cfg(target_os = "android")]
 #[path = "opencode_session/android_store_host_probe.rs"]
 mod android_store_host_probe;

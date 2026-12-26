@@ -13,6 +13,7 @@ pub(super) struct Lighting {
     shadow: RenderPipeline,
     world: RenderPipeline,
     sky: RenderPipeline,
+    pub(super) bursts: super::bursts::Bursts,
 }
 
 pub(super) fn material(kind: &str) -> f32 {
@@ -183,6 +184,7 @@ impl Lighting {
             shadow: make("shadow", None, false),
             world: make("surface", Some("lit"), false),
             sky: make("sky_vertex", Some("sky_color"), true),
+            bursts: super::bursts::Bursts::new(device,frame),
         }
     }
 

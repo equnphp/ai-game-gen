@@ -2,7 +2,7 @@
 //! 渲染与拾取共用同一份绘制列表和相机，命中结果按对象 UUID 接到场景树。
 
 use super::{
-    math::{Ray, cross, dot, sub},
+    math::{Ray, cross, dot, normalize, sub},
     mesh::Mesh,
     scene::{PickHit, Scene, Shape, world_bounds},
 };
@@ -15,6 +15,13 @@ pub(crate) enum PickOutcome {
     Hit(PickHit),
     Miss,
     Limit,
+}
+
+/// 仅由调用方在当前场景中使用；slot 对应实际命中的绘制对象。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Contact {
+    pub slot: usize,
+    pub normal: [f32; 3],
 }
 
 /// Möller–Trumbore：返回射线参数 t（> 0）；平行、背面延长线或非有限输入返回 None。
@@ -97,22 +104,33 @@ impl BoundsCache {
         self.pick_with_budget(scene, ray, TRIANGLE_BUDGET)
     }
 
+    /// 返回同一条拾取射线最终命中的表面；预算耗尽时不暴露部分结果。
+    pub(crate) fn pick_surface(&self, scene: &Scene, ray: &Ray) -> (PickOutcome, Option<Contact>) {
+        self.pick_surface_with_budget(scene, ray, TRIANGLE_BUDGET)
+    }
+
     fn pick_with_budget(&self, scene: &Scene, ray: &Ray, budget: u64) -> PickOutcome {
         // 长度变化不能再按槽位对应；不猜测新布局，退回原始路径。
         let cached = (self.bounds.len() == scene.objects.len()).then_some(self.bounds.as_slice());
-        pick_impl(scene, ray, budget, cached)
+        pick_impl::<false>(scene, ray, budget, cached).0
+    }
+
+    fn pick_surface_with_budget(&self, scene: &Scene, ray: &Ray, budget: u64) -> (PickOutcome, Option<Contact>) {
+        let cached = (self.bounds.len() == scene.objects.len()).then_some(self.bounds.as_slice());
+        pick_impl::<true>(scene, ray, budget, cached)
     }
 }
 
 /// 用给定三角形预算拾取；命中取离相机最近的对象。
 pub(crate) fn pick_with_budget(scene: &Scene, ray: &Ray, budget: u64) -> PickOutcome {
-    pick_impl(scene, ray, budget, None)
+    pick_impl::<false>(scene, ray, budget, None).0
 }
 
-fn pick_impl(scene: &Scene, ray: &Ray, mut budget: u64,
-             cached: Option<&[Option<[[f32; 3]; 2]>]>) -> PickOutcome {
+fn pick_impl<const SURFACE: bool>(scene: &Scene, ray: &Ray, mut budget: u64,
+             cached: Option<&[Option<[[f32; 3]; 2]>]>) -> (PickOutcome, Option<Contact>) {
     let mut best: Option<PickHit> = None;
     let mut best_t = f32::MAX;
+    let mut winning_triangle = None;
     for (index, object) in scene.objects.iter().enumerate() {
         if !object.pickable {
             continue;
@@ -124,7 +142,7 @@ fn pick_impl(scene: &Scene, ray: &Ray, mut budget: u64,
         }
         for triangle in mesh.triangles() {
             if budget == 0 {
-                return PickOutcome::Limit;
+                return (PickOutcome::Limit, None);
             }
             budget -= 1;
             let a = object.world.transform_point(triangle[0]);
@@ -135,12 +153,28 @@ fn pick_impl(scene: &Scene, ray: &Ray, mut budget: u64,
             {
                 best_t = t;
                 best = Some(PickHit { object_id: object.id.clone(), world_hit: ray.point(t) });
+                if SURFACE {
+                    // 只保留最终胜出三角形的数据；旧拾取不做法线计算。
+                    winning_triangle = Some((index, a, b, c));
+                }
             }
         }
     }
     match best {
-        Some(hit) => PickOutcome::Hit(hit),
-        None => PickOutcome::Miss,
+        Some(hit) => {
+            let contact = winning_triangle.and_then(|(slot, a, b, c)| {
+                if !ray.dir.iter().chain(a.iter()).chain(b.iter()).chain(c.iter()).all(|v| v.is_finite()) {
+                    return None;
+                }
+                let mut normal = normalize(cross(sub(b, a), sub(c, a)))?;
+                let facing = dot(normal, ray.dir);
+                if !facing.is_finite() { return None; }
+                if facing > 0. { normal = normal.map(|v| -v); }
+                Some(Contact { slot, normal })
+            });
+            (PickOutcome::Hit(hit), contact)
+        }
+        None => (PickOutcome::Miss, None),
     }
 }
 
@@ -277,6 +311,80 @@ mod tests {
         }
         scene.objects.clear();
         assert_eq!(cache.pick(&scene, &ray), PickOutcome::Miss);
+    }
+
+    fn assert_normal(actual: [f32; 3], expected: [f32; 3]) {
+        assert!(actual.iter().zip(expected).all(|(a, b)| (*a - b).abs() < 1e-4),
+                "法线 {actual:?} 与预期 {expected:?} 不一致");
+    }
+
+    #[test]
+    fn surface_normals_face_ray_source_from_both_sides() {
+        let scene = build(Some(&json!({"body": {"objects": [
+            box_object(FRONT, [0., 0., 0.], [2., 2., 2.])
+        ]}})), None);
+        let cache = BoundsCache::new(&scene);
+        for (origin, direction, expected) in [
+            ([0., 0., 5.], [0., 0., -1.], [0., 0., 1.]),
+            ([0., 0., -5.], [0., 0., 1.], [0., 0., -1.]),
+        ] {
+            let ray = ray_from(origin, direction);
+            let (outcome, contact) = cache.pick_surface(&scene, &ray);
+            assert_eq!(outcome, cache.pick(&scene, &ray));
+            let contact = contact.expect("命中盒体应有表面");
+            assert_eq!(contact.slot, 0);
+            assert_normal(contact.normal, expected);
+            assert!(dot(contact.normal, ray.dir) < 0.);
+        }
+    }
+
+    #[test]
+    fn surface_uses_current_pose_and_world_space_nonuniform_scale() {
+        use crate::viewport::math::{Mat4, Quat};
+        let mut scene = build(Some(&json!({"body": {"objects": [
+            box_object(FRONT, [0., 0., 0.], [2., 2., 2.])
+        ]}})), None);
+        // 斜三角形的法线在非均匀缩放下不能只旋转原法线。
+        scene.objects[0].shape = Shape::Solid { mesh: Mesh {
+            positions: vec![[-1., 0., 0.], [1., 0., 0.], [0., 1., 1.]],
+            normals: vec![[0., -0.707, 0.707]; 3],
+            indices: vec![0, 1, 2],
+        }};
+        let cache = BoundsCache::new(&scene);
+        for angle in [0.4_f32, -0.9] {
+            let rotation = Quat::from_axis_angle([0., 1., 0.], angle);
+            scene.objects[0].world = Mat4::from_trs([1., 2., 3.], rotation, [2., 0.5, 3.]);
+            let normal = normalize(rotation.rotate([0., -2., 1. / 3.])).unwrap();
+            let point = scene.objects[0].world.transform_point([0., 1. / 3., 1. / 3.]);
+            let origin = [point[0] + normal[0] * 4., point[1] + normal[1] * 4., point[2] + normal[2] * 4.];
+            let ray = ray_from(origin, [-normal[0], -normal[1], -normal[2]]);
+            let (outcome, contact) = cache.pick_surface(&scene, &ray);
+            assert_eq!(outcome, cache.pick(&scene, &ray));
+            assert_normal(contact.expect("旋转后的表面必须可见").normal, normal);
+        }
+    }
+
+    #[test]
+    fn surface_keeps_actual_slot_tie_order_and_drops_partial_budget_results() {
+        use crate::viewport::math::Mat4;
+        let mut scene = build(Some(&json!({"body": {"objects": [
+            box_object(FRONT, [0., 0., -2.], [2., 2., 2.])
+        ]}})), None);
+        // 两个零件共享对象 ID，但命中必须返回真实槽位。
+        let mut near = scene.objects[0].clone();
+        near.world = Mat4::translation([0., 0., 2.]);
+        scene.objects.push(near);
+        let cache = BoundsCache::new(&scene);
+        let ray = ray_from([0., 0., 10.], [0., 0., -1.]);
+        let (outcome, contact) = cache.pick_surface(&scene, &ray);
+        assert_eq!(outcome, cache.pick(&scene, &ray));
+        assert_eq!(contact.expect("应命中靠近的第二个零件").slot, 1);
+        // 第一件有命中后，第二件预算不足也不能泄漏之前的接触点。
+        assert_eq!(cache.pick_surface_with_budget(&scene, &ray, 12), (PickOutcome::Limit, None));
+        scene.objects[1].world = scene.objects[0].world;
+        assert_eq!(cache.pick_surface(&scene, &ray).1.expect("应命中重合零件").slot, 0);
+        let miss = ray_from([0., 6., 10.], [0., 0., -1.]);
+        assert_eq!(cache.pick_surface_with_budget(&scene, &miss, 0), (PickOutcome::Miss, None));
     }
 
     #[test]

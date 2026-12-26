@@ -10,6 +10,7 @@ mod camera;
 #[cfg(gg_android_fps)]
 pub(crate) mod fps;
 mod draw;
+mod effects;
 mod gesture;
 mod math;
 pub(crate) use math::Quat;
@@ -381,7 +382,7 @@ impl Viewport {
         // 离屏通道每帧写满纹理；从横屏回到窄视口仍采样整张图，不能截取左上角。
         let rendered = gpu.size;
         // 线宽按逻辑像素给到：亮线 2 px、衬边 4 px（两侧各 1 px）、手柄轴线 2 px。
-        let (_, skipped) = gpu.render(&render_state.device, &render_state.queue, &scene, &edges, &outlines, &overlays, scale, &view_projection, self.camera.eye(), geometry_key,true);
+        let (_, skipped) = gpu.render(&render_state.device, &render_state.queue, &scene, &edges, &outlines, &overlays, scale, &view_projection, self.camera.eye(), geometry_key,None);
         outcome.limit |= skipped;
         self.frame_seq += 1;
         self.frame = Some(InteractiveFrame { generation: self.generation, frame_seq: self.frame_seq, rendered, inverse });

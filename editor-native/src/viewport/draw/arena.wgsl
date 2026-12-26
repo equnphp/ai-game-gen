@@ -38,6 +38,52 @@ fn seam(p:vec2f, pitch:vec2f, width:f32, aa:f32)->f32 {
     return stripe(min(d.x,d.y),width,aa);
 }
 
+// 每个材质用 (金属度, 感知粗糙度) 描述。涂漆保留漫反射，裸金属的反射带有基色。
+fn finish(key:f32) -> vec2f {
+    if key==1. {return vec2f(0.,0.84);}
+    if key==2. {return vec2f(0.32,0.51);}
+    if key==3. {return vec2f(0.21,0.39);}
+    if key==4. {return vec2f(0.44,0.33);}
+    if key==6. {return vec2f(0.56,0.28);}
+    return vec2f(0.,0.48);
+}
+fn fifth(t:f32)->f32 {
+    let t2=t*t;
+    return t2*t2*t;
+}
+fn fresnel(f0:vec3f,cosine:f32)->vec3f {
+    return f0+(vec3f(1.)-f0)*fifth(1.-clamp(cosine,0.,1.));
+}
+// GGX 法线分布和高度相关的 Smith 遮蔽。V 已包含分母 4(N·V)(N·L)，不要重复除。
+fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32)->vec3f {
+    let metal=surface.x;
+    let rough=clamp(surface.y,0.18,1.);
+    let alpha=rough*rough;
+    let a2=alpha*alpha;
+    let nv=clamp(dot(n,v),0.001,1.);
+    let nl=clamp(dot(n,l),0.,1.);
+    let h=(l+v)*inverseSqrt(max(dot(l+v,l+v),0.000001));
+    let nh=clamp(dot(n,h),0.,1.);
+    let f0=mix(vec3f(0.04),base,metal);
+    let f=fresnel(f0,dot(h,v));
+    let d=nh*nh*(a2-1.)+1.;
+    let distribution=a2/(3.14159265*d*d);
+    let ggxv=nl*sqrt(nv*nv*(1.-a2)+a2);
+    let ggxl=nv*sqrt(nl*nl*(1.-a2)+a2);
+    let smith=0.5/max(ggxv+ggxl,0.00001);
+    let diffuse=base*(1.-metal);
+    let spec=f*distribution*smith;
+    let direct=((vec3f(1.)-f)*diffuse/3.14159265+spec)*vec3f(3.96,3.53,3.12)*nl*visibility;
+
+    // 解析天空和地面的近似反射。粗糙面压低高频亮带，没有依赖外部环境贴图。
+    let bounce=mix(vec3f(0.24,0.19,0.15),vec3f(0.43,0.56,0.72),clamp(0.5*n.y+0.5,0.,1.));
+    let dir=reflect(-v,n);
+    let env=mix(vec3f(0.18,0.14,0.11),vec3f(0.37,0.59,0.87),smoothstep(-rough*0.65,rough*0.65,dir.y));
+    let sky=env+vec3f(0.7,0.67,0.58)*(1.-rough)*(1.-smoothstep(0.,0.06+0.38*rough,abs(dir.y-0.12)));
+    let fr=f0+(max(vec3f(1.-rough),f0)-f0)*fifth(1.-nv);
+    return direct+diffuse*(vec3f(1.)-fr)*bounce+fr*sky*(1.-0.65*rough);
+}
+
 @fragment fn lit(v: Surface) -> @location(0) vec4f {
     let p = v.world;
     let delta = frame.eye.xyz-p;
@@ -51,6 +97,7 @@ fn seam(p:vec2f, pitch:vec2f, width:f32, aa:f32)->f32 {
     let aa = clamp(max(length(dpdx(p)),length(dpdy(p)))*0.68,0.001,0.13);
     var albedo = obj.tint.rgb;
     var glow = vec3f(0.);
+    var material=finish(key);
     // 一米和两米世界刻度的混凝土接缝，远处逐渐退掉细节，避免移动时高频闪烁。
     let near = 1.-smoothstep(0.018,0.095,aa);
     if key==1. {
@@ -60,6 +107,7 @@ fn seam(p:vec2f, pitch:vec2f, width:f32, aa:f32)->f32 {
         let edge = seam(p.xz+vec2f(0.024),vec2f(2.),0.016,aa);
         albedo = mix(vec3f(0.39,0.45,0.49),vec3f(0.54,0.56,0.55),tint*0.45);
         albedo *= (1.+near*(0.12*edge-0.34*joint));
+        material.y+=near*0.07*(tint-0.5);
         let lane = stripe(abs(p.x)-3.92,0.048,aa);
         let dash = stripe(abs(p.x)-3.72,0.035,aa)*step(0.6,fract(p.z*0.5));
         let ring = stripe(length(p.xz)-2.48,0.057,aa);
@@ -71,6 +119,7 @@ fn seam(p:vec2f, pitch:vec2f, width:f32, aa:f32)->f32 {
         let u = select(p.z,p.x,abs(n.z)>0.5);
         let uv = vec2f(u,p.y);
         let metal = seam(uv,vec2f(3.,1.4),0.023,aa);
+        material=mix(material,vec2f(0.72,0.28),metal*near);
         let band = stripe(p.y-1.08,0.16,aa);
         let dash = step(0.52,fract((u+p.y)*1.7));
         let foot = 1.-smoothstep(0.,0.46,p.y);
@@ -88,20 +137,15 @@ fn seam(p:vec2f, pitch:vec2f, width:f32, aa:f32)->f32 {
             albedo *= (1.-0.28*metal);
         }
     }
-    // 冷色环境反射、偏暖太阳光及视角相关的边缘高光，全在线性空间叠加。
-    let shadowing = select(shadow_factor(p,n),1.,hand);
-    let ndl=max(dot(n,l),0.);
-    let ndv=clamp(dot(n,view),0.,1.);
-    let half_dir = (l+view)*inverseSqrt(max(dot(l+view,l+view),0.0001));
-    let hard = key>=4.;
-    let gloss = select(24.,76.,hard);
-    let spec = pow(clamp(dot(half_dir,n),0.,1.),gloss)*select(0.045,0.54,hard);
-    let fresnel = pow(1.-ndv,4.)*select(0.035,0.18,hard);
-    let ambient = mix(vec3f(0.21,0.17,0.15),vec3f(0.44,0.55,0.70),clamp(n.y*0.5+0.5,0.,1.));
-    let base = pow(max(albedo,vec3f(0.)),vec3f(2.2));
-    var linear = base*ambient + (base+vec3f(spec))*vec3f(1.31,1.14,0.91)*ndl*shadowing;
-    linear += vec3f(0.56,0.76,0.93)*fresnel + glow;
-    if emissive { linear += base*1.35; }
+    let vis=select(shadow_factor(p,n),1.,hand);
+    let base=select(albedo/12.92,pow((albedo+0.055)/1.055,vec3f(2.4)),albedo>vec3f(0.04045));
+    var linear=lighting(base,n,view,l,material,vis)+glow;
+    if emissive {linear+=base*1.35;}
+    // 仅压缩高光，保留低亮区域的线性细节。全程只有最后一步转成 sRGB。
+    let peak=max(linear.r,max(linear.g,linear.b));
+    if peak>0.72 {
+        linear*= (0.72+0.28*(1.-exp(-(peak-0.72)/0.28)))/peak;
+    }
     let fog = 1.-exp(-0.00032*distance*distance);
     return vec4f(srgb(mix(linear,vec3f(0.42,0.58,0.69),fog)),1.);
 }

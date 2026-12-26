@@ -10,10 +10,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod cadence;
 mod clock;
 mod combat;
+mod decal;
+mod feedback;
+mod impacts;
 mod package;
 mod sentinel;
+mod sparks;
 mod tactics;
 mod weapon;
 pub(crate) use package::standalone;
@@ -262,16 +267,8 @@ impl Player {
     }
 }
 
-#[derive(Default)]
-struct Input {
-    stick: Option<(egui::TouchId, Pos2)>,
-    look: Option<(egui::TouchId, Pos2, Pos2)>,
-    motion: Vec2,
-    look_delta: Vec2,
-    tap: Option<Pos2>,
-    fire: bool,
-    hold: Option<egui::TouchId>,
-}
+mod input;
+use input::{Input, Role};
 enum Command {
     Switch,
     Export,
@@ -283,7 +280,9 @@ enum Command {
 struct Run {
     battle: Option<combat::Battle>,
     heavy: bool,
-    next_fire: u64,
+    cadence: cadence::Cadence,
+    impacts: impacts::Impacts,
+    effects: super::effects::Batch,
     weapon: weapon::Weapon,
     bounds: pick::BoundsCache,
     step_m: f32,
@@ -300,8 +299,8 @@ struct Run {
     last: Instant,
     clock: clock::Clock,
     pause_epoch: u64,
+    input_rect: Option<Rect>,
     controls: Input,
-    flash: u64,
     hit_flash: u64,
     name: String,
     key: u64,
@@ -412,7 +411,9 @@ impl Run {
         Ok(Self {
             battle,
             heavy: false,
-            next_fire: 0,
+            cadence: Default::default(),
+            impacts: Default::default(),
+            effects: Default::default(),
             weapon,
             bounds,
             step_m,
@@ -428,9 +429,9 @@ impl Run {
             last: Instant::now(),
             clock: clock::Clock::default(),
             pause_epoch: crate::android_entry::pause_epoch(),
+            input_rect: None,
             tick: 0,
             controls: Input::default(),
-            flash: 0,
             hit_flash: 0,
             shots: 0,
             events: vec![],
@@ -497,27 +498,49 @@ impl Run {
         }
         self.position = candidate;
         self.tick += 1;
-        if (std::mem::take(&mut self.controls.fire) || self.controls.hold.is_some())
-            && self.tick >= self.next_fire
-        {
-            self.next_fire = self.tick + if self.heavy { 46 } else { 8 };
-            self.shots += 1;
-            self.flash = self.tick + 5;
-            self.event("shot.fired", None);
+        let mut impact = None;
+        if self.controls.take_fire() && self.cadence.ready(self.tick) {
             let (eye, dir) = self.camera();
             let ray = Ray::between(eye, math::add(eye, dir)).ok_or(INVALID)?;
-            match self.bounds.pick(&self.scene, &ray) {
-                pick::PickOutcome::Limit => return Err("VIEWPORT_PICK_LIMIT".into()),
+            // 复用唯一的玩法射线。预算失败不得计入开火、命中或生成粒子。
+            let (outcome, contact) = self.bounds.pick_surface(&self.scene, &ray);
+            if outcome == pick::PickOutcome::Limit {
+                return Err("VIEWPORT_PICK_LIMIT".into());
+            }
+            if !self.cadence.fire(self.tick, self.heavy) {
+                return Err(INVALID.into());
+            }
+            self.shots += 1;
+            // 下一枪无论击中与否，都不能继承上一发的准星命中反馈。
+            self.hit_flash = 0;
+            self.event("shot.fired", None);
+            if let (pick::PickOutcome::Hit(hit), Some(contact)) = (&outcome, contact) {
+                impact = impacts::Impact::record(
+                    &self.scene,
+                    contact,
+                    hit.world_hit,
+                    self.tick,
+                    self.heavy,
+                );
+            }
+            match outcome {
                 pick::PickOutcome::Hit(hit)
                     if self.targets.contains(&hit.object_id)
                         && !self.hits.contains(&hit.object_id) =>
                 {
-                    self.hit_flash = self.tick + 14;
                     let killed = if let Some(b) = self.battle.as_mut() {
-                        b.damage(&hit.object_id, if self.heavy { 100 } else { 40 }, self.tick)
+                        // 只有实际扣血才反馈命中，不能把无目标当成非致命攻击。
+                        let before = b.health(&hit.object_id).ok_or(INVALID)?;
+                        let down =
+                            b.damage(&hit.object_id, if self.heavy { 100 } else { 40 }, self.tick);
+                        if b.health(&hit.object_id).ok_or(INVALID)? >= before {
+                            return Err(INVALID.into());
+                        }
+                        down
                     } else {
                         true
                     };
+                    self.hit_flash = self.tick + 14;
                     if killed {
                         self.hits.insert(hit.object_id.clone());
                         self.event(
@@ -558,6 +581,9 @@ impl Run {
                 }
             }
         }
+        if let Some(record) = impact {
+            self.impacts.push(record);
+        }
         Ok(())
     }
 
@@ -593,75 +619,69 @@ impl Run {
         if interrupted || !focus {
             self.clock.pause();
         }
-        if self.clock.paused() || dt > 0.35 {
+        let resized = self.input_rect.replace(rect).is_some_and(|old| old != rect);
+        // 暂停画面不持续重绘。等用户数秒后的首次「继续」是新按下，不是失效的旧局输入。
+        let stale_play = !terminal && !self.clock.paused() && (!dt.is_finite() || dt > 0.35);
+        let dropped = interrupted || !focus || resized || stale_play;
+        if self.clock.paused() || dropped || terminal {
             self.controls = Input::default();
         }
-        // 生命周期跳变的这一帧忽略整批旧触点，防止切回应用的触摸被当作继续或开火。
-        if focus && !interrupted {
-            use egui::TouchPhase::*;
-            for ev in events {
-                if let egui::Event::Touch { id, phase, pos, .. } = ev {
-                    match phase {
-                        Start if exit.contains(pos) => return Ok(Command::Exit),
-                        Start if !terminal && self.clock.paused() && restart.contains(pos) => {
-                            self.clock.resume();
-                            ui.ctx().request_repaint();
-                            break;
+        // 先对整批触点仲裁主动作，避免一指暂停的同时另一指换枪或发射。
+        if !dropped {
+            use egui::TouchPhase::Start;
+            let paused = !terminal && self.clock.paused();
+            let playing = !paused && !terminal;
+            let pressed = |area: Rect| {
+                events.iter().any(|ev| {
+                    matches!(ev,
+                egui::Event::Touch{phase:Start,pos,..} if area.contains(*pos))
+                })
+            };
+            if pressed(exit) {
+                return Ok(Command::Exit);
+            }
+            if playing && pressed(score) {
+                self.clock.pause();
+                self.controls = Input::default();
+            } else if !paused && editor && pressed(export) {
+                self.controls = Input::default();
+                self.clock.pause();
+                return Ok(Command::Export);
+            } else if !paused && pressed(mode) {
+                return Ok(Command::Switch);
+            } else if terminal && pressed(restart) {
+                return Ok(Command::Restart);
+            } else if paused && pressed(restart) {
+                self.clock.resume();
+                ui.ctx().request_repaint();
+            } else if playing {
+                for ev in events {
+                    if let egui::Event::Touch {
+                        device_id,
+                        id,
+                        phase,
+                        pos,
+                        ..
+                    } = ev
+                    {
+                        if phase == Start && !rect.contains(pos) {
+                            continue;
                         }
-                        _ if !terminal && self.clock.paused() => {}
-                        Start if mode.contains(pos) => return Ok(Command::Switch),
-                        Start if editor && export.contains(pos) => return Ok(Command::Export),
-                        Start if terminal && restart.contains(pos) => return Ok(Command::Restart),
-                        _ if terminal => {}
-                        Start if score.contains(pos) => {
-                            self.clock.pause();
-                            self.controls = Input::default();
-                            break;
-                        }
-                        Start if gun.contains(pos) => {
+                        let role = if gun.contains(pos) {
+                            Role::Gun
+                        } else if pos.distance(fire) < 47. {
+                            Role::Fire
+                        } else if pos.distance(stick) < 65. {
+                            Role::Stick
+                        } else {
+                            Role::Look
+                        };
+                        if self
+                            .controls
+                            .touch((device_id.0, id.0), phase, pos, role, stick)
+                        {
                             self.heavy = !self.heavy;
                             self.event("weapon.changed", None);
-                        }
-                        Start if pos.distance(fire) < 47. => {
-                            self.controls.fire = true;
-                            self.controls.hold = Some(id);
-                        }
-                        Start if pos.distance(stick) < 65. => {
-                            self.controls.stick = Some((id, stick));
-                            self.controls.motion = (pos - stick) / 43.;
-                        }
-                        Start => self.controls.look = Some((id, pos, pos)),
-                        Move if self.controls.stick.is_some_and(|s| s.0 == id) => {
-                            self.controls.motion = (pos - stick) / 43.
-                        }
-                        Move => {
-                            if let Some((tid, origin, last)) = &mut self.controls.look
-                                && id == *tid
-                                && pos.distance(*origin) > 3.
-                            {
-                                self.controls.look_delta += pos - *last;
-                                *last = pos;
-                            }
-                        }
-                        End | Cancel => {
-                            if self.controls.hold == Some(id) {
-                                self.controls.hold = None;
-                                if phase == Cancel {
-                                    self.controls.fire = false
-                                }
-                            }
-                            if self.controls.stick.is_some_and(|s| s.0 == id) {
-                                self.controls.stick = None;
-                                self.controls.motion = Vec2::ZERO
-                            }
-                            if let Some((tid, origin, _)) = self.controls.look
-                                && tid == id
-                            {
-                                if phase == End && pos.distance(origin) <= 3. {
-                                    self.controls.tap = Some(pos);
-                                }
-                                self.controls.look = None;
-                            }
                         }
                     }
                 }
@@ -669,6 +689,11 @@ impl Run {
         }
         // 继续点击只解除暂停。结算与最后一个固定步在同一帧显示，结算后永不推进。
         for _ in 0..self.clock.advance(dt, focus, terminal) {
+            if self.pause_epoch != crate::android_entry::pause_epoch() {
+                self.controls = Input::default();
+                self.clock.pause();
+                break;
+            }
             if self.tick >= 3600 || self.completed() || self.dead() {
                 break;
             }
@@ -677,19 +702,20 @@ impl Run {
         let frozen = self.completed() || self.dead() || self.tick >= 3600;
         let paused = !frozen && self.clock.paused();
         let (eye, dir) = self.camera();
-        // 最后一击立即冻结计分和物理，只推进倒地表现。失焦和挂起时间不计入。
-        if self.completed()
-            && let Some(b) = &self.battle
-            && self.finish_time < 22.
-        {
+        // 只给倒地和已发射的粒子 22 步收尾，失焦和挂起时间不计入。
+        if frozen && self.finish_time < 22. {
             if terminal && focus && !interrupted && dt < 0.35 {
                 self.finish_time = (self.finish_time + dt.min(0.1) * 60.).min(22.);
             }
-            b.animate(
-                &mut self.scene,
-                eye,
-                self.tick + self.finish_time.floor() as u64,
-            );
+            if self.completed()
+                && let Some(b) = &self.battle
+            {
+                b.animate(
+                    &mut self.scene,
+                    eye,
+                    self.tick + self.finish_time.floor() as u64,
+                );
+            }
             if focus && self.finish_time < 22. {
                 ui.ctx().request_repaint();
             }
@@ -697,10 +723,26 @@ impl Run {
         let view = Mat4::look_at(eye, math::add(eye, dir), [0., 1., 0.]).ok_or(INVALID)?;
         let projection = Mat4::perspective(FOV, rect.aspect_ratio(), 0.05, 160.).ok_or(INVALID)?;
         let vp = projection * view;
-        let recoil = self.flash.saturating_sub(self.tick) as f32 / 5.;
+        let visual_tick = self.tick + self.finish_time.floor() as u64;
+        self.impacts
+            .draw(&self.scene, eye, visual_tick, &mut self.effects);
+        // 冷却随上一发实际武器，换枪不能带走上一把枪的枪口火光。
+        let recoil = if self.cadence.fired_heavy() == Some(self.heavy) {
+            self.cadence.flash(visual_tick)
+        } else {
+            0.
+        };
+        // 轨道炮的缓慢回正独立于五步枪口闪光，按同一实际出膛时刻采样。
+        let settle = if self.heavy && self.cadence.fired_heavy() == Some(true) {
+            let remaining = self.cadence.recovery(visual_tick);
+            remaining * (1. - recoil)
+        } else {
+            0.
+        };
         self.weapon.pose(
             &mut self.scene,
-            view.inverse().ok_or(INVALID)?,
+            view.inverse().ok_or(INVALID)?
+                * Mat4::translation([0., -0.008 * settle, 0.011 * settle]),
             self.heavy,
             self.tick,
             recoil,
@@ -722,7 +764,7 @@ impl Run {
             &vp,
             eye,
             self.key,
-            false,
+            Some(&self.effects),
         );
         if limited {
             return Err("FPS_RENDER_LIMIT".into());
@@ -916,7 +958,7 @@ impl Run {
         painter.circle_filled(
             fire,
             32.,
-            if !frozen && self.tick < self.flash {
+            if !frozen && recoil > 0. {
                 white
             } else {
                 orange
@@ -928,12 +970,12 @@ impl Run {
                 [fire + axis * 10., fire + axis * 21.],
                 Stroke::new(2., white),
             );
-            let gap = if self.tick < self.flash { 10. } else { 5. };
+            let gap = if recoil > 0. { 10. } else { 5. };
             painter.line_segment(
                 [center + axis * gap, center + axis * (gap + 8.)],
                 Stroke::new(
                     2.,
-                    if self.tick < self.hit_flash {
+                    if visual_tick < self.hit_flash {
                         glow
                     } else {
                         white
@@ -944,8 +986,8 @@ impl Run {
         painter.circle_filled(center, 1.8, white);
         let guide = [
             "Tap to aim   ·   Drag to look   ·   Fire on the right",
-            "点按瞄准   ·   滑动转向   ·   右键开火",
-            "點按瞄準   ·   滑動轉向   ·   右鍵開火",
+            "点按瞄准   ·   滑动转向   ·   右侧开火",
+            "點按瞄準   ·   滑動轉向   ·   右側開火",
             "タップで照準  ·  スワイプで視点移動  ·  右で射撃",
             "탭 조준  ·  드래그 회전  ·  오른쪽 발사",
             "Toca para apuntar  ·  Arrastra para girar  ·  Dispara a la derecha",
