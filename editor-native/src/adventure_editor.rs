@@ -52,6 +52,9 @@ pub(crate) struct Editor {
     notice: String,
     run: Option<play::Run>,
     preview_light: light_preview::Preview,
+    weather_panel: crate::weather_panel::Panel,
+    weather: crate::weather_profile::Profile,
+    original_weather: crate::weather_profile::Profile,
 }
 pub(super) fn button(ui: &mut Ui, text: &str, primary: bool) -> bool {
     ui.add(
@@ -245,6 +248,7 @@ impl Editor {
         let proposal =
             proposal.filter(|(id, _)| !book.versions.iter().any(|v| v.proposal == Some(*id)));
         let base = book.versions.len() as u64;
+        let weather = book.versions.last().map(|v| v.weather.unwrap_or_else(crate::weather_profile::Profile::legacy)).unwrap_or_default();
         let terrain = book.versions.last().and_then(|v| v.terrain.clone());
         Ok(Self {
             root,
@@ -267,6 +271,9 @@ impl Editor {
             confirm_leave: false,
             run: None,
             preview_light: light_preview::Preview::default(),
+            weather_panel: Default::default(),
+            weather,
+            original_weather: weather,
         })
     }
     fn current(&self, v: &Snapshot) -> bool {
@@ -290,7 +297,9 @@ impl Editor {
         } else {
             self.terrain.clone()
         };
+        let weather = self.weather.rebind(&self.draft.regions, &recipe.regions);
         let ver = Edition {
+            weather: Some(weather),
             terrain: terrain.clone(),
             revision,
             recipe: recipe.clone(),
@@ -304,6 +313,8 @@ impl Editor {
             },
         };
         self.book.append(&self.root, ver)?;
+        self.weather = weather;
+        self.original_weather = weather;
         self.original_terrain = terrain.clone();
         self.terrain = terrain;
         self.draft = recipe.clone();
@@ -314,10 +325,11 @@ impl Editor {
         Ok(())
     }
     fn start(&mut self, preview: bool) -> Result<()> {
-        let (world, recipe) = if preview {
+        let (world, recipe, weather) = if preview {
             (
                 AdventureWorld::open_on(None, "preview", &self.draft, self.terrain.as_ref())?,
                 &self.draft,
+                self.weather,
             )
         } else {
             let v = self
@@ -333,6 +345,7 @@ impl Editor {
                     v.terrain.as_ref(),
                 )?,
                 &v.recipe,
+                v.weather.unwrap_or_else(crate::weather_profile::Profile::legacy),
             )
         };
         self.run = Some(play::Run::new(
@@ -341,6 +354,7 @@ impl Editor {
             preview,
             self.base,
             self.preview_light,
+            weather,
         ));
         Ok(())
     }
@@ -360,7 +374,8 @@ impl Editor {
                     return;
                 }
                 let review = self.proposal.is_some();
-                let dirty = self.original != self.draft || self.terrain != self.original_terrain;
+                let dirty = self.original != self.draft || self.terrain != self.original_terrain
+                    || self.weather != self.original_weather;
                 let mut exit = back;
                 ui.horizontal_wrapped(|ui| {
                     exit |= button(ui, t("back"), false);
@@ -440,6 +455,9 @@ impl Editor {
                                     v.revision == self.base,
                                 ) {
                                     self.base = v.revision;
+                                    self.weather = v.weather.unwrap_or_else(crate::weather_profile::Profile::legacy);
+                                    self.original_weather = self.weather;
+                                    self.weather_panel = Default::default();
                                     self.terrain = v.terrain.clone();
                                     self.original_terrain = v.terrain.clone();
                                     self.draft = v.recipe.clone();
@@ -564,6 +582,8 @@ impl Editor {
                                 fields(ui, &mut self.draft, self.tab, i);
                                 if self.tab == 0 {
                                     self.preview_light.controls(ui, i);
+                                    self.weather.trim(self.draft.regions.len());
+                                    self.weather_panel.controls(ui, i, &self.draft.regions, &mut self.weather);
                                 }
                                 if self
                                     .terrain

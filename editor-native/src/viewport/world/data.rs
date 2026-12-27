@@ -24,6 +24,18 @@ pub(crate) struct Spec {
     pub radius: u16,
     pub goal: u8,
     pub view: View,
+    // 旧配方严格保留五字段。显式 null 不能冒充缺省字段进入历史目录。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_weather"
+    )]
+    pub weather: Option<crate::weather::Settings>,
+}
+fn read_weather<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<crate::weather::Settings>, D::Error> {
+    crate::weather::Settings::deserialize(d).map(Some)
 }
 pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
@@ -40,14 +52,22 @@ impl Spec {
             || self.name.chars().count() > 80
             || !(16..=512).contains(&self.radius)
             || !(1..=128).contains(&self.goal)
+            || self.weather.is_some_and(|w| !w.valid())
         {
             return Err(BAD);
         }
         Ok(())
     }
+    pub fn format(&self) -> &'static str {
+        if self.weather.is_some() {
+            "gg-world-player/2"
+        } else {
+            "gg-world-player/1"
+        }
+    }
     pub fn hash(&self) -> String {
         digest(&canonical(
-            &serde_json::json!({"format":"gg-world-player/1","mode":"explore","world":self}),
+            &serde_json::json!({"format":self.format(),"mode":"explore","world":self}),
         ))
     }
     pub fn bound(&self) -> i32 {
@@ -79,10 +99,10 @@ impl Package {
         let snapshot = world.hash();
         // 为离线玩家确定独立的配方版本。内容摘要另绑定格式、玩法和语言。
         let content_hash = digest(&canonical(
-            &serde_json::json!({"format":"gg-world-player/1","mode":"explore","snapshot":snapshot,"locale":locale,"world":&world}),
+            &serde_json::json!({"format":world.format(),"mode":"explore","snapshot":snapshot,"locale":locale,"world":&world}),
         ));
         Ok(Self {
-            format: "gg-world-player/1".into(),
+            format: world.format().into(),
             mode: "explore".into(),
             snapshot,
             locale,
@@ -161,6 +181,7 @@ pub(crate) fn fixture() -> Spec {
         radius: 128,
         goal: 5,
         view: View::Third,
+        weather: None,
     }
 }
 #[test]
@@ -183,6 +204,41 @@ fn three_projections_are_part_of_the_snapshot() {
         p["world"]["seed"] = serde_json::json!(0);
         assert!(Package::decode(&serde_json::to_vec(&p).unwrap()).is_err());
     }
+}
+#[test]
+fn weather_world_versions_are_closed_and_do_not_alias() {
+    let mut spec = fixture();
+    let legacy = spec.hash();
+    let old = Package::encode(spec.clone(), 0).unwrap();
+    let base: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    assert_eq!(base["format"], "gg-world-player/1");
+    assert!(base["world"].get("weather").is_none());
+    spec.weather = Some(crate::weather::Settings {
+        mode: 4,
+        wind: -90,
+        period: 45,
+        strength: 92,
+        lightning: true,
+    });
+    let bytes = Package::encode(spec.clone(), 0).unwrap();
+    let new = Package::decode(&bytes).unwrap();
+    assert_eq!(new.format, "gg-world-player/2");
+    assert_ne!(legacy, new.snapshot);
+    assert_eq!(spec, new.world);
+    let value = serde_json::to_value(new).unwrap();
+    let mut changed = value.clone();
+    changed["world"]["weather"]["wind"] = serde_json::json!(-89);
+    assert!(Package::decode(&canonical(&changed)).is_err());
+    for (mut bad, version) in [(base, "gg-world-player/2"), (value, "gg-world-player/1")] {
+        bad["format"] = serde_json::json!(version);
+        assert!(Package::decode(&canonical(&bad)).is_err());
+        bad["world"]["weather"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Spec>(bad["world"].clone()).is_err());
+    }
+    eprintln!(
+        "GG_WEATHER_PACKAGE {}",
+        std::str::from_utf8(&bytes).unwrap()
+    );
 }
 #[test]
 fn bounds_are_checked_before_world_allocation() {

@@ -108,7 +108,7 @@ fn validate(r: &Record) -> Result<()> {
     if r.world_id.is_nil()
         || r.revision == 0
         || r.base_revision != r.revision.checked_sub(1).filter(|v| *v != 0)
-        || r.format != "gg-world-player/1"
+        || r.format != r.world.format()
         || r.mode != "explore"
         || r.snapshot != r.world.hash()
     {
@@ -297,7 +297,7 @@ pub(crate) fn save(root: &Path, base: Option<&Record>, world: &Spec) -> Result<R
         world_id,
         revision,
         base_revision,
-        format: "gg-world-player/1".into(),
+        format: world.format().into(),
         mode: "explore".into(),
         world: world.clone(),
         snapshot: world.hash(),
@@ -337,9 +337,23 @@ mod tests {
             radius: 32,
             goal: 2,
             view: View::Third,
+            weather: None,
         }
     }
 
+    #[test]
+    fn weather_revision_reopens_without_rewriting_legacy() {
+        let tmp=Temp::new();
+        let first=save(&tmp.0,None,&spec()).unwrap();
+        let mut rainy=spec();
+        rainy.weather=Some(crate::weather::Settings{mode:3,..Default::default()});
+        let second=save(&tmp.0,Some(&first),&rainy).unwrap();
+        assert_eq!(load(&tmp.0,first.world_id,1).unwrap(),first);
+        assert_eq!(load(&tmp.0,first.world_id,2).unwrap(),second);
+        assert_eq!(first.format,"gg-world-player/1");
+        assert_eq!(second.format,"gg-world-player/2");
+        assert_ne!(first.snapshot,second.snapshot);
+    }
     #[test]
     fn save_reload_history_and_reject_stale_base() {
         let tmp = Temp::new();

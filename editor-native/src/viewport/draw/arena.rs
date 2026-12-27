@@ -5,8 +5,8 @@ use wgpu::*;
 #[path = "fps_lights.rs"]
 mod fps_lights;
 const MAP_SIZE: u32 = 1024;
-// 两个矩阵、光方向、四个临时点光，最后三行存探索场景的环境、日光和雾色。
-const SUN_BYTES: u64 = 144 + fps_lights::LIGHT_BYTES as u64 + 48;
+// 两个矩阵、光方向、四个临时点光，再附加环境光、日光、雾色和三行天气参数。
+const SUN_BYTES: u64 = 144 + fps_lights::LIGHT_BYTES as u64 + 96;
 
 pub(super) struct Lighting {
     depth_view: TextureView,
@@ -17,6 +17,7 @@ pub(super) struct Lighting {
     world: RenderPipeline,
     terrain: RenderPipeline,
     sky: RenderPipeline,
+    precipitation: RenderPipeline,
     pub(super) bursts: super::bursts::Bursts,
 }
 
@@ -33,7 +34,12 @@ pub(super) fn material(kind: &str) -> f32 {
 }
 
 impl Lighting {
-    pub(super) fn new(device: &Device, frame: &BindGroupLayout, object: &BindGroupLayout) -> Self {
+    pub(super) fn new(
+        device: &Device,
+        frame: &BindGroupLayout,
+        object: &BindGroupLayout,
+        points: &BindGroupLayout,
+    ) -> Self {
         let shadow_map = device.create_texture(&TextureDescriptor {
             label: Some("fps.sun.depth"),
             size: Extent3d {
@@ -118,18 +124,32 @@ impl Lighting {
         });
         let main_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("fps.color.layout"),
-            bind_group_layouts: &[Some(frame), Some(object), Some(&extra)],
+            bind_group_layouts: &[Some(frame), Some(object), Some(points), Some(&extra)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("fps.battle"),
             source: ShaderSource::Wgsl(
-                concat!(include_str!("arena.wgsl"), "\n", include_str!("land.wgsl")).into(),
+                concat!(
+                    include_str!("arena.wgsl"),
+                    "\n",
+                    include_str!("land.wgsl"),
+                    "\n",
+                    include_str!("point.wgsl"),
+                    "\n",
+                    include_str!("weather.wgsl")
+                )
+                .into(),
             ),
         });
         let formats = [Some(ColorTargetState {
             format: TextureFormat::Rgba8Unorm,
             blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let transparent = [Some(ColorTargetState {
+            format: TextureFormat::Rgba8Unorm,
+            blend: Some(BlendState::ALPHA_BLENDING),
             write_mask: ColorWrites::ALL,
         })];
         let vertices = [Some(VertexBufferLayout {
@@ -176,7 +196,11 @@ impl Lighting {
                     module: &shader,
                     entry_point: Some(name),
                     compilation_options: Default::default(),
-                    targets: &formats,
+                    targets: if vs == "falling" {
+                        &transparent
+                    } else {
+                        &formats
+                    },
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -191,6 +215,7 @@ impl Lighting {
             world: make("surface", Some("lit"), false),
             terrain: make("surface", Some("terrain_lit"), false),
             sky: make("sky_vertex", Some("sky_color"), true),
+            precipitation: make("falling", Some("precip"), true),
             bursts: super::bursts::Bursts::new(device, frame),
         }
     }
@@ -201,12 +226,13 @@ impl Lighting {
         queue: &Queue,
         scene: &Scene,
         camera: &Mat4,
+        eye: [f32; 3],
         geo: &Geometry,
         objects: &BindGroup,
         stride: u64,
         effects: Option<&crate::viewport::effects::Batch>,
         muzzle: Option<([f32; 3], f32)>,
-    ) {
+    ) -> [[f32; 8]; 4] {
         let [lo, hi] = scene.bounds.unwrap_or([[-12., 0., -16.], [12., 3., 16.]]);
         let explore = scene.presentation.exploration;
         let sky = scene
@@ -237,11 +263,23 @@ impl Lighting {
         put_mat4(&mut bytes, &camera.inverse().unwrap_or(Mat4::IDENTITY));
         put_vec3(&mut bytes, sun);
         put_f32(&mut bytes, span * 0.55 / MAP_SIZE as f32);
-        fps_lights::append(&mut bytes, effects, muzzle);
+        let points = fps_lights::append(&mut bytes, effects, muzzle);
         for rgb in [sky.ambient, sky.sun, sky.fog] {
             put_vec3(&mut bytes, rgb);
             put_f32(&mut bytes, if explore { 1. } else { 0. });
         }
+        let w = scene.presentation.weather;
+        for c in [
+            w.rain, w.snow, w.fog, w.cloud, w.wet, w.frost, w.flash, w.wind,
+        ] {
+            put_f32(&mut bytes, c);
+        }
+        // 等距镜头离地很远，降水围绕角色，第一人称则围绕眼点。与着色器中 128 秒的整周期配对。
+        put_vec3(&mut bytes, if explore { center } else { eye });
+        put_f32(
+            &mut bytes,
+            (scene.presentation.weather_tick % (128 * 60)) as f32 / 60.,
+        );
         debug_assert_eq!(bytes.len(), SUN_BYTES as usize);
         queue.write_buffer(&self.sun, 0, &bytes);
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -265,7 +303,7 @@ impl Lighting {
         pass.set_index_buffer(geo.index.slice(..), IndexFormat::Uint32);
         // 夜晚完全没有直射光时保留已清空的深度图，省去第二遍几何。
         if explore && sky.direction[1] <= 0. {
-            return;
+            return points;
         }
         for draw in &geo.meshes {
             if draw.slot >= super::MAX_SLOTS.saturating_sub(3) {
@@ -284,15 +322,27 @@ impl Lighting {
             pass.set_bind_group(1, objects, &[(draw.slot * stride) as u32]);
             pass.draw_indexed(draw.range.clone(), 0, 0..1);
         }
+        points
     }
 
     pub(super) fn bind(&self, pass: &mut RenderPass<'_>, explore: bool) {
         pass.set_pipeline(if explore { &self.terrain } else { &self.world });
-        pass.set_bind_group(2, &self.receiver, &[]);
+        pass.set_bind_group(3, &self.receiver, &[]);
     }
-    pub(super) fn sky(&self, pass: &mut RenderPass<'_>) {
+    pub(super) fn sky(&self, pass: &mut RenderPass<'_>, weather: crate::weather::Weather) {
         // 深度恒为 1，只为还未写入几何的像素着色。
         pass.set_pipeline(&self.sky);
         pass.draw(0..3, 0..1);
+        let rain = (weather.rain.clamp(0., 1.) * 1024.) as u32;
+        let snow = (weather.snow.clamp(0., 1.) * 768.) as u32;
+        if rain + snow > 0 {
+            pass.set_pipeline(&self.precipitation);
+            if rain > 0 {
+                pass.draw(0..6, 0..rain);
+            }
+            if snow > 0 {
+                pass.draw(0..6, 1024..1024 + snow);
+            }
+        }
     }
 }

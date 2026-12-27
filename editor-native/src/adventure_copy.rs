@@ -887,13 +887,13 @@ const TEXT: &[(&str, [&str; 7])] = &[
     (
         "light_scope",
         [
-            "Preview only · Does not change saved progress",
-            "仅本次预览生效，不改存档",
-            "僅本次預覽生效，不改存檔",
-            "今回のプレビューのみ。セーブに影響しません",
-            "이번 미리보기 전용 · 저장에 영향 없음",
-            "Solo vista previa · No modifica la partida",
-            "Aperçu uniquement · Sauvegarde inchangée",
+            "Lighting preview ends when you close the editor",
+            "光照预览仅本次编辑生效，退出后重置",
+            "光照預覽僅本次編輯生效，離開後重設",
+            "光のプレビューは編集画面を閉じるとリセットされます",
+            "편집기를 닫으면 조명 미리보기가 초기화됩니다",
+            "La iluminación de prueba se restablece al cerrar el editor",
+            "L’éclairage de prévisualisation est réinitialisé en quittant l’éditeur",
         ],
     ),
     (

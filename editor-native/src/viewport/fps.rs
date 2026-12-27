@@ -724,6 +724,10 @@ impl Run {
         let projection = Mat4::perspective(FOV, rect.aspect_ratio(), 0.05, 160.).ok_or(INVALID)?;
         let vp = projection * view;
         let visual_tick = self.tick + self.finish_time.floor() as u64;
+        // 一局 60 秒，天气按关卡快照和固定步演进。击杀后的特效收尾不能继续推进天气。
+        let climate = crate::weather::Settings { period: 20, ..Default::default() };
+        self.scene.presentation.weather = climate.sample(self.tick, self.key as u32);
+        self.scene.presentation.weather_tick = self.tick;
         self.impacts
             .draw(&self.scene, eye, visual_tick, &mut self.effects);
         // 冷却随上一发实际武器，换枪不能带走上一把枪的枪口火光。

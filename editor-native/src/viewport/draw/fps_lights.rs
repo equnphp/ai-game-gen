@@ -5,7 +5,7 @@ const COUNT: usize = 4;
 pub(super) const LIGHT_BYTES: usize = COUNT * 8 * 4;
 
 // 每盏灯为两个 vec4：世界坐标与半径、线性色调与强度。
-pub(super) fn append(out: &mut Vec<u8>, effects: Option<&Batch>, muzzle: Option<([f32; 3], f32)>) {
+pub(super) fn append(out: &mut Vec<u8>, effects: Option<&Batch>, muzzle: Option<([f32; 3], f32)>) -> [[f32; 8]; COUNT] {
     let mut lights = [[0.0_f32; 8]; COUNT];
     if let Some((p, power)) = muzzle {
         if p.iter().all(|v| v.is_finite()) && power.is_finite() && power > 0. {
@@ -60,6 +60,7 @@ pub(super) fn append(out: &mut Vec<u8>, effects: Option<&Batch>, muzzle: Option<
     for value in lights.into_iter().flatten() {
         out.extend_from_slice(&value.to_le_bytes());
     }
+    lights
 }
 
 #[cfg(test)]

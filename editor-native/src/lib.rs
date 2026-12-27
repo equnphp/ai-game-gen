@@ -32,6 +32,15 @@ mod map_preview;
 pub mod motion;
 pub mod motion_snapshot;
 mod sky_cycle;
+mod weather;
+#[cfg(any(target_os="android",test))]
+mod weather_profile;
+#[cfg(target_os="android")]
+mod weather_panel;
+#[cfg(any(target_os="android",test))]
+mod weather_paint;
+#[cfg(any(target_os="android",test))]
+mod weather_copy;
 #[cfg(any(target_os="android",test))]
 mod light_field;
 pub mod navigation;

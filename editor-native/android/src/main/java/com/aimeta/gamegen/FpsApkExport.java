@@ -104,7 +104,8 @@ final class FpsApkExport {
         }
         // Rust 已校验场景与规则。此处再核对最外层，不接受指向宿主或另一个工程的输入。
         JSONObject data = new JSONObject(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(level)).toString());
-        if ("gg-world-player/1".equals(data.optString("format"))) {
+        if ("gg-world-player/1".equals(data.optString("format"))
+                || "gg-world-player/2".equals(data.optString("format"))) {
             if (!world) throw new IOException("FPS_LEVEL_INVALID");
             if (level.length > 4096) throw new IOException("FPS_LEVEL_SIZE");
             verifyWorldBytes(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(level)).toString());
@@ -143,7 +144,31 @@ final class FpsApkExport {
         }
     }
 
-    private static void readWorld(JsonReader reader) throws IOException {
+    // /2 天气是封闭对象；风向单独允许负整数，不放宽其他字段范围。
+    private static void readWorldWeather(JsonReader reader) throws IOException {
+        Set<String> seen = new HashSet<>();
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) throw new IOException("FPS_LEVEL_INVALID");
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String key = reader.nextName();
+            if (!seen.add(key)) throw new IOException("FPS_LEVEL_INVALID");
+            switch (key) {
+                case "lightning":
+                    if (reader.peek() != JsonToken.BOOLEAN) throw new IOException("FPS_LEVEL_INVALID");
+                    reader.nextBoolean();
+                    break;
+                case "mode": worldInteger(reader, 0, 6); break;
+                case "period": worldInteger(reader, 15, 300); break;
+                case "strength": worldInteger(reader, 0, 100); break;
+                case "wind": worldInteger(reader, -100, 100); break;
+                default: throw new IOException("FPS_LEVEL_INVALID");
+            }
+        }
+        reader.endObject();
+        if (seen.size() != 5) throw new IOException("FPS_LEVEL_INVALID");
+    }
+
+    private static boolean readWorld(JsonReader reader) throws IOException {
         Set<String> seen = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
@@ -170,15 +195,19 @@ final class FpsApkExport {
                 case "seed": worldInteger(reader, 0, 4294967295L); break;
                 case "radius": worldInteger(reader, 16, 512); break;
                 case "goal": worldInteger(reader, 1, 128); break;
+                case "weather": readWorldWeather(reader); break;
                 default: throw new IOException("FPS_LEVEL_INVALID");
             }
         }
         reader.endObject();
-        if (seen.size() != 5) throw new IOException("FPS_LEVEL_INVALID");
+        if (seen.size() != (seen.contains("weather") ? 6 : 5)) throw new IOException("FPS_LEVEL_INVALID");
+        return seen.contains("weather");
     }
 
     private static void validateWorld(String input) throws IOException {
         Set<String> seen = new HashSet<>();
+        String format = null;
+        boolean hasWeather = false;
         try (JsonReader reader = new JsonReader(new StringReader(input))) {
             reader.setLenient(false);
             reader.beginObject();
@@ -187,7 +216,9 @@ final class FpsApkExport {
                 if (!seen.add(key)) throw new IOException("FPS_LEVEL_INVALID");
                 switch (key) {
                     case "format":
-                        if (!"gg-world-player/1".equals(worldString(reader))) throw new IOException("FPS_LEVEL_INVALID");
+                        format = worldString(reader);
+                        if (!"gg-world-player/1".equals(format) && !"gg-world-player/2".equals(format))
+                            throw new IOException("FPS_LEVEL_INVALID");
                         break;
                     case "mode":
                         if (!"explore".equals(worldString(reader))) throw new IOException("FPS_LEVEL_INVALID");
@@ -196,12 +227,13 @@ final class FpsApkExport {
                         if (!worldString(reader).matches("sha256:[a-f0-9]{64}")) throw new IOException("FPS_LEVEL_INVALID");
                         break;
                     case "locale": worldInteger(reader, 0, 6); break;
-                    case "world": readWorld(reader); break;
+                    case "world": hasWeather = readWorld(reader); break;
                     default: throw new IOException("FPS_LEVEL_INVALID");
                 }
             }
             reader.endObject();
-            if (seen.size() != 6 || reader.peek() != JsonToken.END_DOCUMENT)
+            if (seen.size() != 6 || reader.peek() != JsonToken.END_DOCUMENT
+                    || hasWeather != "gg-world-player/2".equals(format))
                 throw new IOException("FPS_LEVEL_INVALID");
         }
     }
@@ -213,15 +245,24 @@ final class FpsApkExport {
     private static void verifyWorldBytes(String input) throws Exception {
         validateWorld(input);
         JSONObject root = new JSONObject(input), w = root.getJSONObject("world");
+        String format = worldQuote(root.getString("format"));
+        String weather = "";
+        if (w.has("weather")) {
+            JSONObject settings = w.getJSONObject("weather");
+            // 与导出原件相同的键序和数值形式参与快照与内容摘要。
+            weather = ",\"weather\":{\"lightning\":" + settings.getBoolean("lightning")
+                    + ",\"mode\":" + settings.getLong("mode") + ",\"period\":" + settings.getLong("period")
+                    + ",\"strength\":" + settings.getLong("strength") + ",\"wind\":" + settings.getLong("wind") + "}";
+        }
         String world = "{\"goal\":" + w.getLong("goal") + ",\"name\":" + worldQuote(w.getString("name"))
                 + ",\"radius\":" + w.getLong("radius") + ",\"seed\":" + w.getLong("seed")
-                + ",\"view\":" + worldQuote(w.getString("view")) + "}";
-        String prefix = "{\"format\":\"gg-world-player/1\",\"mode\":\"explore\",\"world\":" + world + "}";
+                + ",\"view\":" + worldQuote(w.getString("view")) + weather + "}";
+        String prefix = "{\"format\":" + format + ",\"mode\":\"explore\",\"world\":" + world + "}";
         String snapshot = hex(MessageDigest.getInstance("SHA-256").digest(prefix.getBytes(StandardCharsets.UTF_8)));
-        String preimage = "{\"format\":\"gg-world-player/1\",\"locale\":" + root.getLong("locale")
+        String preimage = "{\"format\":" + format + ",\"locale\":" + root.getLong("locale")
                 + ",\"mode\":\"explore\",\"snapshot\":" + worldQuote(snapshot) + ",\"world\":" + world + "}";
         String content = hex(MessageDigest.getInstance("SHA-256").digest(preimage.getBytes(StandardCharsets.UTF_8)));
-        String full = "{\"contentHash\":" + worldQuote(content) + ",\"format\":\"gg-world-player/1\",\"locale\":"
+        String full = "{\"contentHash\":" + worldQuote(content) + ",\"format\":" + format + ",\"locale\":"
                 + root.getLong("locale") + ",\"mode\":\"explore\",\"snapshot\":" + worldQuote(snapshot) + ",\"world\":" + world + "}";
         if (!snapshot.equals(root.getString("snapshot")) || !content.equals(root.getString("contentHash")) || !full.equals(input))
             throw new IOException("FPS_LEVEL_INVALID");

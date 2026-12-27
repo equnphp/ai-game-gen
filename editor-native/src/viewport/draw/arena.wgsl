@@ -4,12 +4,12 @@ struct Lamp { origin:vec4f, tint:vec4f }
 struct Frame { vp:mat4x4f, eye:vec4f, light:vec4f, screen:vec4f, lamps:array<Lamp,4> }
 struct Model { world: mat4x4<f32>, normal: mat4x4<f32>, tint: vec4<f32> }
 struct PointLight { position_radius: vec4f, color_power: vec4f }
-struct Sun { vp: mat4x4<f32>, inverse: mat4x4<f32>, direction: vec4<f32>, points: array<PointLight, 4>, ambient:vec4f, direct:vec4f, fog:vec4f }
+struct Sun { vp: mat4x4<f32>, inverse: mat4x4<f32>, direction: vec4<f32>, points: array<PointLight, 4>, ambient:vec4f, direct:vec4f, fog:vec4f, climate:vec4f, ground:vec4f, weather_origin:vec4f }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> obj: Model;
-@group(2) @binding(0) var<uniform> sun: Sun;
-@group(2) @binding(1) var depth_map: texture_depth_2d;
-@group(2) @binding(2) var shadow_sampler: sampler_comparison;
+@group(3) @binding(0) var<uniform> sun: Sun;
+@group(3) @binding(1) var depth_map: texture_depth_2d;
+@group(3) @binding(2) var shadow_sampler: sampler_comparison;
 
 struct Vertex { @location(0) p: vec3f, @location(1) n: vec3f }
 struct Surface { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) local: vec3f }
@@ -87,7 +87,7 @@ fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32)-
 }
 
 // 本地点光使用同一套材质 BRDF，半径外严格为零；不改变太阳阴影或环境项。
-fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLight)->vec3f {
+fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLight,i:u32)->vec3f {
     let radius=source.position_radius.w;
     if radius<=0. || source.color_power.w<=0. { return vec3f(0.); }
     let delta=source.position_radius.xyz-p;
@@ -111,7 +111,7 @@ fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLigh
     let smith=0.5/max(ggxv+ggxl,0.00001);
     let diffuse=base*(1.-surface.x);
     let brdf=(vec3f(1.)-f)*diffuse/3.14159265+f*distribution*smith;
-    return brdf*source.color_power.rgb*source.color_power.w*nl*edge*edge/(1.+0.35*d2);
+    return point_visibility(i,p,n,delta)*brdf*source.color_power.rgb*source.color_power.w*nl*edge*edge/(1.+0.35*d2);
 }
 
 @fragment fn lit(v: Surface) -> @location(0) vec4f {
@@ -169,9 +169,17 @@ fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLigh
     }
     let vis=select(shadow_factor(p,n),1.,hand);
     let base=select(albedo/12.92,pow((albedo+0.055)/1.055,vec3f(2.4)),albedo>vec3f(0.04045));
-    var linear=lighting(base,n,view,l,material,vis)+glow;
+    var surface_base=base;
+    var daylight=1.;
+    var flash=0.;
+    if !hand {
+        surface_base=ground_tint(base,p,n,view);
+        daylight=cloud_shade(p)*(1.-sun.climate.w*0.32);
+        flash=sun.ground.z;
+    }
+    var linear=lighting(surface_base,n,view,l,material,vis)*daylight+surface_base*flash+glow;
     for (var i=0u; i<4u; i+=1u) {
-        linear+=point_light(base,n,view,p,material,sun.points[i]);
+        linear+=point_light(surface_base,n,view,p,material,sun.points[i],i);
     }
     if emissive {linear+=base*1.35;}
     // 仅压缩高光，保留低亮区域的线性细节。全程只有最后一步转成 sRGB。
@@ -179,7 +187,7 @@ fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLigh
     if peak>0.72 {
         linear*= (0.72+0.28*(1.-exp(-(peak-0.72)/0.28)))/peak;
     }
-    let fog = 1.-exp(-0.00032*distance*distance);
+    let fog = 1.-exp(-(0.00032+sun.climate.z*0.004)*distance*distance);
     return vec4f(srgb(mix(linear,vec3f(0.42,0.58,0.69),fog)),1.);
 }
 
@@ -194,7 +202,7 @@ struct Sky { @builtin(position) p:vec4f, @location(0) ray:vec3f }
     if sun.ambient.w>0. {
         let t=smoothstep(0.,0.85,d.y);
         let disc=pow(max(0.,dot(d,sun.direction.xyz)),380.);
-        return vec4f(mix(sun.fog.xyz,sun.fog.xyz*vec3f(0.36,0.57,0.86),t)+sun.direct.xyz*disc,1.);
+        return vec4f(weather_sky(mix(sun.fog.xyz,sun.fog.xyz*vec3f(0.36,0.57,0.86),t)+sun.direct.xyz*disc,d),1.);
     }
     let horizon=vec3f(0.84,0.82,0.72);
     var c=mix(horizon,vec3f(0.09,0.34,0.65),smoothstep(-0.06,0.63,d.y));
@@ -206,5 +214,5 @@ struct Sky { @builtin(position) p:vec4f, @location(0) ray:vec3f }
     c = mix(c,vec3f(0.35,0.49,0.59),1.-smoothstep(ridge,ridge+0.002,d.y));
     let low = 0.069+0.021*sin(a*3.)+0.015*cos(a*8.);
     c = mix(c,vec3f(0.22,0.35,0.42),1.-smoothstep(low,low+0.002,d.y));
-    return vec4f(srgb(c),1.);
+    return vec4f(weather_sky(srgb(c),d),1.);
 }

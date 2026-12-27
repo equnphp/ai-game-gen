@@ -46,6 +46,8 @@ pub(super) struct Presentation {
     pub exploration: bool,
     // 光照只随本帧表示层更新，永不写回模拟和选取数据。
     pub sky: Option<crate::sky_cycle::Sky>,
+    pub weather: crate::weather::Weather,
+    pub weather_tick: u64,
     pub muzzle: Option<(V, f32)>,
     pub lights: Vec<(V, V, f32, usize)>,
     pub particles: Vec<(V, V, f32, f32, bool)>,

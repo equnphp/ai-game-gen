@@ -11,6 +11,8 @@ pub(super) struct Run {
     game: AdventureWorld,
     recipe: Recipe,
     lighting: light_preview::Preview,
+    weather: crate::weather_profile::Profile,
+    seed: u32,
     preview: bool,
     version: u64,
     paused: bool,
@@ -27,10 +29,13 @@ impl Run {
         preview: bool,
         version: u64,
         lighting: light_preview::Preview,
+        weather: crate::weather_profile::Profile,
     ) -> Self {
         let paused = game.generation() > 0;
         Self {
             game,
+            weather,
+            seed: crate::weather_profile::seed(&recipe.title),
             recipe,
             lighting,
             preview,
@@ -150,7 +155,9 @@ impl Run {
         let z = self.game.active();
         let mut light = crate::light_field::Field::new(rect, unit);
         let f = self.game.frame();
-        let sky = self.lighting.sky(f.movement.tick);
+        // 正式读档、跨区和暂停共用玩法已提交的步数，不启动第二个计时器。
+        let weather = self.weather.sample(z, f.movement.tick, self.seed);
+        let sky = weather.apply(self.lighting.sky(f.movement.tick));
         let tint = [
             C::from_rgb(39, 86, 81),
             C::from_rgb(72, 72, 114),
@@ -189,6 +196,15 @@ impl Run {
                         tint.gamma_multiply(if (x + y) % 2 == 0 { 0.9 } else { 1. }),
                     );
                     p.circle_filled(r.center(), 1., C::from_white_alpha(22));
+                    if weather.wet > 0. {
+                        p.rect_filled(r, 0, C::from_rgba_unmultiplied(9, 29, 49, (weather.wet * 92.) as u8));
+                    }
+                }
+                // 积雪厚度由世界格坐标决定，滚屏时纹理不会粘在镜头上。
+                if weather.frost > 0. {
+                    let coverage = 137. + ((x * 17 + y * 53) % 43) as f32;
+                    let upper = if wall { Rect::from_min_size(r.min + vec2(2.,2.), vec2(unit-4.,unit*0.55)) } else { r };
+                    p.rect_filled(upper, if wall { 4 } else { 0 }, C::from_rgba_unmultiplied(221,236,244,(weather.frost*coverage) as u8));
                 }
             }
         }
@@ -214,6 +230,7 @@ impl Run {
             light.lamp(px(drop.position), 1.22, [1.5, 0.66, 0.07], None);
         }
         light.paint_stone(&p, sky);
+        crate::weather_paint::paint(&p, rect, weather, f.movement.tick, self.seed);
         for &j in self.game.neighbors() {
             let pos = at(if j > z { w as f32 - 1.5 } else { 1.5 }, 4.5);
             p.circle_stroke(pos, unit * 0.4, Stroke::new(2., C::LIGHT_BLUE));

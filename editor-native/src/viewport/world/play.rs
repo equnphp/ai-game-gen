@@ -238,11 +238,17 @@ impl Game {
         }
         let s = &self.sim;
         let painter = ui.painter();
+        // 所有表现维度共享同一个已提交固定步，暂停和恢复不会推进天气。
+        let weather = world_weather(&s.spec, s.state.tick);
+        let sky = weather.apply(world_sky(s.state.tick));
         if s.spec.view == View::Flat {
-            flat(s, r, painter);
+            flat(s, r, painter, weather, sky);
+            crate::weather_paint::paint(painter, r, weather, s.state.tick, s.spec.seed);
         } else {
             self.land.pose(s);
-            self.land.scene.presentation.sky=Some(world_sky(s.state.tick));
+            self.land.scene.presentation.sky = Some(sky);
+            self.land.scene.presentation.weather = weather;
+            self.land.scene.presentation.weather_tick = s.state.tick;
             let (eye, vp) = land::camera(s, self.yaw, r.aspect_ratio()).ok_or(BAD)?;
             let physical = (r.size() * ui.ctx().pixels_per_point()).round();
             let state = state.ok_or(BAD)?;
@@ -425,7 +431,22 @@ fn world_sky(tick:u64)->crate::sky_cycle::Sky{
     }
     sky
 }
-fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
+fn world_weather(spec: &super::data::Spec, tick: u64) -> crate::weather::Weather {
+    spec.weather.unwrap_or_default().sample(tick, spec.seed)
+}
+
+// 只改变地表颜色，不修改地形或通行信息；雪覆盖在雨后湿润的结果上。
+fn ground_weather(base: C, weather: crate::weather::Weather) -> C {
+    let wet = weather.wet.clamp(0., 1.);
+    let snow = weather.frost.clamp(0., 1.);
+    let channel = |value: u8, ice: f32| {
+        let damp = f32::from(value) * (1. - 0.22 * wet);
+        (damp + (ice - damp) * (0.72 * snow)).round().clamp(0., 255.) as u8
+    };
+    C::from_rgb(channel(base.r(), 224.), channel(base.g(), 235.), channel(base.b(), 238.))
+}
+
+fn flat(s: &Sim, r: Rect, p: &egui::Painter, weather: crate::weather::Weather, sky: crate::sky_cycle::Sky) {
     let k = scale(r);
     let at = |v: Point| r.center() + (pos(v) - pos(s.state.pos)) * k;
     let (x, z) = sim::cell(s.state.pos);
@@ -435,7 +456,6 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
     // 正交 2D 用平面格绘制，没有第三人称投影和透视缩放。地块、路线、拾取、角色逐层叠加。
     let mut trees = Vec::new();
     let mut field=crate::light_field::Field::new(r,k);
-    let sky=world_sky(s.state.tick);
     // 视野外三格参与投影，移动相机时避免边缘阴影突现。
     for j in z - 14..=z + 14 {
         for i in x - n - 2..=x + n + 2 {
@@ -453,7 +473,7 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
             } else {
                 rgb(135 + (f * 9.) as u8, 187 + (b * 8.) as u8, 111)
             };
-            p.rect_filled(Rect::from_center_size(a, Vec2::splat(k + 1.)), 0, tile);
+            p.rect_filled(Rect::from_center_size(a, Vec2::splat(k + 1.)), 0, ground_weather(tile, weather));
             if b > 0.75 {
                 p.line_segment(
                     [a, a + Vec2::new(k * 0.18, -k * 0.19)],
@@ -531,4 +551,33 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
     p.circle_filled(a, k * 0.58, rgb(233, 81, 32));
     p.circle_filled(a + dir * k * 0.16, k * 0.39, rgb(255, 220, 136));
     p.circle_filled(a + dir * k * 0.37, k * 0.24, rgb(24, 51, 78));
+}
+
+#[cfg(test)]
+mod weather_tests {
+    use super::*;
+
+    #[test]
+    fn weather_uses_seed_and_committed_tick_deterministically() {
+        let mut spec=super::super::data::fixture();
+        for tick in [0, 1, 5400, u64::MAX] {
+            let expected=crate::weather::Settings::default().sample(tick,spec.seed);
+            for view in [View::Flat, View::Iso, View::Third] {
+                spec.view=view;
+                assert_eq!(world_weather(&spec,tick),expected);
+            }
+        }
+        spec.weather=Some(crate::weather::Settings{mode:5,..Default::default()});
+        assert!(world_weather(&spec,123).snow>0.);
+    }
+
+    #[test]
+    fn flat_ground_preserves_clear_color_and_shows_wet_and_snow() {
+        let base = C::from_rgb(100, 140, 90);
+        assert_eq!(ground_weather(base, Default::default()), base);
+        let wet = ground_weather(base, crate::weather::Weather { wet: 1., ..Default::default() });
+        let snow = ground_weather(base, crate::weather::Weather { frost: 1., ..Default::default() });
+        assert!(wet.r() < base.r() && wet.g() < base.g());
+        assert!(snow.r() > base.r() && snow.b() > base.b());
+    }
 }

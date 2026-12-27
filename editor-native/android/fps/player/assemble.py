@@ -29,6 +29,7 @@ ID = "com.aimeta.gamegen.fps"
 ACTIVITY = "com.aimeta.gamegen.GameGenActivity"
 LEVEL = "fps-level.json"
 LIMIT = 1048576
+WORLD_FORMATS = frozenset(("gg-world-player/1", "gg-world-player/2"))
 
 
 def require(condition, why):
@@ -124,7 +125,7 @@ def validate_world(level, raw):
 def decode(raw):
     require(0 < len(raw) <= LIMIT, "关卡超出 1 MiB")
     level = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-    if isinstance(level, dict) and level.get("format") == "gg-world-player/1":
+    if isinstance(level, dict) and level.get("format") in WORLD_FORMATS:
         return validate_world(level, raw)
     require(isinstance(level, dict)
             and set(level) == {"format", "snapshot", "scene", "rules", "locale", "mode"}
@@ -162,7 +163,7 @@ def stage(args, root):
     for folder in (assets, values, native):
         folder.mkdir(parents=True)
     if not (args.template or getattr(args, "world_template", False)):
-        target = assets / ("gamegen/world/world.json" if level["format"] == "gg-world-player/1" else LEVEL)
+        target = assets / ("gamegen/world/world.json" if level["format"] in WORLD_FORMATS else LEVEL)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
     # 名称是数据，不能在 Gradle 或 XML 中解释为指令、格式占位符和资源标识。
@@ -186,8 +187,8 @@ def stage(args, root):
         check_aarch64(native / dest)
     check_libcxx_digest(file_digest(native / LIBCXX_NAME))
     # 拒绝上一代只能打开编辑器的入口，最终是否可玩还要安装验证。
-    require((b"gamegen/world/world.json" if level["format"] == "gg-world-player/1" else b"fps-level.json") in (native / RUST_NAME).read_bytes(), "Rust 入口缺少独立关卡读取路径")
-    if level["format"] == "gg-world-player/1":
+    require((b"gamegen/world/world.json" if level["format"] in WORLD_FORMATS else b"fps-level.json") in (native / RUST_NAME).read_bytes(), "Rust 入口缺少独立关卡读取路径")
+    if level["format"] in WORLD_FORMATS:
         world_rules.check_native(world_rules.ROOT, (native / RUST_NAME).read_bytes())
     elf = llvm / "bin/llvm-readelf.exe"
     dyn = run(elf, "-d", native / RUST_NAME)
@@ -309,7 +310,7 @@ def build(args):
         root = Path(work)
         inputs = root / "inputs"
         level, expected = stage(args, inputs)
-        world = args.world_template or (level is not None and level["format"] == "gg-world-player/1")
+        world = args.world_template or (level is not None and level["format"] in WORLD_FORMATS)
         env = os.environ.copy()
         env.update(JAVA_HOME=str(java.parent.parent), ANDROID_HOME=str(args.sdk),
                    ANDROID_SDK_ROOT=str(args.sdk), ORG_GRADLE_PROJECT_fpsStage=str(inputs),

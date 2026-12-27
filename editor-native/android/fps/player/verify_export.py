@@ -14,6 +14,7 @@ import zipfile
 
 LEVEL = "assets/fps-level.json"
 WORLD = "assets/gamegen/world/world.json"
+WORLD_FORMATS = ("gg-world-player/1", "gg-world-player/2")
 LEVEL_LIMIT = 1024 * 1024
 APK_LIMIT = 256 * 1024 * 1024
 ENTRY_LIMIT = 8192
@@ -112,12 +113,13 @@ def validate_world(level, raw):
     # 两级摘要均以无 BOM、排序且紧凑的 UTF-8 原字节复算。
     require(len(raw) <= 4096, "FPS_LEVEL_SIZE")
     closed(level, ("format", "mode", "snapshot", "locale", "world", "contentHash"))
-    require(level["format"] == "gg-world-player/1" and level["mode"] == "explore"
+    require(level["format"] in WORLD_FORMATS and level["mode"] == "explore"
             and isinstance(level["snapshot"], str) and HASH.fullmatch(level["snapshot"])
             and isinstance(level["contentHash"], str) and HASH.fullmatch(level["contentHash"])
             and type(level["locale"]) is int and 0 <= level["locale"] <= 6, "FPS_ENVELOPE")
     world = level["world"]
-    closed(world, ("name", "seed", "radius", "goal", "view"))
+    fields = ("name", "seed", "radius", "goal", "view")
+    closed(world, fields + (("weather",) if level["format"] == "gg-world-player/2" else ()))
     name = world["name"]
     require(isinstance(name, str) and 1 <= len(name) <= 80 and name.strip() == name and name.strip()
             and all(not (ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff) for c in name)
@@ -125,6 +127,15 @@ def validate_world(level, raw):
             and type(world["radius"]) is int and 16 <= world["radius"] <= 512
             and type(world["goal"]) is int and 1 <= world["goal"] <= 128
             and world["view"] in ("2d", "2.5d", "3d"), "FPS_WORLD")
+    if level["format"] == "gg-world-player/2":
+        # 只有新版封套允许天气，布尔值不能混入整数槽位。
+        weather = world["weather"]
+        closed(weather, ("lightning", "mode", "period", "strength", "wind"))
+        require(type(weather["lightning"]) is bool
+                and type(weather["mode"]) is int and 0 <= weather["mode"] <= 6
+                and type(weather["period"]) is int and 15 <= weather["period"] <= 300
+                and type(weather["strength"]) is int and 0 <= weather["strength"] <= 100
+                and type(weather["wind"]) is int and -100 <= weather["wind"] <= 100, "FPS_WORLD")
     def canonical(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     def digest(value):
@@ -139,7 +150,7 @@ def decode_level(raw):
     require(0 < len(raw) <= LEVEL_LIMIT, "FPS_LEVEL_SIZE")
     level = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("FPS_NUMBER")))
-    if isinstance(level, dict) and level.get("format") == "gg-world-player/1":
+    if isinstance(level, dict) and level.get("format") in WORLD_FORMATS:
         return validate_world(level, raw)
     closed(level, ("format", "snapshot", "scene", "rules", "locale", "mode"))
     require(level["format"] == "gg-fps-player/1" and level["mode"] in ("combat", "range")
@@ -388,7 +399,7 @@ def _inspect_with_level_bytes(path):
                     and {"AndroidManifest.xml", "resources.arsc", "classes.dex"} <= files, "FPS_MISSING_MEMBER")
             require(level_raw is not None, "FPS_MISSING_MEMBER")
             level = decode_level(level_raw)
-            require((level_path == WORLD) == (level["format"] == "gg-world-player/1"), "FPS_LEVEL_PATH")
+            require((level_path == WORLD) == (level["format"] in WORLD_FORMATS), "FPS_LEVEL_PATH")
             # 关卡路径、数据格式与壳的包名必须双向一致，防止同一签名下两种玩法相互替换。
             player = "com.aimeta.gamegen.world" if level_path == WORLD else "com.aimeta.gamegen.fps"
             require(manifest is not None and world_manifest_package(manifest) == player, "FPS_PLAYER_IDENTITY")
@@ -460,7 +471,7 @@ def verify(apk, previous=None):
         prior, old = inspect(previous)
         # 对关卡和模式做结构化精确比较，不要求不同构建的 DEX 或 SO 字节一致。
         require(level["format"] == prior["format"], "FPS_PREVIOUS_MISMATCH")
-        fields = (("snapshot", "world", "contentHash", "mode") if level["format"] == "gg-world-player/1"
+        fields = (("snapshot", "world", "contentHash", "mode") if level["format"] in WORLD_FORMATS
                   else ("snapshot", "scene", "rules", "mode"))
         canonical = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         require(all(canonical(level[field]) == canonical(prior[field]) for field in fields), "FPS_PREVIOUS_MISMATCH")

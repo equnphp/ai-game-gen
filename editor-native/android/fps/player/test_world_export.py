@@ -20,6 +20,19 @@ def encode(value):
     return canonical_world(value)[1]
 
 
+def weather_source():
+    value = source()
+    value["format"] = "gg-world-player/2"
+    value["world"]["weather"] = {
+        "lightning": False, "mode": 0, "period": 15, "strength": 0, "wind": -100,
+    }
+    return value
+
+
+def canonical_bytes(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
 class WorldBoundary(unittest.TestCase):
     def check_valid(self, value):
         expected, raw = canonical_world(value)
@@ -100,6 +113,108 @@ class WorldArchive(unittest.TestCase):
         # FPS 数据也必须使用自己的包名。
         level = fixture_level()
         write_apk(self.apk, level, extra={"AndroidManifest.xml": world_manifest()})
+        with self.assertRaises(ValueError):
+            verify.inspect(self.apk)
+
+
+class WorldWeatherBoundary(unittest.TestCase):
+    check_valid = WorldBoundary.check_valid
+    check_invalid = WorldBoundary.check_invalid
+
+    def test_weather_modes_and_integer_limits(self):
+        for mode in range(7):
+            for high in (False, True):
+                with self.subTest(mode=mode, high=high):
+                    value = weather_source()
+                    value["world"]["weather"].update({
+                        "mode": mode, "lightning": high, "period": 300 if high else 15,
+                        "strength": 100 if high else 0, "wind": 100 if high else -100,
+                    })
+                    self.check_valid(value)
+
+    def test_weather_closed_fields_and_types(self):
+        for field, invalid in (("mode", (-1, 7, True, 1.0)),
+                               ("period", (14, 301, False, 15.0)),
+                               ("strength", (-1, 101, True, 0.0)),
+                               ("wind", (-101, 101, False, -1.0)),
+                               ("lightning", (0, 1, "true", None))):
+            for candidate in invalid:
+                with self.subTest(field=field, value=candidate):
+                    value = weather_source()
+                    value["world"]["weather"][field] = candidate
+                    self.check_invalid(encode(value))
+        for field in ("mode", "period", "strength", "wind", "lightning"):
+            with self.subTest(missing=field):
+                value = weather_source()
+                del value["world"]["weather"][field]
+                self.check_invalid(encode(value))
+        for bad in (None, [], {"lightning": False}, {**weather_source()["world"]["weather"], "extra": 1}):
+            with self.subTest(weather=bad):
+                value = weather_source()
+                value["world"]["weather"] = bad
+                self.check_invalid(encode(value))
+
+    def test_versions_cannot_exchange_weather_fields(self):
+        value = source()
+        value["world"]["weather"] = weather_source()["world"]["weather"]
+        self.check_invalid(encode(value))
+        value = weather_source()
+        del value["world"]["weather"]
+        self.check_invalid(encode(value))
+        value = weather_source()
+        value["world"]["extra"] = 1
+        self.check_invalid(encode(value))
+        raw = encode(weather_source())
+        self.check_invalid(raw.replace(b'"wind":-100', b'"wind":-100,"wind":-100'))
+        self.check_invalid(raw.replace(b'"wind":-100', b'"wind": -100'))
+
+    def test_weather_must_be_bound_by_both_digests(self):
+        value, _ = canonical_world(weather_source())
+        value["world"]["weather"]["wind"] = 25
+        with self.assertRaisesRegex(ValueError, "FPS_WORLD_SNAPSHOT"):
+            verify.decode_level(canonical_bytes(value))
+        old_content_hash = value["contentHash"]
+        value, _ = canonical_world(value)
+        value["contentHash"] = old_content_hash
+        with self.assertRaisesRegex(ValueError, "FPS_WORLD_HASH"):
+            verify.decode_level(canonical_bytes(value))
+        value, _ = canonical_world(source())
+        value["format"] = "gg-world-player/2"
+        value["world"]["weather"] = weather_source()["world"]["weather"]
+        with self.assertRaisesRegex(ValueError, "FPS_WORLD_SNAPSHOT"):
+            verify.decode_level(canonical_bytes(value))
+
+
+class WorldWeatherArchive(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.apk = Path(self.directory.name) / "world.apk"
+        self.previous = Path(self.directory.name) / "previous.apk"
+
+    def write_world(self, path, value, **kwargs):
+        # 复用旧版世界壳夹具；原始封套可为 /1 或 /2。
+        _, raw = canonical_world(value)
+        write_apk(path, source(), raw_level=raw, **kwargs)
+
+    def test_world_v2_path_identity_and_previous_version(self):
+        self.write_world(self.apk, weather_source())
+        self.write_world(self.previous, weather_source())
+        self.assertEqual(verify.verify(self.apk, self.previous)["mode"], "explore")
+        self.write_world(self.previous, source())
+        with self.assertRaisesRegex(ValueError, "FPS_PREVIOUS_MISMATCH"):
+            verify.verify(self.apk, self.previous)
+        changed = weather_source()
+        changed["world"]["weather"]["wind"] = 0
+        self.write_world(self.previous, changed)
+        with self.assertRaisesRegex(ValueError, "FPS_PREVIOUS_MISMATCH"):
+            verify.verify(self.apk, self.previous)
+        self.write_world(self.apk, weather_source(),
+                         extra={"AndroidManifest.xml": world_manifest("com.aimeta.gamegen.fps")})
+        with self.assertRaises(ValueError):
+            verify.inspect(self.apk)
+        self.write_world(self.apk, weather_source(), omit="assets/gamegen/world/world.json",
+                         extra={"assets/fps-level.json": encode(weather_source())})
         with self.assertRaises(ValueError):
             verify.inspect(self.apk)
 

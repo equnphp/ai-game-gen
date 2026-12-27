@@ -217,7 +217,7 @@ fn lines_bounds(lines: &[[f32; 3]]) -> [[f32; 3]; 2] {
     [min, max]
 }
 
-fn local_bounds(shape: &Shape) -> [[f32; 3]; 2] {
+pub(super) fn local_bounds(shape: &Shape) -> [[f32; 3]; 2] {
     match shape {
         Shape::Solid { mesh } => mesh_bounds(mesh),
         Shape::Shared { bounds, .. } => *bounds,

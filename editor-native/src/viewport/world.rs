@@ -76,6 +76,8 @@ struct Form {
     radius: String,
     goal: String,
     view: View,
+    weather: crate::weather_profile::Profile,
+    weather_panel: crate::weather_panel::Panel,
 }
 fn random() -> String {
     u32::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..4].try_into().unwrap()).to_string()
@@ -102,6 +104,8 @@ impl Form {
             radius: "128".into(),
             goal: "3".into(),
             view: View::Third,
+            weather: Default::default(),
+            weather_panel: Default::default(),
         })
     }
     fn select(&mut self, r: Record) {
@@ -110,6 +114,8 @@ impl Form {
         self.goal = r.world.goal.to_string();
         self.radius = r.world.radius.to_string();
         self.view = r.world.view;
+        self.weather.global = r.world.weather.unwrap_or_default();
+        self.weather_panel = Default::default();
         self.base = Some(r);
     }
     fn spec(&self) -> Result<Spec> {
@@ -121,6 +127,10 @@ impl Form {
             name: self.name.clone(),
             seed: self.seed.parse().map_err(|_| BAD)?,
             view: self.view,
+            // 默认值继续生成旧格式。已读入的显式默认值仍沿用所选版本的原始身份。
+            weather: (self.weather.global != Default::default()
+                || self.base.as_ref().is_some_and(|b| b.world.weather==Some(self.weather.global)))
+                .then_some(self.weather.global),
             goal: self.goal.parse().map_err(|_| BAD)?,
             radius: self.radius.parse().map_err(|_| BAD)?,
         };
@@ -316,6 +326,7 @@ impl Editor {
                             design::field(ui, &format!("{} · 16–512", t("radius")), &mut f.radius);
                             ui.weak(t("unit"));
                             design::field(ui, &format!("{} · 1–128", t("goal")), &mut f.goal);
+                            f.weather_panel.controls(ui, i, &[], &mut f.weather);
                             if f.spec().is_err() && !f.name.is_empty() {
                                 ui.colored_label(design::WARNING, t("invalid"));
                             }

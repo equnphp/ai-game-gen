@@ -14,6 +14,7 @@ use eframe::egui::mutex::RwLock;
 use wgpu::util::DeviceExt;
 
 mod arena;
+mod local_shadow;
 mod bursts;
 
 /// 每个绘制对象一段：模型矩阵、法线矩阵、颜色。
@@ -94,7 +95,7 @@ fn model_surface(n:vec3f,v:vec3f,pos:vec3f,base:vec3f,slot:f32,kind:f32)->vec3f{
         if lamp.origin.w>0. && lamp.tint.w!=slot {
             let delta=lamp.origin.xyz-pos;
             let d2=max(0.00001,dot(delta,delta));
-            c+=lit(n,v,delta*inverseSqrt(d2),albedo,spec,rough)*lamp.tint.xyz*lamp.origin.w/(d2+lamp.origin.w*0.035);
+            c+=point_visibility(i,pos,n,delta)*lit(n,v,delta*inverseSqrt(d2),albedo,spec,rough)*lamp.tint.xyz*lamp.origin.w/(d2+lamp.origin.w*0.035);
         }
     }
     if glow { c+=base*(0.52+0.46*nv); }
@@ -145,7 +146,7 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
             let delta=lamp.origin.xyz-in.world;
             let d2=max(dot(delta,delta),0.00001);
             let ndl=max(dot(n,delta*inverseSqrt(d2)),0.0);
-            linear += (base+vec3<f32>(0.055))*lamp.tint.xyz*ndl*lamp.origin.w/(d2+lamp.origin.w*0.08);
+            linear += point_visibility(i,in.world,n,delta)*(base+vec3<f32>(0.055))*lamp.tint.xyz*ndl*lamp.origin.w/(d2+lamp.origin.w*0.08);
         }
     }
     // 独立世界使用距离雾淡出预取圈；等距和作者视口不受影响。
@@ -200,6 +201,7 @@ struct Geometry {
     index: wgpu::Buffer,
     lines: wgpu::Buffer,
     meshes: Vec<Draw>,
+    bounds: Vec<[[f32; 3]; 2]>,
     wires: Vec<Draw>,
 }
 
@@ -355,6 +357,7 @@ pub(crate) struct Gpu {
     depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
     lighting: Option<arena::Lighting>,
+    points: local_shadow::Shadows,
     model_sprites:Option<bursts::Bursts>,
     frame_layout: wgpu::BindGroupLayout,
     mesh_pipeline: wgpu::RenderPipeline,
@@ -384,7 +387,7 @@ impl Gpu {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gamegen.viewport.shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}",include_str!("draw/point.wgsl")).into()),
         });
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gamegen.viewport.frame"),
@@ -393,6 +396,12 @@ impl Gpu {
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gamegen.viewport.object"),
             entries: &[uniform_entry(0, true, OBJECT_BYTES)],
+        });
+        let points = local_shadow::Shadows::new(device, &object_layout);
+        let surface_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("gamegen.viewport.surface"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&object_layout), Some(&points.layout)],
+            immediate_size: 0,
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("gamegen.viewport.layout"),
@@ -430,7 +439,7 @@ impl Gpu {
         ];
         let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("gamegen.viewport.mesh"),
-            layout: Some(&layout),
+            layout: Some(&surface_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_mesh"),
@@ -527,6 +536,7 @@ impl Gpu {
             depth,
             depth_view,
             lighting: None,
+            points,
             model_sprites:None,
             frame_layout,
             mesh_pipeline,
@@ -641,7 +651,9 @@ impl Gpu {
             contents: &bytes_f32(&lines),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        self.geometry = Some(Geometry { key, vertex, index, lines: line_buffer, meshes, wires });
+        // 几何不变时仅变换包围盒，避免为每个灯面重新遍历全部顶点。
+        let bounds = meshes.iter().map(|d| super::scene::local_bounds(&scene.objects[d.slot as usize].shape)).collect();
+        self.geometry = Some(Geometry { key, vertex, index, lines: line_buffer, meshes, bounds, wires });
     }
 
     /// 把一帧场景画进离屏纹理并在同一队列提交；返回实际提交的对象数与是否有对象因槽位上限被跳过。
@@ -695,7 +707,7 @@ impl Gpu {
         let fps = effects.is_some();
         // 探索与竞技共用一张深度图，使用各自的接收材质。普通作者视口不分配此通道。
         if (fps || explore) && self.lighting.is_none() {
-            self.lighting = Some(arena::Lighting::new(device, &self.frame_layout, &self.object_layout));
+            self.lighting = Some(arena::Lighting::new(device, &self.frame_layout, &self.object_layout, &self.points.layout));
         } else if !fps && !explore {
             self.lighting = None;
         }
@@ -792,9 +804,12 @@ impl Gpu {
         };
         queue.write_buffer(&self.frame_buffer, 0, &frame_bytes(line_width_px * 2.));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.frame") });
-        if let (Some(light), Some(geo)) = (&self.lighting, self.geometry.as_ref().filter(|g| !g.meshes.is_empty())) {
-            light.project(&mut encoder, queue, scene, view_proj, geo, &self.object_bind_group,
-                self.stride, effects, scene.presentation.muzzle);
+        if let Some(geo) = self.geometry.as_ref().filter(|g| !g.meshes.is_empty()) {
+            let flashes = self.lighting.as_ref().map(|light| light.project(
+                &mut encoder, queue, scene, view_proj, eye, geo, &self.object_bind_group,
+                self.stride, effects, scene.presentation.muzzle));
+            self.points.project(&mut encoder, queue, scene, geo, &self.object_bind_group,
+                self.stride, drawn, flashes.filter(|_| fps));
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -815,6 +830,7 @@ impl Gpu {
                 } else {
                     pass.set_pipeline(&self.mesh_pipeline);
                 }
+                pass.set_bind_group(2, &self.points.receiver, &[]);
                 pass.set_vertex_buffer(0, geometry.vertex.slice(..));
                 pass.set_index_buffer(geometry.index.slice(..), wgpu::IndexFormat::Uint32);
                 for draw in geometry.meshes.iter().filter(|d|d.slot < drawn as u64) {
@@ -822,7 +838,7 @@ impl Gpu {
                     pass.draw_indexed(draw.range.clone(), 0, 0..1);
                 }
                 if let Some(light) = &self.lighting {
-                    light.sky(&mut pass);
+                    light.sky(&mut pass, scene.presentation.weather);
                     if let Some(batch) = effects {
                         light.bursts.draw(&mut pass, queue, &self.frame_bind_group, batch);
                     }
@@ -911,6 +927,7 @@ impl Gpu {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             if let (Some(vertex), Some(index)) = (handle_vertex, handle_index) {
                 pass.set_pipeline(&self.mesh_pipeline);
+                pass.set_bind_group(2, &self.points.receiver, &[]);
                 pass.set_vertex_buffer(0, vertex.slice(..));
                 pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
                 for draw in &handle_meshes.draws {

@@ -20,6 +20,9 @@ pub(crate) struct Edition {
     pub proposal: Option<uuid::Uuid>,
     pub groups: [bool; 6],
     pub parent: u64,
+    // 老版本缺字段时保持原序列化字节，避免切换旧版本时失去角色进度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<crate::weather_profile::Profile>,
 }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +65,7 @@ impl Book {
                         || v.parent >= v.revision
                         || v.snapshot.is_empty()
                         || v.recipe.validate().is_err()
+                        || v.weather.is_some_and(|p| !p.valid(v.recipe.regions.len()))
                 })
             {
                 continue;
@@ -95,6 +99,12 @@ impl Book {
     }
     pub fn append(&mut self, root: &Path, ver: Edition) -> Result<(), &'static str> {
         ver.recipe.validate()?;
+        if ver
+            .weather
+            .is_some_and(|p| !p.valid(ver.recipe.regions.len()))
+        {
+            return Err(BAD);
+        }
         if ver.snapshot.is_empty()
             || ver.revision != self.versions.len() as u64 + 1
             || ver.parent >= ver.revision
@@ -128,6 +138,84 @@ impl Book {
 mod tests {
     use super::*;
     #[test]
+    fn weather_keeps_previous_identity_and_resumes_from_saved_tick() {
+        use crate::weather_profile::{Profile, seed};
+        let root = crate::motion_snapshot::resume_tests::TempRoot::new();
+        let open = || Book::open(&root.0, "weather", "main").unwrap();
+        let mut book = open();
+        let old = Edition {
+            revision: 1,
+            terrain: None,
+            parent: 0,
+            recipe: Recipe::default(),
+            snapshot: "s".into(),
+            proposal: None,
+            groups: [false; 6],
+            weather: None,
+        };
+        let original = book.identity(&old).unwrap();
+        assert!(!serde_json::to_string(&old).unwrap().contains("weather"));
+        book.append(&root.0, old.clone()).unwrap();
+        let mut config = Profile::default();
+        config.global.mode = 3;
+        config.zones[1] = Some(crate::weather::Settings {
+            mode: 5,
+            ..Default::default()
+        });
+        let version = Edition {
+            revision: 2,
+            parent: 1,
+            weather: Some(config),
+            ..old.clone()
+        };
+        let id = book.identity(&version).unwrap();
+        assert_ne!(
+            book.identity(&Edition {
+                weather: None,
+                ..version.clone()
+            })
+            .unwrap(),
+            id
+        );
+        book.append(&root.0, version.clone()).unwrap();
+        let mut game = AdventureWorld::open(Some(&root.0), &id, &version.recipe).unwrap();
+        for _ in 0..21 {
+            game.step(&[]).unwrap();
+        }
+        let tick = game.frame().movement.tick;
+        let key = seed(&version.recipe.title);
+        let rain = config.sample(0, tick, key);
+        game.checkpoint(None).unwrap();
+        drop(game);
+        let read = open();
+        assert_eq!(read.identity(&read.versions[0]).unwrap(), original);
+        let v = &read.versions[1];
+        let cfg = v.weather.unwrap();
+        assert!(cfg.sample(1, tick, key).snow > 0.);
+        let mut resumed =
+            AdventureWorld::open(Some(&root.0), &read.identity(v).unwrap(), &v.recipe).unwrap();
+        assert!(resumed.step(&[]).is_err());
+        assert_eq!(resumed.frame().movement.tick, tick);
+        assert_eq!(
+            cfg.sample(resumed.active(), resumed.frame().movement.tick, key),
+            rain
+        );
+        let mut invalid = cfg;
+        invalid.zones[3] = Some(Default::default());
+        assert!(
+            book.append(
+                &root.0,
+                Edition {
+                    revision: 3,
+                    weather: Some(invalid),
+                    ..version
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(open().versions.len(), 2);
+    }
+    #[test]
     fn projects_and_concurrent_edit() {
         let root = crate::motion_snapshot::resume_tests::TempRoot::new();
         let open = || Book::open(&root.0, "a", "blue").unwrap();
@@ -136,6 +224,7 @@ mod tests {
         let ver = Edition {
             revision: 1,
             terrain: None,
+            weather: None,
             parent: 0,
             recipe: Recipe::default(),
             snapshot: "s".into(),

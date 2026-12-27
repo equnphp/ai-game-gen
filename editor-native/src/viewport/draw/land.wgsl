@@ -1,12 +1,12 @@
-// 探索世界的日照和步数来自同一个已提交帧。太阳使用深度比较，局部灯只计算受光面及距离。
+// 探索世界的日照和步数来自同一个已提交帧。太阳使用深度比较，每个局部灯只衰减自己的直射分量。
 @fragment fn terrain_lit(v:Surface) -> @location(0) vec4f {
     let delta=frame.eye.xyz-v.world;
     let n=normalize(select(-v.normal,v.normal,dot(v.normal,delta)>=0.));
     let key=obj.tint.a;
     let actor=vec2f(frame.light.w,frame.screen.w);
-    let base=pow(max(obj.tint.rgb,vec3f(0.)),vec3f(2.2));
+    let base=ground_tint(pow(max(obj.tint.rgb,vec3f(0.)),vec3f(2.2)),v.world,n,normalize(delta));
     let sun_dot=max(dot(n,sun.direction.xyz),0.);
-    let direct=sun.direct.xyz*sun_dot*shadow_factor(v.world,n);
+    let direct=sun.direct.xyz*sun_dot*shadow_factor(v.world,n)*cloud_shade(v.world);
     var color=base*(sun.ambient.xyz*(0.84+0.16*n.y)+direct);
     if key==2. {
         // 相机与主角之间仍保留窄视线通道；不改变实际地形或碰撞。
@@ -29,9 +29,12 @@
             let d2=max(0.0001,dot(diff,diff));
             let scale=max(0.,1.-d2/32.);
             let facing=max(0.,dot(n,diff*inverseSqrt(d2)));
-            color+=(base+vec3f(0.045))*bulb.tint.xyz*bulb.origin.w*facing*scale*scale/(0.64+d2);
+            if scale<=0. || facing<=0. {continue;}
+            color+=point_visibility(i,v.world,n,diff)*(base+vec3f(0.045))*bulb.tint.xyz*bulb.origin.w*facing*scale*scale/(0.64+d2);
         }
     }
-    let fog=select(0.,smoothstep(12.,30.,length(delta)),frame.eye.w<0.);
+    // 等距镜头按角色到地块的平面距离算雾，避免把相机高度当成地表能见距离。
+    let travel=select(length(v.world.xz-actor),length(delta),frame.eye.w<0.);
+    let fog=max(select(0.,smoothstep(12.,30.,travel),frame.eye.w<0.),1.-exp(-0.009*sun.climate.z*travel*travel));
     return vec4f(mix(srgb(min(color,vec3f(1.))),sun.fog.xyz,fog),1.);
 }
