@@ -104,31 +104,37 @@ impl Patrol {
         self
     }
 
+    /// 锁定动作或受击期间仍每步更新感知，巡逻目标和站点停留计时不随之推进。
+    pub(super) fn perceive(&mut self, visible_target: Option<Point>) {
+        if let Some(target) = visible_target {
+            self.last_seen = Some(target);
+            self.memory_left = self.memory_ticks;
+            self.phase = PatrolPhase::Chase;
+        } else if self.last_seen.is_some() {
+            if self.memory_left > 0 {
+                self.memory_left -= 1;
+                self.phase = PatrolPhase::Investigate;
+            } else {
+                self.end_chase();
+            }
+        }
+    }
+
     /// 每次调用推进一帧决策。仅保存调用方确认可见的坐标，不获取遮挡目标的新位置。
     pub(super) fn decide(&mut self, foot: Point, visible_target: Option<Point>) -> Option<Point> {
         if !finite(foot) || visible_target.is_some_and(|point| !finite(point)) {
             // 无效输入既不移动角色，也不悄悄消耗记忆或巡逻停留时间。
             return None;
         }
-        if let Some(target) = visible_target {
-            self.last_seen = Some(target);
-            self.memory_left = self.memory_ticks;
-            self.phase = PatrolPhase::Chase;
-            return (distance(foot, target) > f64::from(self.stop_mm)).then_some(target);
-        }
-
-        if let Some(last) = self.last_seen {
-            if self.memory_left > 0 {
-                self.memory_left -= 1;
-                self.phase = PatrolPhase::Investigate;
-                // 调查期间到达最后所见点后等待，不重新读取目标位置。
-                return (!arrived(foot, last)).then_some(last);
-            }
-            self.last_seen = None;
-            self.phase = PatrolPhase::Return;
-            // 追击已打断原来的站点停留；回到该点后重新计时。
-            self.at_waypoint = false;
-            self.dwell_left = 0;
+        self.perceive(visible_target);
+        if let Some(point) = self.last_seen {
+            // 调查只走到最后一次目击点，不再追踪遮挡后的坐标。
+            return match self.phase {
+                PatrolPhase::Chase => {
+                    (distance(foot, point) > f64::from(self.stop_mm)).then_some(point)
+                }
+                _ => (!arrived(foot, point)).then_some(point),
+            };
         }
 
         let waypoint = self.points[self.index];

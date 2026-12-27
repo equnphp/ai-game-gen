@@ -4,6 +4,10 @@ use crate::motion_snapshot::{
     CombatStats, MeleeSkill, StrikePhase, combat_stats::recover, melee_shape::touches_sector,
 };
 
+#[path = "progression.rs"]
+mod progression;
+pub use progression::*;
+
 #[path = "combat_resolve.rs"]
 mod resolve;
 #[path = "combat_turn.rs"]
@@ -29,6 +33,7 @@ pub struct CombatCommand {
 }
 #[derive(Clone, Debug)]
 pub enum CombatOrder {
+    Item(InventoryOrder),
     Move(CrowdBehavior),
     Strike {
         skill: Uuid,
@@ -49,6 +54,7 @@ pub enum CombatContact {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombatRefusal {
+    Item(ItemError),
     Busy,
     Stunned,
     Cooldown,
@@ -76,6 +82,8 @@ struct Impulse {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CombatEvent {
+    Inventory(InventoryReceipt),
+    Reward(DefeatReceipt),
     Knockback {
         actor: Uuid,
         source: Uuid,
@@ -125,6 +133,9 @@ pub struct StrikeFrame {
     pub target: Uuid,
     pub heading: f64,
     pub started: u64,
+    /// 起招时锁定武器与成长效果，后续帧只重读目标防御。
+    pub power: u32,
+    pub reach_mm: u32,
     pub phase: StrikePhase,
     pub contact: Option<CombatContact>,
     /// 目标失效后仅保留历史身份和动作时间，不再采样或转移到另一个实例。
@@ -165,6 +176,7 @@ impl FighterFrame {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CombatFrame {
+    pub progression: Option<Arc<ProgressFrame>>,
     pub movement: CrowdFrame,
     /// 死者保留最后的数值记录，运动帧中不再有其实体。
     pub fighters: BTreeMap<Uuid, FighterFrame>,
@@ -178,6 +190,7 @@ struct Binding {
 }
 
 pub struct CombatSession {
+    rules: Option<progression::Rules>,
     crowd: CrowdSession,
     roster: BTreeMap<Uuid, Binding>,
     skills: BTreeMap<Uuid, MeleeSkill>,
@@ -186,6 +199,7 @@ pub struct CombatSession {
 
 // 暂存整个固定步。复用已有控制器的路点和地形共享引用，不提前修改任何已发布状态。
 struct Turn {
+    progression: Option<Arc<ProgressFrame>>,
     tick: u64,
     world: World,
     fighters: BTreeMap<Uuid, FighterFrame>,
@@ -195,6 +209,48 @@ struct Turn {
 
 impl CombatSession {
     pub fn start(
+        map: &StaticMap,
+        zone: &str,
+        members: Vec<Combatant>,
+        table: Vec<MeleeSkill>,
+        passage: Option<NarrowPassage>,
+    ) -> Result<Self> {
+        let game = Self::bind(map, zone, members, table, passage)?;
+        game.validate_initial_guards()?;
+        Ok(game)
+    }
+
+    // 仅在初始装配完成、全员仍为满体力时检查。运行中不得拿当前剩余体力判定装配。
+    fn validate_initial_guards(&self) -> Result<()> {
+        for (&id, b) in &self.roster {
+            let a = &self.crowd.world.actors[&id];
+            if let Some(skill) = b.automatic {
+                let CrowdBehavior::Guard {
+                    patrol,
+                    target: Some(other),
+                } = &a.behavior
+                else {
+                    return Err(INVALID);
+                };
+                let s = self.effective_skill(
+                    self.frame.progression.as_deref(),
+                    id,
+                    self.skills[&skill],
+                )?;
+                // 旧巡逻用中心距离，技能用脚印表面距离；不能在够不到目标的位置停步。
+                if b.stats.team == self.roster[other].stats.team
+                    || s.stamina > self.frame.fighters[&id].stamina
+                    || patrol.stop_mm()
+                        > a.radius + self.crowd.world.actors[other].radius + s.reach_mm
+                {
+                    return Err(INVALID);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(
         map: &StaticMap,
         zone: &str,
         members: Vec<Combatant>,
@@ -239,32 +295,14 @@ impl CombatSession {
             bodies.push(m.member);
         }
         let crowd = CrowdSession::start(map, zone, bodies, passage)?;
-        for (&id, b) in &roster {
-            let a = &crowd.world.actors[&id];
-            if let Some(skill) = b.automatic {
-                let CrowdBehavior::Guard {
-                    patrol,
-                    target: Some(other),
-                } = &a.behavior
-                else {
-                    return Err(INVALID);
-                };
-                let s = skills[&skill];
-                // 旧巡逻用中心距离，技能用脚印表面距离；不能在够不到目标的位置停步。
-                if b.stats.team == roster[other].stats.team
-                    || s.stamina > b.stats.max_stamina
-                    || patrol.stop_mm() > a.radius + crowd.world.actors[other].radius + s.reach_mm
-                {
-                    return Err(INVALID);
-                }
-            }
-        }
         let frame = CombatFrame {
             movement: crowd.frame.clone(),
+            progression: None,
             fighters,
             events: Vec::new(),
         };
         Ok(Self {
+            rules: None,
             crowd,
             roster,
             skills,
@@ -302,6 +340,7 @@ impl CombatSession {
     ) -> Result<(World, CombatFrame)> {
         let (tick, world) = self.crowd.candidate(token)?;
         let mut turn = Turn {
+            progression: self.frame.progression.clone(),
             tick,
             world,
             fighters: self.frame.fighters.clone(),
@@ -334,6 +373,7 @@ impl CombatSession {
         let frame = CombatFrame {
             movement,
             fighters: turn.fighters,
+            progression: turn.progression,
             events: turn.events,
         };
         Ok((turn.world, frame))

@@ -27,8 +27,8 @@ impl Goal {
     }
 }
 impl Actor {
-    fn observe(&mut self, positions: &BTreeMap<Uuid, Point>, sight: &Space) -> Aim {
-        if self.terminal() {
+    fn observe(&mut self, positions: &BTreeMap<Uuid, Point>, sight: &Space, held: bool) -> Aim {
+        if self.terminal() || (held && !matches!(self.behavior, CrowdBehavior::Guard { .. })) {
             return Aim::Rest;
         }
         let foot = self.body.position();
@@ -59,6 +59,10 @@ impl Actor {
                     .filter(|p| sight.can_approach(foot, *p, patrol.sight_mm()));
                 if seen.is_some() {
                     self.failed_investigation = None;
+                }
+                if held {
+                    patrol.perceive(seen);
+                    return Aim::Rest;
                 }
                 let Some(point) = patrol.decide(foot, seen) else {
                     return Aim::Rest;
@@ -457,11 +461,7 @@ impl World {
             .map(|(&id, a)| {
                 (
                     id,
-                    if forced.contains_key(&id) {
-                        Aim::Rest
-                    } else {
-                        a.observe(&positions, &session.sight)
-                    },
+                    a.observe(&positions, &session.sight, forced.contains_key(&id)),
                 )
             })
             .collect();

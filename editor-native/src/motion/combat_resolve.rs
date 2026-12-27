@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Default)]
 struct Impact {
+    credit: Option<progression::Credit>,
     damage: u32,
     stun: u32,
     distance: u32,
@@ -44,7 +45,10 @@ impl Turn {
         }
         let a = self.world.actors.get(&id)?;
         let b = self.world.actors.get(&action.target)?;
-        let skill = game.skills[&action.skill];
+        let skill = MeleeSkill {
+            reach_mm: action.reach_mm,
+            ..game.skills[&action.skill]
+        };
         // 扇形覆盖自身半径和伸出的距离，末端另与目标实心圆相交，不重复膨胀。
         if self.can_reach(game, id, action.target, skill)
             && touches_sector(
@@ -107,7 +111,10 @@ impl Turn {
                 .unwrap()
                 .contact = Some(result);
             let damage = if result == CombatContact::Hit {
-                skill.damage
+                action
+                    .power
+                    .saturating_sub(self.stats(game, target).defense)
+                    .max(1)
             } else {
                 0
             };
@@ -122,7 +129,15 @@ impl Turn {
                 continue;
             }
             let impact = impacts.entry(target).or_default();
-            impact.damage += damage;
+            impact.damage = impact.damage.checked_add(damage).ok_or(INVALID)?;
+            let hit = progression::Credit {
+                actor: id,
+                serial: action.serial,
+                damage,
+            };
+            if impact.credit.is_none_or(|prev| hit.beats(prev)) {
+                impact.credit = Some(hit)
+            }
             impact.stun = impact.stun.max(skill.hitstun);
             if skill.knockback_mm > impact.distance {
                 // 同步多击只使用最强的一次位移，防止叠加后超出固定步扫掠预算。
@@ -139,12 +154,16 @@ impl Turn {
             }
         }
         let mut dead = BTreeSet::new();
+        let mut credits = Vec::new();
         for (id, impact) in impacts {
+            let credit = impact.credit.ok_or(INVALID)?;
             if self.take_hit(game, id, impact)? {
+                credits.push((id, credit));
                 dead.insert(id);
             }
         }
         if !dead.is_empty() {
+            self.reward_deaths(game, credits)?;
             self.remove_defeated(&dead)
         }
         Ok(())

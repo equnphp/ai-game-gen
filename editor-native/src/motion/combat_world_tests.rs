@@ -548,3 +548,51 @@ fn simultaneous_pushes_grant_one_pass_by_entry_time_then_instance() {
         assert_eq!(step(&mut game, &[]).movement.occupant, Some(id(winner)));
     }
 }
+
+#[test]
+#[ignore = "需同次 Core 快照"]
+fn winding_guard_updates_sight_once_per_step_while_immobile() {
+    let home = [2500., 3500.];
+    let mut guard = sentry(home);
+    guard.member.behavior = CrowdBehavior::Guard {
+        patrol: Patrol::new(vec![home], 0, 1250, 900, 6).unwrap(),
+        target: Some(id(2)),
+    };
+    let mut game = start(
+        vec![guard, fighter(2, [3500., 3500.])],
+        vec![MeleeSkill {
+            windup: 90,
+            ..skill()
+        }],
+    );
+    let mut hidden = 0;
+    for tick in 1..=80 {
+        // 感知以推进前的足点为准。目标脱离视野后应调查六步，再转返岗，前摇尚未结束。
+        let target = game.frame().movement.members[&id(2)].position;
+        if target[0] - home[0] > 1250. {
+            hidden += 1
+        }
+        let cmd = if tick == 1 {
+            vec![walk(2, [5300., 3500.])]
+        } else {
+            vec![]
+        };
+        let f = step(&mut game, &cmd);
+        let actor = &f.movement.members[&id(1)];
+        assert_eq!(actor.position, home);
+        assert_eq!(
+            f.fighters[&id(1)].action.unwrap().phase,
+            StrikePhase::Windup
+        );
+        assert_eq!(
+            actor.phase,
+            Some(match hidden {
+                0 => PatrolPhase::Chase,
+                1..=6 => PatrolPhase::Investigate,
+                _ => PatrolPhase::Return,
+            }),
+            "固定步 {tick}"
+        );
+    }
+    assert!(hidden > 6);
+}

@@ -19,6 +19,7 @@ impl Turn {
                 return Err(BAD_ORDER);
             }
             match &cmd.order {
+                CombatOrder::Item(order) => order.check(game, cmd.id)?,
                 CombatOrder::Strike {
                     target,
                     skill,
@@ -85,17 +86,18 @@ impl Turn {
     }
 
     fn elapse(&mut self, game: &CombatSession, id: Uuid) -> Result<()> {
+        let caps = self.stats(game, id);
         let f = self.fighters.get_mut(&id).unwrap();
         if f.hp == 0 {
             return Ok(());
         }
         let s = game.roster[&id].stats;
         f.blocking = false;
-        recover(&mut f.hp, &mut f.hp_rem, s.max_hp, s.hp_regen_per_second);
+        recover(&mut f.hp, &mut f.hp_rem, caps.max_hp, s.hp_regen_per_second);
         recover(
             &mut f.stamina,
             &mut f.stamina_rem,
-            s.max_stamina,
+            caps.max_stamina,
             s.stamina_regen_per_second,
         );
         if let Some(a) = f.action {
@@ -137,6 +139,11 @@ impl Turn {
 
     fn issue(&mut self, game: &CombatSession, id: Uuid, order: &CombatOrder) -> Result<()> {
         match order {
+            CombatOrder::Item(item) => {
+                if let Some(reason) = self.item_order(game, id, *item)? {
+                    self.refuse(id, CombatRefusal::Item(reason))
+                }
+            }
             CombatOrder::Move(behavior) => self.world.apply(&[CrowdCommand::Assign {
                 id,
                 behavior: behavior.clone(),
@@ -155,12 +162,14 @@ impl Turn {
                 target,
                 heading,
             } => {
+                let adjusted =
+                    game.effective_skill(self.progression.as_deref(), id, game.skills[skill])?;
                 if self.fighters[target].hp == 0 {
                     self.refuse(id, CombatRefusal::TargetLost)
-                } else if let Some(reason) = self.cost_check(id, game.skills[skill]) {
+                } else if let Some(reason) = self.cost_check(id, adjusted) {
                     self.refuse(id, reason)
                 } else {
-                    self.launch(id, game.skills[skill], *target, *heading)?
+                    self.launch(id, adjusted, *target, *heading)?
                 }
             }
         }
@@ -193,6 +202,8 @@ impl Turn {
             skill: skill.id,
             heading,
             started: self.tick,
+            power: skill.damage,
+            reach_mm: skill.reach_mm,
             phase: skill.phase(0).ok_or(INVALID)?,
             contact: None,
             target_lost: false,
@@ -218,18 +229,13 @@ impl Turn {
         let b = &self.world.actors[target];
         let p = a.body.position();
         let q = b.body.position();
-        let skill = game.skills[&key];
+        let skill = game.effective_skill(self.progression.as_deref(), id, game.skills[&key])?;
         if self.cost_check(id, skill).is_none()
             && game.crowd.sight.can_approach(p, q, patrol.sight_mm())
             && self.can_reach(game, id, *target, skill)
         {
             let target = *target;
-            // 起手可能早于首次巡逻步。留下此刻真正可见的位置，挥空后仍可调查。
-            if let CrowdBehavior::Guard { patrol, .. } =
-                &mut self.world.actors.get_mut(&id).unwrap().behavior
-            {
-                patrol.decide(p, Some(q));
-            }
+            // 视线记忆由运动步统一刷新，避免起招时重复推进巡逻状态。
             self.launch(id, skill, target, (q[0] - p[0]).atan2(q[1] - p[1]))?;
         }
         Ok(())

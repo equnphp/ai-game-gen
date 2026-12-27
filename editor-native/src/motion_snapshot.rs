@@ -9,7 +9,15 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-// 单区演练读取固定版本与初始门状态，动画、奖励和存档仍走原单人边界。
+// 单区战斗的成长、装备与战利品只在本局生效，不共用单人存档。
+#[path = "motion/growth.rs"]
+mod growth;
+#[path = "motion/item_catalog.rs"]
+mod item_catalog;
+#[path = "motion/stack_slots.rs"]
+mod stack_slots;
+pub use growth::{GrowthTable, LevelStep, StatBonus};
+pub use item_catalog::{GearSlot, ItemDef, ItemKind};
 #[path = "motion/combat_skill.rs"]
 mod combat_skill;
 #[path = "motion/combat_stats.rs"]
@@ -25,10 +33,12 @@ mod passage;
 #[path = "motion/patrol.rs"]
 mod patrol;
 pub use crowd::{
-    CombatCommand, CombatContact, CombatEvent, CombatFrame, CombatOrder, CombatRefusal,
-    CombatSession, Combatant, CrowdActorFrame, CrowdBehavior, CrowdCommand, CrowdFrame,
-    CrowdMember, CrowdSession, CrowdStatus, CrowdToken, FighterFrame, KnockbackBlock,
-    NarrowPassage, PartyGoal, PartyState, PassagePermit, StrikeFrame,
+    CharacterKit, CharacterState, CombatCommand, CombatContact, CombatEvent, CombatFrame,
+    CombatOrder, CombatRefusal, CombatSession, Combatant, CrowdActorFrame, CrowdBehavior,
+    CrowdCommand, CrowdFrame, CrowdMember, CrowdSession, CrowdStatus, CrowdToken, DefeatReceipt,
+    DefeatReward, FighterFrame, GearRule, GroundDrop, InventoryOrder, InventoryReceipt, ItemError,
+    ItemGrant, ItemStack, KnockbackBlock, NarrowPassage, PartyGoal, PartyState, PassagePermit,
+    ProgressFrame, ProgressionSetup, ReceiptId, StackId, StrikeFrame,
 };
 pub use patrol::{Patrol, PatrolPhase};
 #[cfg(test)]
@@ -55,6 +65,15 @@ mod crowd_route_tests;
 #[cfg(test)]
 #[path = "motion/guard_tests.rs"]
 mod guard_tests;
+#[cfg(test)]
+#[path = "motion/kit_bag_tests.rs"]
+mod kit_bag_tests;
+#[cfg(test)]
+#[path = "motion/kit_credit_tests.rs"]
+mod kit_credit_tests;
+#[cfg(test)]
+#[path = "motion/kit_play_tests.rs"]
+mod kit_play_tests;
 
 #[path = "motion/effects.rs"]
 mod effects;
