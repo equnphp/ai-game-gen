@@ -1,5 +1,5 @@
 //! 静态区域的固定步控制。持有实际碰撞版本的借用，换区或重建障碍时必须重建控制器。
-use super::{Error, Motion, Point, Space, diff, dot, offset};
+use super::{Destination, Error, Motion, Point, Space, TravelCost, diff, dot, offset};
 use std::{ops::Deref, sync::Arc};
 
 const HZ: f64 = 60.0;
@@ -167,14 +167,41 @@ impl<'a> Controller<'a> {
     }
 
     /// 从当前静止位置规划，不接受外部计算的路径或旧版本的起点。
-    pub fn follow_from_rest(&mut self, target: Point, budget: usize) -> Result<(), Error> {
+    pub fn follow_from_rest(&mut self, target: Point, mut budget: usize) -> Result<(), Error> {
+        self.start_route(
+            Destination::Exact(target),
+            &mut budget,
+            &TravelCost::Shortest,
+        )
+        .map(|_| ())
+    }
+
+    pub(crate) fn cost_grid_valid(&self, cost: &TravelCost) -> bool {
+        cost.validate(self.space.width, self.space.height).is_ok()
+    }
+    pub(crate) fn within_map(&self, point: Point) -> bool {
+        (0..2).all(|axis| (0.0..self.space.extent()[axis]).contains(&point[axis]))
+    }
+
+    // 选路先在当前物理版本完整求解。失败保留旧控制，是否取消由上层命令事务决定。
+    pub(crate) fn start_route(
+        &mut self,
+        target: Destination<'_>,
+        budget: &mut usize,
+        policy: &TravelCost,
+    ) -> Result<u32, Error> {
         if self.velocity != REST {
             return Err(Error::InvalidInput);
         }
+        let route = self.space.route(
+            self.position,
+            target,
+            self.radius,
+            self.diagonal,
+            budget,
+            policy,
+        )?;
         self.cancel();
-        let route = self
-            .space
-            .plan(self.position, target, self.radius, self.diagonal, budget)?;
         let mut waypoints = Vec::new();
         let mut origin = self.position;
         let mut points = route.points.into_iter().skip(1).peekable();
@@ -199,7 +226,7 @@ impl<'a> Controller<'a> {
         } else {
             Progress::Following
         };
-        Ok(())
+        Ok(route.cost)
     }
 
     pub(crate) fn fits(&self, at: Point) -> bool {

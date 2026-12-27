@@ -17,7 +17,9 @@ mod events;
 mod playback;
 pub use effects::{Action, Effect};
 pub use events::Event;
-pub use playback::{Frame, Playback, RespawnTarget, Token};
+pub use playback::{
+    Frame, NavStatus, NavigationOptions, NavigationReport, Playback, RespawnTarget, Token,
+};
 #[path = "motion/slot_store.rs"]
 mod slot_store;
 #[cfg(test)]
@@ -29,6 +31,12 @@ mod event_rollback_tests;
 #[path = "motion/gate_tests.rs"]
 mod gate_tests;
 // 仅在显式开发档或本单元自测里装入玩家编译器与读取器，不改变正式宿主的装载协议。
+#[cfg(test)]
+#[path = "motion/order_cost_tests.rs"]
+mod order_cost_tests;
+#[cfg(test)]
+#[path = "motion/order_tests.rs"]
+mod order_tests;
 #[cfg(any(
     test,
     all(
@@ -66,6 +74,9 @@ mod response_tests;
 #[cfg(test)]
 #[path = "motion/resume_tests.rs"]
 mod resume_tests;
+#[cfg(test)]
+#[path = "motion/rpg_tests.rs"]
+mod rpg_tests;
 #[path = "motion/terrain.rs"]
 mod terrain;
 #[cfg(test)]

@@ -1,8 +1,14 @@
 //! 普通正交地图的静态通行内核，单位为毫米。只消费已经为角色筛选过的阻挡形状。
 //! 不读取作者工程或探索种子。动态门切换时由调用方在固定步边界替换整个通行版本。
+mod approach;
 #[cfg(test)]
 mod control_regression;
 mod controller;
+#[cfg(test)]
+mod route_cost_tests;
+mod travel_cost;
+pub(crate) use plan::Destination;
+pub use travel_cost::TravelCost;
 #[cfg(test)]
 mod controller_tests;
 mod geometry;

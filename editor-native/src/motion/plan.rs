@@ -1,5 +1,5 @@
 //! 单区静态角色路线：以相同的足点半径检查格心、接入线和逐条边。
-use super::{Error, Point, Route, Space};
+use super::{Error, Point, Route, Space, TravelCost};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 const CELL: f64 = 1000.;
@@ -18,12 +18,76 @@ fn center(width: usize, index: usize) -> Point {
     ]
 }
 
-// 接入线按实际长度折算至每米 10 的整数代价，向上取整避免非零线段免费。
-fn link_cost(a: Point, b: Point) -> u32 {
-    ((a[0] - b[0]).hypot(a[1] - b[1]) / 100.).ceil() as u32
+/// 互动目标用独立的视线层判定，物理层始终保留目标本身的体积。
+#[derive(Clone, Copy)]
+pub(crate) enum Destination<'a> {
+    Exact(Point),
+    Nearby {
+        center: Point,
+        reach: u32,
+        sight: &'a Space,
+    },
+}
+impl Destination<'_> {
+    fn point(self) -> Point {
+        match self {
+            Self::Exact(p) => p,
+            Self::Nearby { center, .. } => center,
+        }
+    }
+
+    // 交互圈可能完全位于格心之间。补充从邻近格心向圈边的短接入线，
+    // 仍须逐边检查碰撞、斜角和费用。不能从远端跳过中间的地形代价。
+    fn landing(self, space: &Space, at: Point, radius: u32) -> Option<Point> {
+        let Self::Nearby {
+            center,
+            reach,
+            sight,
+        } = self
+        else {
+            return None;
+        };
+        if sight.can_approach(at, center, reach) {
+            return Some(at);
+        }
+        let delta = super::diff(at, center);
+        let len = delta[0].hypot(delta[1]);
+        let range = f64::from(reach);
+        if len <= range || len - range > CELL * std::f64::consts::SQRT_2 {
+            return None;
+        }
+        let endpoint = super::offset(center, delta, range / len);
+        // 恰好落在交互圆周时，仅对舍入到圆外的候选向内重试，最终用真实距离核验。
+        for p in [endpoint, super::offset(center, delta, (range - 1e-7) / len)] {
+            if !sight.can_approach(p, center, reach) || !space.clear(at, p, radius) {
+                continue;
+            }
+            let cell = |v: f64| (v / CELL).floor() as usize;
+            let [x, y] = p.map(cell);
+            let [col, row] = at.map(cell);
+            if x.abs_diff(col) > 1 || y.abs_diff(row) > 1 {
+                continue;
+            }
+            if x != col
+                && y != row
+                && (!space.fit([at[0], (y as f64 + 0.5) * CELL], radius)
+                    || !space.fit([(x as f64 + 0.5) * CELL, at[1]], radius))
+            {
+                continue;
+            }
+            return Some(p);
+        }
+        None
+    }
 }
 
-fn links(space: &Space, point: Point, radius: u32, entering: bool) -> Vec<Link> {
+fn links(
+    space: &Space,
+    point: Point,
+    radius: u32,
+    entering: bool,
+    policy: &TravelCost,
+) -> Result<Vec<Link>, Error> {
     let x = (point[0] / CELL).floor() as usize;
     let y = (point[1] / CELL).floor() as usize;
     let exact = point == center(space.width, y * space.width + x);
@@ -60,15 +124,15 @@ fn links(space: &Space, point: Point, radius: u32, entering: bool) -> Vec<Link> 
             if space.clear(a, b, radius) {
                 result.push(Link {
                     index,
-                    cost: link_cost(point, candidate),
+                    cost: policy.connector(a, b)?,
                 });
             }
         }
     }
-    result
+    Ok(result)
 }
 
-fn heuristic(width: usize, index: usize, goals: &[Link], diagonal: bool) -> u32 {
+fn heuristic(width: usize, index: usize, goals: &[Link], diagonal: bool, minimum: u32) -> u32 {
     let (x, y) = (index % width, index / width);
     goals
         .iter()
@@ -80,7 +144,7 @@ fn heuristic(width: usize, index: usize, goals: &[Link], diagonal: bool) -> u32 
             } else {
                 10 * (dx + dy)
             };
-            estimate + goal.cost
+            estimate * minimum + goal.cost
         })
         .min()
         .unwrap_or(0)
@@ -96,6 +160,39 @@ impl Space {
         diagonal: bool,
         budget: usize,
     ) -> Result<Route, Error> {
+        self.plan_with_cost(from, to, radius, diagonal, budget, &TravelCost::Shortest)
+    }
+
+    pub fn plan_with_cost(
+        &self,
+        from: Point,
+        to: Point,
+        radius: u32,
+        diagonal: bool,
+        mut budget: usize,
+        policy: &TravelCost,
+    ) -> Result<Route, Error> {
+        self.route(
+            from,
+            Destination::Exact(to),
+            radius,
+            diagonal,
+            &mut budget,
+            policy,
+        )
+    }
+
+    pub(crate) fn route(
+        &self,
+        from: Point,
+        destination: Destination<'_>,
+        radius: u32,
+        diagonal: bool,
+        budget: &mut usize,
+        policy: &TravelCost,
+    ) -> Result<Route, Error> {
+        policy.validate(self.width, self.height)?;
+        let to = destination.point();
         let Some(count) = self.width.checked_mul(self.height) else {
             return Err(Error::InvalidInput);
         };
@@ -119,29 +216,64 @@ impl Space {
         if !in_bounds(from) || !self.fit(from, radius) {
             return Err(Error::InvalidInput);
         }
-        if !in_bounds(to) || !self.fit(to, radius) {
+        if !in_bounds(to)
+            || matches!(destination,Destination::Exact(_) if !self.fit(to,radius))
+            || matches!(destination, Destination::Nearby { reach: 0, .. })
+        {
             return Err(Error::InvalidTarget);
         }
-        let budget = budget.min(MAX_EXPANDED);
-        if budget == 0 {
+        *budget = (*budget).min(MAX_EXPANDED);
+        if *budget == 0 {
             return Err(Error::Limited);
         }
-        if from == to {
-            return if self.clear(from, to, radius) {
-                Ok(Route {
-                    points: vec![from],
-                    visited: 0,
-                    cost: 0,
-                })
-            } else {
-                Err(Error::Limited)
-            };
+        if match destination {
+            Destination::Exact(_) => from == to,
+            Destination::Nearby {
+                center,
+                reach,
+                sight,
+            } => sight.can_approach(from, center, reach),
+        } {
+            // 脚点已核实可站立。站在柜台前无需具备走进柜台中心的物理净空。
+            return Ok(Route {
+                points: vec![from],
+                visited: 0,
+                cost: 0,
+            });
         }
-        let starts = links(self, from, radius, true);
-        let goals = links(self, to, radius, false);
-        if starts.is_empty() || goals.is_empty() {
+        let starts = links(self, from, radius, true, policy)?;
+        // 交互圈内有多个候选，不能拿物体中心当作启发式下界。
+        let goals = match destination {
+            Destination::Exact(_) => links(self, to, radius, false, policy)?,
+            Destination::Nearby { .. } => Vec::new(),
+        };
+        if starts.is_empty() || (matches!(destination, Destination::Exact(_)) && goals.is_empty()) {
             return Err(Error::Limited);
         }
+        self.search(
+            starts,
+            &goals,
+            from,
+            destination,
+            radius,
+            diagonal,
+            budget,
+            policy,
+        )
+    }
+
+    fn search(
+        &self,
+        starts: Vec<Link>,
+        goals: &[Link],
+        from: Point,
+        destination: Destination<'_>,
+        radius: u32,
+        diagonal: bool,
+        budget: &mut usize,
+        policy: &TravelCost,
+    ) -> Result<Route, Error> {
+        let count = self.width * self.height;
         let mut distances = vec![u32::MAX; count];
         let mut parents = vec![None; count];
         // 单层无连接 ID；其余平局顺序是总代价、启发值、行、列。
@@ -149,9 +281,15 @@ impl Space {
         for start in starts {
             if start.cost < distances[start.index] {
                 distances[start.index] = start.cost;
-                let h = heuristic(self.width, start.index, &goals, diagonal);
+                let h = heuristic(
+                    self.width,
+                    start.index,
+                    goals,
+                    diagonal,
+                    policy.lower_bound(),
+                );
                 open.push(Reverse((
-                    start.cost + h,
+                    start.cost.checked_add(h).ok_or(Error::Limited)?,
                     h,
                     start.index / self.width,
                     start.index % self.width,
@@ -170,27 +308,38 @@ impl Space {
             (1, 1),
         ];
         let mut visited = 0usize;
-        let mut best: Option<(u32, usize)> = None;
+        let mut best: Option<(u32, usize, Point)> = None;
         while let Some(Reverse((f, _, row, col, cost))) = open.pop() {
             let current = row * self.width + col;
             if distances[current] != cost {
                 continue;
             }
             // 已有完整路线且队首下界不更优，避免因等价候选耗尽预算而丢弃已证最优解。
-            if best.is_some_and(|(known, _)| f >= known) {
+            if best.is_some_and(|(known, ..)| f >= known) {
                 break;
             }
-            if visited == budget {
+            if *budget == 0 {
                 return Err(Error::Limited);
             }
+            *budget -= 1;
             visited += 1;
-            if let Some(goal) = goals.iter().find(|goal| goal.index == current) {
-                let candidate = (cost + goal.cost, current);
-                if best.is_none_or(|previous| candidate < previous) {
-                    best = Some(candidate);
+            let at = center(self.width, current);
+            let landing = match destination {
+                Destination::Exact(to) => goals
+                    .iter()
+                    .find(|v| v.index == current)
+                    .map(|g| (to, g.cost)),
+                Destination::Nearby { .. } => match destination.landing(self, at, radius) {
+                    Some(p) => Some((p, policy.connector(at, p)?)),
+                    None => None,
+                },
+            };
+            if let Some((p, last)) = landing {
+                let total = cost.checked_add(last).ok_or(Error::Limited)?;
+                if best.is_none_or(|(prior, id, _)| (total, current) < (prior, id)) {
+                    best = Some((total, current, p));
                 }
             }
-            let at = center(self.width, current);
             for &(dx, dy) in &directions[..if diagonal { 8 } else { 4 }] {
                 let (Some(nx), Some(ny)) = (col.checked_add_signed(dx), row.checked_add_signed(dy))
                 else {
@@ -202,7 +351,8 @@ impl Space {
                 let next = ny * self.width + nx;
                 let p = center(self.width, next);
                 let corner = dx != 0 && dy != 0;
-                let next_cost = cost + if corner { 14 } else { 10 };
+                let edge = policy.step(next, if corner { 14 } else { 10 })?;
+                let next_cost = cost.checked_add(edge).ok_or(Error::Limited)?;
                 if next_cost > distances[next] {
                     continue;
                 }
@@ -221,37 +371,56 @@ impl Space {
                 if next_cost < distances[next] {
                     distances[next] = next_cost;
                     parents[next] = Some(current);
-                    let h = heuristic(self.width, next, &goals, diagonal);
-                    open.push(Reverse((next_cost + h, h, ny, nx, next_cost)));
+                    let h = heuristic(self.width, next, goals, diagonal, policy.lower_bound());
+                    open.push(Reverse((
+                        next_cost.checked_add(h).ok_or(Error::Limited)?,
+                        h,
+                        ny,
+                        nx,
+                        next_cost,
+                    )));
                 }
             }
         }
-        let Some((cost, mut index)) = best else {
+        let Some((cost, index, to)) = best else {
             return Err(Error::Limited);
         };
-        let mut cells = Vec::new();
-        loop {
-            cells.push(center(self.width, index));
-            match parents[index] {
-                Some(parent) => index = parent,
-                None => break,
-            }
+        Ok(reconstruct(
+            self.width, from, to, cost, visited, index, &parents,
+        ))
+    }
+}
+fn reconstruct(
+    width: usize,
+    from: Point,
+    to: Point,
+    cost: u32,
+    visited: usize,
+    mut index: usize,
+    parents: &[Option<usize>],
+) -> Route {
+    let mut cells = Vec::new();
+    loop {
+        cells.push(center(width, index));
+        match parents[index] {
+            Some(parent) => index = parent,
+            None => break,
         }
-        cells.reverse();
-        let mut points = Vec::with_capacity(cells.len() + 2);
-        points.push(from);
-        for p in cells {
-            if points.last() != Some(&p) {
-                points.push(p);
-            }
+    }
+    cells.reverse();
+    let mut points = Vec::with_capacity(cells.len() + 2);
+    points.push(from);
+    for p in cells {
+        if points.last() != Some(&p) {
+            points.push(p);
         }
-        if points.last() != Some(&to) {
-            points.push(to);
-        }
-        Ok(Route {
-            points,
-            visited,
-            cost,
-        })
+    }
+    if points.last() != Some(&to) {
+        points.push(to);
+    }
+    Route {
+        points,
+        visited,
+        cost,
     }
 }

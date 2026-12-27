@@ -13,8 +13,11 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "orders.rs"]
+mod orders;
 #[path = "save.rs"]
 mod save;
+pub use orders::{NavStatus, NavigationOptions, NavigationReport};
 #[cfg(any(
     test,
     all(
@@ -81,7 +84,7 @@ struct State {
     ids: Arc<[String]>,
     contacts: Contacts,
     effects: Effects,
-    goal: Option<(Point, usize)>,
+    nav: orders::Navigation,
     last_transition: Option<save::Transition>,
     manual: bool,
 }
@@ -119,7 +122,7 @@ impl StaticMap {
             ids: initial.blockers().into(),
             contacts: Contacts::default(),
             effects: Effects::new(&self.body, actor_id)?,
-            goal: None,
+            nav: orders::Navigation::default(),
             last_transition: None,
             manual: false,
         };
@@ -223,7 +226,7 @@ impl Playback {
         self.state.manual = false;
         self.controls = self.controls.wrapping_add(1);
         self.state.body.cancel();
-        self.state.goal = None;
+        self.state.nav.cancel();
     }
 
     /// 仅接收本局当前版本的目标。规划不触发任何门或奖励。
@@ -233,14 +236,7 @@ impl Playback {
         target: Point,
         budget: usize,
     ) -> Result<(), &'static str> {
-        self.accept(token)?;
-        let mut body = self.state.body.clone();
-        body.follow_from_rest(target, budget).map_err(movement)?;
-        self.state.goal = (body.progress() == Progress::Following).then_some((target, budget));
-        self.state.body = body;
-        self.state.manual = false;
-        self.controls = self.controls.wrapping_add(1);
-        Ok(())
+        self.route_from_rest(token, target, budget)
     }
 
     fn occupied(&self, frame: &Frame, gate: &str) -> bool {
@@ -255,6 +251,7 @@ impl Playback {
             .replace_space(space)
             .map_err(|_| "MOVE_SPAWN_BLOCKED")?;
         state.ids = ids.into();
+        state.nav.invalidate();
         Ok(())
     }
 
@@ -277,16 +274,9 @@ impl Playback {
         }
         state.manual = matches!(drive, Drive::Manual(_));
         if state.manual {
-            state.goal = None;
-        }
-        // 换代时旧路线失效。先制动至静止后按当前脚点重算，不能阻止已生效的关门事务。
-        if let Some((target, budget)) = state.goal
-            && state.body.progress() == Progress::Idle
-            && state.body.velocity() == [0.; 2]
-            && state.body.follow_from_rest(target, budget).is_err()
-        {
-            state.goal = None;
-            state.body.block_route();
+            state.nav.cancel();
+        } else {
+            self.drive_order(&mut state, &frame)?;
         }
         let mut path = Vec::with_capacity(5);
         let step = state
@@ -303,9 +293,6 @@ impl Playback {
                 end: step.end,
                 impact: None,
             });
-        }
-        if matches!(state.body.progress(), Progress::Arrived | Progress::Blocked) {
-            state.goal = None;
         }
         frame.slide_exhausted = step.exhausted;
         frame.events = state.contacts.trace(
@@ -394,7 +381,7 @@ impl Playback {
             frame.position = target.spawn();
             state.body = target.detached().map_err(movement)?;
             state.ids = target.blockers().into();
-            state.goal = None;
+            state.nav.leave_zone()?;
             state
                 .contacts
                 .transported(&self.zones[&frame.zone_id], frame.position, self.radius)?;
@@ -402,11 +389,12 @@ impl Playback {
         }
         if frame.completed {
             state.body.stop();
-            state.goal = None;
+            state.nav.cancel();
         }
         if changed {
             frame.generation = frame.generation.checked_add(1).ok_or(INVALID)?;
         }
+        self.finish_order(&mut state, &mut frame)?;
         frame.velocity = state.body.velocity();
         self.state = state;
         self.frame = frame;

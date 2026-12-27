@@ -370,7 +370,7 @@ int main(int argc, char** argv) {
         matches_heads(frozen_b);
         check(read_frozen(snapshot_base, false) == frozen_base && read_frozen(snapshot_a, true) == frozen_a &&
               read_frozen(snapshot_b, true) == frozen_b, "恢复或写入改变历史快照回执");
-        Json gate_sample, transfer_sample;
+        Json gate_sample, transfer_sample, detour_sample, waiting_sample;
         // 默认 CTest 也覆盖真实门与跨区快照；可选参数只控制回读样例是否写到标准输出。
         {
             // 在 B 版上一次提交门和两个独立感应源，保留原有终点和两种体型。
@@ -416,6 +416,46 @@ int main(int argc, char** argv) {
                   "门事件快照租约未释放");
             check(read_frozen(snapshot_a, true) == frozen_a && read_frozen(snapshot_b, true) == frozen_b,
                   "门事件提交改变 A/B 固定快照");
+
+            // 用同一组围栏验证两种 RPG 玩法，先让感应器在行进中关闭近路，再延长围栏封掉绕路。
+            // 两版都走正式作者事务和固定读，运行时不篡改地图或手工切换门状态。
+            restore(snapshot_b);
+            matches_heads(frozen_b);
+            // 快照恢复已移除上一场景的对象，新的作者事务不能复用它们的历史 UUID。
+            const auto shortcut_id = random_uuid(), pressure_id = random_uuid(), shut_id = random_uuid();
+            auto shortcut = gate_shape;
+            shortcut["name"] = "近路";
+            shortcut["open"] = true;
+            auto pressure = approach_shape;
+            pressure["name"] = "关门感应";
+            auto shut = close_action;
+            shut["sourceId"] = pressure_id;
+            shut["action"]["gateId"] = shortcut_id;
+            shut["name"] = "行进中关闭近路";
+            const auto saved_detour = commit(h, project, Json::array({
+                set(space, "/shapes/" + shortcut_id, shortcut), set(space, "/shapes/" + pressure_id, pressure),
+                set(space, "/flows/" + shut_id, shut)}));
+            auto expected_route = body;
+            expected_route["shapes"][shortcut_id] = shortcut;
+            expected_route["shapes"][pressure_id] = pressure;
+            expected_route["flows"][shut_id] = shut;
+            auto capture_route = [&](const Json& saved, const std::string& label) {
+                const auto capture = h.data(request("snapshot.capture", {{"purpose", "archive"}, {"label", label}},
+                    project, head(h, project)));
+                check(capture.at("projectId") == project && capture.at("schemaCatalogHash") == motion_catalog &&
+                    capture.at("headRevision") == saved.at("revision"), "近路快照身份错误");
+                const auto rows = read_frozen(text(capture.at("snapshotId")), true);
+                check(rows.size() == 4 && rows.at(0).at("body") == expected_route, "近路规则与提交版本不符");
+                check(h.data(request("snapshot.release", {{"consumerId", capture.at("consumerId")}},
+                    project)).at("released") == true, "近路快照未释放");
+                return Json{{"capture", capture}, {"documents", rows}};
+            };
+            detour_sample = capture_route(saved_detour, "关门绕行");
+            const auto full_wall = wall(zone, small, large, 7050, 5900);
+            const auto saved_wait = commit(h, project, Json::array({
+                set(space, "/shapes/" + wall_b, full_wall)}));
+            expected_route["shapes"][wall_b] = full_wall;
+            waiting_sample = capture_route(saved_wait, "关门等待");
 
             // 以 B 版为起点创建独立区域，避免传送夹具混入门事件。
             restore(snapshot_b);
@@ -518,6 +558,8 @@ int main(int argc, char** argv) {
         }
         h.data(request("project.close", Json::object(), project));
         if (emit_snapshots) std::cout << "GG_MOTION_SAMPLES=" << samples.dump() << '\n';
+        if (emit_snapshots) std::cout << "GG_MOTION_DETOUR=" << detour_sample.dump() << '\n';
+        if (emit_snapshots) std::cout << "GG_MOTION_WAIT=" << waiting_sample.dump() << '\n';
         if (emit_snapshots) std::cout << "GG_MOTION_GATE=" << gate_sample.dump() << '\n';
         if (emit_snapshots) std::cout << "GG_MOTION_TRANSFER=" << transfer_sample.dump() << '\n';
         std::cout << "motion authoring passed\n";

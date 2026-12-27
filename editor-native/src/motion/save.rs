@@ -127,7 +127,7 @@ impl Saved {
                 Control::Paused
             } else if s.manual {
                 Control::Manual
-            } else if s.goal.is_some() {
+            } else if s.automatic() {
                 Control::Automatic
             } else {
                 Control::Idle
@@ -459,6 +459,9 @@ impl PlayerSlot {
         for source in [
             include_str!("mod.rs"),
             include_str!("geometry.rs"),
+            include_str!("approach.rs"),
+            include_str!("orders.rs"),
+            include_str!("travel_cost.rs"),
             include_str!("plan.rs"),
             include_str!("controller.rs"),
             include_str!("sensing.rs"),

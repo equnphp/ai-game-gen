@@ -57,6 +57,15 @@ impl Body {
     fn local(&self, [x, z]: Point) -> Point {
         [self.cos * x - self.sin * z, self.sin * x + self.cos * z]
     }
+    // 视线使用无厚度的点。矩形没有圆角半径，不能拿半径为零的圆脚穿透判定代替。
+    pub(super) fn contains_point(&self, point: Point) -> bool {
+        let p = self.local(diff(point, self.center));
+        if self.radius > 0. {
+            dot(p, p) < self.radius * self.radius
+        } else {
+            p[0].abs() <= self.half[0] && p[1].abs() <= self.half[1]
+        }
+    }
     pub(super) fn overlap(&self, at: Point, r: f64) -> bool {
         let p = self.local(diff(at, self.center));
         let gap: Point = std::array::from_fn(|i| (p[i].abs() - self.half[i]).max(0.));

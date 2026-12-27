@@ -390,6 +390,9 @@ fn kit() -> &'static TestBuild {
             ($($path:literal),*)=>{vec![$(FileRow::new($path,include_bytes!($path))),*]}
         }
         let mut inputs = sources!(
+            "approach.rs",
+            "orders.rs",
+            "travel_cost.rs",
             "blocks.rs",
             "controller.rs",
             "effects.rs",

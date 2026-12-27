@@ -181,6 +181,29 @@ impl StaticMap {
         })
     }
 
+    /// 目标本身仍参与物理碰撞。视线独立消费 blocksSight，不按可见性、名称或角色碰撞类别猜测。
+    pub(super) fn sight(
+        &self,
+        zone_id: &str,
+        opened: &BTreeSet<String>,
+        target: Option<&str>,
+    ) -> Result<Space, &'static str> {
+        let zone = self.zones.get(zone_id).ok_or(INVALID)?;
+        let mut shapes = Vec::new();
+        for (id, item) in self.body["shapes"].as_object().ok_or(INVALID)? {
+            if item["zoneId"] != zone_id
+                || Some(id.as_str()) == target
+                || !item["enabled"].as_bool().ok_or(INVALID)?
+                || !item["blocksSight"].as_bool().ok_or(INVALID)?
+                || (item["role"] == "gate" && opened.contains(id))
+            {
+                continue;
+            }
+            shapes.push(shape(item)?);
+        }
+        Space::new(zone.width, zone.height, &zone.cells, &shapes).map_err(|_| INVALID)
+    }
+
     pub(super) fn collision(
         &self,
         actor_id: &str,
