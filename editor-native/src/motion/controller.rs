@@ -140,6 +140,19 @@ impl<'a> Controller<'a> {
         })
     }
 
+    /// 读档只恢复已发布的物理量。自动目标、路径及手动输入均不可跨实例复用。
+    pub(crate) fn resume_motion(&mut self, velocity: Point, tick: u64) -> Result<(), Error> {
+        let max_speed = self.params.speed_mm_s as f64;
+        // 只容纳单位化和沿墙投影的浮点尾差，拒绝非有限数及超出角色能力的速度。
+        if !velocity.iter().all(|n| n.is_finite()) || length(velocity) > max_speed + 1e-8 {
+            return Err(Error::InvalidInput);
+        }
+        self.cancel();
+        self.velocity = velocity;
+        self.ticks = tick;
+        Ok(())
+    }
+
     pub fn position(&self) -> Point {
         self.position
     }

@@ -7,6 +7,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "blocks.rs"]
+mod blocks;
+
 struct Zone {
     width: usize,
     height: usize,
@@ -18,6 +21,7 @@ struct Zone {
 #[derive(Clone)]
 pub struct StaticMap {
     source_hash: String,
+    pub(super) entry: String,
     zones: Arc<BTreeMap<String, Zone>>,
     pub(super) body: Arc<Value>,
 }
@@ -142,8 +146,19 @@ impl StaticMap {
         } else if anchor["role"] != "arrival" {
             return Err(INVALID);
         }
+        self.at_foot(actor_id, zone_id, center(anchor)?.map(f64::from), opened)
+    }
+
+    // 读档和出生复用同一套半径、支撑面和阻挡校验，按当前区域重新构建寻路邻接。
+    pub(super) fn at_foot(
+        &self,
+        actor_id: &str,
+        zone_id: &str,
+        spawn: Point,
+        opened: &BTreeSet<String>,
+    ) -> Result<ActorSpace, &'static str> {
+        let actor = self.body["actors"].get(actor_id).ok_or(INVALID)?;
         let zone = self.zones.get(zone_id).ok_or(INVALID)?;
-        let spawn = center(anchor)?.map(f64::from);
         let radius = int(&actor["radiusMm"])?;
         if !(50..=2000).contains(&radius) {
             return Err(INVALID);
@@ -234,6 +249,7 @@ pub(super) fn build(
         return Err(INVALID);
     }
     Ok(StaticMap {
+        entry: entry.into(),
         source_hash,
         zones: Arc::new(zones),
         body: Arc::new(body.clone()),

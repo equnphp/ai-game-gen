@@ -47,7 +47,7 @@ fn independent_playbacks_are_not_tied_to_the_reader_or_each_other() {
     assert_eq!(active.frame().tick, 50);
 }
 
-fn sample(prefix: &str) -> Value {
+pub(super) fn sample(prefix: &str) -> Value {
     let report = std::fs::read_to_string(std::env::var_os("GG_MOTION_SAMPLES").unwrap()).unwrap();
     let line = report
         .trim_start_matches('\u{feff}')
@@ -57,7 +57,7 @@ fn sample(prefix: &str) -> Value {
     serde_json::from_str(line).unwrap()
 }
 
-fn body(sample: &Value) -> &Value {
+pub(super) fn body(sample: &Value) -> &Value {
     &sample["documents"]
         .as_array()
         .unwrap()
@@ -66,7 +66,7 @@ fn body(sample: &Value) -> &Value {
         .unwrap()["body"]
 }
 
-fn named_id(body: &Value, table: &str, name: &str) -> String {
+pub(super) fn named_id(body: &Value, table: &str, name: &str) -> String {
     let found: Vec<_> = body[table]
         .as_object()
         .unwrap()
@@ -78,7 +78,7 @@ fn named_id(body: &Value, table: &str, name: &str) -> String {
     found.into_iter().next().unwrap()
 }
 
-fn load(sample: &Value) -> Result<StaticMap, String> {
+pub(super) fn load(sample: &Value) -> Result<StaticMap, String> {
     let docs = sample["documents"].as_array().unwrap();
     let entry = docs
         .iter()

@@ -62,8 +62,8 @@ impl Sources {
 #[derive(Default, Clone)]
 pub(super) struct Contacts {
     // 形状 UUID 在工程全局唯一，切区时清空活动集但保留每个来源的代次。
-    epochs: BTreeMap<String, u64>,
-    active: BTreeSet<String>,
+    pub(super) epochs: BTreeMap<String, u64>,
+    pub(super) active: BTreeSet<String>,
 }
 pub(super) struct Segment {
     pub end: Point,
@@ -100,6 +100,40 @@ fn at(a: Point, b: Point, t: f64) -> Point {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 impl Contacts {
+    /// 读档时只核对重叠，不调用 begin 或 emit。碰撞退距只可保持已有接触。
+    pub(super) fn check_saved(
+        &self,
+        zones: &BTreeMap<String, Sources>,
+        zone: &str,
+        opened: &BTreeSet<String>,
+        point: Point,
+        radius: u32,
+    ) -> Result<(), &'static str> {
+        let here = zones.get(zone).ok_or(INVALID)?;
+        if self.epochs.iter().any(|(id, &n)| {
+            n == 0
+                || !zones
+                    .values()
+                    .any(|s| s.sensors.contains_key(id) || s.blockers.contains_key(id))
+        }) || here
+            .sensors
+            .iter()
+            .any(|(id, v)| self.active.contains(id) != v.inside(point, radius))
+            || self.active.iter().any(|id| {
+                !self.epochs.contains_key(id)
+                    || (!here.sensors.contains_key(id)
+                        && (opened.contains(id)
+                            || !here
+                                .blockers
+                                .get(id)
+                                .is_some_and(|v| v.touching(point, radius))))
+            })
+        {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
     fn begin(&mut self, id: &str) -> Result<u64, &'static str> {
         let epoch = self.epochs.entry(id.to_owned()).or_default();
         *epoch = epoch.checked_add(1).ok_or(INVALID)?;

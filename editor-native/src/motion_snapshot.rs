@@ -17,7 +17,10 @@ mod events;
 mod playback;
 pub use effects::{Action, Effect};
 pub use events::Event;
-pub use playback::{Frame, Playback, Token};
+pub use playback::{Frame, Playback, RespawnTarget, Token};
+#[path = "motion/slot_store.rs"]
+mod slot_store;
+pub(crate) use playback::PlayerSlot;
 #[cfg(test)]
 #[path = "motion/event_rollback_tests.rs"]
 mod event_rollback_tests;
@@ -30,8 +33,14 @@ mod projection;
 #[path = "motion/readback_tests.rs"]
 mod readback_tests;
 #[cfg(test)]
+#[path = "motion/replay_guard_tests.rs"]
+mod replay_guard_tests;
+#[cfg(test)]
 #[path = "motion/response_tests.rs"]
 mod response_tests;
+#[cfg(test)]
+#[path = "motion/resume_tests.rs"]
+mod resume_tests;
 #[path = "motion/terrain.rs"]
 mod terrain;
 pub use projection::{ActorSpace, StaticMap};

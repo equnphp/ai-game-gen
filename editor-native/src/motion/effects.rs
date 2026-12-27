@@ -218,6 +218,59 @@ impl Effects {
         })
     }
 
+    /// 磁盘只保存作者流程的稳定 ID，规则表的内存下标不能跨运行实例。
+    pub(super) fn saved_flows(&self) -> (BTreeSet<String>, BTreeMap<String, u64>) {
+        let flow = |i: &usize| self.rules.flows[*i].id.clone();
+        (
+            self.watermarks.once.iter().map(flow).collect(),
+            self.watermarks
+                .entries
+                .iter()
+                .map(|(i, n)| (flow(i), *n))
+                .collect(),
+        )
+    }
+
+    // 只在重新从固定正文编出的当前角色规则上接纳消耗记录。不能通过回放事件来恢复。
+    pub(super) fn restore_flows(
+        &mut self,
+        epochs: &BTreeMap<String, u64>,
+        once: &BTreeSet<String>,
+        entries: &BTreeMap<String, u64>,
+    ) -> Result<(), &'static str> {
+        let mut restored = Watermarks::default();
+        for (index, rule) in self.rules.flows.iter().enumerate() {
+            if once.contains(&rule.id) {
+                if !rule.once || !epochs.contains_key(&rule.source) {
+                    return Err(INVALID);
+                }
+                restored.once.insert(index);
+            }
+            if let Some(&n) = entries.get(&rule.id) {
+                if rule.once || n == 0 || epochs.get(&rule.source).is_none_or(|&last| n > last) {
+                    return Err(INVALID);
+                }
+                restored.entries.insert(index, n);
+            }
+        }
+        if restored.once.len() != once.len() || restored.entries.len() != entries.len() {
+            return Err(INVALID);
+        }
+        self.watermarks = Arc::new(restored);
+        Ok(())
+    }
+
+    pub(super) fn applied(&self) -> impl Iterator<Item = (&str, &Action)> {
+        self.watermarks
+            .once
+            .iter()
+            .chain(self.watermarks.entries.keys())
+            .map(|&i| {
+                let rule = &self.rules.flows[i];
+                (rule.source.as_str(), &rule.action)
+            })
+    }
+
     /// 输入事件已经排序。每个候选先暂存水位；整批无冲突后才推进。
     pub fn apply(&mut self, events: &[(&str, &str, u64)]) -> Result<Vec<Effect>, &'static str> {
         if events.len() > u32::MAX as usize {

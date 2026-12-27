@@ -105,7 +105,7 @@ fn load(sample: &Value) -> Result<StaticMap, String> {
 }
 
 // 只改该次测试的正文副本并重算内容摘要；原快照身份未改变，因此不是真实事务回执。
-fn synthetic(sample: &Value, change: impl FnOnce(&mut Value)) -> Value {
+pub(super) fn synthetic(sample: &Value, change: impl FnOnce(&mut Value)) -> Value {
     let mut copy = sample.clone();
     let row = copy["documents"]
         .as_array_mut()
