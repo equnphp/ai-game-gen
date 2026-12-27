@@ -110,9 +110,20 @@ def validate_scene(body, rules):
     return title(body["name"])
 
 
+def validate_world(level, raw):
+    # 组装与回读共用规范字节及双摘要核对。
+    spec = importlib.util.spec_from_file_location("fps_verify_export", ROOT / "verify_export.py")
+    require(spec is not None and spec.loader is not None, "FPS 核对工具不可用")
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    verifier.validate_world(level, raw)
+    return level, level["world"]["name"]
+
 def decode(raw):
     require(0 < len(raw) <= LIMIT, "关卡超出 1 MiB")
     level = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    if isinstance(level, dict) and level.get("format") == "gg-world-player/1":
+        return validate_world(level, raw)
     require(isinstance(level, dict)
             and set(level) == {"format", "snapshot", "scene", "rules", "locale", "mode"}
             and level["format"] == "gg-fps-player/1" and level["mode"] in ("combat", "range")
@@ -129,8 +140,8 @@ def decode(raw):
 
 
 def stage(args, root):
-    if args.template:
-        level, name = None, "GameGen FPS"
+    if args.template or getattr(args, "world_template", False):
+        level, name = None, "GameGen World" if getattr(args, "world_template", False) else "GameGen FPS"
     else:
         if getattr(args, "from_apk", None) is not None:
             # 原包仅作为关卡来源，校验和原字节读取发生在同一 ZIP 会话。
@@ -148,8 +159,10 @@ def stage(args, root):
     native = root / "jniLibs/arm64-v8a"
     for folder in (assets, values, native):
         folder.mkdir(parents=True)
-    if not args.template:
-        (assets / LEVEL).write_bytes(raw)
+    if not (args.template or getattr(args, "world_template", False)):
+        target = assets / ("gamegen/world/world.json" if level["format"] == "gg-world-player/1" else LEVEL)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
     # 名称是数据，不能在 Gradle 或 XML 中解释为指令、格式占位符和资源标识。
     strings = ET.Element("resources")
     label = ET.SubElement(strings, "string", name="game_title", formatted="false", translatable="false")
@@ -163,7 +176,7 @@ def stage(args, root):
                       (ROOT.parents[3] / "native/third_party/json/LICENSE.MIT", "json.txt"),
                       (llvm / "NOTICE", "LLVM.txt")]:
         shutil.copyfile(src, notices / dest)
-    if args.template:
+    if args.template or getattr(args, "world_template", False):
         return None, {"assets/licenses/" + src.name: file_digest(src) for src in notices.iterdir()}
     for src, dest in [(args.rust, RUST_NAME),
                       (llvm / "sysroot/usr/lib/aarch64-linux-android" / LIBCXX_NAME, LIBCXX_NAME)]:
@@ -171,7 +184,7 @@ def stage(args, root):
         check_aarch64(native / dest)
     check_libcxx_digest(file_digest(native / LIBCXX_NAME))
     # 拒绝上一代只能打开编辑器的入口，最终是否可玩还要安装验证。
-    require(b"fps-level.json" in (native / RUST_NAME).read_bytes(), "Rust 入口缺少独立关卡读取路径")
+    require((b"gamegen/world/world.json" if level["format"] == "gg-world-player/1" else b"fps-level.json") in (native / RUST_NAME).read_bytes(), "Rust 入口缺少独立关卡读取路径")
     elf = llvm / "bin/llvm-readelf.exe"
     dyn = run(elf, "-d", native / RUST_NAME)
     deps = set(re.findall(r"Shared library: \[([^\]]+)\]", dyn))
@@ -219,17 +232,17 @@ def make_template(built, target, expected):
             dest.writestr(member, source.read(name))
 
 
-def template_receipt(apk, expected, files):
+def template_receipt(apk, expected, files, world=False):
     # 签名端只补下列三个文件，库必须来自当前受信编辑器 nativeLibraryDir。
-    return {"format": "gg-fps-player-template/1", "applicationId": ID, "activity": ACTIVITY,
+    return {"format": "gg-world-player-template/1" if world else "gg-fps-player-template/1", "applicationId": "com.aimeta.gamegen.world" if world else ID, "activity": ACTIVITY,
             "apk": file_digest(apk), "signed": False, "memberCount": len(files),
             "templateDex": [x for x in files if x.endswith(".dex")],
-            "members": expected, "add": ["assets/" + LEVEL, APK_ABI_PATH + "/" + RUST_NAME,
+            "members": expected, "add": ["assets/gamegen/world/world.json" if world else "assets/" + LEVEL, APK_ABI_PATH + "/" + RUST_NAME,
                                          APK_ABI_PATH + "/" + LIBCXX_NAME],
             "deviceTested": False, "releasePermitted": False}
 
 
-def verify(apk, sdk, env, level, expected):
+def verify(apk, sdk, env, level, expected, world=False):
     # 所有验证操作均以签名后的真实 APK 为输入，不使用未打包的中间清单。
     tool = sdk / "build-tools/36.0.0"
     if level is not None:
@@ -241,7 +254,8 @@ def verify(apk, sdk, env, level, expected):
     run(tool / "zipalign.exe", "-c", "-P", "16", "4", apk)
     info = run(tool / "aapt.exe", "dump", "badging", apk)
     manifest = run(tool / "aapt.exe", "dump", "xmltree", apk, "AndroidManifest.xml")
-    for marker in (f"package: name='{ID}'", f"launchable-activity: name='{ACTIVITY}'", "sdkVersion:'26'",
+    expected_id = "com.aimeta.gamegen.world" if world else ID
+    for marker in (f"package: name='{expected_id}'", f"launchable-activity: name='{ACTIVITY}'", "sdkVersion:'26'",
                    "targetSdkVersion:'35'"):
         require(marker in info, "安装身份不符")
     if level is not None:
@@ -260,7 +274,12 @@ def verify(apk, sdk, env, level, expected):
             with archive.open(name) as stream:
                 require(digest(stream) == fact, "APK 成员摘要不符")
     if level is None:
-        return template_receipt(apk, expected, names)
+        return template_receipt(apk, expected, names, world)
+    if world:
+        return {"format": "gg-world-player-apk-dev/1", "applicationId": expected_id, "activity": ACTIVITY,
+                "apk": file_digest(apk), "snapshot": level["snapshot"], "contentHash": level["contentHash"],
+                "mode": level["mode"], "certificateSha256": "sha256:" + cert.group(1), "members": expected,
+                "deviceTested": False, "releasePermitted": False}
     return {"format": "gg-fps-player-apk-dev/1", "applicationId": ID, "activity": ACTIVITY,
             "apk": file_digest(apk), "snapshot": level["snapshot"], "revision": level["scene"]["revision"],
             "sceneContentHash": level["scene"]["contentHash"], "mode": level["mode"],
@@ -286,19 +305,21 @@ def build(args):
         root = Path(work)
         inputs = root / "inputs"
         level, expected = stage(args, inputs)
+        world = args.world_template or (level is not None and level["format"] == "gg-world-player/1")
         env = os.environ.copy()
         env.update(JAVA_HOME=str(java.parent.parent), ANDROID_HOME=str(args.sdk),
                    ANDROID_SDK_ROOT=str(args.sdk), ORG_GRADLE_PROJECT_fpsStage=str(inputs),
                    ORG_GRADLE_PROJECT_fpsBuild=str(root / "build"),
-                   ORG_GRADLE_PROJECT_fpsTemplate=str(args.template).lower())
+                   ORG_GRADLE_PROJECT_fpsTemplate=str(args.template or args.world_template).lower(),
+                   ORG_GRADLE_PROJECT_worldTemplate=str(world).lower())
         run(gradle, "-p", ROOT, "--offline", "--project-cache-dir", root / "cache",
             "--console", "plain", "--no-daemon", "assembleDebug", env=env)
         apk, = (root / "build/outputs/apk/debug").glob("*.apk")
-        if args.template:
-            template = root / "fps-template.apk"
+        if args.template or getattr(args, "world_template", False):
+            template = root / ("world-template.apk" if args.world_template else "fps-template.apk")
             make_template(apk, template, expected)
             apk = template
-        data = verify(apk, args.sdk, env, level, expected)
+        data = verify(apk, args.sdk, env, level, expected, world)
         proof = root / "receipt.json"
         proof.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         apk.rename(output)
@@ -310,13 +331,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--template", action="store_true", help="生成无签名、无关卡、无原生库的手机导出模板")
+    source.add_argument("--world-template", action="store_true", help="生成独立世界模板")
     source.add_argument("--level", type=Path)
     source.add_argument("--from-apk", type=Path, help="从已核 FPS APK 恢复关卡原字节")
     parser.add_argument("--rust", type=Path)
     for name in ("toolchain", "output", "sdk", "ndk"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
-    if (args.template and args.rust) or (not args.template and not args.rust):
+    if ((args.template or args.world_template) and args.rust) or (not (args.template or args.world_template) and not args.rust):
         parser.error("--template 不接受 --rust；--level 或 --from-apk 必须提供 --rust")
     args.sdk = args.sdk.resolve(strict=True)
     args.ndk = args.ndk.resolve(strict=True)

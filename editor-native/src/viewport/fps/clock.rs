@@ -13,7 +13,7 @@ const MAX_STEPS: u32 = 6;
 /// 固定步长时钟。默认非暂停、零余量；resume 只在暂停跳变时生效，
 /// 并布置下一次可推进的 advance 丢弃暂停间隔。
 #[derive(Default)]
-pub(super) struct Clock {
+pub(in crate::viewport) struct Clock {
     /// 暂停标记：手动 pause 与失焦自动暂停共用；只有显式 resume 能解除。
     paused: bool,
     /// 不足一步的剩余真实时长（余量），跨帧累计、按整步消费。
@@ -24,18 +24,18 @@ pub(super) struct Clock {
 
 impl Clock {
     /// 当前是否处于暂停（含失焦自动暂停）。
-    pub(super) fn paused(&self) -> bool {
+    pub(in crate::viewport) fn paused(&self) -> bool {
         self.paused
     }
 
     /// 暂停。重复调用无副作用；余量原样冻结，等待 resume 时统一清空。
-    pub(super) fn pause(&mut self) {
+    pub(in crate::viewport) fn pause(&mut self) {
         self.paused = true;
     }
 
     /// 恢复运行。仅在"暂停 → 运行"跳变时生效：清空余量，并布置下一次 advance 丢弃间隔。
     /// 已在运行时重复调用是空操作：不改余量、不再布置间隔丢弃。
-    pub(super) fn resume(&mut self) {
+    pub(in crate::viewport) fn resume(&mut self) {
         if self.paused {
             self.paused = false;
             self.remainder = 0.;
@@ -45,7 +45,7 @@ impl Clock {
 
     /// 把一帧的真实时长 `seconds` 折算成 60Hz 整步数（0..=6）。
     /// `focused=false` 立即自动暂停并保持到显式 resume；`terminal=true` 表示本局冻结。
-    pub(super) fn advance(&mut self, seconds: f64, focused: bool, terminal: bool) -> u32 {
+    pub(in crate::viewport) fn advance(&mut self, seconds: f64, focused: bool, terminal: bool) -> u32 {
         // 失焦自动暂停，只有显式 resume 能解除。
         if !focused {
             self.paused = true;

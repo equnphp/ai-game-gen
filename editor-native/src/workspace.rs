@@ -38,10 +38,12 @@ enum ApkOpenState {
 }
 
 impl Editor {
-    /// 示例工程之外的维度：含 scene3d 文档为 3D，其余按 2D。
+    /// scene3d 优先。共用二维文档的等距工程由 Core 回读创建模式。
     pub(super) fn project_dimension(&self) -> &'static str {
         if self.view.documents.iter().any(|document| document["kind"] == "scene3d") {
             "3D"
+        } else if self.view.isometric {
+            "2.5D"
         } else {
             "2D"
         }
@@ -150,13 +152,34 @@ impl Editor {
                 .is_some_and(|d|d["body"]["objects"].as_array().is_some_and(|rows|!rows.is_empty())))
         });
         let mut play = false;
+        #[cfg(gg_android_fps)]
+        let mut world = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(design::PAPER))
             .show(ui, |ui| {
                 let saved = copy.t("shell.saved").replace("{0}", &format!("r{}", self.view.head));
                 let scene = self.place == Place::Scene;
                 let actions = |ui: &mut egui::Ui| {
-                    design::pill(ui, &saved, Tone::Ok);
+                    // 操作栏从右向左排，标签内部从左向右排。先量字并占固定矩形，避免作用域
+                    // 继承标题已用尽的剩余宽度，向右溢出或与更多按钮重叠。
+                    #[cfg(gg_android_fps)]
+                    if scene {
+                        let label=ui.painter().layout_no_wrap(saved.clone(),egui::FontId::proportional(11.),design::GREEN);
+                        let (rect,_)=ui.allocate_exact_size(egui::vec2(label.size().x+29.,22.),egui::Sense::hover());
+                        let mut cell=ui.new_child(egui::UiBuilder::new().max_rect(rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)));
+                        design::pill(&mut cell,&saved,Tone::Ok);
+                    } else {
+                        design::pill(ui,&saved,Tone::Ok);
+                    }
+                    #[cfg(not(gg_android_fps))]
+                    design::pill(ui,&saved,Tone::Ok);
+                    #[cfg(gg_android_fps)]
+                    if scene {
+                        let more=ui.add_enabled(!self.busy,design::button("…",None,ButtonKind::Default).min_size(egui::vec2(44.,44.)));
+                        more.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,more.enabled(),crate::viewport::world::tr(copy.locale(),"more")));
+                        world=more.clicked();
+                    }
                     if scene {
                         ui.add_space(8.);
                         let button = design::button(copy.t("workspace.playtest"), Some("播放"), ButtonKind::Primary);
@@ -188,6 +211,12 @@ impl Editor {
                         self.desk(ui, frame);
                     });
             });
+        #[cfg(gg_android_fps)]
+        if world {
+            self.world.open();
+            ui.ctx().request_repaint();
+            return;
+        }
         if play {
             #[cfg(gg_android_fps)]
             if !self.busy && self.view.documents.iter().any(|d|d["kind"]=="scene3d.fps_rules"){

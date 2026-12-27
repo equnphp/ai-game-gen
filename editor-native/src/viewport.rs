@@ -9,6 +9,8 @@
 mod camera;
 #[cfg(gg_android_fps)]
 pub(crate) mod fps;
+#[cfg(gg_android_fps)]
+pub(crate) mod world;
 mod draw;
 mod effects;
 mod gesture;

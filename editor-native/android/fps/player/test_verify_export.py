@@ -3,6 +3,7 @@ import argparse
 import copy
 import importlib.util
 import json
+import hashlib
 from pathlib import Path
 import struct
 import subprocess
@@ -23,6 +24,19 @@ assemble = importlib.util.module_from_spec(assemble_spec)
 assemble_spec.loader.exec_module(assemble)
 
 
+
+def canonical_world(value):
+    # 合成样本按协议生成两级摘要，不能当成安装或运行证据。
+    def encoded(obj):
+        return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    def digest(obj):
+        return "sha256:" + hashlib.sha256(encoded(obj)).hexdigest()
+    value = copy.deepcopy(value)
+    value["snapshot"] = digest({"format":value["format"], "mode":value["mode"], "world":value["world"]})
+    value["contentHash"] = digest({k: value[k] for k in ("format", "mode", "snapshot", "locale", "world")})
+    return value, encoded(value)
+
+
 def fixture_level():
     ids = [str(uuid.uuid4()) for _ in range(4)]
     objects = []
@@ -41,6 +55,26 @@ def fixture_level():
                       "sceneDocumentId": ids[3], "goal": "hit_all_targets", "yawCdeg": 0}}
 
 
+def world_manifest(package="com.aimeta.gamegen.world"):
+    # 只构造离线清单解析夹具，不表示真实 APK 验收。
+    values = ["manifest", "package", package]
+    payload = bytearray()
+    offsets = []
+    for value in values:
+        raw = value.encode("utf-8")
+        offsets.append(len(payload))
+        payload.extend(bytes((len(value), len(raw))) + raw + b"\0")
+    while len(payload) % 4:
+        payload.append(0)
+    size = 28 + 4 * len(values) + len(payload)
+    pool = struct.pack("<HHIIIIII", 1, 28, size, len(values), 0, 256, 28 + 4 * len(values), 0)
+    pool += b"".join(struct.pack("<I", x) for x in offsets) + payload
+    element = struct.pack("<HHIII", 0x102, 16, 56, 1, 0xffffffff)
+    element += struct.pack("<IIHHHHHH", 0xffffffff, 0, 20, 20, 1, 0, 0, 0)
+    element += struct.pack("<IIIHBBI", 0xffffffff, 1, 2, 8, 0, 3, 2)
+    return struct.pack("<HHI", 3, 8, 8 + len(pool) + len(element)) + pool + element
+
+
 def fixture_elf(library="libc.so"):
     # 自建最小 ELF 夹具只覆盖动态依赖解析，不能替代真实 Android 原生库验收。
     table = library.encode("ascii") + b"\0"
@@ -54,9 +88,9 @@ def fixture_elf(library="libc.so"):
 
 
 def write_apk(path, level, *, omit=None, extra=None, native="libc.so", raw_level=None):
-    members = {"AndroidManifest.xml": b"manifest", "resources.arsc": b"resources", "classes.dex": b"dex",
+    members = {"AndroidManifest.xml": (world_manifest() if level.get("format") == "gg-world-player/1" else world_manifest("com.aimeta.gamegen.fps")), "resources.arsc": b"resources", "classes.dex": b"dex",
                "assets/licenses/Jolt.txt": b"jolt", "assets/licenses/LLVM.txt": b"llvm",
-               "assets/licenses/json.txt": b"json", "assets/fps-level.json":
+               "assets/licenses/json.txt": b"json", ("assets/gamegen/world/world.json" if level.get("format") == "gg-world-player/1" else "assets/fps-level.json"):
                    raw_level if raw_level is not None else json.dumps(level, ensure_ascii=False).encode(),
                "lib/arm64-v8a/libgamegen_editor_native.so": fixture_elf(native),
                "lib/arm64-v8a/libc++_shared.so": fixture_elf()}
@@ -87,6 +121,58 @@ class ExportVerification(unittest.TestCase):
         self.assertEqual(report["mode"], "combat")
         self.assertEqual(report["levelSha256"], report["previous"]["levelSha256"])
 
+    def test_world_envelope_and_rebuild_preserve_bytes(self):
+        world = {"format":"gg-world-player/1", "mode":"explore", "snapshot":"sha256:" + "a" * 64,
+                 "locale":2, "world":{"name":"探索世界","seed":0,"radius":16,"goal":1,"view":"2.5d"},
+                 "contentHash":"sha256:" + "b" * 64}
+        world, raw = canonical_world(world)
+        write_apk(self.apk, world, raw_level=raw)
+        write_apk(self.previous, world, raw_level=raw)
+        self.assertEqual(verify.read_level_from_apk(self.apk), raw)
+        self.assertEqual(verify.verify(self.apk, self.previous)["mode"], "explore")
+        # 双路径混装及世界内容放入 FPS 路径都必须拒绝。
+        write_apk(self.apk, world, raw_level=raw, extra={"assets/fps-level.json": raw})
+        with self.assertRaises(ValueError): verify.verify(self.apk)
+        write_apk(self.apk, world, raw_level=raw, omit="assets/gamegen/world/world.json",
+                  extra={"assets/fps-level.json": raw})
+        with self.assertRaises(ValueError): verify.verify(self.apk)
+        write_apk(self.apk, world, raw_level=raw)
+        self.assertEqual(assemble.decode(raw), (world, "探索世界"))
+        write_apk(self.apk, world, raw_level=raw, extra={"AndroidManifest.xml": world_manifest("com.aimeta.gamegen.fps")})
+        with self.assertRaises(ValueError): verify.verify(self.apk)
+        write_apk(self.apk, world, raw_level=raw)
+        changed = copy.deepcopy(world)
+        changed["world"]["radius"] = 17
+        changed, changed_raw = canonical_world(changed)
+        write_apk(self.previous, changed, raw_level=changed_raw)
+        with self.assertRaises(ValueError): verify.verify(self.apk, self.previous)
+
+    def test_world_rejects_invalid_or_mixed_payloads(self):
+        world = {"format":"gg-world-player/1", "mode":"explore", "snapshot":"sha256:" + "a" * 64,
+                 "locale":0, "world":{"name":"W","seed":0,"radius":16,"goal":1,"view":"2.5d"},
+                 "contentHash":"sha256:" + "b" * 64}
+        for path, value in ((('world','seed'), -1), (('world','radius'), True), (('world','goal'), 129),
+                            (('world','extra'), {}), (('world','view'), '4d'), (('rules',), {}), (('mode',), 'range'),
+                            (('contentHash',), 'sha256:' + 'A' * 64)):
+            with self.subTest(path=path):
+                changed, _ = canonical_world(world)
+                node = changed
+                for key in path[:-1]: node = node[key]
+                node[path[-1]] = value
+                if path != ("contentHash",):
+                    changed, _ = canonical_world(changed)
+                raw = json.dumps(changed, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+                write_apk(self.apk, changed, raw_level=raw)
+                with self.assertRaises(ValueError): verify.verify(self.apk)
+        missing = copy.deepcopy(world)
+        del missing["world"]["view"]
+        write_apk(self.apk, missing)
+        with self.assertRaises(ValueError): verify.verify(self.apk)
+        _, raw = canonical_world(world)
+        for invalid in (raw + b' ' * (4097 - len(raw)),
+                        raw.replace(b'"mode":"explore"', b'"mode":"explore","mode":"explore"')):
+            write_apk(self.apk, world, raw_level=invalid)
+            with self.assertRaises(ValueError): verify.verify(self.apk)
     def test_missing_sensitive_and_unexpected_native_dependency(self):
         for kwargs in ({"omit": "assets/fps-level.json"},
                        {"extra": {"assets/project.sqlite": b"private"}},
@@ -244,6 +330,11 @@ class ExportVerification(unittest.TestCase):
         root = str(self.root)
         common = ["--rust", "new.so", "--toolchain", "toolchain.json", "--output", "out.apk",
                   "--sdk", root, "--ndk", root]
+        with mock.patch.object(sys, "argv", ["assemble.py", "--world-template", "--toolchain", "toolchain.json",
+                                             "--output", "out.apk", "--sdk", root, "--ndk", root]), \
+                mock.patch.object(assemble, "build") as build:
+            assemble.main()
+            self.assertTrue(build.call_args.args[0].world_template)
         for source, field in ((["--from-apk", str(self.apk)], "from_apk"),
                               (["--level", "level.json"], "level")):
             with self.subTest(source=source), mock.patch.object(sys, "argv", ["assemble.py"] + source + common), \
@@ -263,6 +354,7 @@ class ExportVerification(unittest.TestCase):
         required = ["--toolchain", "x", "--output", "x", "--sdk", "x", "--ndk", "x"]
         for sources in (["--from-apk", "a", "--level", "b", "--rust", "c"],
                         ["--from-apk", "a", "--template", "--rust", "c"],
+                        ["--template", "--world-template"],
                         ["--from-apk", "a"],
                         ["--template", "--rust", "c"]):
             with self.subTest(sources=sources):

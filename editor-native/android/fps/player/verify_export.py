@@ -13,6 +13,7 @@ import zipfile
 
 
 LEVEL = "assets/fps-level.json"
+WORLD = "assets/gamegen/world/world.json"
 LEVEL_LIMIT = 1024 * 1024
 APK_LIMIT = 256 * 1024 * 1024
 ENTRY_LIMIT = 8192
@@ -107,10 +108,39 @@ def name(value):
             and all(c.isprintable() for c in value), "FPS_NAME")
 
 
+def validate_world(level, raw):
+    # 两级摘要均以无 BOM、排序且紧凑的 UTF-8 原字节复算。
+    require(len(raw) <= 4096, "FPS_LEVEL_SIZE")
+    closed(level, ("format", "mode", "snapshot", "locale", "world", "contentHash"))
+    require(level["format"] == "gg-world-player/1" and level["mode"] == "explore"
+            and isinstance(level["snapshot"], str) and HASH.fullmatch(level["snapshot"])
+            and isinstance(level["contentHash"], str) and HASH.fullmatch(level["contentHash"])
+            and type(level["locale"]) is int and 0 <= level["locale"] <= 6, "FPS_ENVELOPE")
+    world = level["world"]
+    closed(world, ("name", "seed", "radius", "goal", "view"))
+    name = world["name"]
+    require(isinstance(name, str) and 1 <= len(name) <= 80 and name.strip() == name and name.strip()
+            and all(not (ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff) for c in name)
+            and type(world["seed"]) is int and 0 <= world["seed"] <= 4294967295
+            and type(world["radius"]) is int and 16 <= world["radius"] <= 512
+            and type(world["goal"]) is int and 1 <= world["goal"] <= 128
+            and world["view"] in ("2d", "2.5d", "3d"), "FPS_WORLD")
+    def canonical(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    def digest(value):
+        return "sha256:" + hashlib.sha256(canonical(value)).hexdigest()
+    require(raw == canonical(level), "FPS_WORLD_CANONICAL")
+    require(level["snapshot"] == digest({"format":level["format"], "mode":level["mode"], "world":world}), "FPS_WORLD_SNAPSHOT")
+    require(level["contentHash"] == digest({"format":level["format"], "mode":level["mode"],
+                                          "snapshot":level["snapshot"], "locale":level["locale"], "world":world}), "FPS_WORLD_HASH")
+    return level
+
 def decode_level(raw):
     require(0 < len(raw) <= LEVEL_LIMIT, "FPS_LEVEL_SIZE")
     level = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("FPS_NUMBER")))
+    if isinstance(level, dict) and level.get("format") == "gg-world-player/1":
+        return validate_world(level, raw)
     closed(level, ("format", "snapshot", "scene", "rules", "locale", "mode"))
     require(level["format"] == "gg-fps-player/1" and level["mode"] in ("combat", "range")
             and type(level["locale"]) is int and 0 <= level["locale"] <= 6
@@ -209,10 +239,81 @@ def native_dependencies(data):
 
 
 def permitted(name):
-    return (name in ASSETS or name in LIBS or name in GRADLE_METADATA or name in {"AndroidManifest.xml", "resources.arsc"}
+    return (name in ASSETS or name == WORLD or name in LIBS or name in GRADLE_METADATA or name in {"AndroidManifest.xml", "resources.arsc"}
             or bool(DEX.fullmatch(name)) or bool(re.fullmatch(
                 r"res/[A-Za-z0-9_$+.-]+/[A-Za-z0-9_$+.-]+\.(?:xml|png|webp|jpg|jpeg|gif|ttf|otf)", name))
             or bool(re.fullmatch(r"META-INF/(?:MANIFEST\.MF|[A-Za-z0-9_-]+\.(?:SF|RSA|DSA|EC))", name)))
+
+
+def world_manifest_package(data):
+    # 仅提取二进制 AndroidManifest 根节点的 package，损坏或歧义一律拒绝。
+    require(len(data) >= 8, "FPS_MANIFEST")
+    kind, header, total = struct.unpack_from("<HHI", data, 0)
+    require(kind == 3 and header == 8 and total == len(data), "FPS_MANIFEST")
+    strings = None
+    package = None
+    first_element = True
+    pos = header
+    while pos < total:
+        require(pos + 8 <= total, "FPS_MANIFEST")
+        typ, hsize, size = struct.unpack_from("<HHI", data, pos)
+        require(hsize >= 8 and size >= hsize and pos + size <= total, "FPS_MANIFEST")
+        if typ == 1:
+            require(strings is None and hsize >= 28, "FPS_MANIFEST")
+            count, styles, flags, base, _ = struct.unpack_from("<IIIII", data, pos + 8)
+            require(count <= 65536 and hsize + count * 4 <= size and base <= size, "FPS_MANIFEST")
+            def length(at, utf8):
+                require(at < pos + size, "FPS_MANIFEST")
+                if utf8:
+                    first = data[at]; at += 1
+                    if first & 128:
+                        require(at < pos + size, "FPS_MANIFEST")
+                        return ((first & 127) << 8) | data[at], at + 1
+                    return first, at
+                require(at + 2 <= pos + size, "FPS_MANIFEST")
+                first = struct.unpack_from("<H", data, at)[0]; at += 2
+                if first & 32768:
+                    require(at + 2 <= pos + size, "FPS_MANIFEST")
+                    return ((first & 32767) << 16) | struct.unpack_from("<H", data, at)[0], at + 2
+                return first, at
+            strings = []
+            for i in range(count):
+                off = struct.unpack_from("<I", data, pos + hsize + 4 * i)[0]
+                at = pos + base + off
+                require(pos + base <= at < pos + size, "FPS_MANIFEST")
+                _, at = length(at, bool(flags & 256))
+                if flags & 256:
+                    n, at = length(at, True); end = at + n
+                    require(end < pos + size and data[end] == 0, "FPS_MANIFEST")
+                    strings.append(data[at:end].decode("utf-8"))
+                else:
+                    # UTF-16 的第一项长度就是代码单元数。
+                    n, at = length(pos + base + off, False); end = at + n * 2
+                    require(end + 2 <= pos + size and data[end:end+2] == b"\0\0", "FPS_MANIFEST")
+                    strings.append(data[at:end].decode("utf-16le"))
+        elif typ == 0x0102:
+            require(strings is not None and hsize >= 16 and size >= 36, "FPS_MANIFEST")
+            _, element, start, width, count = struct.unpack_from("<IIHHH", data, pos + 16)
+            require(element < len(strings) and width >= 20 and 16 + start + width * count <= size, "FPS_MANIFEST")
+            if first_element:
+                require(strings[element] == "manifest", "FPS_MANIFEST")
+                first_element = False
+            if strings[element] == "manifest":
+                require(package is None, "FPS_MANIFEST")
+                attrs = []
+                for i in range(count):
+                    at = pos + 16 + start + i * width
+                    ns, key, raw = struct.unpack_from("<III", data, at)
+                    require(key < len(strings), "FPS_MANIFEST")
+                    if ns == 0xffffffff and strings[key] == "package":
+                        val = raw if raw != 0xffffffff else struct.unpack_from("<I", data, at + 16)[0]
+                        require(val < len(strings) and (raw != 0xffffffff or data[at + 15] == 3), "FPS_MANIFEST")
+                        attrs.append(strings[val])
+                require(len(attrs) == 1, "FPS_MANIFEST")
+                package = attrs[0]
+        pos += size
+    require(pos == total and package is not None, "FPS_MANIFEST")
+    return package
 
 
 def _inspect_with_level_bytes(path):
@@ -230,6 +331,8 @@ def _inspect_with_level_bytes(path):
             names, folded, nodes = set(), {}, {}
             files, total = set(), 0
             level_raw = None
+            level_path = None
+            manifest = None
             for entry in infos:
                 raw_name = entry.filename
                 name = raw_name[:-1] if entry.is_dir() else raw_name
@@ -258,11 +361,19 @@ def _inspect_with_level_bytes(path):
                     continue
                 require(permitted(name), "FPS_UNEXPECTED_MEMBER")
                 files.add(name)
-                require(name != LEVEL or entry.file_size <= LEVEL_LIMIT, "FPS_LEVEL_SIZE")
+                require((name != LEVEL or entry.file_size <= LEVEL_LIMIT) and (name != WORLD or entry.file_size <= 4096), "FPS_LEVEL_SIZE")
                 with archive.open(entry) as member:
-                    if name in LIBS:
+                    if name == "AndroidManifest.xml":
+                        manifest = member.read(1024 * 1024 + 1)
+                        while member.read(1024 * 1024):
+                            pass
+                        if len(manifest) > 1024 * 1024:
+                            manifest = None
+                    elif name in LIBS:
                         native_dependencies(member.read(APK_LIMIT + 1))
-                    elif name == LEVEL:
+                    elif name in (LEVEL, WORLD):
+                        require(level_raw is None, "FPS_DUPLICATE_LEVEL")
+                        level_path = name
                         level_raw = member.read(LEVEL_LIMIT + 1)
                     elif name in GRADLE_METADATA:
                         # 名称相同也不得携带替换过的额外内容。
@@ -273,14 +384,18 @@ def _inspect_with_level_bytes(path):
                     else:
                         while member.read(1024 * 1024):
                             pass
-            require(ASSETS <= files and LIBS <= files
+            require((ASSETS - {LEVEL}) <= files and LIBS <= files
                     and {"AndroidManifest.xml", "resources.arsc", "classes.dex"} <= files, "FPS_MISSING_MEMBER")
-            require(level_raw is not None, "FPS_LEVEL_MISSING")
+            require(level_raw is not None, "FPS_MISSING_MEMBER")
             level = decode_level(level_raw)
+            require((level_path == WORLD) == (level["format"] == "gg-world-player/1"), "FPS_LEVEL_PATH")
+            # 关卡路径、数据格式与壳的包名必须双向一致，防止同一签名下两种玩法相互替换。
+            player = "com.aimeta.gamegen.world" if level_path == WORLD else "com.aimeta.gamegen.fps"
+            require(manifest is not None and world_manifest_package(manifest) == player, "FPS_PLAYER_IDENTITY")
         final = os.fstat(source.fileno())
         require((initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns)
                 == (final.st_size, final.st_mtime_ns, final.st_ctime_ns), "FPS_APK_CHANGED")
-    report = {"snapshot": level["snapshot"], "mode": level["mode"], "objects": len(level["scene"]["body"]["objects"]),
+    report = {"snapshot": level["snapshot"], "mode": level["mode"], "objects": len(level["scene"]["body"]["objects"]) if level["format"] == "gg-fps-player/1" else None,
               "apkSha256": "sha256:" + apk_hash.hexdigest(), "apkBytes": initial.st_size,
               "levelSha256": "sha256:" + hashlib.sha256(level_raw).hexdigest(), "levelBytes": len(level_raw)}
     return level, report, level_raw
@@ -303,7 +418,9 @@ def verify(apk, previous=None):
     if previous is not None:
         prior, old = inspect(previous)
         # 对关卡和模式做结构化精确比较，不要求不同构建的 DEX 或 SO 字节一致。
-        fields = ("snapshot", "scene", "rules", "mode")
+        require(level["format"] == prior["format"], "FPS_PREVIOUS_MISMATCH")
+        fields = (("snapshot", "world", "contentHash", "mode") if level["format"] == "gg-world-player/1"
+                  else ("snapshot", "scene", "rules", "mode"))
         canonical = lambda value: json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         require(all(canonical(level[field]) == canonical(prior[field]) for field in fields), "FPS_PREVIOUS_MISMATCH")
         result["previous"] = old

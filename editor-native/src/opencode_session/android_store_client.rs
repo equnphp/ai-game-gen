@@ -411,7 +411,9 @@ impl AndroidStoreSession {
         if user != user_text || crate::job_store::digest(&result) != result_hash {
             return Err(wire::IDENTITY_MISMATCH.into());
         }
-        project_page(&page)
+        // 仅返回上面已核对正文、父链与摘要的两条消息。普通历史查询仍投影整页。
+        super::message_projection::project_turn(&page, super::android_turn_broker_wire::MAX_PIPE_BYTES,
+            user_id, assistant_id).map_err(|error|format!("read-project:{error}"))
     }
 
     /// 回读只接受 journal 已核对的上游映射。内联和管道共用 wire 的归属、

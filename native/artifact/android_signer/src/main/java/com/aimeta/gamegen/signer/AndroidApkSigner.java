@@ -219,6 +219,19 @@ public final class AndroidApkSigner {
     public ApkV2Signer.Evidence signFpsDevelopment(Context context, Path jobSlot, String expectedUnsignedSha256,
                                                      byte[] expectedLevelSha256)
             throws IOException, GeneralSecurityException {
+        return signNativeDevelopment(context, jobSlot, expectedUnsignedSha256, expectedLevelSha256, false);
+    }
+
+    /** 探索包身份由独立签名入口固定，调用方无法指定包名或替换清单来源。 */
+    public ApkV2Signer.Evidence signWorldDevelopment(Context context, Path jobSlot, String expectedUnsignedSha256,
+                                                    byte[] expectedLevelSha256)
+            throws IOException, GeneralSecurityException {
+        return signNativeDevelopment(context, jobSlot, expectedUnsignedSha256, expectedLevelSha256, true);
+    }
+
+    private ApkV2Signer.Evidence signNativeDevelopment(Context context, Path jobSlot, String expectedUnsignedSha256,
+                                                       byte[] expectedLevelSha256, boolean world)
+            throws IOException, GeneralSecurityException {
         Path slot = privateSlot(context, jobSlot);
         Path unsigned = slot.resolve("unsigned.apk");
         Path signed = slot.resolve("signed.apk");
@@ -228,12 +241,12 @@ public final class AndroidApkSigner {
             throw new IOException("FPS_INPUT_INVALID");
         }
         // 不提供任意包签名接口。签名前逐字节摘要核验应用随附的只读模板和原生库。
-        verifyFpsMembers(context, unsigned, expectedLevelSha256);
-        verifyFpsPackage(context, unsigned);
+        verifyNativeMembers(context, unsigned, expectedLevelSha256, world);
+        verifyNativePackage(context, unsigned, world);
         ApkV2Signer.Evidence result = ApkV2Signer.sign(unsigned, signed, expectedUnsignedSha256,
                 description.certificateSha256, localPort());
         try {
-            verifyFpsPackage(context, signed);
+            verifyNativePackage(context, signed, world);
             ApkV2Signer.Evidence verified = ApkV2Signer.verify(signed, description.certificateSha256,
                     expectedUnsignedSha256);
             if (!result.sha256.equals(verified.sha256)) throw ApkV2Signer.failure("APK_CONTENT_CHANGED");
@@ -244,11 +257,11 @@ public final class AndroidApkSigner {
         }
     }
 
-    private static void verifyFpsPackage(Context context, Path path) throws GeneralSecurityException {
+    private static void verifyNativePackage(Context context, Path path, boolean world) throws GeneralSecurityException {
         PackageInfo info = context.getPackageManager().getPackageArchiveInfo(path.toString(),
                 PackageManager.GET_ACTIVITIES | PackageManager.GET_PERMISSIONS | PackageManager.GET_SERVICES
                         | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS);
-        if (info == null || !"com.aimeta.gamegen.fps".equals(info.packageName)
+        if (info == null || !(world ? "com.aimeta.gamegen.world" : "com.aimeta.gamegen.fps").equals(info.packageName)
                 || info.applicationInfo == null || info.applicationInfo.minSdkVersion != 26
                 || info.applicationInfo.targetSdkVersion != 35
                 || (info.requestedPermissions != null && info.requestedPermissions.length != 0)
@@ -262,11 +275,11 @@ public final class AndroidApkSigner {
         }
     }
 
-    private static void verifyFpsMembers(Context context, Path apk, byte[] levelSha256) throws IOException {
+    private static void verifyNativeMembers(Context context, Path apk, byte[] levelSha256, boolean world) throws IOException {
         Map<String, byte[]> allowed = new HashMap<>();
         byte[] buffer = new byte[65536];
-        String level = "assets/fps-level.json";
-        try (ZipInputStream template = new ZipInputStream(context.getAssets().open("fps-template.apk"))) {
+        String level = world ? "assets/gamegen/world/world.json" : "assets/fps-level.json";
+        try (ZipInputStream template = new ZipInputStream(context.getAssets().open(world ? "world-template.apk" : "fps-template.apk"))) {
             for (ZipEntry item; (item = template.getNextEntry()) != null;) {
                 String name = item.getName();
                 if (name.startsWith("META-INF/") || name.equals(level)) continue;
@@ -291,7 +304,7 @@ public final class AndroidApkSigner {
                 ZipEntry entry = members.nextElement();
                 byte[] expected = allowed.remove(entry.getName());
                 if (expected == null || entry.getMethod() != ZipEntry.STORED || entry.isDirectory()
-                        || (entry.getName().equals(level) && (entry.getSize() <= 0 || entry.getSize() > 1048576))) {
+                        || (entry.getName().equals(level) && (entry.getSize() <= 0 || entry.getSize() > (world ? 4096 : 1048576)))) {
                     throw new IOException("FPS_ENTRY_INVALID");
                 }
                 try (InputStream input = zip.getInputStream(entry)) {

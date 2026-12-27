@@ -112,6 +112,8 @@ pub(crate) fn open(
                 viewport: crate::viewport::Viewport::new(),
                 #[cfg(gg_android_fps)]
                 fps: Default::default(),
+                #[cfg(gg_android_fps)]
+                world: Default::default(),
                 board_heading: None,
             };
             app.send(Action::Refresh);
@@ -220,6 +222,8 @@ struct Editor {
     viewport: crate::viewport::Viewport,
     #[cfg(gg_android_fps)]
     fps: crate::viewport::fps::Player,
+    #[cfg(gg_android_fps)]
+    world: crate::viewport::world::Editor,
     /// 状态画板在上一帧登记的画板标题；工作区栏据此换成「标题在上、说明在下」的抬头。
     board_heading: Option<String>,
 }
@@ -891,6 +895,11 @@ impl eframe::App for Editor {
 #[cfg(target_os = "android")]
 crate::android_entry::run_pending();
 self.receive();
+        #[cfg(gg_android_fps)]
+        if self.world.active() {
+            self.world.show(ui,self.render_state.as_ref(),&mut self.viewport,self.map_copy.locale());
+            return;
+        }
         #[cfg(gg_android_fps)]
         if self.fps.active() {
             let result=self.fps.show(ui,self.render_state.as_ref(),&mut self.viewport,self.map_copy.locale());

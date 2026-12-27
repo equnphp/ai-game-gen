@@ -79,14 +79,14 @@ fn export(level: &Level, combat: bool, locale: usize) -> Result<String, String> 
     Ok(crate::android_entry::fps_export("build"))
 }
 #[derive(Default)]
-pub(super) struct Export {
+pub(in crate::viewport) struct Export {
     status: String,
 }
 impl Export {
-    pub(super) fn active(&self) -> bool {
+    pub(in crate::viewport) fn active(&self) -> bool {
         !self.status.is_empty()
     }
-    pub(super) fn confirm(&mut self) {
+    pub(in crate::viewport) fn confirm(&mut self) {
         self.status = "confirm".into();
     }
     pub(super) fn show(
@@ -96,11 +96,18 @@ impl Export {
         combat: bool,
         i: usize,
     ) -> Result<bool, String> {
+        self.show_named(ui, level.scene["body"]["name"].as_str().unwrap_or(""), i, false, || export(level,combat,i))
+    }
+    // 签名确认和系统另存操作复用同一套交互，应用身份、装配和私有槽由各档独立约束。
+    pub(in crate::viewport) fn show_named(
+        &mut self, ui:&mut egui::Ui, title:&str, i:usize, world:bool,
+        build:impl FnOnce()->Result<String,String>,
+    )->Result<bool,String>{
         if self.status.is_empty() {
             return Ok(false);
         }
         if self.status == "busy" {
-            self.status = crate::android_entry::fps_export("poll");
+            self.status = crate::android_entry::fps_export(if world {"worldPoll"}else{"poll"});
         }
         let center = ui.max_rect().center();
         ui.painter()
@@ -156,10 +163,7 @@ impl Export {
         ui.painter().text(
             center - Vec2::new(0., 68.),
             Align2::CENTER_CENTER,
-            format!(
-                "{}   ·   APK",
-                level.scene["body"]["name"].as_str().unwrap_or("")
-            ),
+            format!("{title}   ·   APK"),
             FontId::proportional(21.),
             Color32::WHITE,
         );
@@ -201,7 +205,7 @@ impl Export {
                     ][i],
                 )
             {
-                self.status = export(level, combat, i).unwrap_or_else(|e| e);
+                self.status = build().unwrap_or_else(|e| e);
             }
             if matches!(old.as_str(), "done" | "error:SAF_CANCELLED" | "saved")
                 && button(
@@ -218,7 +222,7 @@ impl Export {
                     ][i],
                 )
             {
-                self.status = crate::android_entry::fps_export("save");
+                self.status = crate::android_entry::fps_export(if world {"worldSave"}else{"save"});
             }
         }
         Ok(true)

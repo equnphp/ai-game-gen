@@ -41,6 +41,19 @@ pub(super) fn project(messages: &[Value]) -> Result<Vec<ProjectedMessage>> {
 
 /// 仅 Android 模型轮次的助手结果采用管道预算，其他调用与用户消息继续使用 64 KiB。
 pub(super) fn project_bounded(messages: &[Value], assistant_limit: usize) -> Result<Vec<ProjectedMessage>> {
+    project_selected(messages, assistant_limit, None)
+}
+
+/// 请求恢复按消息身份选择本轮。整页仍校验结构、重复 ID 和总预算，轮次可以在页中间。
+#[cfg(any(target_os="android",test))]
+pub(super) fn project_turn(messages:&[Value], limit:usize, user:&str, assistant:&str) -> Result<Vec<ProjectedMessage>> {
+    let mut turn = project_selected(messages,limit,Some((user,assistant)))?;
+    if turn.len()!=2 || user==assistant {return Err("OPENCODE_PROJECTION_TURN_INVALID".into());}
+    if turn[0].speaker==ProjectionSpeaker::Assistant { turn.reverse(); }
+    Ok(turn)
+}
+
+fn project_selected(messages: &[Value], assistant_limit: usize, ids:Option<(&str,&str)>) -> Result<Vec<ProjectedMessage>> {
     // 全部消息校验通过才产生输出；中途失败时已收集的内容随 Err 一并丢弃。
     let mut seen_message_ids = BTreeSet::new();
     let mut seen_part_ids = BTreeSet::new();
@@ -56,6 +69,13 @@ pub(super) fn project_bounded(messages: &[Value], assistant_limit: usize) -> Res
             .checked_add(item.text.len())
             .filter(|sum| *sum <= MAX_TOTAL_TEXT_BYTES)
             .ok_or("OPENCODE_PROJECTION_TOTAL_TOO_LARGE")?;
+        if let Some((user,assistant))=ids {
+            let id=message["info"]["id"].as_str().ok_or("OPENCODE_PROJECTION_MESSAGE_ID_INVALID")?;
+            if id!=user && id!=assistant { continue; }
+            if (id==user)!=(item.speaker==ProjectionSpeaker::User) {
+                return Err("OPENCODE_PROJECTION_TURN_INVALID".into());
+            }
+        }
         projected.push(item);
     }
     Ok(projected)
@@ -208,6 +228,27 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn recover_middle_turn_without_substituting_other_answers() {
+        let mut page=vec![
+            message("user","msg_1",json!([text_part("a","old")])),
+            message("assistant","msg_2",json!([text_part("b","old result")])),
+            message("user","msg_3",json!([text_part("c","model")])),
+            message("assistant","msg_4",json!([text_part("d","model result")])),
+            message("assistant","msg_5",json!([text_part("e","new result")]))];
+        let get=|page:&[Value]|super::project_turn(page,65536,"msg_3","msg_4");
+        let got=get(&page).unwrap();
+        assert_eq!(got.len(),2);
+        assert_eq!((&*got[0].text,&*got[1].text),("model","model result"));
+        page.reverse();
+        assert_eq!(got,get(&page).unwrap());
+        assert!(get(&page[2..]).is_err());
+        assert!(super::project_turn(&page,65536,"msg_4","msg_3").is_err());
+        assert_eq!(super::project(&page).unwrap().len(),5);
+        page.push(page[0].clone());
+        assert!(get(&page).is_err());
     }
 
     #[test]

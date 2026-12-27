@@ -11,6 +11,7 @@ dependencies {
 
 def stage = file(providers.gradleProperty('fpsStage').get())
 def templateOnly = providers.gradleProperty('fpsTemplate').orElse('false').get().toBoolean()
+def worldOnly = providers.gradleProperty('worldTemplate').orElse('false').get().toBoolean()
 layout.buildDirectory.set(file(providers.gradleProperty('fpsBuild').get()))
 
 android {
@@ -19,7 +20,7 @@ android {
     buildToolsVersion '36.0.0'
 
     defaultConfig {
-        applicationId 'com.aimeta.gamegen.fps'
+        applicationId (worldOnly ? 'com.aimeta.gamegen.world' : 'com.aimeta.gamegen.fps')
         minSdk 26
         targetSdk 35
         versionCode 1
@@ -36,6 +37,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     sourceSets.main {
+        manifest.srcFile(worldOnly ? "src/world/AndroidManifest.xml" : "src/main/AndroidManifest.xml")
         jniLibs.srcDir(new File(stage, 'jniLibs'))
         assets.srcDir(new File(stage, 'assets'))
         res.srcDir(new File(stage, 'res'))
@@ -49,7 +51,7 @@ android {
 
 tasks.named('preBuild').configure {
     doFirst {
-        if (new File(stage, 'assets/fps-level.json').isFile() == templateOnly) {
+        if (new File(stage, worldOnly ? 'assets/gamegen/world/world.json' : 'assets/fps-level.json').isFile() == templateOnly) {
             throw new GradleException('Use assemble.py with --template or provide the captured snapshot')
         }
     }

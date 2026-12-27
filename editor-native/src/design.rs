@@ -482,6 +482,28 @@ fn bar<R>(
         rect.min + egui::vec2(inset, 12.),
         rect.max - egui::vec2(inset, 12.),
     );
+    #[cfg(gg_android_fps)]
+    if phone {
+        // 移动端先量右侧操作区。标题只占剩余宽度，不能让动作栏从零宽矩形向外扩张。
+        let mut buttons=ui.new_child(egui::UiBuilder::new().max_rect(inner)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)));
+        buttons.spacing_mut().item_spacing.x=8.;
+        let value=actions(&mut buttons);
+        let mut names=inner;
+        names.max.x=(buttons.min_rect().left()-8.).max(names.left());
+        if names.width()>0. {
+            let mut area=ui.new_child(egui::UiBuilder::new().max_rect(names)
+                .layout(egui::Layout::top_down(egui::Align::Min)));
+            area.set_clip_rect(area.clip_rect().intersect(rect).intersect(names.expand(2.)));
+            area.spacing_mut().item_spacing.y=2.;
+            if !note_below {
+                area.add(egui::Label::new(RichText::new(small).size(11.).color(MUTED)).truncate());
+            }
+            area.add(egui::Label::new(RichText::new(title).size(19.).strong().color(INK)).truncate());
+        }
+        ui.add_space(-ui.spacing().item_spacing.y);
+        return egui::InnerResponse::new(value,response);
+    }
     let mut bar = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)

@@ -11,7 +11,7 @@ import zipfile
 
 import assemble
 from test_assemble import sample
-from test_verify_export import fixture_elf
+from test_verify_export import fixture_elf, world_manifest
 
 
 class FromApk(unittest.TestCase):
@@ -27,7 +27,7 @@ class FromApk(unittest.TestCase):
 
     def write_apk(self, raw=None, *, omit_level=False, extra=()):
         members = [
-            ("AndroidManifest.xml", b"source manifest"),
+            ("AndroidManifest.xml", world_manifest("com.aimeta.gamegen.fps")),
             ("resources.arsc", b"source resources"),
             ("classes.dex", b"source dex sentinel"),
             ("assets/licenses/Jolt.txt", b"source jolt sentinel"),

@@ -42,6 +42,8 @@ fn handles_never_use_grid_or_selection_slots() {
 
 #[derive(Default, Clone, Debug)]
 pub(super) struct Presentation {
+    /// 探索玩家首槽为蒙皮角色，之后为驻留地块。
+    pub exploration: bool,
     pub lights: Vec<(V, V, f32, usize)>,
     pub particles: Vec<(V, V, f32, f32, bool)>,
     pub materials: BTreeMap<usize, f32>,

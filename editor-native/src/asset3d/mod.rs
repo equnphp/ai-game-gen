@@ -3,6 +3,7 @@
 #[cfg(target_os = "android")]
 pub(crate) mod adopt;
 mod decode;
+mod freeform;
 #[cfg(target_os = "android")]
 pub(crate) mod gallery;
 mod glb;
@@ -26,10 +27,13 @@ mod review_copy;
 mod revolve;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod scene_mesh;
+#[cfg(any(gg_android_fps, test))]
+pub(crate) mod skin;
 mod solids;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod stage;
 mod storage;
+mod surface;
 #[cfg(test)]
 mod tests;
 
@@ -108,7 +112,7 @@ struct Form(
     f32,
     f32,
 );
-#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Shape {
     Box,
@@ -117,6 +121,8 @@ enum Shape {
     Drum,
     Cone,
     Diamond,
+    // 字符串基本体保持旧编码；曲面使用闭合的 {"loft":[...]} 节点。
+    Loft(Vec<[f32; 6]>),
 }
 #[derive(Debug, Copy, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -216,7 +222,31 @@ impl Form {
             return Err("MODEL_TRANSFORM");
         }
         let material = self.material()?;
-        let mut mesh = match self.0 {
+        let mut mesh = match &self.0 {
+            Shape::Loft(rows) => {
+                let mut result = freeform::loft(rows)?;
+                // 截面定义相对比例；按实际边界居中后再复用部件的尺寸和动作枢轴。
+                let mut min = [f32::INFINITY; 3];
+                let mut max = [f32::NEG_INFINITY; 3];
+                for point in &result.positions {
+                    for i in 0..3 {
+                        min[i] = min[i].min(point[i]);
+                        max[i] = max[i].max(point[i]);
+                    }
+                }
+                let extent = sub(max, min);
+                if extent.iter().any(|v| !v.is_finite() || *v < 1e-6) {
+                    return Err("MODEL_LOFT");
+                }
+                let center = mul(add(min, max), 0.5);
+                for point in &mut result.positions {
+                    *point = std::array::from_fn(|i| (point[i] - center[i]) / extent[i]);
+                }
+                for n in &mut result.normals {
+                    *n = unit(std::array::from_fn(|i| n[i] * extent[i]));
+                }
+                result
+            }
             Shape::Box => solids::bevel(0.085, 4),
             Shape::Ball => revolve::sphere(32),
             Shape::Ring => revolve::torus(0.075, 32),
@@ -303,6 +333,47 @@ impl Model {
     }
 }
 
+/// 配对模型偶尔把简单形状也写成了 {"ring"}。只允许在模型候选中移除已知基本体
+/// 外层这对多余花括号，严格编译和原始对话摘要不变。修正后的内容必须由作者看过再采用。
+#[cfg(any(target_os = "android", test))]
+fn preview_candidate(source: &str) -> Result<(Model, bool), Error> {
+    match compile(source) {
+        Ok(m) => return Ok((m, false)),
+        Err("MODEL_FORMAT") => {}
+        Err(e) => return Err(e),
+    }
+    if source.len() > 8192 || source.contains("__gg_shape") {
+        return Err("MODEL_FORMAT");
+    }
+    let mut repaired = source.to_owned();
+    let mut count = 0;
+    for shape in ["ring", "cone", "box", "ball", "drum", "diamond"] {
+        let wrong = format!("[{{\"{shape}\"}},");
+        count += repaired.matches(&wrong).count();
+        repaired = repaired.replace(&wrong, &format!("[\"__gg_shape{shape}\","));
+    }
+    if count == 0 || count > 24 {
+        return Err("MODEL_FORMAT");
+    }
+    let data =
+        crate::core_host::wire::parse(repaired.as_bytes(), 8704).map_err(|_| "MODEL_FORMAT")?;
+    let forms = data["parts"].as_array().ok_or("MODEL_FORMAT")?;
+    // 必须是部件的第一个字段，其他字段、非法 JSON 或未知类型均不修正。
+    if forms
+        .iter()
+        .filter(|form| {
+            form[0]
+                .as_str()
+                .is_some_and(|v| v.starts_with("__gg_shape"))
+        })
+        .count()
+        != count
+    {
+        return Err("MODEL_FORMAT");
+    }
+    compile(&repaired.replace("__gg_shape", "")).map(|m| (m, true))
+}
+
 pub fn compile(source: &str) -> Result<Model, Error> {
     if source.len() > 8192 {
         return Err("MODEL_LENGTH");
@@ -315,6 +386,33 @@ pub fn compile(source: &str) -> Result<Model, Error> {
         return Err("MODEL_BUDGET");
     }
     for p in parts {
+        if let Some(profile) = p[0].get("loft") {
+            let rows = profile
+                .as_array()
+                .filter(|r| (3..=12).contains(&r.len()))
+                .ok_or("MODEL_LOFT")?;
+            let mut previous: Option<(f64, f64)> = None;
+            for row in rows {
+                let mut v = [0.; 6];
+                for (i, value) in v.iter_mut().enumerate() {
+                    let range = match i {
+                        0..=2 => -500.0..=500.0,
+                        3..=4 => 0.5..=300.0,
+                        _ => -360.0..=360.0,
+                    };
+                    *value = row[i]
+                        .as_f64()
+                        .filter(|v| range.contains(v))
+                        .ok_or("MODEL_LOFT")?;
+                }
+                if previous.is_some_and(|(y, t)| v[1] <= y || (t - v[5]).abs() > 90.) {
+                    return Err("MODEL_LOFT");
+                }
+                previous = Some((v[1], v[5]));
+            }
+        } else if !p[0].is_string() {
+            return Err("MODEL_FORMAT");
+        }
         for (fields, min, max) in [
             (2..5, -1000., 1000.),
             (5..8, 2., 500.),
@@ -367,6 +465,22 @@ pub fn compile(source: &str) -> Result<Model, Error> {
     let glb = glb::animated(&recipe.name, &parts, &tracks, &data)?;
     if glb.len() > 4 * 1024 * 1024 {
         return Err("MODEL_GLB_BUDGET");
+    }
+    // 单体静态曲面可同时用通用 GLB 接收器核对封口后的实际顶点与三角数。
+    // 多部件或带动作、发光的模型仍由完整配方回读器检查层级与关键帧。
+    if parts.len() == 1
+        && matches!(&recipe.parts[0].0, Shape::Loft(_))
+        && tracks.is_empty()
+        && parts[0].material.emission == [0.; 3]
+    {
+        let decoded = surface::decode(&glb).map_err(|_| "MODEL_SURFACE_INVALID")?;
+        if decoded.quality.triangles != triangles
+            || decoded.primitives.len() != 1
+            || decoded.primitives[0].indices != parts[0].mesh.indices
+            || decoded.primitives[0].positions != parts[0].mesh.positions
+        {
+            return Err("MODEL_SURFACE_MISMATCH");
+        }
     }
     Ok(Model {
         recipe,

@@ -11,12 +11,12 @@ use std::{
 };
 
 mod cadence;
-mod clock;
+pub(super) mod clock;
 mod combat;
 mod decal;
 mod feedback;
 mod impacts;
-mod package;
+pub(super) mod package;
 mod sentinel;
 mod sparks;
 mod tactics;
@@ -267,7 +267,7 @@ impl Player {
     }
 }
 
-mod input;
+pub(super) mod input;
 use input::{Input, Role};
 enum Command {
     Switch,

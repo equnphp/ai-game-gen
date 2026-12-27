@@ -3,7 +3,7 @@ use super::{Pos2, Vec2, egui};
 
 type Pointer = (u64, u64);
 #[derive(Clone, Copy)]
-pub(super) enum Role {
+pub(in crate::viewport) enum Role {
     Stick,
     Look,
     Fire,
@@ -18,7 +18,7 @@ struct Look {
 }
 
 #[derive(Default)]
-pub(super) struct Input {
+pub(in crate::viewport) struct Input {
     stick: Option<Pointer>,
     look: Option<Look>,
     gun: Option<Pointer>,

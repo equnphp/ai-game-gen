@@ -467,6 +467,21 @@ fn android_graphics()->eframe::WgpuConfiguration{
 fn start(app: AndroidApp) -> Result<(), String> {
     // 独立游戏只消费应用内固定快照。在查找编辑器清单、初始化 Core 或拉起服务前分流。
     #[cfg(gg_android_fps)]
+    if let Some(mut asset)=app.asset_manager().open(c"gamegen/world/world.json"){
+        if !(1..=4096).contains(&asset.length()) || app.asset_manager().open(c"fps-level.json").is_some() {
+            return Err("WORLD_PACKAGE_INVALID".into());
+        }
+        let bytes=asset.buffer().map_err(|_|"WORLD_PACKAGE_READ")?.to_vec();
+        ACTIVE.set(Some(app.clone()));
+        let result=crate::viewport::world::standalone(bytes,eframe::NativeOptions{
+            android_app:Some(app.clone()),renderer:eframe::Renderer::Wgpu,wgpu_options:android_graphics(),..Default::default()
+        });
+        ACTIVE.set(None);
+        BACK.store(false,Ordering::Release);
+        if let Ok(mut window)=WINDOW.lock(){*window=None;}
+        return result;
+    }
+    #[cfg(gg_android_fps)]
     if let Some(mut asset)=app.asset_manager().open(c"fps-level.json"){
         if !(1..=1_048_576).contains(&asset.length()){return Err("FPS_PACKAGE_LIMIT".into())}
         let bytes=asset.buffer().map_err(|_|"FPS_PACKAGE_READ")?.to_vec();
@@ -539,6 +554,16 @@ pub(crate) fn preview_orientation(active:bool)->bool {
 #[cfg(gg_android_fps)]
 pub(crate) fn fps_export(operation:&str)->String {
     activity_call(ActivityMethod::FpsExport,operation).unwrap_or_else(|_|"error:FPS_EXPORT_UNAVAILABLE".into())
+}
+
+#[cfg(gg_android_fps)]
+pub(crate) fn world_slot(export:bool)->Result<PathBuf,&'static str>{
+    // 玩家只访问自身私有目录，不需要编辑器安装信息和项目数据库。
+    let root=ACTIVE.with_borrow(|a| a.as_ref().and_then(|app|app.internal_data_path())).ok_or("WORLD_STORAGE")?;
+    let dir=root.join(if export{"world-export"}else{"explore-v1"});
+    if !root.is_absolute() || dir.is_symlink(){return Err("WORLD_STORAGE")}
+    std::fs::create_dir_all(&dir).map_err(|_|"WORLD_STORAGE")?;
+    Ok(dir)
 }
 
 #[cfg(gg_android_fps)]

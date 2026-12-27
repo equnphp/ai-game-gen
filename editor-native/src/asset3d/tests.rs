@@ -1,6 +1,55 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[test]
+fn shaped_surface_is_rebuilt_from_the_saved_glb() {
+    let mut v = json!({"name":"Tide","parts":[[{"loft":[[0,-20,0,12,8,0],[2,0,0,18,12,35],[0,20,0,6,5,60]]},"157A85",0,0,0,34,40,24,"metal",0,0,0]],"fx":[]});
+    let model = compile(&v.to_string()).unwrap();
+    let imported = Model::from_verified_bytes(&model.glb, &model.hash()).unwrap();
+    assert_eq!(model.triangles, 96 * 2 * 17);
+    assert_eq!(imported.triangles, model.triangles);
+    let surface = surface::decode(&model.glb).unwrap();
+    assert_eq!(surface.quality.triangles, model.triangles);
+    for (axis, size) in [0.34, 0.4, 0.24].into_iter().enumerate() {
+        assert!(
+            (surface.quality.bounds_max[axis] - surface.quality.bounds_min[axis] - size).abs()
+                < 1e-5
+        );
+    }
+    v["fx"] = json!([["swing", 0, 1]]);
+    let moving = compile(&v.to_string()).unwrap();
+    assert_eq!(
+        Model::from_verified_bytes(&moving.glb, &moving.hash())
+            .unwrap()
+            .tracks(),
+        1
+    );
+    for bad in [
+        json!([2, -21, 0, 18, 12, 35]),
+        json!([2, 0, 0, 18, 12, 90.000001]),
+        json!([2, 0, 0, 0.499999999, 12, 35]),
+    ] {
+        v["parts"][0][0]["loft"][1] = bad;
+        assert!(compile(&v.to_string()).is_err());
+    }
+}
+
+#[test]
+fn extra_shape_braces_require_review_and_do_not_change_strict_compile() {
+    let valid = model().to_string();
+    let raw = valid
+        .replace("\"ring\"", "{\"ring\"}")
+        .replace("\"box\"", "{\"box\"}");
+    assert!(compile(&raw).is_err());
+    let (candidate, repaired) = preview_candidate(&raw).unwrap();
+    assert!(repaired);
+    assert_eq!(candidate.hash(), compile(&valid).unwrap().hash());
+    assert!(!preview_candidate(&valid).unwrap().1);
+    assert!(preview_candidate(&raw.replace("\"roll\"", "{\"roll\"}")).is_err());
+    assert!(preview_candidate(&raw.replace("\"box\"", "\"mystery\"")).is_err());
+    assert!(preview_candidate(&raw.replace("\"name\":", "\"name\":\"A\",\"name\":")).is_err());
+}
+
 pub(super) fn model() -> Value {
     json!({"name":"Anchor","parts":[
         ["box","23499a",0,0,0,70,15,40,"metal",0,18,0],
@@ -129,7 +178,7 @@ fn model_pair_binding_matches_companion() {
     let actual = format!("3D: crystal。{TASK}");
     assert_eq!(
         grant_hash(&actual),
-        "sha256:588e6bb0143a41485ae91e6096fb1e1889112a61eed0ecce0fc01d1976fe20c6"
+        "sha256:69b85659a4c650a8d3acb73a17ce29a48412b2f18aba9641e047303f11645373"
     );
     assert_ne!(grant_hash(&actual), grant_hash(&(actual + " ")));
 }

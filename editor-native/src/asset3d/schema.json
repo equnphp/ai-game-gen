@@ -23,13 +23,69 @@
         "type": "array",
         "prefixItems": [
           {
-            "enum": [
-              "box",
-              "ball",
-              "ring",
-              "drum",
-              "cone",
-              "diamond"
+            "oneOf": [
+              {
+                "enum": [
+                  "box",
+                  "ball",
+                  "ring",
+                  "drum",
+                  "cone",
+                  "diamond"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "loft": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 12,
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "type": "number",
+                          "minimum": -500,
+                          "maximum": 500
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -500,
+                          "maximum": 500
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -500,
+                          "maximum": 500
+                        },
+                        {
+                          "type": "number",
+                          "minimum": 0.5,
+                          "maximum": 300
+                        },
+                        {
+                          "type": "number",
+                          "minimum": 0.5,
+                          "maximum": 300
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -360,
+                          "maximum": 360
+                        }
+                      ],
+                      "items": false,
+                      "minItems": 6,
+                      "maxItems": 6
+                    }
+                  }
+                },
+                "required": [
+                  "loft"
+                ]
+              }
             ]
           },
           {

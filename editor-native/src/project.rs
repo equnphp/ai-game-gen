@@ -185,6 +185,7 @@ pub struct Snapshot {
     pub projects: Vec<ProjectCard>,
     pub more_projects: bool,
     pub project_id: Option<String>,
+    pub isometric: bool,
     pub branch_id: Option<String>,
     pub name: String,
     pub head: String,
@@ -255,6 +256,7 @@ impl Snapshot {
         };
         let info = request(host, "project.read", Some(id), None, json!({}))?;
         self.name = string(&info, "name")?;
+        self.isometric = info["authoringMode"] == "2.5d";
         let next_head = string(&info, "headRevision")?;
         if self.head!=next_head {self.assets=None;}
         self.head=next_head;

@@ -452,11 +452,23 @@ std::string Session::create(const Json& r, const std::string& digest, const Cont
 Json Session::query(const Json& r, const Control&) {
     const auto op=text(r.at("op")); const auto& p=r.at("params");
     if (op=="project.create.capabilities") return creation_capabilities(registry_hash(ModelRegistry::public_offline));
-    if (op=="project.read")
-        return {{"id",project_},{"name",store_.scalar("SELECT name FROM project")},{"formatVersion",format_},
+    if (op=="project.read") {
+        Json data={{"id",project_},{"name",store_.scalar("SELECT name FROM project")},{"formatVersion",format_},
                 {"headRevision",std::to_string(head())},{"rootDocuments",{{"settingsId",settings_},
                  {"defaultSceneId",store_.scalar("SELECT default_scene_id FROM project")}}},{"readOnlyReasons",read_only_},
                 {"schemaCatalogHash",author_registry_hash()}};
+        // 2D 与 2.5D 共用 scene@2，重开时只能依据本工程创建回执区分，不能靠对象数量或名字推断。
+        const auto created=store_.query("SELECT result_json FROM requests WHERE op='project.create' LIMIT 2",{});
+        if (created.size()==1) {
+            const auto receipt=parse(text(created[0][0]));
+            if (receipt.contains("data") && receipt["data"].is_object()) {
+                const auto& info=receipt["data"];
+                if (info.value("projectId","")==project_ && info.value("authoringMode","")=="2.5d")
+                    data["authoringMode"]="2.5d";
+            }
+        }
+        return data;
+    }
     if (op=="document.list") {
         Json docs=Json::array(); const auto rows=store_.query(
             "SELECT h.document_id,d.kind,d.schema_version,d.version_id,d.content_hash FROM document_heads h "

@@ -86,6 +86,7 @@ pub(crate) struct Candidate {
     pub submission: Submission,
     submitted: bool,
     viewer: Viewer,
+    corrected: bool,
 }
 
 // 共享显示状态，不把库内模型包装成可提交的对话候选。
@@ -107,7 +108,7 @@ impl Candidate {
             .as_str()
             .ok_or("MODEL_BRANCH")?
             .to_string();
-        let compiled = compile(text)?;
+        let (compiled, corrected) = preview_candidate(text)?;
         let model = Arc::new(Model::reopen(&compiled.glb)?);
         model.metadata()?;
         Ok(Self {
@@ -122,6 +123,7 @@ impl Candidate {
             },
             submitted: false,
             viewer: Viewer::new(false),
+            corrected,
         })
     }
 
@@ -168,6 +170,7 @@ impl Candidate {
         let saved = self.saved(view);
         let controls = (!saved).then_some(Controls {
             current: self.submission.current(view),
+            corrected: self.corrected,
             submitted: self.submitted,
             busy,
         });
@@ -226,6 +229,7 @@ impl Model {
 }
 
 struct Controls {
+    corrected: bool,
     submitted: bool,
     current: bool,
     busy: bool,
@@ -323,10 +327,12 @@ impl Viewer {
     ) -> bool {
         let saved = controls.is_none();
         let Controls {
+            corrected,
             busy,
             submitted,
             current,
         } = controls.unwrap_or(Controls {
+            corrected: false,
             busy: false,
             submitted: false,
             current: false,
@@ -373,6 +379,17 @@ impl Viewer {
                             copy.source
                         };
                         ui.label(egui::RichText::new(origin).size(13.).color(muted));
+                        if corrected {
+                            ui.colored_label(design::WARNING,[
+                                "Removed extra braces around shape names. Check the preview before adding.",
+                                "已去掉形状名称外多余的花括号，请核对预览后再采用。",
+                                "已移除形狀名稱外多餘的大括號，請確認預覽後再採用。",
+                                "形状名の余分な波括弧を削除しました。追加前にプレビューを確認してください。",
+                                "모양 이름의 불필요한 중괄호를 제거했습니다. 추가 전에 미리보기를 확인하세요.",
+                                "Se quitaron las llaves sobrantes de los nombres de forma. Revisa la vista previa.",
+                                "Accolades superflues retirées des noms de forme. Vérifiez l’aperçu avant l’ajout.",
+                            ][i]);
+                        }
                         ui.vertical_centered(|ui| self.viewport(ui, model));
                         let hint = if model.tracks() == 0 && model.emitters() == 0 {
                             [

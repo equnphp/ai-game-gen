@@ -1,6 +1,8 @@
 package com.aimeta.gamegen;
 
 import android.content.Context;
+import android.util.JsonReader;
+import android.util.JsonToken;
 import com.aimeta.gamegen.signer.AndroidApkSigner;
 import com.aimeta.gamegen.signer.ApkV2Signer;
 import org.json.JSONObject;
@@ -11,6 +13,7 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -37,11 +40,14 @@ import java.util.zip.ZipOutputStream;
 final class FpsApkExport {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static volatile String status = "idle";
+    private static volatile String worldStatus = "idle";
+    private static volatile ApkV2Signer.Evidence worldProof;
     private static volatile ApkV2Signer.Evidence proof;
     private static final int LIMIT = 256 * 1024 * 1024;
     private static final int LEVEL_LIMIT = 1024 * 1024;
     private static final String GAME = "game.apk";
     private static final String LEVEL = "assets/fps-level.json";
+    private static final String WORLD_LEVEL = "assets/gamegen/world/world.json";
     private static final String[] LIBS = {"libgamegen_editor_native.so", "libc++_shared.so"};
     private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
 
@@ -49,36 +55,40 @@ final class FpsApkExport {
 
     // build 由“创建或使用本机开发身份并签名”的明确操作触发。poll 不会发起签名或选目录。
     static synchronized String invoke(GameGenActivity activity, String command) {
-        if ("poll".equals(command) || "busy".equals(status)) return status;
-        boolean save = "save".equals(command);
-        if (!save && !"build".equals(command)) return "error:FPS_COMMAND";
-        if (save && proof == null) return "error:FPS_NO_BUILD";
+        boolean world = command.startsWith("world");
+        String action = world ? command.substring(5).toLowerCase(Locale.ROOT) : command;
+        String current = world ? worldStatus : status;
+        if ("poll".equals(action) || "busy".equals(current)) return current;
+        boolean save = "save".equals(action);
+        if (!save && !"build".equals(action)) return "error:FPS_COMMAND";
+        ApkV2Signer.Evidence expected = world ? worldProof : proof;
+        if (save && expected == null) return "error:FPS_NO_BUILD";
         Context context = activity.getApplicationContext();
-        status = "busy";
+        if (world) worldStatus = "busy"; else status = "busy";
         IO.execute(() -> {
             String result;
             try {
-                Path root = context.getFilesDir().toPath().resolve("fps-export");
+                Path root = context.getFilesDir().toPath().resolve(world ? "world-export" : "fps-export");
                 if (!Files.isDirectory(root, NOFOLLOW)) throw new IOException("FPS_STORAGE");
                 if (save) {
-                    saveDocument(activity, root.resolve(GAME), proof);
+                    saveDocument(activity, root.resolve(GAME), expected);
                     result = "saved";
                 } else {
-                    proof = build(context, root);
+                    ApkV2Signer.Evidence built = build(context, root, world);
+                    if (world) worldProof = built; else proof = built;
                     result = "done";
                 }
             } catch (Exception error) {
-                // 不向脚本、日志或 UI 暴露私有目录、证书句柄、URI 或提供方异常。
                 String code = error.getMessage();
                 result = "error:" + (code != null && code.matches("(FPS|APK|SAF|SIGNING)_[A-Z0-9_]+")
                         ? code : "FPS_BUILD_FAILED");
             }
-            status = result;
+            if (world) worldStatus = result; else status = result;
         });
         return "busy";
     }
 
-    private static byte[] readLevel(Path file) throws Exception {
+    private static byte[] readLevel(Path file, boolean world) throws Exception {
         if (!Files.isRegularFile(file, NOFOLLOW)) throw new IOException("FPS_LEVEL_MISSING");
         long size = Files.size(file);
         if (size <= 0 || size > LEVEL_LIMIT) throw new IOException("FPS_LEVEL_SIZE");
@@ -93,6 +103,13 @@ final class FpsApkExport {
         }
         // Rust 已校验场景与规则。此处再核对最外层，不接受指向宿主或另一个工程的输入。
         JSONObject data = new JSONObject(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(level)).toString());
+        if ("gg-world-player/1".equals(data.optString("format"))) {
+            if (!world) throw new IOException("FPS_LEVEL_INVALID");
+            if (level.length > 4096) throw new IOException("FPS_LEVEL_SIZE");
+            verifyWorldBytes(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(level)).toString());
+            return level;
+        }
+        if (world) throw new IOException("FPS_LEVEL_INVALID");
         String mode = data.getString("mode");
         JSONObject scene = data.getJSONObject("scene");
         if (data.length() != 6 || !"gg-fps-player/1".equals(data.getString("format"))
@@ -104,6 +121,109 @@ final class FpsApkExport {
             throw new IOException("FPS_LEVEL_INVALID");
         }
         return level;
+    }
+
+    // 流式读取可拒绝重复键和类型强制转换；contentHash 的实值由 Rust 复验。
+    private static String worldString(JsonReader reader) throws IOException {
+        if (reader.peek() != JsonToken.STRING) throw new IOException("FPS_LEVEL_INVALID");
+        return reader.nextString();
+    }
+
+    private static long worldInteger(JsonReader reader, long min, long max) throws IOException {
+        if (reader.peek() != JsonToken.NUMBER) throw new IOException("FPS_LEVEL_INVALID");
+        String raw = reader.nextString();
+        if (!raw.matches("-?(0|[1-9][0-9]*)")) throw new IOException("FPS_LEVEL_INVALID");
+        try {
+            long value = Long.parseLong(raw);
+            if (value < min || value > max) throw new IOException("FPS_LEVEL_INVALID");
+            return value;
+        } catch (NumberFormatException e) {
+            throw new IOException("FPS_LEVEL_INVALID");
+        }
+    }
+
+    private static void readWorld(JsonReader reader) throws IOException {
+        Set<String> seen = new HashSet<>();
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String key = reader.nextName();
+            if (!seen.add(key)) throw new IOException("FPS_LEVEL_INVALID");
+            switch (key) {
+                case "name":
+                    String name = worldString(reader);
+                    if (name.codePointCount(0, name.length()) < 1 || name.codePointCount(0, name.length()) > 80)
+                        throw new IOException("FPS_LEVEL_INVALID");
+                    for (int i = 0; i < name.length();) {
+                        int cp = name.codePointAt(i);
+                        if (Character.isISOControl(cp) || (cp >= 0xd800 && cp <= 0xdfff)) throw new IOException("FPS_LEVEL_INVALID");
+                        if ((i == 0 || i + Character.charCount(cp) == name.length()) &&
+                                (Character.isWhitespace(cp) || Character.isSpaceChar(cp))) throw new IOException("FPS_LEVEL_INVALID");
+                        i += Character.charCount(cp);
+                    }
+                    break;
+                case "view":
+                    String view = worldString(reader);
+                    if (!("2d".equals(view) || "2.5d".equals(view) || "3d".equals(view)))
+                        throw new IOException("FPS_LEVEL_INVALID");
+                    break;
+                case "seed": worldInteger(reader, 0, 4294967295L); break;
+                case "radius": worldInteger(reader, 16, 512); break;
+                case "goal": worldInteger(reader, 1, 128); break;
+                default: throw new IOException("FPS_LEVEL_INVALID");
+            }
+        }
+        reader.endObject();
+        if (seen.size() != 5) throw new IOException("FPS_LEVEL_INVALID");
+    }
+
+    private static void validateWorld(String input) throws IOException {
+        Set<String> seen = new HashSet<>();
+        try (JsonReader reader = new JsonReader(new StringReader(input))) {
+            reader.setLenient(false);
+            reader.beginObject();
+            while (reader.hasNext()) {
+                String key = reader.nextName();
+                if (!seen.add(key)) throw new IOException("FPS_LEVEL_INVALID");
+                switch (key) {
+                    case "format":
+                        if (!"gg-world-player/1".equals(worldString(reader))) throw new IOException("FPS_LEVEL_INVALID");
+                        break;
+                    case "mode":
+                        if (!"explore".equals(worldString(reader))) throw new IOException("FPS_LEVEL_INVALID");
+                        break;
+                    case "snapshot": case "contentHash":
+                        if (!worldString(reader).matches("sha256:[a-f0-9]{64}")) throw new IOException("FPS_LEVEL_INVALID");
+                        break;
+                    case "locale": worldInteger(reader, 0, 6); break;
+                    case "world": readWorld(reader); break;
+                    default: throw new IOException("FPS_LEVEL_INVALID");
+                }
+            }
+            reader.endObject();
+            if (seen.size() != 6 || reader.peek() != JsonToken.END_DOCUMENT)
+                throw new IOException("FPS_LEVEL_INVALID");
+        }
+    }
+    // 规范键顺序固定；字符串只允许转义引号与反斜线。
+    private static String worldQuote(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static void verifyWorldBytes(String input) throws Exception {
+        validateWorld(input);
+        JSONObject root = new JSONObject(input), w = root.getJSONObject("world");
+        String world = "{\"goal\":" + w.getLong("goal") + ",\"name\":" + worldQuote(w.getString("name"))
+                + ",\"radius\":" + w.getLong("radius") + ",\"seed\":" + w.getLong("seed")
+                + ",\"view\":" + worldQuote(w.getString("view")) + "}";
+        String prefix = "{\"format\":\"gg-world-player/1\",\"mode\":\"explore\",\"world\":" + world + "}";
+        String snapshot = hex(MessageDigest.getInstance("SHA-256").digest(prefix.getBytes(StandardCharsets.UTF_8)));
+        String preimage = "{\"format\":\"gg-world-player/1\",\"locale\":" + root.getLong("locale")
+                + ",\"mode\":\"explore\",\"snapshot\":" + worldQuote(snapshot) + ",\"world\":" + world + "}";
+        String content = hex(MessageDigest.getInstance("SHA-256").digest(preimage.getBytes(StandardCharsets.UTF_8)));
+        String full = "{\"contentHash\":" + worldQuote(content) + ",\"format\":\"gg-world-player/1\",\"locale\":"
+                + root.getLong("locale") + ",\"mode\":\"explore\",\"snapshot\":" + worldQuote(snapshot) + ",\"world\":" + world + "}";
+        if (!snapshot.equals(root.getString("snapshot")) || !content.equals(root.getString("contentHash")) || !full.equals(input))
+            throw new IOException("FPS_LEVEL_INVALID");
     }
 
     private static AndroidApkSigner identity(Context context) throws Exception {
@@ -127,14 +247,16 @@ final class FpsApkExport {
         throw new IOException("SIGNING_IDENTITY_OUTCOME_UNKNOWN");
     }
 
-    private static ApkV2Signer.Evidence build(Context context, Path root) throws Exception {
-        byte[] level = readLevel(root.resolve("level.json"));
-        Path slot = Files.createTempDirectory(root, ".fps-");
+    private static ApkV2Signer.Evidence build(Context context, Path root, boolean world) throws Exception {
+        byte[] level = readLevel(root.resolve("level.json"), world);
+        Path slot = Files.createTempDirectory(root, world ? ".world-" : ".fps-");
         Path unsigned = slot.resolve("unsigned.apk"), signed = slot.resolve("signed.apk");
         try {
-            String hash = assemble(context, unsigned, level);
-            ApkV2Signer.Evidence result = identity(context).signFpsDevelopment(context, slot, hash,
-                    MessageDigest.getInstance("SHA-256").digest(level));
+            String hash = assemble(context, unsigned, level, world);
+            AndroidApkSigner signer = identity(context);
+            byte[] levelHash = MessageDigest.getInstance("SHA-256").digest(level);
+            ApkV2Signer.Evidence result = world ? signer.signWorldDevelopment(context, slot, hash, levelHash)
+                    : signer.signFpsDevelopment(context, slot, hash, levelHash);
             // 签后独立验签成功才可一次替换。旧作品在组装或签名失败时仍然可取。
             Files.move(signed, root.resolve(GAME), StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
@@ -152,18 +274,19 @@ final class FpsApkExport {
         return result.toString();
     }
 
-    private static String assemble(Context context, Path unsigned, byte[] level) throws Exception {
+    private static String assemble(Context context, Path unsigned, byte[] level, boolean world) throws Exception {
+        String levelPath = world ? WORLD_LEVEL : LEVEL;
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[64 * 1024];
         Set<String> names = new HashSet<>();
         try (Position output = new Position(new DigestOutputStream(new BufferedOutputStream(
                      Files.newOutputStream(unsigned, StandardOpenOption.CREATE_NEW, NOFOLLOW)), sha));
              ZipOutputStream zip = new ZipOutputStream(output);
-             ZipInputStream template = new ZipInputStream(context.getAssets().open("fps-template.apk"))) {
+             ZipInputStream template = new ZipInputStream(context.getAssets().open(world ? "world-template.apk" : "fps-template.apk"))) {
             // 模板由 assemble.py --template 生成，仅复制运行必需的未签名成员。签名块不属于 ZIP 成员。
             for (ZipEntry item; (item = template.getNextEntry()) != null;) {
                 String name = item.getName();
-                if (name.startsWith("META-INF/") || name.equals(LEVEL)) continue;
+                if (name.startsWith("META-INF/") || (name.equals(LEVEL) || name.equals(WORLD_LEVEL))) continue;
                 if (!names.add(name) || names.size() > 8192 || item.getMethod() != ZipEntry.STORED
                         || !name.matches("[A-Za-z0-9_$+.-]+(?:/[A-Za-z0-9_$+.-]+)*")
                         || name.contains("../") || name.startsWith("lib/")) {
@@ -173,7 +296,7 @@ final class FpsApkExport {
             }
             CRC32 levelCrc = new CRC32();
             levelCrc.update(level);
-            write(zip, output.count, LEVEL, new ByteArrayInputStream(level), level.length, levelCrc.getValue(), 4, buffer);
+            write(zip, output.count, levelPath, new ByteArrayInputStream(level), level.length, levelCrc.getValue(), 4, buffer);
             Path libs = new java.io.File(context.getApplicationInfo().nativeLibraryDir).toPath();
             for (String name : LIBS) {
                 Path lib = libs.resolve(name);

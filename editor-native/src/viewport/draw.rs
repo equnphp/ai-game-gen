@@ -114,10 +114,30 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let specular = pow(max(dot(normalize(l + to_eye), n), 0.0), 48.0) * 0.16;
     let base = pow(max(object.color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
     var linear = base * (0.40 + 0.60 * diffuse + fill) + vec3<f32>(specular);
+    // 探索模式中地表有角色接触阴影，植被和岩石使用哑光。地块沿世界坐标连续着色。
+    if frame.eye.w <= 0. {
+        let actor=vec2f(frame.light.w,frame.line.w);
+        if object.color.w==3. {
+            let local=in.world.xz-actor;
+            let shade=smoothstep(0.12,0.53,length((local+vec2f(0.07,0.09))*vec2f(1.,1.3)));
+            let stripe=sin(in.world.x*0.52+in.world.z*0.87)*cos(in.world.z*1.09);
+            linear=base*(0.45+0.62*diffuse+0.1*stripe)*mix(0.38,1.,shade);
+        } else if object.color.w==2. {
+            // 镜头经过树后时为角色保留视线。只裁角色与相机之间的窄走廊。
+            let axis=frame.eye.xz-actor;
+            let t=dot(in.world.xz-actor,axis)/max(0.001,dot(axis,axis));
+            if t>0.06 && t<1.05 && length(in.world.xz-actor-axis*t)<0.63 { discard; }
+            linear=base*(vec3f(0.27,0.37,0.48)+vec3f(0.98,0.79,0.56)*diffuse+fill);
+        }
+    }
     // 第四分量编码模型的自发光归属与材质。手柄、基本体沿用原有分支。
     if object.color.w>=8. {
         let slot=floor(object.color.w/8.);
-        return vec4f(model_surface(n,normalize(to_eye),in.world,base,slot,object.color.w-8.*slot),1.);
+        let lit_color=model_surface(n,normalize(to_eye),in.world,base,slot,object.color.w-8.*slot);
+        if frame.eye.w < 0. {
+            return vec4f(mix(lit_color,vec3f(0.59,0.81,0.91),smoothstep(12.,30.,length(to_eye))),1.);
+        }
+        return vec4f(lit_color,1.);
     }
     for (var i=0u;i<4u;i++) {
         let lamp=frame.lamps[i];
@@ -127,6 +147,13 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
             let ndl=max(dot(n,delta*inverseSqrt(d2)),0.0);
             linear += (base+vec3<f32>(0.055))*lamp.tint.xyz*ndl*lamp.origin.w/(d2+lamp.origin.w*0.08);
         }
+    }
+    // 独立世界使用距离雾淡出预取圈；等距和作者视口不受影响。
+    if frame.eye.w < 0. {
+        let d=length(to_eye);
+        let blend=smoothstep(12.,30.,d);
+        let fog=vec3f(0.59,0.81,0.91);
+        return vec4f(mix(to_srgb(linear),fog,blend),1.);
     }
     return vec4<f32>(to_srgb(linear), 1.0);
 }
@@ -602,7 +629,7 @@ impl Gpu {
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("gamegen.viewport.mesh_vertices"),
             contents: &bytes_f32(&positions),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("gamegen.viewport.mesh_indices"),
@@ -635,7 +662,8 @@ impl Gpu {
         effects: Option<&super::effects::Batch>,
     ) -> (usize, bool) {
         // 由调用方明示运行场景，开发视口即便出现同名标签也保留原导线和材质。
-        let guides = effects.is_none();
+        let explore = scene.presentation.exploration;
+        let guides = effects.is_none() && !explore;
         let helpers=3+(edges.len()+outlines.len()+handles.len()) as u64;
         let needed=scene.objects.len() as u64+helpers;
         if needed > self.slots {
@@ -651,6 +679,18 @@ impl Gpu {
         // 写入顺序为场景、网格和两条轴线、选框衬边、亮边、手柄。漏掉中间三槽会把箭头画成原点处的单位锥。
         let [edge_base,outline_base,handle_base]=super::presentation::overlay_slots(drawn,edges.len(),outlines.len());
         self.rebuild_geometry(device, scene, key);
+        // 角色置首，固定拓扑只在跨块时上传索引。其余帧仅写入本次骨骼姿态的顶点段。
+        if explore && let Some(geo)=&self.geometry
+            && let Some(body)=scene.objects.first().and_then(|o|o.shape.mesh()) {
+            let mut vertices=Vec::with_capacity(body.positions.len()*6);
+            for (p,n) in body.positions.iter().zip(&body.normals) {
+                vertices.extend_from_slice(p);
+                vertices.extend_from_slice(n);
+            }
+            if !vertices.is_empty() && vertices.len() as u64 * 4 <= geo.vertex.size() {
+                queue.write_buffer(&geo.vertex,0,&bytes_f32(&vertices));
+            }
+        }
         // 仅已接入第一人称的运行场景启用材质和阴影，普通视口的颜色、拾取和网格保持不变。
         let fps = effects.is_some();
         if fps && self.lighting.is_none() {
@@ -670,11 +710,13 @@ impl Gpu {
             let mut frame = Vec::with_capacity(FRAME_BYTES as usize);
             put_mat4(&mut frame, view_proj);
             put_vec3(&mut frame, eye);
-            put_f32(&mut frame, 1.);
+            // 复用两个未用的分量传递角色地面坐标，不扩大原有 uniform 布局。
+            let actor=scene.objects.first().filter(|_|explore).map(|o|o.world.transform_point([0.;3])).unwrap_or([0.;3]);
+            put_f32(&mut frame, if !explore {1.} else if view_proj.0[15] != 1. {-1.} else {0.});
             put_vec3(&mut frame, LIGHT);
-            put_f32(&mut frame, 0.);
+            put_f32(&mut frame, actor[0]);
             put_vec3(&mut frame, [width.max(1.), self.size[0] as f32, self.size[1] as f32]);
-            put_f32(&mut frame, 0.);
+            put_f32(&mut frame, actor[2]);
             for &(point,tint,power,emitter) in scene.presentation.lights.iter().take(4){
                 put_vec3(&mut frame,point);put_f32(&mut frame,power);
                 put_vec3(&mut frame,tint);put_f32(&mut frame,(emitter+1) as f32);
@@ -689,7 +731,10 @@ impl Gpu {
             objects.resize(objects.len() + (self.stride - OBJECT_BYTES) as usize, 0);
         };
         for (slot,object) in scene.objects.iter().take(drawn).enumerate() {
-            let tag = if fps { arena::material(&object.kind) } else { scene.presentation.materials.get(&slot).map_or(1.,|kind|*kind+8.*(slot+1) as f32) };
+            let tag = if fps { arena::material(&object.kind) }
+                else if explore && object.kind=="soil" {3.}
+                else if explore && object.kind=="foliage" {2.}
+                else {scene.presentation.materials.get(&slot).map_or(1.,|kind|*kind+8.*(slot+1) as f32)};
             push_slot(&object.world, object.color, tag);
         }
         for color in [GRID_COLOR, AXIS_X_COLOR, AXIS_Z_COLOR] {
@@ -728,7 +773,8 @@ impl Gpu {
         let handle_index = handle_meshes.upload_indices(device, "gamegen.viewport.handle_indices");
         let handle_lines = handle_thick.upload(device, "gamegen.viewport.handle_lines");
 
-        let clear = wgpu::Color { r: CLEAR_COLOR[0] as f64, g: CLEAR_COLOR[1] as f64, b: CLEAR_COLOR[2] as f64, a: 1. };
+        let clear = if explore { wgpu::Color { r:0.59,g:0.81,b:0.91,a:1. } }
+            else {wgpu::Color { r: CLEAR_COLOR[0] as f64, g: CLEAR_COLOR[1] as f64, b: CLEAR_COLOR[2] as f64, a: 1. }};
         let color = |load: wgpu::LoadOp<wgpu::Color>| wgpu::RenderPassColorAttachment {
             view: &self.view,
             depth_slice: None,
