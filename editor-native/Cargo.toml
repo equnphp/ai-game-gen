@@ -11,13 +11,17 @@ crate-type = ["rlib", "cdylib"]
 name = "lantern-keeper"
 path = "../examples/lantern-keeper/main.rs"
 
+[features]
+# 仅允许 Android ARM64 受控开发作业显式编入普通地图玩家测试档，默认编辑器不开放。
+motion-player-dev = []
+
 [dependencies]
 eframe = { version = "=0.37.0", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "wgpu_no_default_features", "wayland", "x11"] }
 egui = "=0.37.0"
 winit = { version = "=0.30.13", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.145"
-# 仅用于 Android OpenCode 消息页的冻结 Draft 2020-12 校验；关闭网络与文件引用。
+# 用于 Android OpenCode 消息页和运动玩家冻结正文校验，关闭网络与文件引用。
 jsonschema = { version = "=0.61.2", default-features = false }
 sha2 = "=0.10.9"
 uuid = { version = "=1.18.1", features = ["v4"] }

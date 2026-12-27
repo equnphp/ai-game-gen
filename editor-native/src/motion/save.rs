@@ -338,7 +338,7 @@ enum Access {
     Bound { generation: u64, instance: Uuid },
 }
 
-pub(crate) struct PlayerSlot {
+pub struct PlayerSlot {
     map: StaticMap,
     domain: Domain,
     store: SlotStore,
@@ -416,6 +416,40 @@ impl PlayerSlot {
         })
     }
 
+    /// 运行数据和存档必须来自同一个能力集合。开发回执只能进入隔离测试域。
+    #[cfg(any(
+        test,
+        all(
+            feature = "motion-player-dev",
+            target_os = "android",
+            target_arch = "aarch64"
+        )
+    ))]
+    pub(in crate::motion_snapshot) fn for_test_projection(
+        map: &StaticMap,
+        actor: &str,
+        root: &Path,
+        slot: &str,
+        projection: &str,
+        rules: &str,
+        capabilities: &[String],
+    ) -> Result<Self> {
+        if !capabilities.iter().any(|c| c == "motion.save.v2")
+            || map.player_hash(rules, capabilities)? != projection
+        {
+            return Err(INVALID);
+        }
+        Self::bind(
+            map,
+            actor,
+            root,
+            slot,
+            projection,
+            rules,
+            "gg-motion-save-test/2",
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(map: &StaticMap, actor: &str, root: &Path, slot: &str) -> Result<Self> {
         use sha2::{Digest, Sha256};
@@ -472,7 +506,7 @@ impl PlayerSlot {
         Ok((record.generation, play))
     }
 
-    pub(crate) fn resume(&mut self) -> Result<Option<Playback>> {
+    pub fn resume(&mut self) -> Result<Option<Playback>> {
         self.access = Access::Unread;
         let mut best: Option<(u64, Playback)> = None;
         let mut found = false;
@@ -501,7 +535,7 @@ impl PlayerSlot {
         Ok(None)
     }
 
-    pub(crate) fn start_new(&mut self) -> Result<Playback> {
+    pub fn start_new(&mut self) -> Result<Playback> {
         if !matches!(self.access, Access::Vacant) {
             return Err(INVALID);
         }
@@ -513,7 +547,7 @@ impl PlayerSlot {
         Ok(play)
     }
 
-    pub(crate) fn save(&mut self, p: &Playback) -> Result<u64> {
+    pub fn save(&mut self, p: &Playback) -> Result<u64> {
         let Access::Bound {
             generation,
             instance,

@@ -15,7 +15,15 @@ use uuid::Uuid;
 
 #[path = "save.rs"]
 mod save;
-pub(crate) use save::PlayerSlot;
+#[cfg(any(
+    test,
+    all(
+        feature = "motion-player-dev",
+        target_os = "android",
+        target_arch = "aarch64"
+    )
+))]
+pub use save::PlayerSlot;
 
 fn anchor_heading(map: &StaticMap, id: &str) -> Result<f64, &'static str> {
     let yaw = map.body["anchors"][id]["yawMilliDeg"]

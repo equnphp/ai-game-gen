@@ -216,6 +216,55 @@ impl StaticMap {
     }
 }
 
+// 玩家输入来自已核定的规范运行块，不再追读 map.definition 或当前工程。
+#[cfg(any(
+    test,
+    all(
+        feature = "motion-player-dev",
+        target_os = "android",
+        target_arch = "aarch64"
+    )
+))]
+pub(super) fn from_player(
+    source_hash: &str,
+    entry: &str,
+    body: Value,
+    mut terrain: BTreeMap<String, (usize, usize, Vec<bool>)>,
+) -> Result<StaticMap, &'static str> {
+    let mut zones = BTreeMap::new();
+    for (id, row) in body["zones"].as_object().ok_or(INVALID)? {
+        let (width, height, cells) = terrain.remove(id).ok_or(INVALID)?;
+        let diagonal = match row["neighbors"].as_u64() {
+            Some(4) => false,
+            Some(8) => true,
+            _ => return Err(MISSING),
+        };
+        zones.insert(
+            id.clone(),
+            Zone {
+                width,
+                height,
+                cells,
+                diagonal,
+            },
+        );
+    }
+    if !terrain.is_empty() {
+        return Err(INVALID);
+    }
+    let map = StaticMap {
+        source_hash: source_hash.into(),
+        entry: entry.into(),
+        zones: Arc::new(zones),
+        body: Arc::new(body),
+    };
+    // 任一可选角色的出生或效果绑定失败都拒绝整包，不在加载时删掉有问题的角色。
+    for id in map.actor_ids() {
+        map.start(id)?;
+    }
+    Ok(map)
+}
+
 pub(super) fn build(
     source_hash: String,
     entry: &str,

@@ -487,6 +487,31 @@ int main(int argc, char** argv) {
             check(read_frozen(snapshot_a, true) == frozen_a && read_frozen(snapshot_b, true) == frozen_b,
                   "传送提交改变 A/B 固定快照");
         }
+        if (emit_snapshots) {
+            // 独立的导出读者。不能把上述历史对照使用的 archive 租约当作导出授权。
+            const auto read_export = [&](Json& sample) {
+                const auto& capture = sample.at("capture");
+                const auto snapshot = text(capture.at("snapshotId"));
+                const auto retained = h.data(request("snapshot.retain",
+                    {{"snapshotId", snapshot}, {"purpose", "game_export"}}, project));
+                for (const auto* field : {"projectId", "branchId", "snapshotId", "headRevision", "manifestFormat",
+                                         "manifestHash", "schemaCatalogHash"})
+                    check(retained.at(field) == capture.at(field), "导出读取混入其它版本");
+                check(retained.at("consumerId") != capture.at("consumerId"), "导出未独立持有租约");
+                for (auto& row : sample.at("documents")) {
+                    auto fixed = read(h, project, text(row.at("documentId")), snapshot);
+                    check(fixed == row, "导出正文与固定历史不一致");
+                    row = std::move(fixed);
+                }
+                const auto released = h.data(request("snapshot.release", {{"consumerId", retained.at("consumerId")}}, project));
+                check(released.at("released") == true, "导出读取未释放自身租约");
+                // 留下已结束的读回事实，仅用于跨语言自测，不复活租约。
+                sample["exportRead"] = {{"purpose", "game_export"}, {"retained", retained}, {"released", true}};
+            };
+            for (auto& sample : samples) read_export(sample);
+            read_export(gate_sample);
+            read_export(transfer_sample);
+        }
         for (const auto& captured : {baseline_snapshot, capture_a, capture_b, deleted_snapshot, restored_snapshot}) {
             const auto released = h.data(request("snapshot.release", {{"consumerId", captured.at("consumerId")}}, project));
             check(released.at("released") == true, "快照租约未释放");

@@ -20,13 +20,38 @@ pub use events::Event;
 pub use playback::{Frame, Playback, RespawnTarget, Token};
 #[path = "motion/slot_store.rs"]
 mod slot_store;
-pub(crate) use playback::PlayerSlot;
+#[cfg(test)]
+use playback::PlayerSlot;
 #[cfg(test)]
 #[path = "motion/event_rollback_tests.rs"]
 mod event_rollback_tests;
 #[cfg(test)]
 #[path = "motion/gate_tests.rs"]
 mod gate_tests;
+// 仅在显式开发档或本单元自测里装入玩家编译器与读取器，不改变正式宿主的装载协议。
+#[cfg(any(
+    test,
+    all(
+        feature = "motion-player-dev",
+        target_os = "android",
+        target_arch = "aarch64"
+    )
+))]
+#[path = "motion/player.rs"]
+pub mod player;
+#[cfg(any(
+    test,
+    all(
+        feature = "motion-player-dev",
+        target_os = "android",
+        target_arch = "aarch64"
+    )
+))]
+#[path = "motion/player_space.rs"]
+mod player_space;
+#[cfg(test)]
+#[path = "motion/player_space_tests.rs"]
+mod player_space_tests;
 #[path = "motion/projection.rs"]
 mod projection;
 #[cfg(test)]
@@ -43,6 +68,9 @@ mod response_tests;
 mod resume_tests;
 #[path = "motion/terrain.rs"]
 mod terrain;
+#[cfg(test)]
+#[path = "motion/terrain_player_tests.rs"]
+mod terrain_player_tests;
 pub use projection::{ActorSpace, StaticMap};
 
 const INVALID: &str = "MOVE_SNAPSHOT_MISMATCH";
@@ -78,36 +106,54 @@ pub fn read_preview(
     selected: &Value,
     entry: &str,
 ) -> Result<StaticMap, String> {
+    read_retained(host, selected, entry, "preview")
+}
+
+// 预览与导出各自持有和释放租约。只允许本模块两个固定用途的调用方进入。
+fn read_retained(
+    host: &mut CoreHost,
+    selected: &Value,
+    entry: &str,
+    purpose: &str,
+) -> Result<StaticMap, String> {
     let project = identity(&selected["projectId"])?;
-    let snapshot = identity(&selected["snapshotId"])?;
     check_catalog(host, project, &json!(MOTION_CATALOG))?;
-    let lock = request(
-        host,
+    with_retain(selected, entry, purpose, |op, params| {
+        request(host, op, Some(project), None, params)
+    })
+}
+
+// 操作全部绑定同一个被选中的 snapshotId。只有确认本次读者释放成功后才返回候选。
+fn with_retain(
+    selected: &Value,
+    entry: &str,
+    purpose: &str,
+    mut call: impl FnMut(&str, Value) -> Result<Value, String>,
+) -> Result<StaticMap, String> {
+    if !matches!(purpose, "preview" | "game_export") {
+        return Err(INVALID.into());
+    }
+    let snapshot = identity(&selected["snapshotId"])?;
+    let lock = call(
         "snapshot.retain",
-        Some(project),
-        None,
-        json!({"snapshotId":snapshot,"purpose":"preview"}),
+        json!({"snapshotId":snapshot,"purpose":purpose}),
     )?;
     let consumer = identity(&lock["consumerId"])?;
     let result = read_locked(selected, &lock, entry, |id| {
-        request(
-            host,
+        call(
             "document.read",
-            Some(project),
-            None,
             json!({"documentId":id,"snapshotId":snapshot}),
         )
     });
     // 正文读取或投影出错也必须释放本次 retain，不能把失联的租约报作完成。
-    let released = request(
-        host,
-        "snapshot.release",
-        Some(project),
-        None,
-        json!({"consumerId":consumer}),
-    )?;
+    let released = call("snapshot.release", json!({"consumerId":consumer}))?;
     if released["released"] != true {
-        return Err("MOVE_PREVIEW_RELEASE_FAILED".into());
+        return Err(if purpose == "preview" {
+            "MOVE_PREVIEW_RELEASE_FAILED"
+        } else {
+            "MOVE_EXPORT_RELEASE_FAILED"
+        }
+        .into());
     }
     result
 }
