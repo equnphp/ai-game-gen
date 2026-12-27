@@ -19,7 +19,8 @@ mod bursts;
 /// 每个绘制对象一段：模型矩阵、法线矩阵、颜色。
 const OBJECT_BYTES: u64 = 144;
 /// 每帧一段：view-proj、相机位置、光方向、粗线参数（线宽像素、视口像素宽高）。
-const FRAME_BYTES: u64 = 112;
+// 原相机段后追加四个点光源。未使用的光源功率写零，旧着色器仍只读取原前缀。
+const FRAME_BYTES: u64 = 112 + 4 * 32;
 /// 对象槽位初始数量；每个场景对象一个槽位，网格与两条轴线再占三个。
 const INITIAL_SLOTS: u64 = 256;
 /// 对象槽位的硬上限；超过的对象不绘制。
@@ -31,7 +32,8 @@ const GRID_STEP: f32 = 1.;
 const LIGHT: [f32; 3] = [0.42, 0.78, 0.46];
 
 const SHADER: &str = r#"
-struct Frame { view_proj: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, line: vec4<f32> };
+struct Lamp { origin: vec4<f32>, tint: vec4<f32> };
+struct Frame { view_proj: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, line: vec4<f32>, lamps:array<Lamp,4> };
 struct Object { model: mat4x4<f32>, normal: mat4x4<f32>, color: vec4<f32> };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;
@@ -54,6 +56,52 @@ fn to_srgb(linear: vec3<f32>) -> vec3<f32> {
     return select(higher, linear * 12.92, linear <= vec3<f32>(0.0031308));
 }
 
+// 与资源转台相同的金属度/粗糙度、棚灯、菲涅耳与色调映射。当前预览仅加载三类无贴图材质。
+fn lit(n:vec3f,v:vec3f,l:vec3f,albedo:vec3f,spec:vec3f,rough:f32)->vec3f{
+    let nl=max(dot(n,l),0.0);
+    if nl<=0.0 {return vec3f(0.);}
+    let nv=max(dot(n,v),0.01);
+    let h=normalize(l+v);
+    let nh=clamp(dot(n,h),0.0,1.0);
+    let a2=rough*rough*rough*rough;
+    let q=nh*nh*(a2-1.)+1.;
+    let d=a2/(3.14159265*q*q);
+    let k=(rough+1.)*(rough+1.)*0.125;
+    let g=(nv/(nv*(1.-k)+k))*(nl/(nl*(1.-k)+k));
+    let f=mix(spec,vec3f(1.),pow(1.-clamp(dot(v,h),0.,1.),5.));
+    return albedo*(nl/3.14159265)+f*(d*g/(4.*nv));
+}
+
+fn model_surface(n:vec3f,v:vec3f,pos:vec3f,base:vec3f,slot:f32,kind:f32)->vec3f{
+    let metal=kind==3.;
+    let glow=kind==4.;
+    let rough=select(select(0.55,0.26,metal),0.2,glow);
+    let metallic=select(select(0.06,0.82,metal),0.05,glow);
+    let nv=max(dot(n,v),0.01);
+    let r=reflect(-v,n);
+    let sky=clamp(r.y*0.5+0.5,0.,1.);
+    let studio=mix(vec3f(0.032,0.041,0.069),vec3f(0.43,0.54,0.74),sky*sky)
+        +vec3f(1.,0.84,0.67)*3.8*pow(max(0.,dot(r,vec3f(-0.82,0.57,0.04))),8./rough)
+        +vec3f(0.48,0.76,1.)*3.4*pow(max(0.,dot(r,vec3f(0.74,0.62,-0.26))),8./rough);
+    let spec=mix(vec3f(0.04),base,metallic);
+    let albedo=base*(1.-metallic);
+    let fresnel=mix(spec,vec3f(1.),pow(clamp(1.-nv,0.,1.),5.));
+    var c=albedo*(0.15+0.11*n.y)+studio*fresnel*(1.-0.45*rough);
+    c+=lit(n,v,vec3f(-0.48,0.80,0.36),albedo,spec,rough)*vec3f(3.9,3.55,3.);
+    c+=lit(n,v,vec3f(0.64,0.48,-0.6),albedo,spec,rough)*vec3f(0.78,1.42,2.4);
+    for (var i=0u;i<4u;i++){
+        let lamp=frame.lamps[i];
+        if lamp.origin.w>0. && lamp.tint.w!=slot {
+            let delta=lamp.origin.xyz-pos;
+            let d2=max(0.00001,dot(delta,delta));
+            c+=lit(n,v,delta*inverseSqrt(d2),albedo,spec,rough)*lamp.tint.xyz*lamp.origin.w/(d2+lamp.origin.w*0.035);
+        }
+    }
+    if glow { c+=base*(0.52+0.46*nv); }
+    let mapped=c*(2.51*c+vec3f(0.03))/(c*(2.43*c+vec3f(0.59))+vec3f(0.14));
+    return pow(clamp(mapped,vec3f(0.),vec3f(1.)),vec3f(1./2.2));
+}
+
 @fragment
 fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     var n = normalize(in.normal);
@@ -65,7 +113,21 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let fill = max(dot(n, -l), 0.0) * 0.22;
     let specular = pow(max(dot(normalize(l + to_eye), n), 0.0), 48.0) * 0.16;
     let base = pow(max(object.color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let linear = base * (0.40 + 0.60 * diffuse + fill) + vec3<f32>(specular);
+    var linear = base * (0.40 + 0.60 * diffuse + fill) + vec3<f32>(specular);
+    // 第四分量编码模型的自发光归属与材质。手柄、基本体沿用原有分支。
+    if object.color.w>=8. {
+        let slot=floor(object.color.w/8.);
+        return vec4f(model_surface(n,normalize(to_eye),in.world,base,slot,object.color.w-8.*slot),1.);
+    }
+    for (var i=0u;i<4u;i++) {
+        let lamp=frame.lamps[i];
+        if lamp.origin.w > 0.0 {
+            let delta=lamp.origin.xyz-in.world;
+            let d2=max(dot(delta,delta),0.00001);
+            let ndl=max(dot(n,delta*inverseSqrt(d2)),0.0);
+            linear += (base+vec3<f32>(0.055))*lamp.tint.xyz*ndl*lamp.origin.w/(d2+lamp.origin.w*0.08);
+        }
+    }
     return vec4<f32>(to_srgb(linear), 1.0);
 }
 
@@ -266,6 +328,7 @@ pub(crate) struct Gpu {
     depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
     lighting: Option<arena::Lighting>,
+    model_sprites:Option<bursts::Bursts>,
     frame_layout: wgpu::BindGroupLayout,
     mesh_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
@@ -437,6 +500,7 @@ impl Gpu {
             depth,
             depth_view,
             lighting: None,
+            model_sprites:None,
             frame_layout,
             mesh_pipeline,
             line_pipeline,
@@ -505,10 +569,17 @@ impl Gpu {
         let mut lines: Vec<f32> = Vec::new();
         let mut meshes = Vec::new();
         let mut wires = Vec::new();
+        // 仅在本次几何重建内按实际网格引用去重，绝不把地址当跨帧资产身份。
+        let mut shared = std::collections::HashMap::<*const super::mesh::Mesh, std::ops::Range<u32>>::new();
         for (slot, object) in scene.objects.iter().enumerate() {
             let slot = slot as u64;
-            match &object.shape {
-                Shape::Solid { mesh } if mesh.is_valid() => {
+            if let Some(mesh) = object.shape.mesh() {
+                let key = std::ptr::from_ref(mesh);
+                if let Some(range) = shared.get(&key) {
+                    meshes.push(Draw { slot, range: range.clone() });
+                    continue;
+                }
+                if mesh.is_valid() {
                     let base = (positions.len() / 6) as u32;
                     for (position, normal) in mesh.positions.iter().zip(&mesh.normals) {
                         positions.extend_from_slice(position);
@@ -516,14 +587,16 @@ impl Gpu {
                     }
                     let start = indices.len() as u32;
                     indices.extend(mesh.indices.iter().map(|index| index + base));
-                    meshes.push(Draw { slot, range: start..indices.len() as u32 });
+                    let range = start..indices.len() as u32;
+                    if matches!(&object.shape, Shape::Shared { .. }) {
+                        shared.insert(key, range.clone());
+                    }
+                    meshes.push(Draw { slot, range });
                 }
-                Shape::Wire { lines: object_lines } => {
-                    let start = (lines.len() / 3) as u32;
-                    lines.extend(flatten(object_lines));
-                    wires.push(Draw { slot, range: start..(lines.len() / 3) as u32 });
-                }
-                Shape::Solid { .. } => {}
+            } else if let Shape::Wire { lines: object_lines } = &object.shape {
+                let start = (lines.len() / 3) as u32;
+                lines.extend(flatten(object_lines));
+                wires.push(Draw { slot, range: start..(lines.len() / 3) as u32 });
             }
         }
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -563,10 +636,8 @@ impl Gpu {
     ) -> (usize, bool) {
         // 由调用方明示运行场景，开发视口即便出现同名标签也保留原导线和材质。
         let guides = effects.is_none();
-        let edge_base = scene.objects.len() as u64;
-        let outline_base = edge_base + edges.len() as u64;
-        let handle_base = outline_base + outlines.len() as u64;
-        let needed = handle_base + handles.len() as u64 + 3;
+        let helpers=3+(edges.len()+outlines.len()+handles.len()) as u64;
+        let needed=scene.objects.len() as u64+helpers;
         if needed > self.slots {
             let grown = needed.min(MAX_SLOTS).next_power_of_two();
             if grown > self.slots {
@@ -576,8 +647,9 @@ impl Gpu {
                 self.slots = grown;
             }
         }
-        let capacity = self.slots.saturating_sub(3 + (edges.len() + outlines.len() + handles.len()) as u64);
-        let drawn = scene.objects.len().min(capacity as usize);
+        let drawn = scene.objects.len().min(self.slots.saturating_sub(helpers) as usize);
+        // 写入顺序为场景、网格和两条轴线、选框衬边、亮边、手柄。漏掉中间三槽会把箭头画成原点处的单位锥。
+        let [edge_base,outline_base,handle_base]=super::presentation::overlay_slots(drawn,edges.len(),outlines.len());
         self.rebuild_geometry(device, scene, key);
         // 仅已接入第一人称的运行场景启用材质和阴影，普通视口的颜色、拾取和网格保持不变。
         let fps = effects.is_some();
@@ -586,6 +658,11 @@ impl Gpu {
         } else if !fps {
             self.lighting = None;
         }
+
+        let sprites=if !fps && !scene.presentation.particles.is_empty(){
+            self.model_sprites.get_or_insert_with(||bursts::Bursts::new(device,&self.frame_layout));
+            Some(scene.presentation.sprites(eye))
+        }else{None};
 
         // 每帧 uniforms：view-proj、相机位置、光方向、粗线参数（线宽设备像素、视口像素宽、高）。
         // 衬边通道用两倍线宽单独写一次，亮线与手柄通道再写一次。
@@ -598,6 +675,11 @@ impl Gpu {
             put_f32(&mut frame, 0.);
             put_vec3(&mut frame, [width.max(1.), self.size[0] as f32, self.size[1] as f32]);
             put_f32(&mut frame, 0.);
+            for &(point,tint,power,emitter) in scene.presentation.lights.iter().take(4){
+                put_vec3(&mut frame,point);put_f32(&mut frame,power);
+                put_vec3(&mut frame,tint);put_f32(&mut frame,(emitter+1) as f32);
+            }
+            frame.resize(FRAME_BYTES as usize,0);
             frame
         };
 
@@ -606,8 +688,8 @@ impl Gpu {
             objects.extend_from_slice(&object_bytes(world, color, alpha));
             objects.resize(objects.len() + (self.stride - OBJECT_BYTES) as usize, 0);
         };
-        for object in scene.objects.iter().take(drawn) {
-            let tag = if fps { arena::material(&object.kind) } else { 1. };
+        for (slot,object) in scene.objects.iter().take(drawn).enumerate() {
+            let tag = if fps { arena::material(&object.kind) } else { scene.presentation.materials.get(&slot).map_or(1.,|kind|*kind+8.*(slot+1) as f32) };
             push_slot(&object.world, object.color, tag);
         }
         for color in [GRID_COLOR, AXIS_X_COLOR, AXIS_Z_COLOR] {
@@ -637,7 +719,7 @@ impl Gpu {
             match &object.shape {
                 Shape::Solid { mesh } if mesh.is_valid() => handle_meshes.push(mesh, handle_base + index as u64),
                 Shape::Wire { lines } => handle_thick.push(lines, handle_base + index as u64),
-                Shape::Solid { .. } => {}
+                Shape::Solid { .. } | Shape::Shared { .. } => {}
             }
         }
         let edge_buffer = edge_thick.upload(device, "gamegen.viewport.outline_edge");
@@ -684,7 +766,7 @@ impl Gpu {
                 }
                 pass.set_vertex_buffer(0, geometry.vertex.slice(..));
                 pass.set_index_buffer(geometry.index.slice(..), wgpu::IndexFormat::Uint32);
-                for draw in &geometry.meshes {
+                for draw in geometry.meshes.iter().filter(|d|d.slot < drawn as u64) {
                     pass.set_bind_group(1, &self.object_bind_group, &[(draw.slot * self.stride) as u32]);
                     pass.draw_indexed(draw.range.clone(), 0, 0..1);
                 }
@@ -694,6 +776,9 @@ impl Gpu {
                         light.bursts.draw(&mut pass, queue, &self.frame_bind_group, batch);
                     }
                 }
+            }
+            if let (Some(pipeline),Some(batch))=(&self.model_sprites,&sprites){
+                pipeline.draw(&mut pass,queue,&self.frame_bind_group,batch);
             }
             pass.set_pipeline(&self.line_pipeline);
             if guides {
@@ -709,7 +794,7 @@ impl Gpu {
             }
             if let Some(geometry) = self.geometry.as_ref().filter(|geometry| !geometry.wires.is_empty()) {
                 pass.set_vertex_buffer(0, geometry.lines.slice(..));
-                for draw in &geometry.wires {
+                for draw in geometry.wires.iter().filter(|d|d.slot < drawn as u64) {
                     pass.set_bind_group(1, &self.object_bind_group, &[(draw.slot * self.stride) as u32]);
                     pass.draw(draw.range.clone(), 0..1);
                 }

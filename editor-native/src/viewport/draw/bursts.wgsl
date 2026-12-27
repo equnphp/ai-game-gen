@@ -34,6 +34,9 @@ struct Out {
         rgb=mix(rgb,vec3f(1.,0.98,0.79),0.60*smoothstep(0.,0.85,q.x));
     } else if kind<3.5 {
         a*=1.-smoothstep(0.56,0.92,abs(q.y)+0.37*abs(q.x));
+    } else if kind>4.5 {
+        // 雾气不使用火星的白色亮芯。
+        a*=1.-smoothstep(0.,1.,r);
     } else {
         rgb=mix(rgb,vec3f(1.),1.-smoothstep(0.07,0.36,r));
         a*=(1.-smoothstep(0.,1.,r))*(1.-0.85*r);

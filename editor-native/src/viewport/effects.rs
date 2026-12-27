@@ -11,6 +11,7 @@ pub(super) enum Style {
     Spark,
     Chip,
     Flash,
+    Mist,
 }
 
 pub(super) struct Quad {

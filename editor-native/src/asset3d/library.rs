@@ -6,8 +6,8 @@ use uuid::Uuid;
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub id: Uuid,
-    version: Uuid,
-    hash: String,
+    pub(super) version: Uuid,
+    pub(super) hash: String,
     pub(super) size: usize,
 }
 
@@ -52,7 +52,7 @@ impl Entry {
         })
     }
 
-    fn load(
+    pub(super) fn load(
         &self,
         head: &str,
         row: &Value,

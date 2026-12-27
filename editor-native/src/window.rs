@@ -340,6 +340,11 @@ impl Editor {
                 self.place = shell::Place::Scene;
                 self.assets_requested = false;
             }
+            #[cfg(target_os="android")]
+            if let Some((plan,Ok(rev),false))=&update.view.scene_model_receipt
+               && let Some(object)=plan.object && &update.view.head==rev && self.view.head!=*rev {
+                self.scene.select(&object.to_string());
+            }
             self.view = update.view;
             if self.show_project_create && update.result.is_ok() && self.view.project_id.is_some() {
                 self.show_project_create = false;
@@ -940,6 +945,8 @@ self.receive();
                     .map_copy
                     .t(if self.busy { "pBusy" } else { "pDirty" })
                     .into();
+            } else if self.place == shell::Place::Scene && self.imports.gallery.dismiss(){
+                ui.ctx().request_repaint();
             } else if self.place == shell::Place::Imports && self.imports.dismiss_selection() {
                 ui.ctx().request_repaint();
             } else if self.components.take().is_some()

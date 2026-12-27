@@ -17,6 +17,9 @@ pub(crate) use math::Quat;
 mod mesh;
 mod pick;
 mod scene;
+mod presentation;
+#[cfg(any(target_os = "android", test))]
+pub(crate) use presentation::SharedPart;
 
 use crate::scene_panel::ViewportInput;
 use eframe::egui_wgpu::RenderState;
@@ -146,6 +149,10 @@ pub(crate) struct Viewport {
     frame: Option<InteractiveFrame>,
     diagnostics: Vec<(String, String)>,
     dragging: Option<Dragging>,
+    #[cfg(target_os="android")]
+    pub(crate) assets:crate::asset3d::stage::Assets,
+    #[cfg(target_os="android")]
+    model_clock:Option<std::time::Instant>,
 }
 
 impl Viewport {
@@ -262,9 +269,14 @@ impl Viewport {
         let input = request.input;
         let height = request.rect.height().max(1.);
 
+        #[cfg(target_os="android")]
+        let models = presentation::Models{assets:Some(&self.assets),
+            time:self.model_clock.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64().rem_euclid(2.) as f32};
+        #[cfg(not(target_os="android"))]
+        let models = presentation::Models::default();
         // 首次进入或文档、对象数量变化时重新取景；取景变化时结束进行中的手势。
         if self.framed.as_deref() != Some(request.framing_key) {
-            let bounds = scene::build(document, selected).bounds;
+            let bounds = scene::project(document, selected,None, models).bounds;
             self.camera = camera::Camera::frame(bounds);
             self.framed = Some(request.framing_key.to_owned());
             self.dragging = None;
@@ -359,8 +371,16 @@ impl Viewport {
             };
             override_.map(|override_| (drag.object_id.as_str(), override_))
         });
-        let scene = scene::build_with(document, selected, preview);
+        let scene = scene::project(document, selected, preview,models);
+        outcome.limit |= scene.presentation.limited;
         self.diagnostics = scene.diagnostics.clone();
+        // 命中仍沿用落指时的轴，只有绘制手柄随预览移动，避免累加拖动距离。
+        let mut handles = handles;
+        if let (Some(axes), Some(drag)) = (&mut handles, &self.dragging)
+            && drag.tool == Tool::Move
+        {
+            axes.origin = drag.current;
+        }
         let hovered = hovered_axis(&input, &inverse, request.rect, handles, per_pixel, gesture::hit_tolerance(touch), self.dragging.is_some());
         let active = self.dragging.as_ref().map(|drag| drag.axis).or(hovered);
         let selection = scene.outline.clone();
@@ -376,6 +396,9 @@ impl Viewport {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             request.geometry_key.hash(&mut hasher);
+            // 同文档的读取重试成功后也须替换旧占位网格。姿态变化只更新矩阵。
+            #[cfg(target_os="android")]
+            self.assets.loaded.keys().for_each(|id|id.hash(&mut hasher));
             hasher.finish()
         };
         let Some(gpu) = self.gpu.as_mut() else { return outcome };

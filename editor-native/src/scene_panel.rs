@@ -356,13 +356,13 @@ fn stage_tool(ui: &mut egui::Ui, label: &str, icon: Option<&str>, pressed: bool,
 /// 数值四舍五入到 0.001 米，避免浮点尾数进入文档。
 pub(crate) fn translation_operation(document: &str, index: usize, local: [f32; 3]) -> serde_json::Value {
     let value: Vec<f64> = local.iter().map(|value| ((*value * 1000.).round() / 1000.) as f64).collect();
-    operation(document, index, "/transform/translation", serde_json::json!(value))
+    operation(document, index, field_path(Field::Position), serde_json::json!(value))
 }
 
 /// 视口缩放手柄抬手后的一次写入：局部缩放三分量取到 0.001。
 pub(crate) fn scale_operation(document: &str, index: usize, scale: [f32; 3]) -> serde_json::Value {
     let value: Vec<f64> = scale.iter().map(|value| ((*value * 1000.).round() / 1000.) as f64).collect();
-    operation(document, index, "/transform/scale", serde_json::json!(value))
+    operation(document, index, field_path(Field::Scale), serde_json::json!(value))
 }
 
 /// 视口旋转环抬手后的一次写入：局部旋转四元数 xyzw 取到 0.000001，w 非负（与 Core 规范化一致）。
@@ -370,7 +370,7 @@ pub(crate) fn rotation_operation(document: &str, index: usize, rotation: crate::
     let mut q = [rotation.x, rotation.y, rotation.z, rotation.w];
     if q[3] < 0. { q = q.map(|value| -value); }
     let value: Vec<f64> = q.iter().map(|value| ((*value * 1_000_000.).round() / 1_000_000.) as f64).collect();
-    operation(document, index, "/transform/rotation", serde_json::json!(value))
+    operation(document, index, field_path(Field::Rotation), serde_json::json!(value))
 }
 
 fn operation(document: &str, index: usize, path: &str, value: serde_json::Value) -> serde_json::Value {
@@ -593,6 +593,19 @@ mod tests {
         assert!(probes.iter().any(|(key, _)| key == "scene.axis.enabled.0"), "正常编辑时字段可用");
         assert_eq!(panel.draft.as_ref().map(|draft| draft.name.as_str()), Some("Beacon Dock"));
         assert_eq!(panel.draft.as_ref().map(|draft| draft.position[0].as_str()), Some("1"));
+    }
+
+    #[test]
+    fn gesture_writes_match_inspector_paths() {
+        // 手柄与数值编辑必须写入同一个 JSON Pointer，空路径段会使 Core 拒绝整笔提案。
+        for (op, path) in [
+            (translation_operation(DOC, 1, [1., 2., 3.]), "/objects/1/transform/translation"),
+            (rotation_operation(DOC, 1, crate::viewport::Quat::IDENTITY), "/objects/1/transform/rotation"),
+            (scale_operation(DOC, 1, [1.; 3]), "/objects/1/transform/scale"),
+        ] {
+            assert_eq!(op["documentId"], DOC);
+            assert_eq!(op["path"], path);
+        }
     }
 
     #[test]
@@ -1094,7 +1107,8 @@ impl ScenePanel {
                 let mut input = ViewportInput::default();
                 input.pointer = response.interact_pointer_pos().or(response.hover_pos());
                 if response.drag_started_by(egui::PointerButton::Primary) {
-                    input.press = response.interact_pointer_pos();
+                    // 触控超过拖动阈值才会开始手势，命中应取真正的落指点。
+                    input.press = ui.input(|i| i.pointer.press_origin()).or(input.pointer);
                 }
                 if response.dragged_by(egui::PointerButton::Primary) {
                     input.drag = response.drag_delta();

@@ -13,6 +13,8 @@ pub enum Action {
     #[cfg(target_os="android")]
     CheckModel(crate::asset3d::review::Submission),
     #[cfg(target_os="android")]
+    SceneModel(crate::asset3d::placement::Plan,bool),
+    #[cfg(target_os="android")]
     ReadModel {
         project: String,
         head: String,
@@ -174,6 +176,10 @@ pub struct Snapshot {
     pub asset_receipt: Option<(Uuid, String)>,
     /// 完成回执和两次版本核对后，才向 UI 提供从项目读出的 GLB。
     #[cfg(target_os="android")]
+    pub scene_assets: crate::asset3d::stage::Assets,
+    #[cfg(target_os="android")]
+    pub scene_model_receipt:Option<(crate::asset3d::placement::Plan,Result<String,String>,bool)>,
+    #[cfg(target_os="android")]
     pub model_readback: Option<(Uuid, String, std::sync::Arc<crate::asset3d::Model>)>,
     folders: Vec<String>,
     pub projects: Vec<ProjectCard>,
@@ -249,7 +255,9 @@ impl Snapshot {
         };
         let info = request(host, "project.read", Some(id), None, json!({}))?;
         self.name = string(&info, "name")?;
-        self.head = string(&info, "headRevision")?;
+        let next_head = string(&info, "headRevision")?;
+        if self.head!=next_head {self.assets=None;}
+        self.head=next_head;
         self.map_registry = crate::map_adoption::supports_catalog(&info["schemaCatalogHash"])
             && info["formatVersion"] == 2
             && crate::map_adoption::check_catalog(host, id, &info["schemaCatalogHash"]).is_ok();
@@ -320,6 +328,8 @@ impl Snapshot {
             None => None,
         };
         self.desired_selection = None;
+        #[cfg(target_os="android")]
+        self.scene_assets.reload(host,id,&self.head,self.selected.as_ref());
         let history = request(host, "history.read", Some(id), None, json!({"limit":1}))?;
         self.undo = history["undoCount"].as_u64().unwrap_or(0) > 0;
         self.redo = history["redoCount"].as_u64().unwrap_or(0) > 0;
@@ -432,6 +442,27 @@ impl Snapshot {
                 self.version_diff = None;
             }
             #[cfg(target_os = "android")]
+            Action::SceneModel(plan,reconcile)=>{
+                use crate::asset3d::placement;
+                // 查询只认上一次未确认的提交。登记与放置各一次，不能绕过待核对状态。
+                let pending=self.scene_model_receipt.as_ref().filter(|s|s.2);
+                if id!=Some(plan.project.as_str()) {return Err("PROJECT_CHANGED".into())}
+                let result=if reconcile {
+                    let last=pending.filter(|s|s.0.request==plan.request).ok_or("MODEL_NO_PENDING_COMMIT")?;
+                    placement::recover(host,&last.0)
+                }else{
+                    if pending.is_some(){return Err("MODEL_CHECK_REQUIRED".into())}
+                    if self.read_only || self.head!=plan.head || self.selected.as_ref().is_none_or(|d|d["documentId"]!=plan.document)
+                        || self.documents.iter().any(|d|d["kind"]=="scene3d.fps_rules"){
+                        return Err("MODEL_SCENE_UNAVAILABLE".into())
+                    }
+                    placement::apply(host,&plan)
+                };
+                let unknown=result.as_ref().is_err_and(|e|reconcile || e.starts_with("MODEL_COMMIT_OUTCOME_UNKNOWN") || e.starts_with("MODEL_COMMIT_VERIFY_UNKNOWN"));
+                self.scene_model_receipt=Some((plan,result,unknown));
+                return Ok(String::new())
+            }
+            #[cfg(target_os="android")]
             Action::ReadModel {project,head,entry,reply} => {
                 // 只读入口走工程线程，不改变对话回执、当前选区和撤销历史。
                 let result=if id==Some(project.as_str()) && self.head==head {

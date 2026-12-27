@@ -174,6 +174,17 @@ impl Editor {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(ui.available_height());
+                        // Android 单栏的模型列表、视口、场景树和属性合计会超出屏高。
+                        // 外层只接空白处的滚动手势，三维视口仍优先处理手柄和镜头拖动。
+                        #[cfg(target_os = "android")]
+                        if matches!(self.place, Place::Scene | Place::Imports) && self.project_dimension() == "3D" {
+                            let page = (self.place == Place::Scene, self.view.project_id.clone());
+                            egui::ScrollArea::vertical()
+                                .id_salt(("phone-3d-page", page))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| self.desk(ui, frame));
+                            return;
+                        }
                         self.desk(ui, frame);
                     });
             });
@@ -338,6 +349,23 @@ impl Editor {
         let selected = self.view.selected.clone();
         let document = selected.as_ref().filter(|document| document["kind"] == "scene3d")
             .map(|document| document as &serde_json::Value);
+        #[cfg(target_os="android")]
+        {
+            let has_refs=document.and_then(|d|d["body"]["resources"].as_array()).is_some_and(|a|!a.is_empty());
+            if self.view.assets.is_some(){self.assets_requested=false}
+            else if has_refs && !self.busy&&!self.assets_requested{
+                self.assets_requested=true;
+                self.send(Action::Assets);
+            }
+            if has_refs {
+                let facts=ImportFacts{
+                    scene:document, assets:self.view.assets.as_deref().map(Vec::as_slice),
+                    object:self.scene.selected_object(), project:self.view.project_id.as_deref().unwrap_or(""),
+                    head:&self.view.head,notice:self.scene_notice.as_deref(),writable:self.available&&!self.busy&&!self.view.read_only,busy:self.busy,
+                };
+                if let Some(a)=self.imports.gallery.show(ui,self.map_copy.locale(),&facts,&self.view,true,self.map_copy){self.send(a);}
+            }
+        }
         // 设备可用但首帧尚未渲染时也按可用处理，避免画板闪一帧；present 失败后原因有值才切到设备画板。
         let viewport_available = self.viewport.image().is_some()
             || (self.render_state.is_some() && self.viewport.reason().is_none());
@@ -417,6 +445,13 @@ impl Editor {
                 scene_panel::Tool::Rotate => crate::viewport::Tool::Rotate,
             },
         };
+        #[cfg(target_os="android")]
+        {
+            self.viewport.assets=self.view.scene_assets.clone();
+            if self.viewport.assets.animated(){
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
         let mut outcome = self.viewport.present(self.render_state.as_ref(), &request, document, selected.as_deref(), self.scene.perspective());
         // 相机在动、选择变化或离屏目标尚未建立时继续重绘，让下一帧拿到稳定画面。
         let picked = outcome.picked.take();
@@ -666,6 +701,17 @@ impl Editor {
             writable: self.available && !self.busy && !self.view.read_only,
             busy: self.busy,
         };
+        #[cfg(target_os="android")]
+        {
+            if let Some(action)=self.imports.gallery.show(ui,self.map_copy.locale(),&facts,&self.view,false,self.map_copy){
+                self.send(action);
+                return
+            }
+            if self.imports.gallery.navigate(){
+                self.go(Place::Scene,ui.ctx());
+                return
+            }
+        }
         if let Some(action) = self.imports.show(ui, self.map_copy, facts) {
             self.scene_notice = None;
             self.send(action);

@@ -1,6 +1,6 @@
 //! 场景文档（scene3d@1）到视口绘制列表的投影：父子变换、按 kind 选择的自有基本体、
 //! 选区高亮与世界包围盒。几何口径与 native/engine3d 的碰撞体和触发区一致；
-//! 模型资源在原生网格派生物接入前只画占位线框，并且不能成为拾取命中。
+//! 有已核对原件的模型按部件绘制、按实例拾取，缺件时保留不可拾取的占位线框。
 
 use super::{
     math::{Mat4, Quat, add, scale},
@@ -13,8 +13,20 @@ use serde_json::Value;
 pub(crate) enum Shape {
     /// 不透明三角网格。
     Solid { mesh: Mesh },
+    /// 实例只拥有变换，网格和局部包围盒不随动作或摄像机变化。
+    Shared { mesh: std::sync::Arc<Mesh>, bounds: [[f32; 3]; 2] },
     /// 线框：触发区、模型占位或选区轮廓。
     Wire { lines: Vec<[f32; 3]> },
+}
+
+impl Shape {
+    pub(super) fn mesh(&self) -> Option<&Mesh> {
+        match self {
+            Self::Solid { mesh } => Some(mesh),
+            Self::Shared { mesh, .. } => Some(mesh.as_ref()),
+            Self::Wire { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +50,7 @@ pub(crate) struct DrawObject {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scene {
     pub objects: Vec<DrawObject>,
+    pub presentation: super::presentation::Presentation,
     /// 场景树当前选中的对象 id。
     pub selected: Option<String>,
     /// 全部对象的世界轴对齐包围盒（最小角、最大角）。
@@ -180,7 +193,7 @@ fn local_frame(object: &Value) -> Option<Frame> {
     })
 }
 
-fn mesh_bounds(mesh: &Mesh) -> [[f32; 3]; 2] {
+pub(super) fn mesh_bounds(mesh: &Mesh) -> [[f32; 3]; 2] {
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
     for position in &mesh.positions {
@@ -207,6 +220,7 @@ fn lines_bounds(lines: &[[f32; 3]]) -> [[f32; 3]; 2] {
 fn local_bounds(shape: &Shape) -> [[f32; 3]; 2] {
     match shape {
         Shape::Solid { mesh } => mesh_bounds(mesh),
+        Shape::Shared { bounds, .. } => *bounds,
         Shape::Wire { lines } => lines_bounds(lines),
     }
 }
@@ -364,6 +378,10 @@ pub(crate) fn build(document: Option<&Value>, selected: Option<&str>) -> Scene {
 
 /// 同 build，但可带一份手势预览：target 对象的局部平移、旋转或缩放临时换成给定值（子对象跟随）。
 pub(crate) fn build_with(document: Option<&Value>, selected: Option<&str>, preview: Option<(&str, LocalOverride)>) -> Scene {
+    project(document, selected, preview, Default::default())
+}
+
+pub(super) fn project(document: Option<&Value>, selected: Option<&str>, preview: Option<(&str, LocalOverride)>, models:super::presentation::Models<'_>) -> Scene {
     let mut scene = Scene::default();
     scene.selected = selected.map(str::to_owned);
     let Some(objects) = document.and_then(|document| document["body"]["objects"].as_array()) else {
@@ -422,18 +440,31 @@ pub(crate) fn build_with(document: Option<&Value>, selected: Option<&str>, previ
                 }
             }
             "model" => {
-                // GLB 的原生网格派生物尚未接入：只画按统一缩放的 1 米占位线框，不能被拾取。
-                push(&mut scene, &mut bounds, id, name, kind, world * Mat4::scaling([uniform; 3]), Shape::Wire { lines: mesh::wire_box([1., 1., 1.]) }, false, color);
-                scene.diagnostics.push((id.to_owned(), "VIEWPORT_RESOURCE_MISSING".to_owned()));
+                let transform=world * Mat4::scaling(frame.scale);
+                let resource=object["model"]["resourceId"].as_str().unwrap_or("");
+                let from=scene.objects.len();
+                match models.draw(&mut scene,resource,id,name,transform,frame.scale) {
+                    Ok(())=>{
+                        for part in &scene.objects[from..]{
+                            union(&mut bounds,world_bounds(&part.world, local_bounds(&part.shape)));
+                        }
+                    }
+                    Err(code)=>{
+                        push(&mut scene, &mut bounds, id, name, kind, transform, Shape::Wire { lines: mesh::wire_box([1., 1., 1.]) }, false, color);
+                        scene.diagnostics.push((id.to_owned(), code.to_owned()));
+                    }
+                }
             }
             other => scene.diagnostics.push((id.to_owned(), format!("VIEWPORT_KIND_UNSUPPORTED:{other}"))),
         }
     }
     // 选中对象叠一圈世界包围盒轮廓，拖动和属性编辑时能直接看到选区；轮廓单独交给视口叠加层。
-    scene.outline = scene.objects.iter()
-        .find(|object| object.pickable && scene.selected.as_deref() == Some(object.id.as_str()))
-        .map(|object| {
-            let [[min_x, min_y, min_z], [max_x, max_y, max_z]] = world_bounds(&object.world, local_bounds(&object.shape));
+    // 一个模型可能包含多个可拾取部件，选框必须覆盖整个实例。
+    let mut selected_bounds=None;
+    for object in scene.objects.iter().filter(|o| o.pickable && scene.selected.as_deref()==Some(o.id.as_str())){
+        union(&mut selected_bounds,world_bounds(&object.world,local_bounds(&object.shape)));
+    }
+    scene.outline = selected_bounds.map(|[[min_x, min_y, min_z], [max_x, max_y, max_z]]| {
             let center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5, (min_z + max_z) * 0.5];
             mesh::wire_box([max_x - min_x, max_y - min_y, max_z - min_z]).iter()
                 .map(|point| [point[0] + center[0], point[1] + center[1], point[2] + center[2]]).collect()
@@ -477,6 +508,85 @@ mod tests {
 
     fn bounds_of(scene: &Scene) -> [[f32; 3]; 2] {
         scene.bounds.expect("bounds")
+    }
+
+    fn model_fixture() -> (Value,crate::asset3d::stage::Assets) {
+        use crate::asset3d::{compile,stage::{Assets,Prepared}};
+        let m=compile(&json!({"name":"Lamp", "parts":[
+            ["box","804433",0,0,0,50,50,50,"metal",0,0,0],
+            ["ball","44ffff",120,0,0,20,20,20,"glow",0,0,0]],
+            "fx":[["bob",1,2],["light",1,2],["sparks",1,2]]}).to_string()).unwrap();
+        let mut assets=Assets::default();
+        assets.loaded.insert("a".into(), std::sync::Arc::new(Prepared::new(m)));
+        let mut o=object(MODEL,"model",[2.,0.,0.]);
+        o["model"]=json!({"resourceId":"a"});
+        o["transform"]["scale"]=json!([2,1,1]);
+        (document(vec![o]),assets)
+    }
+
+    #[test]
+    fn scene_model_part_hit_and_selection_cover_the_whole_instance(){
+        use super::super::{presentation::Models,pick::{pick,PickOutcome},math::Ray};
+        let (doc,assets)=model_fixture();
+        let s=project(Some(&doc),Some(MODEL),None,Models{assets:Some(&assets),time:0.5});
+        assert!(s.diagnostics.is_empty());
+        assert_eq!(s.objects.len(),2);
+        assert!(s.objects.iter().all(|part|part.pickable && part.id==MODEL));
+        let right=s.outline.unwrap_or_default();
+        assert!(right.iter().any(|p|p[0]>4.55) && right.iter().any(|p|p[0]<1.51));
+        let s=project(Some(&doc),None,None,Models{assets:Some(&assets),time:0.5});
+        for x in [2.,4.4] {
+            assert!(matches!(pick(&s,&Ray{origin:[x,0.,3.],dir:[0.,0.,-1.]}),PickOutcome::Hit(h) if h.object_id==MODEL));
+        }
+        assert!(matches!(pick(&s,&Ray{origin:[3.,0.,3.],dir:[0.,0.,-1.]}),PickOutcome::Miss));
+    }
+
+    #[test]
+    fn instances_reuse_the_mesh_but_keep_distinct_transforms() {
+        use super::super::presentation::Models;
+        let (mut doc, assets) = model_fixture();
+        let mut other = doc["body"]["objects"][0].clone();
+        other["id"] = json!(GROUND);
+        other["transform"]["translation"] = json!([-3., 0., 0.]);
+        doc["body"]["objects"].as_array_mut().unwrap().push(other);
+        let render = |time| project(Some(&doc), None, None, Models { assets: Some(&assets), time });
+        let a = render(0.);
+        let b = render(0.5);
+        assert_eq!(a.objects.len(), 4);
+        assert_ne!(a.objects[0].world, a.objects[2].world);
+        for (i, j) in [(0, 2), (1, 3)] {
+            let part = a.objects[i].shape.mesh().unwrap();
+            assert!(std::ptr::eq(part, a.objects[j].shape.mesh().unwrap()));
+            assert!(std::ptr::eq(part, b.objects[i].shape.mesh().unwrap()));
+            assert_eq!(mesh_bounds(part), local_bounds(&a.objects[i].shape));
+        }
+    }
+
+    #[test]
+    fn model_motion_light_and_emitter_use_same_local_pose(){
+        use super::super::presentation::Models;
+        let (doc,assets)=model_fixture();
+        let render=|time|project(Some(&doc),None,None,Models{assets:Some(&assets),time});
+        let a=render(0.);
+        let b=render(0.5);
+        let c=render(2.5);
+        assert_eq!(a.objects[1].shape,b.objects[1].shape);
+        assert_eq!(b.objects[1].world,c.objects[1].world);
+        assert!(b.presentation.lights[0].0[1]>a.presentation.lights[0].0[1]);
+        assert_eq!(b.presentation.lights,c.presentation.lights);
+        assert!(!b.presentation.sprites([0.,0.,3.]).bytes().is_empty());
+        assert_eq!(b.presentation.particles,c.presentation.particles);
+    }
+
+    #[test]
+    fn unresolved_resource_stays_non_pickable_and_keeps_its_diagnostic(){
+        use super::super::presentation::Models;
+        let (doc,mut assets)=model_fixture();
+        assets.loaded.clear();
+        assets.failures.insert("a".into(),"VIEWPORT_RESOURCE_MISMATCH".into());
+        let s=project(Some(&doc),Some(MODEL),None,Models{assets:Some(&assets),time:0.});
+        assert!(!s.objects[0].pickable&&s.outline.is_none());
+        assert_eq!(s.diagnostics[0].1,"VIEWPORT_RESOURCE_MISMATCH");
     }
 
     #[test]

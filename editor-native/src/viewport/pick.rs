@@ -95,6 +95,7 @@ impl BoundsCache {
             // 即使当前不可拾取也要缓存：战斗中的开关可随后发生变化。
             bounds: scene.objects.iter().map(|object| match &object.shape {
                 Shape::Solid { mesh } => Some(local_bounds(mesh)),
+                Shape::Shared { bounds, .. } => Some(*bounds),
                 Shape::Wire { .. } => None,
             }).collect(),
         }
@@ -135,8 +136,11 @@ fn pick_impl<const SURFACE: bool>(scene: &Scene, ray: &Ray, mut budget: u64,
         if !object.pickable {
             continue;
         }
-        let Shape::Solid { mesh } = &object.shape else { continue };
-        let local = cached.and_then(|bounds| bounds[index]).unwrap_or_else(|| local_bounds(mesh));
+        let Some(mesh) = object.shape.mesh() else { continue };
+        let local = match &object.shape {
+            Shape::Shared { bounds, .. } => *bounds,
+            _ => cached.and_then(|bounds| bounds[index]).unwrap_or_else(|| local_bounds(mesh)),
+        };
         if !hits_bounds(ray, world_bounds(&object.world, local)) {
             continue;
         }

@@ -10,13 +10,25 @@ mod glb;
 pub(crate) mod library;
 mod motion;
 mod particles;
+#[cfg(target_os = "android")]
+pub(crate) mod placement;
+#[cfg(target_os = "android")]
+mod placement_copy;
+#[cfg(target_os = "android")]
+mod placement_panel;
 mod preview;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod reference;
 #[cfg(target_os = "android")]
 pub(crate) mod review;
 #[cfg(target_os = "android")]
 mod review_copy;
 mod revolve;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod scene_mesh;
 mod solids;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod stage;
 mod storage;
 #[cfg(test)]
 mod tests;
