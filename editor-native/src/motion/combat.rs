@@ -15,7 +15,7 @@ mod conditions;
 mod enemy;
 #[path = "projectiles.rs"]
 mod projectiles;
-pub use adventure_slot::AdventureSlot;
+pub use adventure_slot::{AdventureSlot, AdventureWorld};
 #[path = "progression.rs"]
 mod progression;
 pub use progression::*;

@@ -44,6 +44,10 @@ mod tuning_panel;
 mod versions;
 mod viewport;
 mod viewport_protocol;
+#[cfg(target_os="android")]
+mod adventure_copy;
+#[cfg(target_os="android")]
+mod adventure_editor;
 mod window;
 mod workflow_panel;
 mod capture_panel;

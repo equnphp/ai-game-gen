@@ -273,7 +273,7 @@ impl ChatEndpoint {
         if self.range {
             // 结构约束来自内置规则，用户消息本身保持原样以供回读、摘要和原号恢复。
             request["messages"] = json!([
-                {"role":"system","content":super::RANGE_TASK}, {"role":"user","content":text}
+                {"role":"system","content":super::system_task(text)}, {"role":"user","content":text}
             ]);
         }
         // 方舟对本型号默认启用思考，短输出预算应留给候选正文。其他供应商不注入扩展字段。

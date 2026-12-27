@@ -9,6 +9,29 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+// 独立创作的分区冒险只消费经过校验的参数，不冒充 Core 作者地图。
+#[cfg(any(target_os = "android", test))]
+#[path = "motion/adventure_book.rs"]
+pub(crate) mod adventure_book;
+#[path = "motion/encounter.rs"]
+mod encounter;
+#[cfg(test)]
+#[path = "motion/encounter_tests.rs"]
+mod encounter_tests;
+#[path = "motion/recipe.rs"]
+pub mod recipe;
+#[path = "motion/region_graph.rs"]
+mod region_graph;
+#[cfg(test)]
+#[path = "motion/region_return_tests.rs"]
+mod region_return_tests;
+#[cfg(test)]
+#[path = "motion/world_tests.rs"]
+mod world_tests;
+pub(crate) fn adventure_id(n: u8) -> Uuid {
+    Uuid::from_u128(0xc4e10d57_6c34_4a93_83cf_ad59212b2600 + u128::from(n))
+}
+
 // 单区战斗的成长、装备与战利品只在本局生效，不共用单人存档。
 #[path = "motion/skill_tree.rs"]
 mod skill_tree;
@@ -39,14 +62,14 @@ mod passage;
 #[path = "motion/patrol.rs"]
 mod patrol;
 pub use crowd::{
-    AdventureFrame, AdventureRules, AdventureSlot, CharacterKit, CharacterState, CombatCommand,
-    CombatContact, CombatEvent, CombatFrame, CombatOrder, CombatRefusal, CombatSession, Combatant,
-    CrowdActorFrame, CrowdBehavior, CrowdCommand, CrowdFrame, CrowdMember, CrowdSession,
-    CrowdStatus, CrowdToken, DefeatReceipt, DefeatReward, EffectLink, EffectTrigger, EnemyBrain,
-    FighterFrame, GearRule, GroundDrop, InventoryOrder, InventoryReceipt, ItemError, ItemGrant,
-    ItemStack, KnockbackBlock, NarrowPassage, PartyGoal, PartyState, PassagePermit, ProgressFrame,
-    ProgressionSetup, Projectile, ProjectileSpec, ReceiptId, SkillBehavior, StackId, StackMode,
-    StatusInstance, StrikeFrame,
+    AdventureFrame, AdventureRules, AdventureSlot, AdventureWorld, CharacterKit, CharacterState,
+    CombatCommand, CombatContact, CombatEvent, CombatFrame, CombatOrder, CombatRefusal,
+    CombatSession, Combatant, CrowdActorFrame, CrowdBehavior, CrowdCommand, CrowdFrame,
+    CrowdMember, CrowdSession, CrowdStatus, CrowdToken, DefeatReceipt, DefeatReward, EffectLink,
+    EffectTrigger, EnemyBrain, FighterFrame, GearRule, GroundDrop, InventoryOrder,
+    InventoryReceipt, ItemError, ItemGrant, ItemStack, KnockbackBlock, NarrowPassage, PartyGoal,
+    PartyState, PassagePermit, ProgressFrame, ProgressionSetup, Projectile, ProjectileSpec,
+    ReceiptId, SkillBehavior, StackId, StackMode, StatusInstance, StrikeFrame,
 };
 pub use patrol::{Patrol, PatrolPhase};
 #[cfg(test)]
@@ -171,6 +194,7 @@ mod terrain;
 #[cfg(test)]
 #[path = "motion/terrain_player_tests.rs"]
 mod terrain_player_tests;
+pub use projection::adventure_map::Atlas;
 pub use projection::{ActorSpace, StaticMap};
 
 const INVALID: &str = "MOVE_SNAPSHOT_MISMATCH";

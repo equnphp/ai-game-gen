@@ -280,7 +280,7 @@ def paired_range():
     parser.add_argument("--config",type=Path,required=True)
     parser.add_argument("--project",type=uuid.UUID,required=True)
     parser.add_argument("--prompt",required=True)
-    parser.add_argument("--task", choices=["range", "model3d"], default="range")
+    parser.add_argument("--task", choices=["range", "model3d", "rpg"], default="range")
     args=parser.parse_args()
     require(os.name=="nt" and CLI.is_file() and args.adb.is_absolute() and args.adb.is_file(), "TOOLS_MISSING")
     with CLI.open("rb") as binary:
@@ -311,6 +311,12 @@ def paired_range():
     require(model == (args.task == "model3d"), "TASK_MISMATCH")
     instructions = ((Path(__file__).resolve().parents[1] / "src" / "asset3d" / "task.txt")
                     .read_bytes().decode("utf-8") if model else INSTRUCTIONS)
+    # 配对时锁定玩法指令与原文。不能把同一工程的一次授权复用到另一类创作。
+    rpg=any(args.prompt.startswith(p) and args.prompt[len(p):].strip()
+            for p in ("RPG:", "RPG：", "rpg:", "rpg：", "冒险:", "冒险："))
+    require(rpg == (args.task == "rpg"), "TASK_MISMATCH")
+    if rpg:
+        instructions=(Path(__file__).resolve().parents[1]/"src"/"motion"/"adventure_task.txt").read_bytes().decode("utf-8")
     expected=args.prompt+"。"+instructions
     require(args.prompt.strip()==args.prompt and args.prompt and len(expected.encode())<=1024
             and expected.isprintable() and expected[0] not in "/!-" and "@" not in expected
@@ -320,6 +326,9 @@ def paired_range():
     hash_of=lambda b:"sha256:"+hashlib.sha256(b).hexdigest()
     expires=int(call("shell","date","+%s"))*1000+480000
     binding=hash_of(expected.encode())
+    if rpg:
+        schema_hash=hash_of(("gg-adventure-recipe/1\n"+instructions).encode())
+        binding=hash_of((schema_hash+"\n"+binding).encode())
     if model:
         schema=(Path(__file__).resolve().parents[1]/"src"/"asset3d"/"schema.json").read_bytes()
         binding=hash_of("\n".join(("gg-model-assembly/1",hash_of(schema),

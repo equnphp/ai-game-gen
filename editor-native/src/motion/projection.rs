@@ -7,8 +7,16 @@ use std::{
     sync::Arc,
 };
 
+#[path = "adventure_map.rs"]
+pub(super) mod adventure_map;
 #[path = "blocks.rs"]
 mod blocks;
+pub(super) fn build_adventure(
+    source_hash: String,
+    count: usize,
+) -> Result<StaticMap, &'static str> {
+    adventure_map::build(source_hash, count)
+}
 
 struct Zone {
     width: usize,

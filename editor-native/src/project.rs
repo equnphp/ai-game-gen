@@ -197,6 +197,8 @@ pub struct Snapshot {
     #[cfg(target_os="android")]
     pub range_context: Option<(String,String)>,
     #[cfg(target_os="android")]
+    pub adventure_terrain:Option<std::sync::Arc<crate::motion_snapshot::Atlas>>,
+    #[cfg(target_os="android")]
     pub range_review: Option<crate::range_adoption::Review>,
     pub map_registry: bool,
     pub map_observation: Option<crate::map_adoption::Observation>,
@@ -293,13 +295,25 @@ impl Snapshot {
         {
             // 只引用 Core 已提交的同修订快照。不向模型外发文档正文或资源。
             self.range_context=None;
+            self.adventure_terrain=None;
             if let Some(catalog)=info["schemaCatalogHash"].as_str() {
                 let mut query=json!({"limit":100});
                 loop {
                     let Ok(page)=request(host,"snapshot.list",Some(id),None,query.clone()) else {break};
-                    if let Some(hash)=page["snapshots"].as_array().and_then(|items|items.iter()
-                        .find(|row|row["revision"]==self.head)).and_then(|row|row["manifestHash"].as_str()){
+                    if let Some(row)=page["snapshots"].as_array().and_then(|items|items.iter()
+                        .find(|row|row["revision"]==self.head))
+                        && let Some(hash)=row["manifestHash"].as_str(){
                         self.range_context=Some((hash.to_owned(),catalog.to_owned()));
+                        // 仅展示已核对同版本且适合冒险的静态区域。预览租约在工作线程内取得和释放。
+                        if catalog==crate::map_adoption::MOTION_CATALOG
+                            &&let Some(entry)=docs.iter().find(|d|d["kind"]=="motion.space").and_then(|d|d["id"].as_str()){
+                            let selected=json!({"projectId":id,"branchId":self.branch_id,"snapshotId":row["snapshotId"],
+                                "headRevision":self.head,"manifestHash":hash,"schemaCatalogHash":catalog});
+                            if let Ok(map)=crate::motion_snapshot::read_preview(host,&selected,entry)
+                                && let Ok(atlas)=crate::motion_snapshot::Atlas::from_core(&map){
+                                self.adventure_terrain=Some(std::sync::Arc::new(atlas))
+                            }
+                        }
                         break;
                     }
                     let Some(next)=page["nextAfterId"].as_str() else {break};

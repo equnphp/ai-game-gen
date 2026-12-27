@@ -28,6 +28,25 @@ pub(crate) fn tr(i: usize, key: &str) -> &'static str {
         .copied()
         .unwrap_or("")
 }
+// 复用已保存世界的种子、整数格障碍及版本身份，抽出从西往东的相邻区域供冒险编辑器采用。
+// 保留独立探索世界的原存档，冒险自己的角色与战利品绑定新版本。
+pub(crate) fn adventure_land(count:usize)->Result<Vec<crate::motion_snapshot::Atlas>>{
+    let mut out=Vec::new();
+    for record in catalog::list(&crate::android_entry::world_slot(false)?)?.iter().take(12){
+        let span=record.world.radius as usize*2;
+        let w=(span/count).min(128);
+        if w<12{continue}
+        let h=span.min(128);
+        let name=format!("{} · r{}",record.world.name,record.revision);
+        let key=format!("{}/{}:{}",record.world_id,record.revision,record.snapshot);
+        out.push(crate::motion_snapshot::Atlas::generate(name,key,count,w,h,|index,x,y|{
+            // 边缘划作区界，第四行是两端出入口与战斗出生点之间的安全通路。
+            x==0||y==0||x==w-1||y==h-1|| (y!=4&&sim::obstacle(&record.world,(index*w+x)as i32-(count*w/2)as i32,y as i32-(h/2)as i32))
+        })?);
+    }
+    Ok(out)
+}
+
 #[derive(Default)]
 pub(crate) struct Editor {
     form: Option<Form>,

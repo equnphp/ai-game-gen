@@ -147,7 +147,7 @@ pub struct ProgressFrame {
 pub(super) struct Rules {
     items: BTreeMap<Uuid, ItemDef>,
     growth: BTreeMap<Uuid, GrowthTable>,
-    rewards: BTreeMap<Uuid, DefeatReward>,
+    pub(super) rewards: BTreeMap<Uuid, DefeatReward>,
     gear: BTreeMap<Uuid, GearRule>,
     pickup_mm: u32,
     remedy_cooldown: u32,
@@ -535,14 +535,21 @@ impl Rules {
                 return Err(BROKEN);
             }
         }
-        if p.ledger.iter().any(|r| {
-            r.id.run != run
-                || r.id.tick > tick
-                || r.id.ordinal != u16::MAX
-                || !p.characters.contains_key(&r.id.source)
-                || !self.items.contains_key(&r.amount.item)
-                || r.amount.count == 0
-        }) {
+        // 同一角色每帧至多一笔操作，提交时按角色 ID 遍历。截断日志必须仍严格递增。
+        if p.ledger
+            .iter()
+            .zip(p.ledger.iter().skip(1))
+            .any(|(a, b)| (a.id.tick, a.id.source) >= (b.id.tick, b.id.source))
+            || p.ledger.iter().any(|r| {
+                r.id.tick == 0
+                    || r.id.run != run
+                    || r.id.tick > tick
+                    || r.id.ordinal != u16::MAX
+                    || !p.characters.contains_key(&r.id.source)
+                    || !self.items.contains_key(&r.amount.item)
+                    || r.amount.count == 0
+            })
+        {
             return Err(BROKEN);
         }
         Ok(())

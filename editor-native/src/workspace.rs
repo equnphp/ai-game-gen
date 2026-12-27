@@ -38,6 +38,13 @@ enum ApkOpenState {
 }
 
 impl Editor {
+    #[cfg(target_os="android")]
+    fn open_adventure(&mut self,proposal:Option<(Uuid,crate::motion_snapshot::recipe::Recipe)>){
+        match crate::adventure_editor::Editor::open(&self.projects_root,&self.view,proposal){
+            Ok(editor)=>self.adventure=Some(editor),
+            Err(e)=>self.notice=format!("{} · {e}",crate::adventure_copy::tr(self.map_copy.locale(),"failed"))
+        }
+    }
     /// scene3d 优先。共用二维文档的等距工程由 Core 回读创建模式。
     pub(super) fn project_dimension(&self) -> &'static str {
         if self.view.documents.iter().any(|document| document["kind"] == "scene3d") {
@@ -212,10 +219,24 @@ impl Editor {
                     });
             });
         #[cfg(gg_android_fps)]
-        if world {
-            self.world.open();
-            ui.ctx().request_repaint();
-            return;
+        if world {self.play_menu=true}
+        #[cfg(gg_android_fps)]
+        if self.play_menu {
+            let i=copy.locale();
+            let popup=egui::Modal::new(egui::Id::new("play-menu")).show(ui.ctx(),|ui|{
+                ui.set_max_width(330.);
+                design::panel_heading(ui,crate::viewport::world::tr(i,"more"));
+                if crate::adventure_editor::button(ui,crate::adventure_copy::tr(i,"title"),true){
+                    self.play_menu=false;
+                    self.open_adventure(None);
+                }
+                if crate::adventure_editor::button(ui,crate::viewport::world::tr(i,"title"),false){
+                    self.play_menu=false;
+                    self.world.open();
+                }
+            });
+            if popup.should_close(){self.play_menu=false}
+            return
         }
         if play {
             #[cfg(gg_android_fps)]
@@ -798,6 +819,15 @@ impl Editor {
         }
         let revision = format!("r{}", self.view.head);
         #[cfg(target_os="android")]
+        if !self.busy&&self.opencode_pending.is_none()&&self.opencode_unconfirmed.is_none(){
+            ui.horizontal_wrapped(|ui|{
+                if crate::adventure_editor::button(ui,crate::adventure_copy::tr(copy.locale(),"title"),false){
+                    self.open_adventure(None);
+                }
+                design::section_note(ui,crate::adventure_copy::tr(copy.locale(),"ai"));
+            });
+        }
+        #[cfg(target_os="android")]
         let stages=if self.model_candidate.is_some(){self.model_stages(ui)}else{self.range_stages(ui)};
         #[cfg(not(target_os="android"))]
         let stages = Vec::new();
@@ -868,7 +898,7 @@ impl Editor {
             return;
         }
         #[cfg(target_os = "android")]
-        if !matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
+        if crate::motion_snapshot::recipe::requested(&text)||!matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
 
             // 先核对配对授权或机内请求资格。实际外发须由模型轮次再校验，打开页面不发送。
             let grant=gamegen_editor_native::opencode_agent::android::paired(&self.projects_root,_project,&text);
@@ -907,7 +937,7 @@ impl Editor {
             return;
         };
         #[cfg(target_os="android")]
-        let method=if !creating && !matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
+        let method=if !creating && (text.as_deref().is_some_and(crate::motion_snapshot::recipe::requested)||!matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready)) {
             let Some((snapshot,catalog))=self.view.range_context.clone() else {
                 self.chat.set_input(text.unwrap_or_default());
                 return self.show_opencode_failure(&gamegen_editor_native::opencode_agent::Failure::not_submitted("OPENCODE_SNAPSHOT_UNAVAILABLE"));

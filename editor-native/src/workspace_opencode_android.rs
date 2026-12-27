@@ -167,6 +167,29 @@ impl Editor {
         self.opencode_local_session = Some(pending.local_session_id);
         self.range_candidate = None;
         self.model_candidate = None;
+        if data["proposalSchema"] == crate::motion_snapshot::recipe::schema_hash(){
+            // 只接收已按原启动号对账的当前分支，旧回执不得自动写入新版本。
+            let [user,assistant]=page.as_slice() else{return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())};
+            if user.speaker!=Speaker::User||assistant.speaker!=Speaker::Assistant||!crate::motion_snapshot::recipe::requested(&user.text){
+                return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())
+            }
+            self.opencode_unconfirmed=None;
+            self.opencode_notice=None;
+            self.chat.set_phase(ChatPhase::Consult);
+            self.chat_messages=vec![user.clone()];
+            let i=self.map_copy.locale();
+            let parsed=crate::motion_snapshot::recipe::Recipe::parse(&assistant.text);
+            if self.view.branch_id.as_deref()!=data["sourceBranch"].as_str()||
+                !self.view.range_context.as_ref().is_some_and(|(h,_)|data["sourceSnapshot"]==h.as_str()){
+                self.opencode_notice=Some(("RPG_SOURCE_CHANGED".into(),crate::adventure_copy::tr(i,"stale").into()));
+            }else if let Ok(recipe)=parsed{
+                self.chat_messages.push(ChatMessage{speaker:Speaker::Assistant,text:format!("{} · {} · {}",recipe.title,recipe.regions.join(" → "),crate::adventure_copy::tr(i,"review"))});
+                self.open_adventure(Some((original,recipe)));
+            }else{
+                self.opencode_notice=Some(("RPG_RECIPE_INVALID".into(),crate::adventure_copy::tr(i,"invalid").into()));
+            }
+            return
+        }
         if data["proposalSchema"] == crate::asset3d::schema_hash() {
             // 回读器已按原助手消息 ID 核过摘要。仅接受这个请求的一问一答及其专用任务类型。
             self.opencode_unconfirmed = None;

@@ -74,6 +74,9 @@ pub mod android_store_client;
 pub(crate) mod android_fps;
 #[cfg(any(target_os = "android", test))]
 // 手机和开发机配对共用同一份约束；按实发字节绑定，更新后不能复用旧授权。
+pub(crate) fn system_task(text:&str)->&'static str{
+    if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::TASK}else{RANGE_TASK}
+}
 pub(crate) const RANGE_TASK: &str = include_str!("opencode_session/range_task.txt");
 #[cfg(target_os = "android")]
 #[path = "opencode_session/android_store_host_probe.rs"]

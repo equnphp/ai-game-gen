@@ -97,6 +97,9 @@ impl AndroidAgentHost {
         let egress = digest(
             &encode(&json!([hash, endpoint.endpoint_hash(), endpoint.model])).map_err(fail)?,
         );
+        let proposal_schema=if crate::motion_snapshot::recipe::requested(text){
+            crate::motion_snapshot::recipe::schema_hash()
+        }else{desktop_range::SCHEMA.to_owned()};
         let plan = json!({
             "schema":"gg-android-opencode-turn-plan/1","planId":plan_id,
             "binding":{"localPrincipalId":scope.local_principal_id,"projectId":scope.project_id,
@@ -108,7 +111,7 @@ impl AndroidAgentHost {
                 "endpointHash":endpoint.endpoint_hash(),"providerId":PROVIDER,"modelId":endpoint.model,
                 "protocol":"chat_completions","egress":"external","credentialVersion":version.map(|v| v.to_string())},
             "context":{"snapshotHash":snapshot,"contextHash":hash,"schemaCatalogHash":catalog,
-                "skillVersions":[],"egressScopeHash":egress,"proposalSchemaHash":desktop_range::SCHEMA},
+                "skillVersions":[],"egressScopeHash":egress,"proposalSchemaHash":proposal_schema},
             "promptHash":digest(text.as_bytes()),"inputHash":hash,"allowedTools":[],
             "limit":limit,"expiresAtUnixMs":expires
         });

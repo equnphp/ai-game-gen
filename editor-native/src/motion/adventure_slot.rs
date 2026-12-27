@@ -21,7 +21,7 @@ pub struct AdventureSlot {
     slot: Uuid,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
     format: String,
@@ -160,39 +160,7 @@ impl AdventureSlot {
         if let Some(generation) = self.reconcile(game)? {
             return Ok(generation);
         }
-        let f = &game.frame;
-        let tick = f.movement.tick;
-        let p = f.progression.as_ref().ok_or(MISMATCH)?;
-        if !p.characters.contains_key(&self.player) || game.roster[&self.player].automatic.is_some()
-        {
-            return Err(MISMATCH);
-        }
-        if f.fighters[&self.player].hp == 0 {
-            return Err("ADVENTURE_PLAYER_DEAD");
-        }
-        if !f.adventure.projectiles.is_empty() {
-            return Err("ADVENTURE_PROJECTILE_PENDING");
-        }
-        if !f.adventure.effects.is_empty() {
-            return Err("ADVENTURE_EFFECT_PENDING");
-        }
-        if f.fighters.values().any(|s| {
-            s.action.is_some()
-                || s.impulse.is_some()
-                || s.blocking
-                || s.stunned_until > tick.saturating_add(1)
-        }) || !f.adventure.threat.is_empty()
-            || !f.adventure.targets.is_empty()
-            || f.movement
-                .members
-                .values()
-                .any(|a| matches!(a.phase, Some(PatrolPhase::Chase | PatrolPhase::Investigate)))
-        {
-            return Err("ADVENTURE_IN_COMBAT");
-        }
-        if f.movement.permit.is_some() || f.movement.occupant.is_some() {
-            return Err("ADVENTURE_PASSAGE_BUSY");
-        }
+        let tick = game.frame.movement.tick;
         let key = (self.player, self.slot);
         let latest = self.latest(game)?.map(|(row, _, _)| row);
         let current = game.saves.get(&key).map_or(0, |c| c.generation);
@@ -202,37 +170,7 @@ impl AdventureSlot {
             return Err("ADVENTURE_SAVE_STALE");
         }
         let generation = current.checked_add(1).ok_or(LIMIT_REACHED)?;
-        let checkpoint = Saved {
-            format: FORMAT.into(),
-            domain: game.domain.clone().ok_or(MISMATCH)?,
-            player: self.player,
-            slot: self.slot,
-            generation,
-            run: game.crowd.run,
-            tick,
-            poses: f
-                .movement
-                .members
-                .iter()
-                .map(|(&id, a)| {
-                    (
-                        id,
-                        [
-                            a.position[0].to_bits(),
-                            a.position[1].to_bits(),
-                            a.heading.to_bits(),
-                        ],
-                    )
-                })
-                .collect(),
-            fighters: f.fighters.clone(),
-            characters: p.characters.clone(),
-            ground: p.ground.iter().map(|(&id, &drop)| (id, drop)).collect(),
-            settlements: p.settlements.clone(),
-            ledger: p.ledger.clone(),
-            learned: f.adventure.learned.clone(),
-            points: f.adventure.points.clone(),
-        };
+        let checkpoint = Saved::capture(game, self.player, self.slot, generation)?;
         // 先用实际编码再反读校验，防止产生可写不可读的一代。
         let bytes = checkpoint.encode()?;
         let parity = (generation % 2) as usize;
@@ -270,8 +208,85 @@ impl AdventureSlot {
     }
 }
 
+#[path = "adventure_world.rs"]
+mod adventure_world;
+pub use adventure_world::AdventureWorld;
+
 impl Saved {
+    fn capture(game: &CombatSession, player: Uuid, slot: Uuid, generation: u64) -> Result<Self> {
+        let f = &game.frame;
+        let tick = f.movement.tick;
+        let p = f.progression.as_ref().ok_or(MISMATCH)?;
+        if !p.characters.contains_key(&player) || game.roster[&player].automatic.is_some() {
+            return Err(MISMATCH);
+        }
+        if f.fighters[&player].hp == 0 {
+            return Err("ADVENTURE_PLAYER_DEAD");
+        }
+        if !f.adventure.projectiles.is_empty() {
+            return Err("ADVENTURE_PROJECTILE_PENDING");
+        }
+        if !f.adventure.effects.is_empty() {
+            return Err("ADVENTURE_EFFECT_PENDING");
+        }
+        if f.fighters.values().any(|s| {
+            s.action.is_some()
+                || s.impulse.is_some()
+                || s.blocking
+                || s.stunned_until > tick.saturating_add(1)
+        }) || !f.adventure.threat.is_empty()
+            || !f.adventure.targets.is_empty()
+            || f.movement
+                .members
+                .values()
+                .any(|a| matches!(a.phase, Some(PatrolPhase::Chase | PatrolPhase::Investigate)))
+        {
+            return Err("ADVENTURE_IN_COMBAT");
+        }
+        if f.movement.permit.is_some() || f.movement.occupant.is_some() {
+            return Err("ADVENTURE_PASSAGE_BUSY");
+        }
+        Ok(Saved {
+            format: FORMAT.into(),
+            domain: game.domain.clone().ok_or(MISMATCH)?,
+            player: player,
+            slot: slot,
+            generation,
+            run: game.crowd.run,
+            tick,
+            poses: f
+                .movement
+                .members
+                .iter()
+                .map(|(&id, a)| {
+                    (
+                        id,
+                        [
+                            a.position[0].to_bits(),
+                            a.position[1].to_bits(),
+                            a.heading.to_bits(),
+                        ],
+                    )
+                })
+                .collect(),
+            fighters: f.fighters.clone(),
+            characters: p.characters.clone(),
+            ground: p.ground.iter().map(|(&id, &drop)| (id, drop)).collect(),
+            settlements: p.settlements.clone(),
+            ledger: p.ledger.clone(),
+            learned: f.adventure.learned.clone(),
+            points: f.adventure.points.clone(),
+        })
+    }
     fn rebuild(&self, game: &CombatSession) -> Result<(World, CombatFrame)> {
+        self.rebuild_local(game, false)
+    }
+    // 分区加载前已把所有区域的结算、物品和属性在同一账本上校验，不能再次按单区起点计算总经验。
+    fn rebuild_local(
+        &self,
+        game: &CombatSession,
+        world_verified: bool,
+    ) -> Result<(World, CombatFrame)> {
         if self.tick == u64::MAX
             || self.fighters.keys().ne(game.roster.keys())
             || self.learned.keys().ne(game.abilities.trees.keys())
@@ -291,13 +306,15 @@ impl Saved {
         if state.ground.len() != self.ground.len() {
             return Err(INVALID_SAVE);
         }
-        game.rules.as_ref().ok_or(MISMATCH)?.verify_checkpoint(
-            game,
-            &mut state,
-            self.run,
-            self.tick,
-            &self.fighters,
-        )?;
+        if !world_verified {
+            game.rules.as_ref().ok_or(MISMATCH)?.verify_checkpoint(
+                game,
+                &mut state,
+                self.run,
+                self.tick,
+                &self.fighters,
+            )?;
+        }
         for (&id, tree) in &game.abilities.trees {
             if tree.points(state.characters[&id].level, &self.learned[&id])? != self.points[&id] {
                 return Err(INVALID_SAVE);

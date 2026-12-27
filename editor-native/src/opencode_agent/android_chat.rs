@@ -19,12 +19,12 @@ use uuid::Uuid;
 
 const DENIED: &str = "OPENCODE_MODEL_GRANT_INVALID";
 
-// 历史单消息计划仍可恢复。双消息只认可受控靶场系统指令，不盲取末条。
+// 历史单消息计划仍可恢复。双消息按原请求选择受控任务指令，不盲取末条。
 fn user_text(input: &Value) -> Option<&str> {
     let user = match input["messages"].as_array()?.as_slice() {
         [message] => message,
         [system, message] if system["role"] == "system"
-            && system["content"] == crate::opencode_session::RANGE_TASK => message,
+            && system["content"] == crate::opencode_session::system_task(message["content"].as_str()?) => message,
         _ => return None,
     };
     (user["role"] == "user").then(|| user["content"].as_str()).flatten()

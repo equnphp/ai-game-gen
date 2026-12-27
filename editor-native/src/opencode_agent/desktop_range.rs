@@ -40,7 +40,8 @@ fn read(path: &Path, fields: &[&str]) -> Result<Value, String> {
 
 // 任务在配对前由用户明确指定。不能根据模型返回的内容切换校验器。
 fn instructions(text:&str)->&'static str {
-    if crate::asset3d::requested(text){crate::asset3d::TASK}else{RANGE_TASK}
+    if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::TASK}
+    else if crate::asset3d::requested(text){crate::asset3d::TASK}else{RANGE_TASK}
 }
 
 fn prompt(text: &str) -> String {
@@ -51,7 +52,9 @@ fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> 
     // 模型与靶场分域。换指令、换 Schema 或更换外发文字都需要重新配对。
     let actual=prompt(text);
     if actual.len()>1024{return Err(DENIED.into())}
-    let prompt_hash=if crate::asset3d::requested(text) {
+    let prompt_hash=if crate::motion_snapshot::recipe::requested(text) {
+        crate::motion_snapshot::recipe::grant_hash(&actual)
+    }else if crate::asset3d::requested(text) {
         crate::asset3d::grant_hash(&actual)
     }else{digest(actual.as_bytes())};
     let value = read(
@@ -189,7 +192,8 @@ impl AndroidAgentHost {
             .check_turn_installation(&installation)
             .map_err(denied)?;
         let binding = &installation.installed.binding;
-        let schema=if crate::asset3d::requested(text){crate::asset3d::schema_hash()}else{SCHEMA.to_owned()};
+        let schema=if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::schema_hash()}
+        else if crate::asset3d::requested(text){crate::asset3d::schema_hash()}else{SCHEMA.to_owned()};
         let input = encode(
             &json!({"messages":[{"role":"user","content":text}],"instructions":instructions(text),
             "model":PROFILE,"stream":false,"max_tokens":512}),

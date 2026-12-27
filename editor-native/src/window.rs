@@ -67,6 +67,10 @@ pub(crate) fn open(
                 #[cfg(target_os="android")]
                 model_candidate: None,
                 #[cfg(target_os="android")]
+                adventure: None,
+                #[cfg(gg_android_fps)]
+                play_menu:false,
+                #[cfg(target_os="android")]
                 reviewing_range: false,
                 opencode_notice: None,
                 scene: Default::default(),
@@ -176,6 +180,10 @@ struct Editor {
     range_candidate: Option<crate::range_adoption::Candidate>,
     #[cfg(target_os="android")]
     model_candidate: Option<crate::asset3d::review::Candidate>,
+    #[cfg(target_os="android")]
+    adventure:Option<crate::adventure_editor::Editor>,
+    #[cfg(gg_android_fps)]
+    play_menu:bool,
     #[cfg(target_os="android")]
     reviewing_range: bool,
     opencode_notice: Option<(String, String)>,
@@ -895,6 +903,20 @@ impl eframe::App for Editor {
 #[cfg(target_os = "android")]
 crate::android_entry::run_pending();
 self.receive();
+        #[cfg(target_os="android")]
+        if let Some(panel)=&mut self.adventure{
+            use crate::adventure_editor::Action;
+            let action=panel.show(ui,&self.view,self.map_copy.locale(),self.busy);
+            if !matches!(action,Action::Stay){
+                self.adventure=None;
+                if matches!(action,Action::Chat){
+                    self.go(shell::Place::Chat,ui.ctx());
+                    self.chat.set_input("RPG: ".into());
+                }
+                ui.ctx().request_repaint();
+            }
+            return
+        }
         #[cfg(gg_android_fps)]
         if self.world.active() {
             self.world.show(ui,self.render_state.as_ref(),&mut self.viewport,self.map_copy.locale());
