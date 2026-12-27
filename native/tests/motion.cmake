@@ -1,0 +1,12 @@
+# 与真实 Core 复用同一组事务源文件和运行库，不额外启动编辑器窗口。
+get_target_property(GG_MOTION_CORE_SOURCES ggcore SOURCES)
+add_executable(gg-motion-authoring-tests tests/motion_authoring_tests.cpp ${GG_MOTION_CORE_SOURCES})
+target_compile_definitions(gg-motion-authoring-tests PRIVATE GG_CORE_BUILD)
+target_include_directories(gg-motion-authoring-tests PRIVATE sdk/include "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(gg-motion-authoring-tests PRIVATE gg_repository gg_runtime)
+if(WIN32)
+  target_compile_definitions(gg-motion-authoring-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-motion-authoring-tests PRIVATE bcrypt)
+  target_link_options(gg-motion-authoring-tests PRIVATE -static)
+endif()
+add_test(NAME motion.authoring COMMAND gg-motion-authoring-tests "${CMAKE_BINARY_DIR}/motion-authoring-smoke")

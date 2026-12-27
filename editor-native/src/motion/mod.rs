@@ -1,6 +1,12 @@
 //! 普通正交地图的静态通行内核，单位为毫米。只消费已经为角色筛选过的阻挡形状。
 //! 不读取作者工程或探索种子。动态门切换时由调用方在固定步边界替换整个通行版本。
+mod controller;
+#[cfg(test)]
+mod controller_tests;
 mod geometry;
+pub use controller::{Controller, Drive, Kinematics, Progress};
+#[cfg(test)]
+mod geometry_tests;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -206,6 +212,17 @@ impl Space {
 
     /// 一次指令最多响应四个表面。碰撞后的滑行终点不能充当原路线可直达的证明。
     pub fn sweep(&self, from: Point, to: Point, radius: u32) -> Result<Motion, Error> {
+        self.sweep_with_contacts(from, to, radius, |_| {})
+    }
+
+    // 同一组接触法线用于滑动和下一步速度，不能只保留首撞后让第二面墙的法向速度复活。
+    fn sweep_with_contacts(
+        &self,
+        from: Point,
+        to: Point,
+        radius: u32,
+        mut contact: impl FnMut(Hit),
+    ) -> Result<Motion, Error> {
         if !self.fit(from, radius) || !to.into_iter().all(|x| x.is_finite() && x.abs() <= 1e9) {
             return Err(Error::InvalidInput);
         }
@@ -233,6 +250,7 @@ impl Space {
                 });
             };
             first.get_or_insert(hit);
+            contact(hit);
             // 合法的接触终点必须能实走抵达，否则精确贴边的下一段会发生漂移。
             if hit.time >= 1. && self.fit(next, radius) {
                 return Ok(Motion {

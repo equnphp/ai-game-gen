@@ -76,7 +76,7 @@ RetainedSources read_retained_sources(SnapshotReadPort& source, const Json& snap
     require(snapshot_ref.is_object() && snapshot_ref.size() == 6 && snapshot_ref == source.reference(),
             "SNAPSHOT_IDENTITY_MISMATCH");
     const auto registry = registry_from_hash(text(snapshot_ref.at("schemaCatalogHash")));
-    require(registry && includes_animation(*registry) && snapshot_ref.at("schemaCatalogHash") == binding.animation_registry_hash,
+    require(registry && animation_export_registry(*registry) && snapshot_ref.at("schemaCatalogHash") == binding.animation_registry_hash,
             "SNAPSHOT_CATALOG_UNSUPPORTED");
     require(binding.track_registry_hash == contracts::animation_track_registry_hash(),
             "ANIMATION_TRACK_REGISTRY_MISMATCH");

@@ -1,0 +1,576 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamegen:architecture:motion-space:1:flat-dev:1",
+  "title": "普通工程二维运动首档 · motion.space@1 的 body",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "entryZoneId",
+    "cellMm",
+    "tickHz",
+    "zones",
+    "actors",
+    "anchors",
+    "shapes",
+    "flows"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "entryZoneId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "cellMm": {
+      "const": 1000
+    },
+    "tickHz": {
+      "const": 60
+    },
+    "zones": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 4,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/zone"
+      }
+    },
+    "actors": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 8,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/actor"
+      }
+    },
+    "anchors": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/anchor"
+      }
+    },
+    "shapes": {
+      "type": "object",
+      "minProperties": 0,
+      "maxProperties": 512,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shape"
+      }
+    },
+    "flows": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 128,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/flow"
+      }
+    }
+  },
+  "$defs": {
+    "zone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "map",
+        "layerId",
+        "planeId",
+        "neighbors"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "map": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "type",
+            "id",
+            "scopeDocumentId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "document"
+            },
+            "type": {
+              "const": "map.definition"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "scopeDocumentId": {
+              "type": "null"
+            }
+          }
+        },
+        "layerId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "planeId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "neighbors": {
+          "enum": [
+            4,
+            8
+          ]
+        }
+      }
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "spawnId",
+        "radiusMm",
+        "heightMm",
+        "speedMmPerSec",
+        "accelMmPerSec2",
+        "brakeMmPerSec2"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "spawnId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "radiusMm": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 2000
+        },
+        "heightMm": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 4000
+        },
+        "speedMmPerSec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12000
+        },
+        "accelMmPerSec2": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120000
+        },
+        "brakeMmPerSec2": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120000
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "zoneId",
+        "xMm",
+        "zMm",
+        "yawMilliDeg",
+        "role"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "zoneId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "xMm": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128000
+        },
+        "zMm": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128000
+        },
+        "yawMilliDeg": {
+          "type": "integer",
+          "minimum": -180000,
+          "maximum": 179999
+        },
+        "role": {
+          "enum": [
+            "spawn",
+            "checkpoint",
+            "arrival"
+          ]
+        }
+      }
+    },
+    "shape": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "zoneId",
+            "xMm",
+            "zMm",
+            "enabled",
+            "visible",
+            "blocksSight",
+            "role",
+            "open",
+            "responses",
+            "defaultResponse",
+            "kind",
+            "widthMm",
+            "depthMm",
+            "yawMilliDeg"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "zoneId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "xMm": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 128000
+            },
+            "zMm": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 128000
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "blocksSight": {
+              "type": "boolean"
+            },
+            "role": {
+              "enum": [
+                "solid",
+                "gate",
+                "sensor",
+                "decor"
+              ]
+            },
+            "open": {
+              "type": "boolean"
+            },
+            "responses": {
+              "type": "object",
+              "minProperties": 1,
+              "maxProperties": 8,
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "additionalProperties": {
+                "enum": [
+                  "block",
+                  "trigger",
+                  "ignore"
+                ]
+              }
+            },
+            "defaultResponse": {
+              "enum": [
+                "block",
+                "trigger",
+                "ignore"
+              ]
+            },
+            "kind": {
+              "const": "box"
+            },
+            "widthMm": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128000
+            },
+            "depthMm": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128000
+            },
+            "yawMilliDeg": {
+              "type": "integer",
+              "minimum": -180000,
+              "maximum": 179999
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "zoneId",
+            "xMm",
+            "zMm",
+            "enabled",
+            "visible",
+            "blocksSight",
+            "role",
+            "open",
+            "responses",
+            "defaultResponse",
+            "kind",
+            "radiusMm"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "zoneId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "xMm": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 128000
+            },
+            "zMm": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 128000
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "blocksSight": {
+              "type": "boolean"
+            },
+            "role": {
+              "enum": [
+                "solid",
+                "gate",
+                "sensor",
+                "decor"
+              ]
+            },
+            "open": {
+              "type": "boolean"
+            },
+            "responses": {
+              "type": "object",
+              "minProperties": 1,
+              "maxProperties": 8,
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "additionalProperties": {
+                "enum": [
+                  "block",
+                  "trigger",
+                  "ignore"
+                ]
+              }
+            },
+            "defaultResponse": {
+              "enum": [
+                "block",
+                "trigger",
+                "ignore"
+              ]
+            },
+            "kind": {
+              "const": "circle"
+            },
+            "radiusMm": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128000
+            }
+          }
+        }
+      ]
+    },
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sourceId",
+        "actorId",
+        "event",
+        "repeat",
+        "action"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "sourceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "actorId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "event": {
+          "enum": [
+            "enter",
+            "exit",
+            "contactBegin",
+            "contactEnd"
+          ]
+        },
+        "repeat": {
+          "enum": [
+            "once",
+            "perEntry"
+          ]
+        },
+        "action": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "gateId",
+                "open"
+              ],
+              "properties": {
+                "type": {
+                  "const": "setOpen"
+                },
+                "gateId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                },
+                "open": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "anchorId"
+              ],
+              "properties": {
+                "type": {
+                  "const": "checkpoint"
+                },
+                "anchorId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "arrivalId"
+              ],
+              "properties": {
+                "type": {
+                  "const": "transfer"
+                },
+                "arrivalId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "complete"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "label"
+              ],
+              "properties": {
+                "type": {
+                  "const": "signal"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

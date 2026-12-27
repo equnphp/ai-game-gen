@@ -134,7 +134,7 @@ void validate_state(const State& state, ModelRegistry registry) {
                 const auto& components = entity.at("components");
                 require(components.contains(component), "INVALID_REFERENCE");
                 const auto& sprite = components.at(component);
-                const int version = registry == ModelRegistry::animation_2 ? 1 : 2;
+                const int version = includes_tint(registry) ? 1 : 2;
                 require(sprite.at("type") == "sprite2d" && sprite.at("schemaVersion") == version &&
                         sprite.at("enabled") == true, "INVALID_REFERENCE");
             }

@@ -1,0 +1,111 @@
+{
+  "format": "gg-motion-author-registration/1",
+  "baseRegistryHash": "sha256:610a1735717e1d8b0a65f79e0149bf6249fabdecdce8885877b46d8b5f1c8586",
+  "projectFormat": 2,
+  "coreProtocol": "1.1",
+  "semantics": "gg-motion-flat-author/1",
+  "select": "final_candidate_contains_motion_space_v1",
+  "documentKind": "motion.space",
+  "schemaVersion": 1,
+  "bodySchema": "motion-space.schema.json",
+  "bodySchemaHash": "sha256:de547ed22b378b06dafe1a8921c0f49dd152e950a01ead8ba1bcc557c20b7183",
+  "identityScope": "self.id",
+  "identities": {
+    "zones": "motion.zone",
+    "actors": "motion.actor",
+    "anchors": "motion.anchor",
+    "shapes": "motion.shape",
+    "flows": "motion.flow"
+  },
+  "references": [
+    [
+      "/entryZoneId",
+      "motion.zone",
+      "self"
+    ],
+    [
+      "/zones/{id}/map",
+      "map.definition",
+      "document"
+    ],
+    [
+      "/zones/{id}/layerId",
+      "map.layer",
+      "zone.map.id"
+    ],
+    [
+      "/zones/{id}/planeId",
+      "map.plane",
+      "zone.map.id"
+    ],
+    [
+      "/actors/{id}/spawnId",
+      "motion.anchor",
+      "self"
+    ],
+    [
+      "/anchors/{id}/zoneId",
+      "motion.zone",
+      "self"
+    ],
+    [
+      "/shapes/{id}/zoneId",
+      "motion.zone",
+      "self"
+    ],
+    [
+      "/shapes/{id}/responses/{actorId}",
+      "motion.actor",
+      "self",
+      "key"
+    ],
+    [
+      "/flows/{id}/sourceId",
+      "motion.shape",
+      "self"
+    ],
+    [
+      "/flows/{id}/actorId",
+      "motion.actor",
+      "self"
+    ],
+    [
+      "/flows/{id}/action/gateId",
+      "motion.shape",
+      "self",
+      "setOpen"
+    ],
+    [
+      "/flows/{id}/action/anchorId",
+      "motion.anchor",
+      "self",
+      "checkpoint"
+    ],
+    [
+      "/flows/{id}/action/arrivalId",
+      "motion.anchor",
+      "self",
+      "transfer"
+    ]
+  ],
+  "mutationPaths": {
+    "set": [
+      "/name",
+      "/entryZoneId",
+      "/zones/{id}",
+      "/actors/{id}",
+      "/anchors/{id}",
+      "/shapes/{id}",
+      "/flows/{id}"
+    ],
+    "remove": [
+      "/zones/{id}",
+      "/actors/{id}",
+      "/anchors/{id}",
+      "/shapes/{id}",
+      "/flows/{id}"
+    ]
+  },
+  "devProfile": "gg-android-motion-flat-dev-1",
+  "shipping": false
+}

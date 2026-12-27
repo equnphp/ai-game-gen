@@ -1,4 +1,6 @@
 // 仅白名单字段可以编辑；extensions只保存语义值，永不执行。
+#include "core/document/motion_model.hpp"
+#include "core/document/motion_registry.hpp"
 #include "core/document/document.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/model_v2.hpp"
@@ -169,6 +171,7 @@ void validate_state(const State& s, const std::string& settings_id,ModelRegistry
     // C 的几何及资源规则依赖完整候选，须等全局身份和引用全部解析完再执行。
     if(registry==ModelRegistry::fps_rules)fps_rules::validate_links(s);
     if(includes_maps(registry))map_model::validate_state(s);
+    if(registry==ModelRegistry::motion)motion_registry::validate_links(s);
     if(includes_animation(registry))animation_model::validate_state(s,registry);
 }
 void apply_operations(State& s, const Json& operations) {
@@ -177,6 +180,10 @@ void apply_operations(State& s, const Json& operations) {
         if (kind == "create_document") {
             require(!s.documents.contains(id), "INVALID_REFERENCE");
             Document document{id,"",text(op.at("documentKind")),"",op.at("schemaVersion").get<int>(),op.at("body")};
+            if(document.kind=="motion.space") {
+                require(motion_model::supports(document) && motion_registry::bound_hash(),"UNSUPPORTED_SCHEMA");
+                require(s.format==2,"FORMAT_UPGRADE_REQUIRED");
+            }
             if(fps_rules::supports(document))fps_rules::validate(document);
             if(scene3d_model::supports(document)) {
                 require(scene3d_model::available() && s.format==2,"UNSUPPORTED_SCHEMA");

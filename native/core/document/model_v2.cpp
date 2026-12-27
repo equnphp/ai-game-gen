@@ -1,4 +1,6 @@
 // Schema决定结构，领域规则另外校验；extensions不参与引用扫描或可执行语义。
+#include "core/document/motion_model.hpp"
+#include "core/document/motion_registry.hpp"
 #include "core/document/model_v2.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/scene3d_model.hpp"
@@ -121,6 +123,11 @@ const std::string& registry_hash(ModelRegistry registry) {
         }();
         return identity;
     }
+    if(registry==ModelRegistry::motion) {
+        const auto& identity=motion_registry::bound_hash();
+        require(identity.has_value(),"UNSUPPORTED_SCHEMA");
+        return *identity;
+    }
     if(includes_animation(registry)) {
         const auto& value=registry==ModelRegistry::animation_2
             ? animation_registry::bound_tint_registry_hash() : animation_registry::bound_registry_hash();
@@ -147,6 +154,7 @@ ModelRegistry active_author_registry() {
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(digest==registry_hash(ModelRegistry::public_offline))return ModelRegistry::public_offline;
     if(const auto& animation=animation_registry::bound_registry_hash();animation && digest==*animation)return ModelRegistry::animation_1;
+    if(const auto& motion=motion_registry::bound_hash();motion && digest==*motion)return ModelRegistry::motion;
     if(const auto& tint=animation_registry::bound_tint_registry_hash();tint && digest==*tint)return ModelRegistry::animation_2;
     // 三条 scene3d 注册（现行与两条历史行）都识别为 scene3d；写入恒取现行哈希（registry_hash）。
     if(scene3d_model::available() && digest==fps_rules::identity())return ModelRegistry::fps_rules;
@@ -175,8 +183,9 @@ bool component_container(const Document& doc) {
 ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
     const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d || includes_animation(generation);
     // 组件即使停用也选动画注册；未登记的 3D 混合状态不能写入。
-    bool animation=false, tint=false, scene3d=false, fps=false;
+    bool animation=false, tint=false, scene3d=false, fps=false, motion=false;
     for(const auto& [id,doc]:state.documents) {
+        motion |= motion_model::supports(doc);
         animation |= animation_model::supports(doc);
         tint |= animation_model::has_tint_track(doc);
         fps |= fps_rules::supports(doc);
@@ -200,6 +209,11 @@ ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
         }
     }
     require(!((animation || tint) && scene3d),"UNSUPPORTED_SCHEMA");
+    // 以完整候选选最小行。首建和末删只影响新快照，不改变原提案锁住的基版。
+    if(motion) {
+        require(state.format==2 && !scene3d && !fps,"UNSUPPORTED_SCHEMA");
+        return ModelRegistry::motion;
+    }
     if(fps) {
         require(scene3d && state.format==2,"INVALID_REFERENCE");
         return ModelRegistry::fps_rules;
@@ -388,7 +402,7 @@ void scene_rules(const Document& doc,ModelRegistry registry) {
             require(c.at("id") == component.key(), "INVALID_REFERENCE");
             const auto type = text(c.at("type"));
             const auto& data = c.at("data");
-            const bool multiple_sprites=registry==ModelRegistry::animation_2 && doc.kind=="scene" &&
+            const bool multiple_sprites=includes_tint(registry) && doc.kind=="scene" &&
                 doc.schema==2 && type=="sprite2d" && c.at("schemaVersion")==1;
             if (type != "graph.behavior" && type != "audio.source" && type != "physics.collider2d" &&
                 type != "animation.player" && !multiple_sprites)
@@ -435,9 +449,14 @@ void scene_rules(const Document& doc,ModelRegistry registry) {
     }
 }
 }
-bool registered_model(const Document& doc) { return fps_rules::supports(doc) || scene3d_model::supports(doc) || animation_model::supports(doc) || descriptor(doc) != nullptr; }
+bool registered_model(const Document& doc) { return motion_model::supports(doc) || fps_rules::supports(doc) || scene3d_model::supports(doc) || animation_model::supports(doc) || descriptor(doc) != nullptr; }
 void validate_model(const Document& doc,ModelRegistry registry) {
     require(uuid(doc.id) && registered_model(doc), "UNSUPPORTED_SCHEMA");
+    if(motion_model::supports(doc)) {
+        require(registry==ModelRegistry::motion && motion_registry::bound_hash(),"UNSUPPORTED_SCHEMA");
+        motion_model::validate(doc);
+        return;
+    }
     if(fps_rules::supports(doc)) {
         require(registry==ModelRegistry::fps_rules && scene3d_model::available(),"UNSUPPORTED_SCHEMA");
         fps_rules::validate(doc); return;
@@ -498,6 +517,7 @@ void validate_model(const Document& doc,ModelRegistry registry) {
 }
 std::vector<ObjectIdentity> model_identities(const Document& doc) {
     if(scene3d_model::supports(doc))return scene3d_model::identities(doc);
+    if(motion_model::supports(doc))return motion_model::identities(doc);
     if(map_model::supports(doc))return map_model::identities(doc);
     std::vector<ObjectIdentity> output;
     auto collect = [&](const Json& map, const std::string& kind, const std::string& type) {
@@ -523,6 +543,7 @@ std::vector<Reference> model_references(const Document& doc) {
     if(scene3d_model::supports(doc))return scene3d_model::references(doc);
     if(animation_model::supports(doc))return animation_model::references(doc);
     if(export_config(doc))return {{"/entryScene","document",text(doc.body.at("entryScene").at("id")),"scene",""}};
+    if(motion_model::supports(doc))return motion_model::references(doc);
     if(map_model::supports(doc))return map_model::references(doc);
     std::vector<Reference> output;
     if(doc.kind=="graph" && doc.schema==2) {
@@ -557,6 +578,7 @@ std::vector<std::string> model_field_path(const Document& doc, const std::string
         require(!remove && path.starts_with("/") && std::find(keys.begin(),keys.end(),path.substr(1))!=keys.end(),"INVALID_PATH");
         return {path.substr(1)};
     }
+    if(motion_model::supports(doc))return motion_model::field_path(doc,path,remove);
     if(map_model::supports(doc))return map_model::field_path(doc,path,remove);
     require(!path.empty() && path.front() == '/', "INVALID_PATH");
     const bool graph2 = doc.kind == "graph" && doc.schema == 2;
@@ -618,6 +640,7 @@ void mutable_paths(const Json& input,const Json& root,const std::string& prefix,
 }
 }
 Json describe_model(const std::string& kind,int version) {
+    if(kind=="motion.space" && version==1)return motion_registry::describe();
     if(kind=="scene3d.fps_rules" && version==1 && scene3d_model::available())return fps_rules::describe();
     if(kind=="scene3d" && version==1)return scene3d_model::describe();
     if(kind=="asset.metadata" && version==1)return {{"kind",kind},{"schemaVersion",1},{"namespace","asset_metadata"},
@@ -700,6 +723,11 @@ Json list_models(const Json& params) {
         after=text(cursor.at("key"));
     }
     std::map<std::string,Json> entries;
+    if(motion_registry::bound_hash()) {
+        auto item=motion_registry::describe();
+        item.erase("schemaJson");
+        entries.emplace("motion.space@1",std::move(item));
+    }
     auto graph2=describe_model("graph",2);graph2.erase("schemaJson");entries.emplace("graph@2",std::move(graph2));
     if(scene3d_model::available()) {
         auto scene3d=describe_model("scene3d",1);scene3d.erase("schemaJson");

@@ -1,0 +1,191 @@
+//! 普通地图的固定版本通行诊断。只接 Core 的快照回读，不能作为运行或导出票据。
+use crate::{
+    core_host::CoreHost,
+    map_adoption::{MOTION_CATALOG, check_catalog},
+    request,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+#[path = "motion/projection.rs"]
+mod projection;
+#[cfg(test)]
+#[path = "motion/readback_tests.rs"]
+mod readback_tests;
+#[cfg(test)]
+#[path = "motion/response_tests.rs"]
+mod response_tests;
+#[path = "motion/terrain.rs"]
+mod terrain;
+pub use projection::{ActorSpace, StaticMap};
+
+const INVALID: &str = "MOVE_SNAPSHOT_MISMATCH";
+const MISSING: &str = "MOVE_CAPABILITY_MISSING";
+const REF_KEYS: [&str; 6] = [
+    "snapshotId",
+    "projectId",
+    "branchId",
+    "headRevision",
+    "manifestHash",
+    "schemaCatalogHash",
+];
+
+fn identity(value: &Value) -> Result<&str, &'static str> {
+    let s = value.as_str().ok_or(INVALID)?;
+    let uuid = Uuid::parse_str(s).map_err(|_| INVALID)?;
+    if uuid.get_version_num() != 4 || uuid.to_string() != s {
+        return Err(INVALID);
+    }
+    Ok(s)
+}
+
+fn digest(value: &Value) -> Result<String, &'static str> {
+    let mut ordered = value.clone();
+    ordered.sort_all_objects();
+    let bytes = serde_json::to_vec(&ordered).map_err(|_| INVALID)?;
+    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+}
+
+/// 在工作线程读取已经选定的快照。另持有短期预览租约，不释放调用者的租约。
+pub fn read_preview(
+    host: &mut CoreHost,
+    selected: &Value,
+    entry: &str,
+) -> Result<StaticMap, String> {
+    let project = identity(&selected["projectId"])?;
+    let snapshot = identity(&selected["snapshotId"])?;
+    check_catalog(host, project, &json!(MOTION_CATALOG))?;
+    let lock = request(
+        host,
+        "snapshot.retain",
+        Some(project),
+        None,
+        json!({"snapshotId":snapshot,"purpose":"preview"}),
+    )?;
+    let consumer = identity(&lock["consumerId"])?;
+    let result = read_locked(selected, &lock, entry, |id| {
+        request(
+            host,
+            "document.read",
+            Some(project),
+            None,
+            json!({"documentId":id,"snapshotId":snapshot}),
+        )
+    });
+    // 正文读取或投影出错也必须释放本次 retain，不能把失联的租约报作完成。
+    let released = request(
+        host,
+        "snapshot.release",
+        Some(project),
+        None,
+        json!({"consumerId":consumer}),
+    )?;
+    if released["released"] != true {
+        return Err("MOVE_PREVIEW_RELEASE_FAILED".into());
+    }
+    result
+}
+
+fn read_locked(
+    selected: &Value,
+    lock: &Value,
+    entry: &str,
+    mut read: impl FnMut(&str) -> Result<Value, String>,
+) -> Result<StaticMap, String> {
+    if lock["manifestFormat"] != 2
+        || lock["schemaCatalogHash"] != MOTION_CATALOG
+        || REF_KEYS.iter().any(|k| lock[*k] != selected[*k])
+    {
+        return Err(INVALID.into());
+    }
+    for key in ["projectId", "branchId", "snapshotId"] {
+        identity(&lock[key])?;
+    }
+    let rev = lock["headRevision"].as_str().ok_or(INVALID)?;
+    if !rev.parse::<u64>().is_ok_and(|n| n.to_string() == rev)
+        || !lock["manifestHash"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .is_some_and(|h| {
+                h.len() == 64
+                    && h.bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            })
+    {
+        return Err(INVALID.into());
+    }
+
+    // 只从当前快照的原件发现依赖。压入队列前核对 ID，拒绝跨修订、混入其它正文或重复引用。
+    let mut queue = vec![(entry.to_owned(), "motion.space")];
+    let mut docs = BTreeMap::new();
+    let mut total = 0usize;
+    while let Some((id, kind)) = queue.pop() {
+        if docs.contains_key(&id) {
+            return Err(INVALID.into());
+        }
+        identity(&json!(id))?;
+        let row = read(&id)?;
+        if row["documentId"] != id
+            || row["revision"] != rev
+            || row["schemaVersion"] != 1
+            || row["kind"] != kind
+            || !row["body"].is_object()
+        {
+            return Err(INVALID.into());
+        }
+        identity(&row["versionId"])?;
+        let body = &row["body"];
+        // 单次诊断不跨过原 Core 文档预算。对非整数浮点写法不能复原原文时保守拒绝。
+        let bytes = serde_json::to_vec(body).map_err(|_| INVALID)?;
+        total = total.checked_add(bytes.len()).ok_or(MISSING)?;
+        if bytes.len() > 1_048_576 || total > 32 * 1_048_576 {
+            return Err(MISSING.into());
+        }
+        if row["contentHash"] != digest(body)? {
+            return Err(INVALID.into());
+        }
+        match kind {
+            "motion.space" => {
+                for zone in body["zones"].as_object().ok_or(INVALID)?.values() {
+                    queue.push((identity(&zone["map"]["id"])?.to_owned(), "map.definition"));
+                }
+            }
+            "map.definition" => {
+                queue.push((
+                    identity(&body["navigation"]["id"])?.to_owned(),
+                    "map.navigation",
+                ));
+                for chunk in body["chunks"].as_array().ok_or(INVALID)? {
+                    queue.push((identity(&chunk["id"])?.to_owned(), "map.chunk"));
+                }
+            }
+            _ => {}
+        }
+        docs.insert(id, row);
+    }
+    let mut snapshot_ref = json!({});
+    for k in REF_KEYS {
+        snapshot_ref[k] = lock[k].clone();
+    }
+    let mut documents = Vec::with_capacity(docs.len());
+    for row in docs.values() {
+        let mut source = json!({});
+        for k in [
+            "documentId",
+            "kind",
+            "schemaVersion",
+            "versionId",
+            "contentHash",
+        ] {
+            source[k] = row[k].clone();
+        }
+        documents.push(source);
+    }
+    let hash = digest(
+        &json!({"snapshotRef":snapshot_ref,"entryDocumentId":entry,"documents":documents,"assets":[]}),
+    )?;
+    let borrowed = docs.iter().map(|(id, doc)| (id.as_str(), doc)).collect();
+    Ok(projection::build(hash, entry, &borrowed)?)
+}

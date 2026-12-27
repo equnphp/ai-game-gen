@@ -30,6 +30,7 @@ mod map_draft_store;
 mod map_preview;
 // 普通地图按角色体型计算通行；已发布的 RPG、独立探索仍保留各自的路线规则。
 pub mod motion;
+pub mod motion_snapshot;
 pub mod navigation;
 mod map_workspace;
 mod png;

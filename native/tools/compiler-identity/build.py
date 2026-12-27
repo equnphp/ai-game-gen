@@ -193,6 +193,8 @@ class Build:
         self.compiler = Path(self.cfg["compiler"]).resolve(strict=True)
         self.python = Path(sys.executable).resolve(strict=True)
         cache = (self.build / "CMakeCache.txt").read_text(encoding="utf-8")
+        # 可选作者事务测试也会进入同一 Ninja 依赖库。登记实际动作，不能忽略测试目录。
+        self.motion_tests = bool(re.search(r"^GG_BUILD_MOTION_TESTS:[^=]+=(ON|1|YES|TRUE)$", cache, re.M | re.I))
         enabled = re.search(r"^GG_BUILD_ENGINE3D:[^=]+=(.*)$", cache, re.M)
         self.jolt_root = None
         self.sprite_anim_dev = False
@@ -367,6 +369,14 @@ class Build:
                     # 第三方依赖例外只允许Jolt目标；仓库自有代码仍必须使用C++20。
                     require(jolt_compile, "Unregistered compiler option: -std=c++17")
                     continue
+                if arg == "-fPIE":
+                    # NDK 为设备测试可执行文件生成位置无关代码，不改变共享库的选项范围。
+                    output = Path(args[args.index("-o") + 1]) if "-o" in args[:-1] else Path()
+                    require(self.motion_tests and compile_mode and self.cfg["platform"] == "android-arm64-v8a"
+                            and output.suffix == ".o" and (self.build / output).resolve().is_relative_to(
+                                self.build / "CMakeFiles/gg-motion-authoring-tests.dir"),
+                            "Unregistered compiler option: -fPIE")
+                    continue
                 if arg == "-include":
                     include = next(tokens, "")
                     require(jolt_compile and include == "type_traits",
@@ -451,6 +461,8 @@ class Build:
             self.tool(self.catalog)
         self.tool(self.cmd)
         targets = ["ggartifact", "ggcore"]
+        if self.motion_tests:
+            targets.append("gg-motion-authoring-tests")
         if self.jolt_root is not None:
             # 开发库与测试也进入真实动作闭包，不能只登记包而漏掉Jolt编译参数。
             targets.extend(["gg_engine3d", "gg-engine3d-tests", "gg-engine3d-authoring-tests", "gg-engine3d-asset-tests", "gg-engine3d-playtest-tests"])
@@ -492,6 +504,8 @@ class Build:
             names.extend(["libJolt.a", "libgg_engine3d.a", "gg-engine3d-tests.exe", "gg-engine3d-authoring-tests.exe", "gg-engine3d-asset-tests.exe", "gg-engine3d-playtest-tests.exe"])
         if self.sprite_anim_dev:
             names.extend(["gg-sprite-anim-dev.exe", "gg-sprite-anim-dev-tests.exe"])
+        if self.motion_tests:
+            names.append("gg-motion-authoring-tests" + (".exe" if self.cfg["platform"] == "windows-x64" else ""))
         require(compiler_build.encode("ascii") in (self.build / names[1]).read_bytes(),
                 "Artifact did not embed this compiler input identity")
         known = {item["logicalPath"] for item in identity["sourceFiles"]}

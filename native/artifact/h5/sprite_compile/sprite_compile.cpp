@@ -223,7 +223,7 @@ static Output compile_scene(SnapshotReadPort& source, const std::string& setting
     checkpoint();
     require(source.purpose() == "game_export", "SNAPSHOT_CONSUMER_INVALID");
     const auto registry = registry_from_hash(text(source.reference().at("schemaCatalogHash")));
-    require(registry && (author ? includes_animation(*registry) : *registry == ModelRegistry::public_offline),
+    require(registry && (author ? animation_export_registry(*registry) : *registry == ModelRegistry::public_offline),
             "SNAPSHOT_CATALOG_UNSUPPORTED");
     require(content_hash(binding.profile_hash) && content_hash(binding.cooker_build), "COOK_BINDING_MISMATCH");
     validate_state(source.state(), settings_id, *registry);

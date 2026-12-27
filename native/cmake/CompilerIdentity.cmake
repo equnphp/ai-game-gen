@@ -69,4 +69,7 @@ add_dependencies(ggartifact gg_compiler_identity)
 add_custom_target(gg_compiler_identity_verify
   COMMAND ${GG_IDENTITY_COMMAND} verify "${CMAKE_CURRENT_BINARY_DIR}/generated/compiler-configuration.json"
   DEPENDS ggartifact ggcore gg_sqlite VERBATIM)
+if(TARGET gg-motion-authoring-tests)
+  add_dependencies(gg_compiler_identity_verify gg-motion-authoring-tests)
+endif()
 add_dependencies(gg_native_inventory gg_compiler_identity_verify)

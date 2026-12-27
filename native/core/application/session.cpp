@@ -1,6 +1,8 @@
 // 摘要使用既有text校验后比较，不依赖JSON到std::string的隐式转换。
 // 只有COMMIT成功后返回持久化收据；历史通过版本指针切换保留旧正文。
 #include "core/application/session.hpp"
+#include "core/document/motion_model.hpp"
+#include "core/document/motion_registry.hpp"
 #include "core/document/map_model.hpp"
 #include "core/document/model_v2.hpp"
 #include "core/document/scene3d_model.hpp"
@@ -149,7 +151,7 @@ const std::string& Session::author_registry_hash() const {
     if(format_==2 && is_open()) {
         const auto state=const_cast<Session*>(this)->load_state();
         const auto generation=minimum_registry(state);
-        if(generation==ModelRegistry::scene3d || generation==ModelRegistry::fps_rules)
+        if(generation==ModelRegistry::scene3d || generation==ModelRegistry::fps_rules || generation==ModelRegistry::motion)
             return registry_hash(generation);
     }
     return registry_hash(format_==2?active_author_registry():ModelRegistry::legacy);
@@ -194,7 +196,8 @@ void Session::open_metadata() {
         if (!known_document(d)) known = false;
         else if (registered_model(d)) {
             // 未安装的组件/节点或未来闭合字段只读保留，不能通过打开工程抹掉原文。
-            try {validate_model(d,d.kind=="scene3d.fps_rules"?ModelRegistry::fps_rules:
+            try {validate_model(d,d.kind=="motion.space"?ModelRegistry::motion:
+                                  d.kind=="scene3d.fps_rules"?ModelRegistry::fps_rules:
                 scene3d_model::supports(d)?ModelRegistry::scene3d:active_author_registry());}catch(const Error&){known=false;}
         }
     }
@@ -493,6 +496,7 @@ Json Session::query(const Json& r, const Control&) {
             d=load_version(id,text(store_.scalar("SELECT version_id FROM document_heads WHERE document_id=?", {id})));
         }
         // 未绑定 C 的构建可枚举只读工程中的文档，但不能把 C 正文作为已支持模型返回。
+        if(d.kind=="motion.space")require(motion_model::supports(d) && motion_registry::bound_hash(),"UNSUPPORTED_SCHEMA");
         if(map_model::supports(d))require(includes_maps(active_author_registry()),"UNSUPPORTED_SCHEMA");
         if(scene3d_model::supports(d))require(scene3d_model::available(),"UNSUPPORTED_SCHEMA");
         const auto author_registry=active_author_registry();

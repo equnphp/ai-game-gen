@@ -112,6 +112,29 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/animation-registry.preimage.json"
   "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/tint-core-registration.json"
   "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/animation/tint-core-registry.preimage.json")
+# 运动作者注册只读仓库内的机器输入。原字节不一致时不能用旧摘要解释新语义。
+set(GG_MOTION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/core/schema/motion")
+# file(READ) 可能转换换行。先核原始文件字节，不能把被改写的合同按旧身份装入。
+function(gg_read_motion_input filename digest variable)
+  set(path "${GG_MOTION_DIR}/${filename}")
+  set(content "")
+  if(EXISTS "${path}")
+    file(SHA256 "${path}" actual)
+    if(actual STREQUAL digest)
+      file(READ "${path}" content)
+    endif()
+  endif()
+  if(NOT content)
+    message(WARNING "motion.space disabled: unbound input ${filename}")
+  endif()
+  set(${variable} "${content}" PARENT_SCOPE)
+endfunction()
+gg_read_motion_input(motion-space.schema.json de547ed22b378b06dafe1a8921c0f49dd152e950a01ead8ba1bcc557c20b7183 GG_MOTION_SCHEMA)
+gg_read_motion_input(registration.json 1309100efb806b94648d1a4fe5b418d9d35a419c829c21bafc04db53526797dd GG_MOTION_REGISTRATION)
+gg_read_motion_input(motion-registry.preimage.json cd2acbb864af9922b349c081a319c0fe5a9bcabd33ea6ca8a52c570459dfff75 GG_MOTION_REGISTRY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${GG_MOTION_DIR}/motion-space.schema.json" "${GG_MOTION_DIR}/registration.json"
+  "${GG_MOTION_DIR}/motion-registry.preimage.json")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/sprite-host.schema.json" GG_SPRITE_HOST)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json" GG_AUDIO_HOST)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/audio-host.schema.json")
@@ -261,6 +284,7 @@ if(GG_HOST_TOOLS_ONLY)
 endif()
 # 两个native入口复用同一作者模型/仓储，不复制迁移或快照读取逻辑。
 add_library(gg_repository STATIC
+  core/document/motion_registry.cpp core/document/motion_model.cpp
   core/document/document.cpp core/document/model_v2.cpp core/document/map_model.cpp core/document/map_state.cpp core/document/scene3d_model.cpp
   core/storage/sqlite/store.cpp core/storage/sqlite/repository.cpp core/document/animation_model.cpp core/document/animation_registry.cpp
   core/assets/logical_path.cpp core/assets/metadata.cpp)
@@ -314,6 +338,11 @@ else()
   target_link_libraries(ggcore PRIVATE Threads::Threads)
   target_link_options(ggcore PRIVATE "-Wl,--exclude-libs,ALL")
   target_link_options(ggartifact PRIVATE "-Wl,--exclude-libs,ALL")
+endif()
+option(GG_BUILD_MOTION_TESTS "Build local motion authoring transaction tests" OFF)
+if(GG_BUILD_MOTION_TESTS)
+  enable_testing()
+  include(tests/motion.cmake)
 endif()
 option(GG_BUILD_DRIVER "Build the explicit, non-GUI SDK client" OFF)
 # Godot 场景写出器可单独构建，旧 Artifact 编译入口保留自己的固定 profile。

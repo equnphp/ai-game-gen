@@ -32,9 +32,17 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d, animation_1, animation_2, fps_rules };
-inline bool includes_animation(ModelRegistry registry) {
+enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d, animation_1, animation_2, fps_rules, motion };
+// 运动子表继承多精灵和染色能力。原动画快照仍按登记代次读取。
+inline bool includes_tint(ModelRegistry registry) {
+    return registry == ModelRegistry::animation_2 || registry == ModelRegistry::motion;
+}
+// 旧动画导出器只接受已实际实现的两个快照档，不可随作者表的继承自动扩档。
+inline bool animation_export_registry(ModelRegistry registry) {
     return registry == ModelRegistry::animation_1 || registry == ModelRegistry::animation_2;
+}
+inline bool includes_animation(ModelRegistry registry) {
+    return registry == ModelRegistry::animation_1 || includes_tint(registry);
 }
 inline bool includes_maps(ModelRegistry registry) {
     return registry == ModelRegistry::text_map || registry == ModelRegistry::project_export || registry == ModelRegistry::public_offline || registry == ModelRegistry::scene3d || registry == ModelRegistry::fps_rules || includes_animation(registry);
@@ -44,7 +52,8 @@ ModelRegistry active_author_registry();
 std::optional<ModelRegistry> registry_from_hash(std::string_view digest);
 void validate_document(const Document& document,ModelRegistry registry);
 inline void validate_document(const Document& document) {
-    validate_document(document,document.kind=="scene3d.fps_rules"?ModelRegistry::fps_rules:
+    validate_document(document,document.kind=="motion.space"?ModelRegistry::motion:
+                       document.kind=="scene3d.fps_rules"?ModelRegistry::fps_rules:
                        document.kind=="scene3d"?ModelRegistry::scene3d:active_author_registry());
 }
 void validate_state(const State& state, const std::string& settings_id,ModelRegistry registry);

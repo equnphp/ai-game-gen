@@ -1,5 +1,5 @@
 //! 从采用回执锁定的工程版本读取全部地形。可交互标记属于本次试玩，不能进入工程地形回执。
-use super::{AdoptionState, Observation, Scope, inspect, operations, supports_catalog};
+use super::{AdoptionState, MOTION_CATALOG, Observation, Scope, check_catalog, inspect, operations, supports_catalog};
 use crate::{
     core_host::CoreHost,
     map_draft_store::Store,
@@ -139,6 +139,10 @@ pub(crate) fn capture(
         {
             return Err(MISMATCH.into());
         }
+        if lock["schemaCatalogHash"] == MOTION_CATALOG {
+            // 快照的子注册必须回查实际目录，不能仅凭允许列表中的哈希启动试玩。
+            check_catalog(host, project, &lock["schemaCatalogHash"])?;
+        }
         let cells = decode(&draft, &ops, documents, head, |id| {
             request(
                 host,
@@ -149,9 +153,13 @@ pub(crate) fn capture(
             )
         })?;
         // 工作线程读到末尾再核一次，抵御另一窗口换稿或更新工程头。
-        if store.load(scope)?.is_none_or(|(_, hash)| hash != *token)
-            || request(host, "project.read", Some(project), None, json!({}))?["headRevision"]
-                != *head
+        if store.load(scope)?.is_none_or(|(_, hash)| hash != *token) {
+            return Err(MISMATCH.into());
+        }
+        let latest = request(host, "project.read", Some(project), None, json!({}))?;
+        if latest["headRevision"] != *head
+            || (lock["schemaCatalogHash"] == MOTION_CATALOG
+                && latest["schemaCatalogHash"] != lock["schemaCatalogHash"])
         {
             return Err(MISMATCH.into());
         }
