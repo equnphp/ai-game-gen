@@ -12,6 +12,8 @@ use crate::{
 use eframe::egui::{self, RichText, Ui, vec2};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+#[path = "light_preview.rs"]
+mod light_preview;
 #[path = "adventure_play.rs"]
 mod play;
 
@@ -49,6 +51,7 @@ pub(crate) struct Editor {
     confirm_leave: bool,
     notice: String,
     run: Option<play::Run>,
+    preview_light: light_preview::Preview,
 }
 pub(super) fn button(ui: &mut Ui, text: &str, primary: bool) -> bool {
     ui.add(
@@ -263,6 +266,7 @@ impl Editor {
             notice: String::new(),
             confirm_leave: false,
             run: None,
+            preview_light: light_preview::Preview::default(),
         })
     }
     fn current(&self, v: &Snapshot) -> bool {
@@ -331,7 +335,13 @@ impl Editor {
                 &v.recipe,
             )
         };
-        self.run = Some(play::Run::new(world, recipe.clone(), preview, self.base));
+        self.run = Some(play::Run::new(
+            world,
+            recipe.clone(),
+            preview,
+            self.base,
+            self.preview_light,
+        ));
         Ok(())
     }
     pub(crate) fn show(&mut self, ui: &mut Ui, view: &Snapshot, i: usize, busy: bool) -> Action {
@@ -552,6 +562,9 @@ impl Editor {
                                     });
                                 }
                                 fields(ui, &mut self.draft, self.tab, i);
+                                if self.tab == 0 {
+                                    self.preview_light.controls(ui, i);
+                                }
                                 if self
                                     .terrain
                                     .as_ref()

@@ -12,6 +12,9 @@ use super::{
 use std::{collections::BTreeMap, sync::Arc};
 
 type V = [f32; 3];
+/// 探索世界的线性 RGB 环境光；渲染侧应在色调映射前读取，避免重复叠加旧环境项。
+pub const AMBIENT_LINEAR: V = [0.18, 0.20, 0.24];
+
 pub fn y(spec: &Spec, x: f32, z: f32) -> f32 {
     // 与地表相同的两组三角面，角色脚点不在不同的曲面上插值。
     let (a, b) = (x.floor(), z.floor());
@@ -313,6 +316,19 @@ impl Landscape {
                     .push((pos, [1., 0.66, 0.09], 2.5, slot))
             }
         }
+        if matches!(g.spec.view, View::Iso | View::Third)
+            && self.scene.presentation.lights.len() < 4
+        {
+            // 跟随已提交角色足点，排在原有目标灯之后；无真实发光网格，不借用角色或目标槽位。
+            // 渲染器只绘制 MAX_SLOTS 内的对象，因此此值不会误标自发光归属。
+            let no_emitter = super::super::draw::MAX_SLOTS as usize;
+            self.scene.presentation.lights.push((
+                [x, y(&g.spec, x, z) + 1.8, z],
+                [1., 0.91, 0.78],
+                2.,
+                no_emitter,
+            ));
+        }
     }
 }
 // 同一 Y 轴约定下，屏幕右和屏幕下分别是两条正交的地面轴。
@@ -374,6 +390,34 @@ mod tests {
                         .any(|o| o.shape.mesh().unwrap().positions.contains(&p))
                 )
             }
+        }
+    }
+
+    #[test]
+    fn following_light_uses_free_slot_and_tracks_committed_foot() {
+        for view in [View::Iso, View::Third] {
+            let mut spec = super::super::data::fixture();
+            spec.view = view;
+            let mut game = Sim::new(spec, Default::default()).unwrap();
+            game.goals = vec![(1, 1), (3, 1), (5, 1), (7, 1), (9, 1)];
+            let mut land = Landscape::default();
+            land.pose(&game);
+            assert_eq!(land.scene.presentation.lights.len(), 4);
+            assert!(land.scene.presentation.lights.iter().all(|light| light.3 < super::super::super::draw::MAX_SLOTS as usize));
+            game.state.collected.extend([0, 1]);
+            land.pose(&game);
+            let lights = &land.scene.presentation.lights;
+            assert_eq!(lights.len(), 4);
+            let follow = *lights.last().unwrap();
+            assert_eq!(follow.3, super::super::super::draw::MAX_SLOTS as usize);
+            assert_eq!(follow.0, [game.state.pos[0], y(&game.spec, game.state.pos[0], game.state.pos[1]) + 1.8, game.state.pos[1]]);
+            assert!(lights[..3].iter().all(|light| light.3 < super::super::super::draw::MAX_SLOTS as usize));
+            let original_goals = lights[..3].to_vec();
+            game.state.pos = [1., 0.];
+            land.pose(&game);
+            assert_eq!(&land.scene.presentation.lights[..3], original_goals.as_slice());
+            assert_eq!(land.scene.presentation.lights[3].0[0], 1.);
+            assert_eq!(land.scene.presentation.lights.len(), 4);
         }
     }
 }

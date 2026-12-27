@@ -362,6 +362,8 @@ impl Weapon {
         recoil: f32,
         motion: f32,
     ) {
+        // 即使本次姿态不可用也不沿用上次的枪焰。
+        scene.presentation.muzzle = None;
         if !view_inverse.is_finite() {
             return;
         }
@@ -403,6 +405,9 @@ impl Weapon {
             object.world = mount
                 * Mat4::translation(location)
                 * Mat4::scaling(if heavy { part.heavy_scale } else { [1.; 3] });
+            if part.flame && recoil > 0. {
+                scene.presentation.muzzle = Some((object.world.transform_point([0.;3]),recoil));
+            }
             object.color = if heavy {
                 part.heavy_color
             } else {
@@ -446,6 +451,12 @@ mod tests {
             for tick in [0, 30, 60, 120, 180] {
                 for recoil in [0., 1.] {
                     weapon.pose(&mut scene, Mat4::IDENTITY, heavy, tick, recoil, 1.);
+                    assert_eq!(scene.presentation.muzzle.is_some(),recoil>0.);
+                    if let Some((xyz,energy))=scene.presentation.muzzle {
+                        assert_eq!(energy,recoil);
+                        let flame=PARTS.iter().position(|part|part.flame).unwrap();
+                        assert_eq!(xyz,scene.objects[flame].world.transform_point([0.;3]));
+                    }
                     for object in &scene.objects {
                         assert!(object.world.inverse().is_some());
                         let scene::Shape::Solid { mesh } = &object.shape else {

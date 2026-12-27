@@ -44,6 +44,9 @@ fn handles_never_use_grid_or_selection_slots() {
 pub(super) struct Presentation {
     /// 探索玩家首槽为蒙皮角色，之后为驻留地块。
     pub exploration: bool,
+    // 光照只随本帧表示层更新，永不写回模拟和选取数据。
+    pub sky: Option<crate::sky_cycle::Sky>,
+    pub muzzle: Option<(V, f32)>,
     pub lights: Vec<(V, V, f32, usize)>,
     pub particles: Vec<(V, V, f32, f32, bool)>,
     pub materials: BTreeMap<usize, f32>,

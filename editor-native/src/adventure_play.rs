@@ -4,12 +4,13 @@ use crate::motion_snapshot::{
     CombatCommand, CombatEvent, CombatOrder as Order, CrowdBehavior as Move, CrowdStatus, GearSlot,
     InventoryOrder as Item, adventure_id as id,
 };
-use egui::{Color32 as C, Rect, Stroke, pos2};
+use egui::{Color32 as C, Rect, Stroke};
 use std::time::{Duration, Instant};
 
 pub(super) struct Run {
     game: AdventureWorld,
     recipe: Recipe,
+    lighting: light_preview::Preview,
     preview: bool,
     version: u64,
     paused: bool,
@@ -20,11 +21,18 @@ pub(super) struct Run {
     notice: String,
 }
 impl Run {
-    pub fn new(game: AdventureWorld, recipe: Recipe, preview: bool, version: u64) -> Self {
+    pub fn new(
+        game: AdventureWorld,
+        recipe: Recipe,
+        preview: bool,
+        version: u64,
+        lighting: light_preview::Preview,
+    ) -> Self {
         let paused = game.generation() > 0;
         Self {
             game,
             recipe,
+            lighting,
             preview,
             version,
             paused,
@@ -140,6 +148,9 @@ impl Run {
         let unit = width / 12.;
         let px = |v: [f64; 2]| at(v[0] as f32 * 0.001, v[1] as f32 * 0.001);
         let z = self.game.active();
+        let mut light = crate::light_field::Field::new(rect, unit);
+        let f = self.game.frame();
+        let sky = self.lighting.sky(f.movement.tick);
         let tint = [
             C::from_rgb(39, 86, 81),
             C::from_rgb(72, 72, 114),
@@ -147,16 +158,29 @@ impl Run {
             C::from_rgb(41, 68, 104),
         ][z];
         p.rect_filled(rect, 10, C::from_rgb(18, 36, 51));
-        for y in top as usize..(top as usize + 9).min(h) {
-            for x in left as usize..(left as usize + 13).min(w) {
+        // 画外的墙也会在窗口边缘投下阴影。保留三格日照投影和门灯的邻域，不遍历整张地图。
+        for y in (top as usize).saturating_sub(3)..(top as usize + 12).min(h) {
+            for x in (left as usize).saturating_sub(3)..(left as usize + 16).min(w) {
                 let r =
                     Rect::from_min_max(at(x as f32, y as f32), at((x + 1) as f32, (y + 1) as f32));
-                if self.game.blocked(x, y) {
+                let wall = self.game.blocked(x, y);
+                if wall {
+                    light.block(r);
+                }
+                if !rect.intersects(r) {
+                    continue;
+                }
+                if wall {
                     p.rect_filled(r.shrink(1.4), 4, C::from_rgb(56, 78, 91));
                     p.rect_filled(
                         Rect::from_min_size(r.min + vec2(2., 2.), vec2(unit - 4., unit * 0.55)),
                         4,
-                        C::from_rgb(78, 102, 109),
+                        C::from_rgb(97, 127, 144),
+                    );
+                    // 石块朝天的一面接收冷色天光，黑夜保留可通行边缘的明暗对比。
+                    p.line_segment(
+                        [r.left_top() + vec2(5., 3.), r.right_top() + vec2(-5., 3.)],
+                        Stroke::new(1.5, C::from_rgb(157, 195, 207)),
                     );
                 } else {
                     p.rect_filled(
@@ -168,6 +192,28 @@ impl Run {
                 }
             }
         }
+        // 用角色面向和实际弹体位置产生局部光。发光不改变移动、仇恨和可达性。
+        if let Some(hero) = f.movement.members.get(&id(1)) {
+            let aim = vec2(hero.heading.sin() as f32, hero.heading.cos() as f32);
+            self.lighting
+                .lantern(&mut light, px(hero.position), aim, f.movement.tick);
+        }
+        for s in &f.adventure.projectiles {
+            light.lamp(px(s.position), 1.9, [0.50, 2.8, 0.40], None);
+        }
+        for (k, m) in &f.movement.members {
+            if f.adventure.effects.contains_key(k) {
+                light.lamp(px(m.position), 1.55, [0.16, 1.55, 0.29], None);
+            }
+        }
+        for &j in self.game.neighbors() {
+            let gate = at(if j > z { w as f32 - 1.5 } else { 1.5 }, 4.5);
+            light.lamp(gate, 2.55, [0.14, 0.91, 2.1], None);
+        }
+        for drop in f.progression.as_ref()?.ground.values() {
+            light.lamp(px(drop.position), 1.22, [1.5, 0.66, 0.07], None);
+        }
+        light.paint_stone(&p, sky);
         for &j in self.game.neighbors() {
             let pos = at(if j > z { w as f32 - 1.5 } else { 1.5 }, 4.5);
             p.circle_stroke(pos, unit * 0.4, Stroke::new(2., C::LIGHT_BLUE));
@@ -179,7 +225,6 @@ impl Run {
                 C::WHITE,
             );
         }
-        let f = self.game.frame();
         for (_, drop) in &f.progression.as_ref()?.ground {
             let q = px(drop.position) + vec2(if drop.grant.item == id(71) { -5. } else { 5. }, 0.);
             p.rect_filled(Rect::from_center_size(q, vec2(9., 10.)), 2, C::GOLD);
@@ -194,7 +239,8 @@ impl Run {
                 C::from_rgb(255, 118, 108)
             };
             p.circle_filled(
-                pos + vec2(0., radius * 0.35),
+                pos - vec2(sky.direction[0], sky.direction[2]) * radius * 0.6
+                    + vec2(0., radius * 0.25),
                 radius,
                 C::from_black_alpha(95),
             );

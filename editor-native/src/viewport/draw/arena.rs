@@ -2,8 +2,11 @@
 use super::{Geometry, Mat4, Scene, put_f32, put_mat4, put_vec3, uniform_entry, wgpu};
 use crate::viewport::math;
 use wgpu::*;
+#[path = "fps_lights.rs"]
+mod fps_lights;
 const MAP_SIZE: u32 = 1024;
-const SUN_BYTES: u64 = 144;
+// 两个矩阵、光方向、四个临时点光，最后三行存探索场景的环境、日光和雾色。
+const SUN_BYTES: u64 = 144 + fps_lights::LIGHT_BYTES as u64 + 48;
 
 pub(super) struct Lighting {
     depth_view: TextureView,
@@ -12,6 +15,7 @@ pub(super) struct Lighting {
     receiver: BindGroup,
     shadow: RenderPipeline,
     world: RenderPipeline,
+    terrain: RenderPipeline,
     sky: RenderPipeline,
     pub(super) bursts: super::bursts::Bursts,
 }
@@ -119,7 +123,9 @@ impl Lighting {
         });
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("fps.battle"),
-            source: ShaderSource::Wgsl(include_str!("arena.wgsl").into()),
+            source: ShaderSource::Wgsl(
+                concat!(include_str!("arena.wgsl"), "\n", include_str!("land.wgsl")).into(),
+            ),
         });
         let formats = [Some(ColorTargetState {
             format: TextureFormat::Rgba8Unorm,
@@ -183,8 +189,9 @@ impl Lighting {
             receiver,
             shadow: make("shadow", None, false),
             world: make("surface", Some("lit"), false),
+            terrain: make("surface", Some("terrain_lit"), false),
             sky: make("sky_vertex", Some("sky_color"), true),
-            bursts: super::bursts::Bursts::new(device,frame),
+            bursts: super::bursts::Bursts::new(device, frame),
         }
     }
 
@@ -197,12 +204,27 @@ impl Lighting {
         geo: &Geometry,
         objects: &BindGroup,
         stride: u64,
+        effects: Option<&crate::viewport::effects::Batch>,
+        muzzle: Option<([f32; 3], f32)>,
     ) {
         let [lo, hi] = scene.bounds.unwrap_or([[-12., 0., -16.], [12., 3., 16.]]);
-        let center = math::scale(math::add(lo, hi), 0.5);
-        let span = (math::length(math::sub(hi, lo)) + 2.).clamp(8., 256.);
-        // 固定包围盒内的正交光源，不随镜头平移，避免角色走动时阴影游移。
-        let sun = math::normalize([-0.69, 0.84, 0.43]).unwrap();
+        let explore = scene.presentation.exploration;
+        let sky = scene
+            .presentation
+            .sky
+            .unwrap_or_else(|| crate::sky_cycle::sample(15.5, 0.));
+        let (center, span, sun) = if explore {
+            // 地形按块滚动。以角色附近的网格锚点为中心，不让远处未加载区挤占阴影精度。
+            let actor = scene.objects[0].world.transform_point([0.; 3]);
+            let anchor = actor.map(|x| (x * 16.).round() / 16.);
+            (anchor, 64., sky.direction)
+        } else {
+            (
+                math::scale(math::add(lo, hi), 0.5),
+                (math::length(math::sub(hi, lo)) + 2.).clamp(8., 256.),
+                math::normalize([-0.69, 0.84, 0.43]).unwrap(),
+            )
+        };
         let view = Mat4::look_at(
             math::add(center, math::scale(sun, span)),
             center,
@@ -215,6 +237,12 @@ impl Lighting {
         put_mat4(&mut bytes, &camera.inverse().unwrap_or(Mat4::IDENTITY));
         put_vec3(&mut bytes, sun);
         put_f32(&mut bytes, span * 0.55 / MAP_SIZE as f32);
+        fps_lights::append(&mut bytes, effects, muzzle);
+        for rgb in [sky.ambient, sky.sun, sky.fog] {
+            put_vec3(&mut bytes, rgb);
+            put_f32(&mut bytes, if explore { 1. } else { 0. });
+        }
+        debug_assert_eq!(bytes.len(), SUN_BYTES as usize);
         queue.write_buffer(&self.sun, 0, &bytes);
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("fps.shadow"),
@@ -235,7 +263,17 @@ impl Lighting {
         pass.set_bind_group(0, &self.caster, &[]);
         pass.set_vertex_buffer(0, geo.vertex.slice(..));
         pass.set_index_buffer(geo.index.slice(..), IndexFormat::Uint32);
+        // 夜晚完全没有直射光时保留已清空的深度图，省去第二遍几何。
+        if explore && sky.direction[1] <= 0. {
+            return;
+        }
         for draw in &geo.meshes {
+            if draw.slot >= super::MAX_SLOTS.saturating_sub(3) {
+                continue;
+            }
+            if explore && scene.objects[draw.slot as usize].kind == "soil" {
+                continue;
+            }
             // 地面只接收阴影；第一人称武器位于相机空间，不能在整个关卡上投出悬浮阴影。
             if matches!(
                 scene.objects[draw.slot as usize].kind.as_str(),
@@ -248,8 +286,8 @@ impl Lighting {
         }
     }
 
-    pub(super) fn bind(&self, pass: &mut RenderPass<'_>) {
-        pass.set_pipeline(&self.world);
+    pub(super) fn bind(&self, pass: &mut RenderPass<'_>, explore: bool) {
+        pass.set_pipeline(if explore { &self.terrain } else { &self.world });
         pass.set_bind_group(2, &self.receiver, &[]);
     }
     pub(super) fn sky(&self, pass: &mut RenderPass<'_>) {

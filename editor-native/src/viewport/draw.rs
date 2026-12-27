@@ -691,11 +691,12 @@ impl Gpu {
                 queue.write_buffer(&geo.vertex,0,&bytes_f32(&vertices));
             }
         }
-        // 仅已接入第一人称的运行场景启用材质和阴影，普通视口的颜色、拾取和网格保持不变。
+        // 枪口与命中灯仅由第一人称效果批次供给，普通作者视口继续沿用原有材质。
         let fps = effects.is_some();
-        if fps && self.lighting.is_none() {
+        // 探索与竞技共用一张深度图，使用各自的接收材质。普通作者视口不分配此通道。
+        if (fps || explore) && self.lighting.is_none() {
             self.lighting = Some(arena::Lighting::new(device, &self.frame_layout, &self.object_layout));
-        } else if !fps {
+        } else if !fps && !explore {
             self.lighting = None;
         }
 
@@ -773,7 +774,10 @@ impl Gpu {
         let handle_index = handle_meshes.upload_indices(device, "gamegen.viewport.handle_indices");
         let handle_lines = handle_thick.upload(device, "gamegen.viewport.handle_lines");
 
-        let clear = if explore { wgpu::Color { r:0.59,g:0.81,b:0.91,a:1. } }
+        let clear = if explore {
+            let [r,g,b]=scene.presentation.sky.map_or([0.59,0.81,0.91],|s|s.fog);
+            wgpu::Color {r:r as f64,g:g as f64,b:b as f64,a:1.}
+        }
             else {wgpu::Color { r: CLEAR_COLOR[0] as f64, g: CLEAR_COLOR[1] as f64, b: CLEAR_COLOR[2] as f64, a: 1. }};
         let color = |load: wgpu::LoadOp<wgpu::Color>| wgpu::RenderPassColorAttachment {
             view: &self.view,
@@ -789,7 +793,8 @@ impl Gpu {
         queue.write_buffer(&self.frame_buffer, 0, &frame_bytes(line_width_px * 2.));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.frame") });
         if let (Some(light), Some(geo)) = (&self.lighting, self.geometry.as_ref().filter(|g| !g.meshes.is_empty())) {
-            light.project(&mut encoder, queue, scene, view_proj, geo, &self.object_bind_group, self.stride);
+            light.project(&mut encoder, queue, scene, view_proj, geo, &self.object_bind_group,
+                self.stride, effects, scene.presentation.muzzle);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -806,7 +811,7 @@ impl Gpu {
             if let Some(geometry) = self.geometry.as_ref().filter(|geometry| !geometry.meshes.is_empty()) {
                 // 不透明网格先画，深度测试遮挡后面的对象。
                 if let Some(light) = &self.lighting {
-                    light.bind(&mut pass);
+                    light.bind(&mut pass,explore);
                 } else {
                     pass.set_pipeline(&self.mesh_pipeline);
                 }
@@ -1014,6 +1019,8 @@ impl VertexMeshes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!("draw/lighting_tests.rs");
 
     #[test]
     fn object_stride_rounds_up_to_alignment() {

@@ -1,8 +1,10 @@
-// 仅在 FPS 运行时使用，作者视口保留原始材质和坐标参考线。
+// FPS 与探索世界共用深度投影，作者视口保留原有材质和坐标参考线。
 // 第一个通道用光源矩阵替代相机矩阵。两个通道共享同一批模型与同一帧的关节姿态。
-struct Frame { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, screen: vec4<f32> }
+struct Lamp { origin:vec4f, tint:vec4f }
+struct Frame { vp:mat4x4f, eye:vec4f, light:vec4f, screen:vec4f, lamps:array<Lamp,4> }
 struct Model { world: mat4x4<f32>, normal: mat4x4<f32>, tint: vec4<f32> }
-struct Sun { vp: mat4x4<f32>, inverse: mat4x4<f32>, direction: vec4<f32> }
+struct PointLight { position_radius: vec4f, color_power: vec4f }
+struct Sun { vp: mat4x4<f32>, inverse: mat4x4<f32>, direction: vec4<f32>, points: array<PointLight, 4>, ambient:vec4f, direct:vec4f, fog:vec4f }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> obj: Model;
 @group(2) @binding(0) var<uniform> sun: Sun;
@@ -84,6 +86,34 @@ fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32)-
     return direct+diffuse*(vec3f(1.)-fr)*bounce+fr*sky*(1.-0.65*rough);
 }
 
+// 本地点光使用同一套材质 BRDF，半径外严格为零；不改变太阳阴影或环境项。
+fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLight)->vec3f {
+    let radius=source.position_radius.w;
+    if radius<=0. || source.color_power.w<=0. { return vec3f(0.); }
+    let delta=source.position_radius.xyz-p;
+    let d2=dot(delta,delta);
+    let edge=max(1.-d2/(radius*radius),0.);
+    if edge<=0. { return vec3f(0.); }
+    let l=delta*inverseSqrt(max(d2,0.000001));
+    let nl=max(dot(n,l),0.);
+    let nv=clamp(dot(n,v),0.001,1.);
+    let rough=clamp(surface.y,0.18,1.);
+    let alpha=rough*rough;
+    let a2=alpha*alpha;
+    let h=(l+v)*inverseSqrt(max(dot(l+v,l+v),0.000001));
+    let nh=clamp(dot(n,h),0.,1.);
+    let f0=mix(vec3f(0.04),base,surface.x);
+    let f=fresnel(f0,dot(h,v));
+    let d=nh*nh*(a2-1.)+1.;
+    let distribution=a2/(3.14159265*d*d);
+    let ggxv=nl*sqrt(nv*nv*(1.-a2)+a2);
+    let ggxl=nv*sqrt(nl*nl*(1.-a2)+a2);
+    let smith=0.5/max(ggxv+ggxl,0.00001);
+    let diffuse=base*(1.-surface.x);
+    let brdf=(vec3f(1.)-f)*diffuse/3.14159265+f*distribution*smith;
+    return brdf*source.color_power.rgb*source.color_power.w*nl*edge*edge/(1.+0.35*d2);
+}
+
 @fragment fn lit(v: Surface) -> @location(0) vec4f {
     let p = v.world;
     let delta = frame.eye.xyz-p;
@@ -140,6 +170,9 @@ fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32)-
     let vis=select(shadow_factor(p,n),1.,hand);
     let base=select(albedo/12.92,pow((albedo+0.055)/1.055,vec3f(2.4)),albedo>vec3f(0.04045));
     var linear=lighting(base,n,view,l,material,vis)+glow;
+    for (var i=0u; i<4u; i+=1u) {
+        linear+=point_light(base,n,view,p,material,sun.points[i]);
+    }
     if emissive {linear+=base*1.35;}
     // 仅压缩高光，保留低亮区域的线性细节。全程只有最后一步转成 sRGB。
     let peak=max(linear.r,max(linear.g,linear.b));
@@ -158,6 +191,11 @@ struct Sky { @builtin(position) p:vec4f, @location(0) ray:vec3f }
 }
 @fragment fn sky_color(v:Sky)->@location(0) vec4f {
     let d=normalize(v.ray);
+    if sun.ambient.w>0. {
+        let t=smoothstep(0.,0.85,d.y);
+        let disc=pow(max(0.,dot(d,sun.direction.xyz)),380.);
+        return vec4f(mix(sun.fog.xyz,sun.fog.xyz*vec3f(0.36,0.57,0.86),t)+sun.direct.xyz*disc,1.);
+    }
     let horizon=vec3f(0.84,0.82,0.72);
     var c=mix(horizon,vec3f(0.09,0.34,0.65),smoothstep(-0.06,0.63,d.y));
     let light=clamp(dot(d,sun.direction.xyz),0.,1.);

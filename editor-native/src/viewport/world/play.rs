@@ -242,6 +242,7 @@ impl Game {
             flat(s, r, painter);
         } else {
             self.land.pose(s);
+            self.land.scene.presentation.sky=Some(world_sky(s.state.tick));
             let (eye, vp) = land::camera(s, self.yaw, r.aspect_ratio()).ok_or(BAD)?;
             let physical = (r.size() * ui.ctx().pixels_per_point()).round();
             let state = state.ok_or(BAD)?;
@@ -414,6 +415,16 @@ impl Game {
 fn scale(r: Rect) -> f32 {
     (r.height() / 22.).max(6.)
 }
+// 同一存档切换表现维度时，日照、云量、灯光均取相同的已提交步数。
+fn world_sky(tick:u64)->crate::sky_cycle::Sky{
+    let hour=15.5+crate::sky_cycle::phase(tick);
+    let cloud=0.24+0.18*((tick%7200) as f32 * std::f32::consts::TAU/7200.).sin();
+    let mut sky=crate::sky_cycle::sample(hour,cloud);
+    for (value,floor) in sky.ambient.iter_mut().zip(land::AMBIENT_LINEAR){
+        *value=value.max(floor*0.42);
+    }
+    sky
+}
 fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
     let k = scale(r);
     let at = |v: Point| r.center() + (pos(v) - pos(s.state.pos)) * k;
@@ -423,8 +434,11 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
     p.rect_filled(r, 0, rgb(32, 97, 121));
     // 正交 2D 用平面格绘制，没有第三人称投影和透视缩放。地块、路线、拾取、角色逐层叠加。
     let mut trees = Vec::new();
-    for j in z - 12..=z + 12 {
-        for i in x - n..=x + n {
+    let mut field=crate::light_field::Field::new(r,k);
+    let sky=world_sky(s.state.tick);
+    // 视野外三格参与投影，移动相机时避免边缘阴影突现。
+    for j in z - 14..=z + 14 {
+        for i in x - n - 2..=x + n + 2 {
             if !sim::valid(&s.spec, (i, j)) {
                 continue;
             }
@@ -447,6 +461,13 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
                 );
             }
             if let Some(shape) = super::footprint::at(&s.spec, (i, j)) {
+                // 平面光场用旋转岩石的包围盒、树冠的收缩足印，实际通行仍由物理轮廓判断。
+                let (sin,cos)=shape.yaw.sin_cos();
+                let [hx,hz]=shape.half;
+                let half=if shape.rock {
+                    Vec2::new(hx*cos.abs()+hz*sin.abs(),hz*cos.abs()+hx*sin.abs())
+                } else {Vec2::splat(0.38)};
+                field.block(Rect::from_center_size(a,half*(2.*k)));
                 if shape.rock {
                     // 俯视图保留同一块岩石的旋转轮廓，不再把所有障碍都绘成树。
                     let [x, z] = shape.half;
@@ -477,6 +498,14 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
         p.circle_filled(a - Vec2::splat(k * 0.1), k * 0.4, rgb(41, 132, 77));
         p.circle_filled(a - Vec2::splat(k * 0.18), k * 0.21, rgb(105, 174, 87));
     }
+    // 指引线与玩家标记在光照之后绘制，夜间仍能辨别路线。
+    field.lamp(r.center(),4.2,[1.9,1.1,0.48],None);
+    for (i,&c) in s.goals.iter().enumerate(){
+        if !s.state.collected.contains(&i) {
+            field.lamp(at(sim::point(c)),2.75,[2.4,1.22,0.12],None);
+        }
+    }
+    field.paint(p,sky);
     for &c in &s.route {
         p.circle_filled(at(sim::point(c)), k * 0.12, C::WHITE);
     }

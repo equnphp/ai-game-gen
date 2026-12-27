@@ -13,6 +13,18 @@ mod progress;
 mod route_clearance_tests;
 mod sim;
 mod terrain;
+
+// 设备测试用实际分块网格及两种相机，不读写任何玩家槽位。
+#[cfg(test)]
+pub(super) fn lighting_view(iso: bool) -> (super::scene::Scene, [f32;3], super::math::Mat4) {
+    let mut spec = data::fixture();
+    spec.view = if iso { View::Iso } else { View::Third };
+    let game=sim::Sim::new(spec, Default::default()).unwrap();
+    let mut land=land::Landscape::default();
+    land.pose(&game);
+    let (eye,vp)=land::camera(&game,0.,128./96.).unwrap();
+    (land.scene,eye,vp)
+}
 use super::{RenderState, Viewport, fps::package::Export};
 use crate::design::{self, ButtonKind};
 use catalog::Record;

@@ -872,6 +872,106 @@ const TEXT: &[(&str, [&str; 7])] = &[
             "Terminé",
         ],
     ),
+    (
+        "light_preview",
+        [
+            "Lighting preview",
+            "光照预览",
+            "光照預覽",
+            "照明プレビュー",
+            "조명 미리보기",
+            "Vista de iluminación",
+            "Aperçu de l’éclairage",
+        ],
+    ),
+    (
+        "light_scope",
+        [
+            "Preview only · Does not change saved progress",
+            "仅本次预览生效，不改存档",
+            "僅本次預覽生效，不改存檔",
+            "今回のプレビューのみ。セーブに影響しません",
+            "이번 미리보기 전용 · 저장에 영향 없음",
+            "Solo vista previa · No modifica la partida",
+            "Aperçu uniquement · Sauvegarde inchangée",
+        ],
+    ),
+    (
+        "hour",
+        ["Hour", "小时", "小時", "時刻", "시각", "Hora", "Heure"],
+    ),
+    (
+        "exposure",
+        [
+            "Brightness (%)",
+            "亮度（%）",
+            "亮度（%）",
+            "明るさ（%）",
+            "밝기 (%)",
+            "Brillo (%)",
+            "Luminosité (%)",
+        ],
+    ),
+    (
+        "clouds",
+        [
+            "Cloud cover (%)",
+            "云量（%）",
+            "雲量（%）",
+            "雲量（%）",
+            "구름 (%)",
+            "Nubosidad (%)",
+            "Nuages (%)",
+        ],
+    ),
+    (
+        "lantern",
+        [
+            "Lantern (%)",
+            "提灯亮度（%）",
+            "提燈亮度（%）",
+            "ランタン（%）",
+            "랜턴 (%)",
+            "Farol (%)",
+            "Lanterne (%)",
+        ],
+    ),
+    (
+        "cycle",
+        [
+            "Day/night cycle",
+            "昼夜循环",
+            "日夜循環",
+            "昼夜の変化",
+            "낮과 밤",
+            "Ciclo día/noche",
+            "Cycle jour/nuit",
+        ],
+    ),
+    (
+        "beam",
+        [
+            "Spotlight",
+            "聚光灯",
+            "聚光燈",
+            "スポットライト",
+            "스포트라이트",
+            "Foco",
+            "Projecteur",
+        ],
+    ),
+    (
+        "reset_light",
+        [
+            "Reset lighting",
+            "重置光照",
+            "重設光照",
+            "照明をリセット",
+            "조명 초기화",
+            "Restablecer luz",
+            "Réinitialiser la lumière",
+        ],
+    ),
 ];
 
 /// 未支持的语言回退英语；未知键返回空文本，避免把内部键展示给用户。
