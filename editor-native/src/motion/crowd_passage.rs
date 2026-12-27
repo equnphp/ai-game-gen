@@ -59,6 +59,10 @@ impl NarrowPassage {
 
     // 在通道矩形上沿两轴保守扩张角色半径。整段扫过也要检查，防止单步越过短通道。
     pub(super) fn touches(&self, from: Point, to: Point, radius: u32) -> bool {
+        self.entry_time(from, to, radius).is_some()
+    }
+    // 返回扩张矩形首次进入时刻，用于同一步强制位移的许可仲裁。
+    pub(super) fn entry_time(&self, from: Point, to: Point, radius: u32) -> Option<f64> {
         let i = self.axis();
         let (mut enter, mut leave) = (0f64, 1f64);
         for k in 0..2 {
@@ -73,7 +77,7 @@ impl NarrowPassage {
             let dx = to[k] - from[k];
             if dx == 0. {
                 if from[k] <= lo || from[k] >= hi {
-                    return false;
+                    return None;
                 }
             } else {
                 let a = (lo - from[k]) / dx;
@@ -82,7 +86,7 @@ impl NarrowPassage {
                 leave = leave.min(a.max(b));
             }
         }
-        enter < leave
+        (enter < leave).then_some(enter)
     }
     fn side(&self, p: Point) -> usize {
         let k = self.axis();

@@ -1,0 +1,237 @@
+//! 所有请求先在候选状态校验。非法批次整步丢弃，正常玩法中的冷却等拒绝仍允许时间流动。
+use super::*;
+
+impl Turn {
+    pub(super) fn prepare(
+        &mut self,
+        game: &CombatSession,
+        commands: &[CombatCommand],
+    ) -> Result<()> {
+        if commands.len() > self.fighters.len() {
+            return Err(BAD_ORDER);
+        }
+        let mut orders = BTreeMap::new();
+        for cmd in commands {
+            let Some(binding) = game.roster.get(&cmd.id) else {
+                return Err(BAD_ORDER);
+            };
+            if binding.automatic.is_some() || orders.insert(cmd.id, &cmd.order).is_some() {
+                return Err(BAD_ORDER);
+            }
+            match &cmd.order {
+                CombatOrder::Strike {
+                    target,
+                    skill,
+                    heading,
+                } => {
+                    if !heading.is_finite()
+                        || !binding.skills.contains(skill)
+                        || !game
+                            .roster
+                            .get(target)
+                            .is_some_and(|t| t.stats.team != binding.stats.team)
+                    {
+                        return Err(BAD_ORDER);
+                    }
+                }
+                CombatOrder::Defend { heading } if !heading.is_finite() => return Err(BAD_ORDER),
+                CombatOrder::Move(CrowdBehavior::Guard { .. }) => return Err(BAD_ORDER),
+                // 忙碌或硬直只拒绝合法玩法请求，不能掩盖整批输入中的坏坐标或引用。
+                CombatOrder::Move(behavior) => {
+                    if let Some(actor) = self.world.actors.get(&cmd.id) {
+                        actor.validate(cmd.id, behavior, &self.world.actors)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (&id, binding) in &game.roster {
+            let cmd = orders.get(&id).copied();
+            self.elapse(game, id)?;
+            let f = &self.fighters[&id];
+            if f.hp == 0 {
+                if cmd.is_some() {
+                    self.refuse(id, CombatRefusal::Dead)
+                }
+                continue;
+            }
+            if f.action.is_some() || self.tick < f.stunned_until || f.impulse.is_some() {
+                let reason = if f.action.is_some() {
+                    CombatRefusal::Busy
+                } else {
+                    CombatRefusal::Stunned
+                };
+                let delta = self
+                    .fighters
+                    .get_mut(&id)
+                    .unwrap()
+                    .impulse
+                    .take()
+                    .map(|p| p.delta)
+                    .unwrap_or([0.; 2]);
+                self.hold(id, delta);
+                if cmd.is_some() {
+                    self.refuse(id, reason)
+                }
+                continue;
+            }
+            if let Some(order) = cmd {
+                self.issue(game, id, order)?;
+            } else if let Some(skill) = binding.automatic {
+                self.auto_strike(game, id, skill)?
+            }
+        }
+        Ok(())
+    }
+
+    fn elapse(&mut self, game: &CombatSession, id: Uuid) -> Result<()> {
+        let f = self.fighters.get_mut(&id).unwrap();
+        if f.hp == 0 {
+            return Ok(());
+        }
+        let s = game.roster[&id].stats;
+        f.blocking = false;
+        recover(&mut f.hp, &mut f.hp_rem, s.max_hp, s.hp_regen_per_second);
+        recover(
+            &mut f.stamina,
+            &mut f.stamina_rem,
+            s.max_stamina,
+            s.stamina_regen_per_second,
+        );
+        if let Some(a) = f.action {
+            let elapsed = self.tick.checked_sub(a.started).ok_or(LIMIT_REACHED)?;
+            let phase = game.skills[&a.skill].phase(elapsed);
+            if a.phase == StrikePhase::Active
+                && phase != Some(StrikePhase::Active)
+                && !a.target_lost
+                && a.contact.is_none()
+            {
+                self.events.push(CombatEvent::Missed {
+                    actor: id,
+                    serial: a.serial,
+                });
+            }
+            f.action = phase.map(|phase| StrikeFrame { phase, ..a });
+        }
+        Ok(())
+    }
+
+    pub(super) fn hold(&mut self, id: Uuid, delta: Point) {
+        self.world.release(id);
+        let actor = self.world.actors.get_mut(&id).unwrap();
+        actor.body.stop();
+        actor.plan = None;
+        actor.encounter = None;
+        actor.waited = 0;
+        actor.status = CrowdStatus::Idle;
+        // 保留守卫的巡逻路线和感知记忆，已取消的摇杆或旧移动目标则不允许自动复活。
+        if !matches!(actor.behavior, CrowdBehavior::Guard { .. }) {
+            actor.behavior = CrowdBehavior::Idle
+        }
+        self.forced.insert(id, delta);
+    }
+
+    fn refuse(&mut self, actor: Uuid, reason: CombatRefusal) {
+        self.events.push(CombatEvent::Refused { actor, reason });
+    }
+
+    fn issue(&mut self, game: &CombatSession, id: Uuid, order: &CombatOrder) -> Result<()> {
+        match order {
+            CombatOrder::Move(behavior) => self.world.apply(&[CrowdCommand::Assign {
+                id,
+                behavior: behavior.clone(),
+            }])?,
+            CombatOrder::Defend { heading } => {
+                if game.roster[&id].stats.block_half_angle_deg == 0 {
+                    self.refuse(id, CombatRefusal::NoDefense)
+                } else {
+                    self.hold(id, [0.; 2]);
+                    self.world.actors.get_mut(&id).unwrap().heading = *heading;
+                    self.fighters.get_mut(&id).unwrap().blocking = true;
+                }
+            }
+            CombatOrder::Strike {
+                skill,
+                target,
+                heading,
+            } => {
+                if self.fighters[target].hp == 0 {
+                    self.refuse(id, CombatRefusal::TargetLost)
+                } else if let Some(reason) = self.cost_check(id, game.skills[skill]) {
+                    self.refuse(id, reason)
+                } else {
+                    self.launch(id, game.skills[skill], *target, *heading)?
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cost_check(&self, id: Uuid, skill: MeleeSkill) -> Option<CombatRefusal> {
+        let f = &self.fighters[&id];
+        if f.ready_at.get(&skill.id).is_some_and(|&at| self.tick < at) {
+            Some(CombatRefusal::Cooldown)
+        } else if f.stamina < skill.stamina {
+            Some(CombatRefusal::Exhausted)
+        } else {
+            None
+        }
+    }
+
+    fn launch(&mut self, id: Uuid, skill: MeleeSkill, target: Uuid, heading: f64) -> Result<()> {
+        self.hold(id, [0.; 2]);
+        self.world.actors.get_mut(&id).unwrap().heading = heading;
+        let f = self.fighters.get_mut(&id).unwrap();
+        let serial = f.serial.checked_add(1).ok_or(LIMIT_REACHED)?;
+        f.stamina -= skill.stamina;
+        f.ready_at
+            .insert(skill.id, skill.ready_tick(self.tick).ok_or(LIMIT_REACHED)?);
+        f.serial = serial;
+        f.action = Some(StrikeFrame {
+            serial,
+            target,
+            skill: skill.id,
+            heading,
+            started: self.tick,
+            phase: skill.phase(0).ok_or(INVALID)?,
+            contact: None,
+            target_lost: false,
+        });
+        self.events.push(CombatEvent::Started {
+            actor: id,
+            serial,
+            skill: skill.id,
+            target,
+        });
+        Ok(())
+    }
+
+    fn auto_strike(&mut self, game: &CombatSession, id: Uuid, key: Uuid) -> Result<()> {
+        let a = &self.world.actors[&id];
+        let CrowdBehavior::Guard {
+            target: Some(target),
+            patrol,
+        } = &a.behavior
+        else {
+            return Ok(());
+        };
+        let b = &self.world.actors[target];
+        let p = a.body.position();
+        let q = b.body.position();
+        let skill = game.skills[&key];
+        if self.cost_check(id, skill).is_none()
+            && game.crowd.sight.can_approach(p, q, patrol.sight_mm())
+            && self.can_reach(game, id, *target, skill)
+        {
+            let target = *target;
+            // 起手可能早于首次巡逻步。留下此刻真正可见的位置，挥空后仍可调查。
+            if let CrowdBehavior::Guard { patrol, .. } =
+                &mut self.world.actors.get_mut(&id).unwrap().behavior
+            {
+                patrol.decide(p, Some(q));
+            }
+            self.launch(id, skill, target, (q[0] - p[0]).atan2(q[1] - p[1]))?;
+        }
+        Ok(())
+    }
+}

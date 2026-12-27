@@ -7,6 +7,10 @@ use std::{
 };
 use uuid::{Uuid, Variant};
 
+#[path = "combat.rs"]
+mod combat;
+pub use combat::*;
+
 #[path = "crowd_motion.rs"]
 mod movement;
 #[path = "crowd_passage.rs"]
@@ -392,8 +396,8 @@ impl CrowdSession {
             }
         }
     }
-    /// 候选内先处理成批命令，再按同一帧感知；任一错误丢弃全体候选及其令牌、等待与决策进度。
-    pub fn step(&mut self, token: CrowdToken, commands: &[CrowdCommand]) -> Result<&CrowdFrame> {
+    // 战斗与纯运动各自只发布一次，开始时共享同一套代次和固定步检查。
+    fn candidate(&self, token: CrowdToken) -> Result<(u64, World)> {
         if self.paused {
             return Err("MOVE_PAUSED");
         }
@@ -401,9 +405,13 @@ impl CrowdSession {
             return Err("MOVE_INPUT_STALE");
         }
         let tick = self.frame.tick.checked_add(1).ok_or(INPUT)?;
-        let mut world = self.world.clone();
+        Ok((tick, self.world.clone()))
+    }
+    /// 候选内先处理成批命令，再按同一帧感知；任一错误丢弃全体候选及其令牌、等待与决策进度。
+    pub fn step(&mut self, token: CrowdToken, commands: &[CrowdCommand]) -> Result<&CrowdFrame> {
+        let (tick, mut world) = self.candidate(token)?;
         world.apply(commands)?;
-        world.advance(self, tick)?;
+        world.advance(self, tick, &BTreeMap::new())?;
         let next = world.snapshot(tick, self.passage.as_ref())?;
         self.world = world;
         self.frame = next;

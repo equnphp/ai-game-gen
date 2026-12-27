@@ -239,6 +239,30 @@ impl<'a> Controller<'a> {
         Ok(route.cost)
     }
 
+    // 近战沿两角色中心连线核实各自的物理阻挡，独立于可见性和导航脚印。
+    pub(crate) fn attack_clear(&self, target: Point) -> bool {
+        self.space.can_approach(self.position, target, u32::MAX)
+    }
+
+    // 强制位移仍走静态地形的完整扫掠。外层会把每段再送入同一步的角色相对碰撞。
+    pub(crate) fn displace_traced(
+        &mut self,
+        delta: Point,
+        contact: impl FnMut(super::Hit, Point, Point, Point),
+    ) -> Result<Motion, Error> {
+        let tick = self.ticks.checked_add(1).ok_or(Error::Limited)?;
+        let motion = self.space.sweep_with_contacts(
+            self.position,
+            offset(self.position, delta, 1.),
+            self.radius,
+            contact,
+        )?;
+        self.stop();
+        self.position = motion.end;
+        self.ticks = tick;
+        Ok(motion)
+    }
+
     // 窄道只读查询当前控制器已经选定的路线，不允许从外部写入路点。
     pub(crate) fn route_intersects(&self, mut crosses: impl FnMut(Point, Point) -> bool) -> bool {
         let mut from = self.position;

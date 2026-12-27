@@ -10,6 +10,14 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 // 单区演练读取固定版本与初始门状态，动画、奖励和存档仍走原单人边界。
+#[path = "motion/combat_skill.rs"]
+mod combat_skill;
+#[path = "motion/combat_stats.rs"]
+mod combat_stats;
+#[path = "motion/melee_shape.rs"]
+mod melee_shape;
+pub use combat_skill::{MeleeSkill, StrikePhase};
+pub use combat_stats::CombatStats;
 #[path = "motion/crowd.rs"]
 mod crowd;
 #[path = "motion/passage.rs"]
@@ -17,10 +25,27 @@ mod passage;
 #[path = "motion/patrol.rs"]
 mod patrol;
 pub use crowd::{
-    CrowdActorFrame, CrowdBehavior, CrowdCommand, CrowdFrame, CrowdMember, CrowdSession,
-    CrowdStatus, CrowdToken, NarrowPassage, PartyGoal, PartyState, PassagePermit,
+    CombatCommand, CombatContact, CombatEvent, CombatFrame, CombatOrder, CombatRefusal,
+    CombatSession, Combatant, CrowdActorFrame, CrowdBehavior, CrowdCommand, CrowdFrame,
+    CrowdMember, CrowdSession, CrowdStatus, CrowdToken, FighterFrame, KnockbackBlock,
+    NarrowPassage, PartyGoal, PartyState, PassagePermit, StrikeFrame,
 };
 pub use patrol::{Patrol, PatrolPhase};
+#[cfg(test)]
+#[path = "motion/combat_action_tests.rs"]
+mod combat_action_tests;
+#[cfg(test)]
+#[path = "motion/combat_defense_tests.rs"]
+mod combat_defense_tests;
+#[cfg(test)]
+#[path = "motion/combat_fixture.rs"]
+mod combat_fixture;
+#[cfg(test)]
+#[path = "motion/combat_preview_tests.rs"]
+mod combat_preview_tests;
+#[cfg(test)]
+#[path = "motion/combat_world_tests.rs"]
+mod combat_world_tests;
 #[cfg(test)]
 #[path = "motion/crowd_control_tests.rs"]
 mod crowd_control_tests;

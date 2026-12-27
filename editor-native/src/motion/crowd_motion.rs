@@ -214,19 +214,21 @@ struct Trace {
 }
 
 impl Trace {
-    fn attempt(a: &mut Actor, drive: Drive) -> Result<Self> {
+    fn attempt(a: &mut Actor, drive: Drive, forced: Option<Point>) -> Result<Self> {
         let mut knots = vec![(0., a.body.position())];
         let mut time = 0.;
-        let motion = a
-            .body
-            .step_traced(drive, |hit, end, _, _| {
-                // hit.time 相对本次尚未走完的部分，不能把滑动折线当成一条起终点弦。
-                time = (time + (1. - time) * hit.time).min(1.);
-                if time > knots.last().unwrap().0 {
-                    knots.push((time, end));
-                }
-            })
-            .map_err(|_| INPUT)?;
+        let record = |hit: crate::motion::Hit, end, _, _| {
+            // hit.time 相对本次尚未走完的部分，不能把滑动折线当成一条起终点弦。
+            time = (time + (1. - time) * hit.time).min(1.);
+            if time > knots.last().unwrap().0 {
+                knots.push((time, end));
+            }
+        };
+        let motion = match forced {
+            Some(delta) => a.body.displace_traced(delta, record),
+            None => a.body.step_traced(drive, record),
+        }
+        .map_err(|_| INPUT)?;
         if time < 1. {
             knots.push((1., motion.end));
         }
@@ -314,6 +316,49 @@ fn resolve(traces: &mut BTreeMap<Uuid, Trace>, rank: &[Uuid]) -> Result<()> {
     }
     Err(BLOCKED)
 }
+// 本步强制位移不占正常队列名额。先按实际折线进入时间，再按 UUID 选唯一许可。
+fn check_passage(
+    lane: &NarrowPassage,
+    occupant: Option<Uuid>,
+    owner: Option<Uuid>,
+    traces: &mut BTreeMap<Uuid, Trace>,
+    forced: &BTreeMap<Uuid, Point>,
+    blocked: &mut BTreeMap<Uuid, KnockbackBlock>,
+) {
+    let entries = traces
+        .iter()
+        .filter_map(|(&id, t)| {
+            let time = t.knots.windows(2).find_map(|w| {
+                let u = lane.entry_time(w[0].1, w[1].1, t.radius)?;
+                Some(w[0].0 + u * (w[1].0 - w[0].0))
+            })?;
+            Some((id, time))
+        })
+        .collect::<Vec<_>>();
+    let allowed = occupant.or(owner).or_else(|| {
+        entries
+            .iter()
+            .filter(|(id, _)| forced.contains_key(id))
+            .min_by(|(a, t), (b, u)| t.total_cmp(u).then_with(|| a.cmp(b)))
+            .map(|(id, _)| *id)
+    });
+    for (id, _) in entries {
+        if Some(id) != allowed {
+            traces.get_mut(&id).unwrap().halt();
+            if forced.contains_key(&id) {
+                blocked.insert(
+                    id,
+                    if occupant.is_some() {
+                        KnockbackBlock::Occupied
+                    } else {
+                        KnockbackBlock::Permit
+                    },
+                );
+            }
+        }
+    }
+}
+
 impl World {
     // 每固定步最多四次局部求路，每次最多展开 4096 个状态。使用本步开始时的脚印，
     // 只给原路线受阻的自动角色改路。实际运动仍要逐段通过地形、门道和相对扫掠。
@@ -394,7 +439,12 @@ impl World {
         }
     }
 
-    pub(super) fn advance(&mut self, session: &CrowdSession, tick: u64) -> Result<()> {
+    pub(super) fn advance(
+        &mut self,
+        session: &CrowdSession,
+        tick: u64,
+        forced: &BTreeMap<Uuid, Point>,
+    ) -> Result<BTreeMap<Uuid, KnockbackBlock>> {
         let lane = session.passage.as_ref();
         let occupant = match lane {
             Some(l) => l.occupant(&self.actors)?,
@@ -404,7 +454,16 @@ impl World {
         let mut aims = self
             .actors
             .iter_mut()
-            .map(|(&id, a)| (id, a.observe(&positions, &session.sight)))
+            .map(|(&id, a)| {
+                (
+                    id,
+                    if forced.contains_key(&id) {
+                        Aim::Rest
+                    } else {
+                        a.observe(&positions, &session.sight)
+                    },
+                )
+            })
             .collect();
         let mut yielding = self.admit(session, tick, &mut aims)?;
         for (&id, a) in &self.actors {
@@ -438,24 +497,19 @@ impl World {
         let mut traces = BTreeMap::new();
         for (&id, a) in &mut self.actors {
             let drive = a.steer(aims[&id], &session.sight, tick)?;
-            let mut trace = Trace::attempt(a, drive)?;
-            // 路线可能在本步才算出。只要实际扫掠会进窄道，未取得许可就不能抢跑。
-            if Some(id) != owner
-                && Some(id) != occupant
-                && lane.is_some_and(|l| {
-                    trace
-                        .knots
-                        .windows(2)
-                        .any(|w| l.touches(w[0].1, w[1].1, a.radius))
-                })
-            {
-                trace.halt();
-            }
+            let trace = Trace::attempt(a, drive, forced.get(&id).copied())?;
             traces.insert(id, trace);
+        }
+        let mut blocked = BTreeMap::new();
+        if let Some(lane) = lane {
+            check_passage(lane, occupant, owner, &mut traces, forced, &mut blocked);
         }
         resolve(&mut traces, &rank)?;
         for (&id, a) in &mut self.actors {
             if traces[&id].stopped {
+                if forced.contains_key(&id) && traces[&id].blocker.is_some() {
+                    blocked.insert(id, KnockbackBlock::Actor);
+                }
                 // 回退的是整个未发布候选，不能留下被撤销的速度、已消费的路点或到达状态。
                 a.body = session.world.actors[&id].body.clone();
                 a.body.stop();
@@ -469,13 +523,14 @@ impl World {
                 aims[&id],
                 positions[&id],
                 yielding.contains(&id),
-                traces[&id].stopped,
+                traces[&id].stopped && !forced.contains_key(&id),
                 &final_positions,
                 &session.sight,
             );
         }
         self.detours(session, tick, &rank, &traces, &aims);
-        self.clear_departed(lane, occupant)
+        self.clear_departed(lane, occupant)?;
+        Ok(blocked)
     }
     fn positions(&self) -> BTreeMap<Uuid, Point> {
         self.actors

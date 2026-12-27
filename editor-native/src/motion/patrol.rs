@@ -87,6 +87,16 @@ impl Patrol {
         self.phase
     }
 
+    // 明确死亡与暂时失视不同。死亡时直接返岗，不再调查已失效的目标。
+    pub(super) fn end_chase(&mut self) {
+        if self.last_seen.take().is_some() {
+            self.memory_left = 0;
+            self.at_waypoint = false;
+            self.dwell_left = 0;
+            self.phase = PatrolPhase::Return;
+        }
+    }
+
     /// 按原路往返；单点保持原地，端点只消费一次。
     pub fn ping_pong(mut self) -> Self {
         self.ping_pong = true;
