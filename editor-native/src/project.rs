@@ -9,6 +9,17 @@ pub enum Action {
     #[cfg(target_os="android")]
     InspectRange(crate::range_adoption::Candidate),
     #[cfg(target_os="android")]
+    AdoptModel(crate::asset3d::review::Submission),
+    #[cfg(target_os="android")]
+    CheckModel(crate::asset3d::review::Submission),
+    #[cfg(target_os="android")]
+    ReadModel {
+        project: String,
+        head: String,
+        entry: crate::asset3d::library::Entry,
+        reply: mpsc::Sender<Result<crate::asset3d::Model,String>>,
+    },
+    #[cfg(target_os="android")]
     AdoptRange(Uuid),
     #[cfg(all(windows, target_arch = "x86_64"))]
     H5(crate::h5_panel::Command),
@@ -161,6 +172,9 @@ pub struct Snapshot {
     pub(crate) h5: crate::h5_panel::State,
     pub assets: Option<std::sync::Arc<Vec<Value>>>,
     pub asset_receipt: Option<(Uuid, String)>,
+    /// 完成回执和两次版本核对后，才向 UI 提供从项目读出的 GLB。
+    #[cfg(target_os="android")]
+    pub model_readback: Option<(Uuid, String, std::sync::Arc<crate::asset3d::Model>)>,
     folders: Vec<String>,
     pub projects: Vec<ProjectCard>,
     pub more_projects: bool,
@@ -418,6 +432,32 @@ impl Snapshot {
                 self.version_diff = None;
             }
             #[cfg(target_os = "android")]
+            Action::ReadModel {project,head,entry,reply} => {
+                // 只读入口走工程线程，不改变对话回执、当前选区和撤销历史。
+                let result=if id==Some(project.as_str()) && self.head==head {
+                    entry.read(host,&project,&head)
+                }else{Err("PROJECT_CHANGED".into())};
+                let _=reply.send(result);
+                return Ok(String::new())
+            }
+            #[cfg(target_os = "android")]
+            Action::CheckModel(s) => {
+                if id!=Some(s.project.as_str()) {return Err("PROJECT_REQUIRED".into())}
+                let revision=crate::asset3d::adopt::recover(host,&s.project,s.asset,s.id,&s.model)?;
+                self.model_readback=Some((s.id,self.head.clone(),s.read_current(host)?));
+                self.asset_receipt=Some((s.id,revision));
+                return Ok(String::new());
+            }
+            #[cfg(target_os="android")]
+            Action::AdoptModel(s) => {
+                // 资源只进入锚定的工程版本。模型不决定文件名、写入路径或授权范围。
+                if !s.current(self){return Err("REVISION_CONFLICT".into())}
+                let revision=crate::asset3d::adopt::adopt(host,&s.project,&s.head,s.asset,s.id,&s.model)?;
+                self.model_readback=Some((s.id,revision.clone(),s.read_current(host)?));
+                self.asset_receipt=Some((s.id,revision));
+                self.assets=None;
+            }
+            #[cfg(target_os="android")]
             Action::InspectRange(c) => {
                 self.range_review=None;
                 self.range_review=Some(c.inspect(host,self)?);

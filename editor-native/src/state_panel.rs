@@ -146,7 +146,9 @@ fn content_panel(ui: &mut egui::Ui, content: &Content<'_>, height: f32) -> bool 
     paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 40., block.top() + 143.), title.size()), &title);
     if let Some(note) = &content.note {
         let note = wrapped(ui, note, 14., note_ink, false, text_width);
-        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 40., block.top() + 184.), note.size()), &note);
+        // 单行沿用画板基线；窄屏或长译文换行后，从标题的实际底边开始排说明。
+        let note_y = (block.top() + 184.).max(block.top() + 143. + title.size().y + 12.);
+        paint_line(&painter, egui::Rect::from_min_size(egui::pos2(block.left() + 40., note_y), note.size()), &note);
     }
     record("state.block", block);
     record_text("state.title", &content.title);

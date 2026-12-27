@@ -52,6 +52,8 @@ pub struct Api {
     pub submit: unsafe extern "C" fn(u64, Bytes, *mut u64, *mut Buffer) -> i32,
     // 上传块由原生 ABI 在入队前复制，和 JSON 请求共用任务与租约接口。
     pub upload_write: unsafe extern "C" fn(u64, Bytes, u64, Bytes, *mut u64, *mut Buffer) -> i32,
+    #[cfg(target_os="android")]
+    pub blob_read: unsafe extern "C" fn(u64, Bytes, u64, u32, *mut u64, *mut Buffer) -> i32,
     pub poll: unsafe extern "C" fn(u64, u64, *mut Buffer, *mut Buffer) -> i32,
     pub result: unsafe extern "C" fn(u64, u64, *mut Buffer, *mut Buffer, *mut Buffer) -> i32,
     pub cancel: unsafe extern "C" fn(u64, u64, *mut Buffer) -> i32,
@@ -563,6 +565,11 @@ impl Api {
             upload_write: symbol!(
                 "gg_upload_write",
                 unsafe extern "C" fn(u64, Bytes, u64, Bytes, *mut u64, *mut Buffer) -> i32
+            ),
+            #[cfg(target_os="android")]
+            blob_read: symbol!(
+                "gg_blob_read",
+                unsafe extern "C" fn(u64, Bytes, u64, u32, *mut u64, *mut Buffer) -> i32
             ),
             poll: symbol!(
                 "gg_task_poll",

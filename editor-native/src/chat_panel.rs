@@ -79,6 +79,8 @@ pub(crate) struct ChatFacts<'a> {
     pub saved_revision: &'a str,
     pub stages: &'a [Stage],
     pub confirm_enabled: bool,
+    /// 模型审阅与关卡审阅共享容器，但不能复用错误的操作名称。
+    pub model_review: Option<&'static str>,
     pub busy: bool,
     pub read_scope: ReadScope,
 }
@@ -172,7 +174,8 @@ fn actions(ui: &mut egui::Ui, copy: map_copy::Copy, phase: ChatPhase, facts: Cha
                 on(button, ChatIntent::OpenWorkflow);
             }
             ChatPhase::Plan => {
-                let button = action(ui, copy.t("chat.plan.review"), Some("地图"), ButtonKind::Primary, enabled);
+                let button = action(ui, facts.model_review.unwrap_or_else(||copy.t("chat.plan.review")),
+                    if facts.model_review.is_some(){None}else{Some("地图")}, ButtonKind::Primary, enabled);
                 on(button, ChatIntent::OpenSceneProposal);
             }
             ChatPhase::Clarify => {
@@ -634,6 +637,7 @@ mod tests {
             saved_revision: "r17",
             stages: &stages,
             confirm_enabled: confirm,
+            model_review: None,
             busy: false,
             read_scope: ReadScope::Project,
         };

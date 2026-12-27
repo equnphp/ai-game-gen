@@ -65,6 +65,8 @@ pub(crate) fn open(
                 #[cfg(target_os="android")]
                 range_candidate: None,
                 #[cfg(target_os="android")]
+                model_candidate: None,
+                #[cfg(target_os="android")]
                 reviewing_range: false,
                 opencode_notice: None,
                 scene: Default::default(),
@@ -170,6 +172,8 @@ struct Editor {
     opencode_unconfirmed: Option<OpenCodePending>,
     #[cfg(target_os="android")]
     range_candidate: Option<crate::range_adoption::Candidate>,
+    #[cfg(target_os="android")]
+    model_candidate: Option<crate::asset3d::review::Candidate>,
     #[cfg(target_os="android")]
     reviewing_range: bool,
     opencode_notice: Option<(String, String)>,

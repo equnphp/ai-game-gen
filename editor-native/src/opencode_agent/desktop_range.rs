@@ -38,11 +38,22 @@ fn read(path: &Path, fields: &[&str]) -> Result<Value, String> {
     Ok(v)
 }
 
+// 任务在配对前由用户明确指定。不能根据模型返回的内容切换校验器。
+fn instructions(text:&str)->&'static str {
+    if crate::asset3d::requested(text){crate::asset3d::TASK}else{RANGE_TASK}
+}
+
 fn prompt(text: &str) -> String {
-    format!("{text}。{RANGE_TASK}")
+    format!("{text}。{}",instructions(text))
 }
 
 fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> {
+    // 模型与靶场分域。换指令、换 Schema 或更换外发文字都需要重新配对。
+    let actual=prompt(text);
+    if actual.len()>1024{return Err(DENIED.into())}
+    let prompt_hash=if crate::asset3d::requested(text) {
+        crate::asset3d::grant_hash(&actual)
+    }else{digest(actual.as_bytes())};
     let value = read(
         &root.join(format!("range-{project}.offer")),
         &["id", "project", "expires", "promptHash", "model"],
@@ -52,7 +63,7 @@ fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> 
     if id.get_version_num() != 4
         || value["project"] != project
         || value["model"] != PROFILE
-        || value["promptHash"] != digest(prompt(text).as_bytes())
+        || value["promptHash"] != prompt_hash
         || expires - now() < 100_000
         || expires > now() + 600_000
         || root.join(format!("range-{id}")).exists()
@@ -66,7 +77,9 @@ fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> 
 pub(crate) fn paired(projects: &Path, project: Uuid, text: &str) -> Result<(), String> {
     // 没有电脑委派时只允许进入手机确认步骤，绝不提前批准费用或外发。
     let root=projects.parent().ok_or(UNAVAILABLE)?;
-    if super::mobile_range::needs_mobile(root,&project.to_string())? {return Ok(());}
+    if super::mobile_range::needs_mobile(root,&project.to_string())? {
+        return if crate::asset3d::requested(text){Err(DENIED.into())}else{Ok(())};
+    }
     grant(
         root,
         &project.to_string(),
@@ -176,8 +189,9 @@ impl AndroidAgentHost {
             .check_turn_installation(&installation)
             .map_err(denied)?;
         let binding = &installation.installed.binding;
+        let schema=if crate::asset3d::requested(text){crate::asset3d::schema_hash()}else{SCHEMA.to_owned()};
         let input = encode(
-            &json!({"messages":[{"role":"user","content":text}],"instructions":RANGE_TASK,
+            &json!({"messages":[{"role":"user","content":text}],"instructions":instructions(text),
             "model":PROFILE,"stream":false,"max_tokens":512}),
         )
         .map_err(denied)?;
@@ -191,14 +205,14 @@ impl AndroidAgentHost {
                 "serviceStoreId":scope.service_store_id,"componentId":binding.component_id,
                 "generation":binding.generation,"runtimeBuild":binding.runtime_build},
             "branchId":branch,"localSessionId":local.to_string(),"upstreamSessionId":upstream,
-            "profileRevision":1,"modelProfileId":turns::stable_id("desktop",PROFILE,SCHEMA),
+            "profileRevision":1,"modelProfileId":turns::stable_id("desktop",PROFILE,&schema),
             "modelProfileHash":digest(PROFILE.as_bytes()),
             "endpoint":{"endpointProfileId":turns::stable_id("provider",PROFILE,"1"),
                 "endpointRevision":"1","endpointHash":digest(b"opencode-cli/1.17.13/zhipuai-coding-plan"),
                 "providerId":"zhipuai-coding-plan","modelId":"glm-5.3-flash",
                 "protocol":"chat_completions","egress":"external","credentialVersion":null},
             "context":{"snapshotHash":snapshot,"contextHash":digest(format!("{branch}/{revision}/{snapshot}").as_bytes()),
-                "schemaCatalogHash":catalog,"skillVersions":[],"egressScopeHash":egress,"proposalSchemaHash":SCHEMA},
+                "schemaCatalogHash":catalog,"skillVersions":[],"egressScopeHash":egress,"proposalSchemaHash":schema},
             "promptHash":digest(text.as_bytes()),"inputHash":digest(&input),"allowedTools":[],
             "limit":limit,"expiresAtUnixMs":expires
         });

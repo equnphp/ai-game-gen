@@ -723,13 +723,17 @@ impl Editor {
         }
         let revision = format!("r{}", self.view.head);
         #[cfg(target_os="android")]
-        let stages=self.range_stages(ui);
+        let stages=if self.model_candidate.is_some(){self.model_stages(ui)}else{self.range_stages(ui)};
         #[cfg(not(target_os="android"))]
         let stages = Vec::new();
         let facts = ChatFacts {
             saved_revision: &revision,
             stages: &stages,
             confirm_enabled: false,
+            #[cfg(target_os="android")]
+            model_review: self.model_candidate.as_ref().map(|_|crate::asset3d::review::title(copy.locale())),
+            #[cfg(not(target_os="android"))]
+            model_review: None,
             busy: self.busy || self.opencode_pending.is_some(),
             read_scope: ReadScope::Project,
         };
@@ -745,7 +749,9 @@ impl Editor {
             }
             #[cfg(target_os="android")]
             Some(ChatIntent::OpenSceneProposal) => {
-                if let Some(c)=self.range_candidate.clone().filter(|c|c.current(&self.view)) {
+                if let Some(c)=self.model_candidate.as_mut(){
+                    c.open();
+                } else if let Some(c)=self.range_candidate.clone().filter(|c|c.current(&self.view)) {
                     self.reviewing_range=true;
                     self.send(Action::InspectRange(c));
                 }
@@ -800,6 +806,7 @@ impl Editor {
         #[cfg(target_os="android")]
         {
             self.range_candidate=None;
+            self.model_candidate=None;
             self.chat.set_phase(chat_panel::ChatPhase::Consult);
             self.chat_messages=vec![ChatMessage{speaker:Speaker::User,text:text.clone()}];
         }
@@ -878,6 +885,7 @@ impl Editor {
             {
                 self.opencode_unconfirmed = None;
                 self.range_candidate=None;
+                self.model_candidate=None;
                 self.reviewing_range=false;
                 self.chat.set_phase(chat_panel::ChatPhase::Offline);
             }

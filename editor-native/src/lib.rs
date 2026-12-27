@@ -11,6 +11,8 @@ mod design;
 mod editor_text;
 mod evidence_panel;
 mod icons;
+// 造型编译器与配对入口共用同一份纯数据协议，不依赖手机视口。
+pub mod asset3d;
 mod asset_catalog;
 mod asset_library;
 mod asset_panel;

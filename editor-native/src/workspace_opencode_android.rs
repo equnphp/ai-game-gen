@@ -165,8 +165,31 @@ impl Editor {
             return self.keep_original(pending, "OPENCODE_REPLY_INVALID".into());
         };
         self.opencode_local_session = Some(pending.local_session_id);
-        self.chat_messages = page;
         self.range_candidate = None;
+        self.model_candidate = None;
+        if data["proposalSchema"] == crate::asset3d::schema_hash() {
+            // 回读器已按原助手消息 ID 核过摘要。仅接受这个请求的一问一答及其专用任务类型。
+            self.opencode_unconfirmed = None;
+            self.opencode_notice = None;
+            self.chat.set_phase(ChatPhase::Consult);
+            let [user,assistant] = page.as_slice() else {return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())};
+            if user.speaker!=Speaker::User || assistant.speaker!=Speaker::Assistant
+                || !crate::asset3d::requested(&user.text){
+                return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())
+            }
+            let candidate=crate::asset3d::review::Candidate::new(original,&self.view,data,&assistant.text);
+            self.chat_messages=vec![user.clone()];
+            match candidate{
+                Ok(mut c)=>{
+                    if !c.submission.current(&self.view){ c.mark_sent();self.send(super::Action::CheckModel(c.submission.clone())); }
+                    self.model_candidate=Some(c);
+                    self.chat.set_phase(ChatPhase::Plan);
+                }
+                Err(e)=>self.opencode_notice=Some((e.into(),self.map_copy.t("chat.error.model").into())),
+            }
+            return
+        }
+        self.chat_messages = page;
         if data["proposalSchema"]
             == "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd"
             && let Some(message) = self.chat_messages.last()
@@ -286,6 +309,26 @@ impl Editor {
             targets,
             p["targets"].as_array().map_or(0, Vec::len)
         )
+    }
+
+    pub(super) fn model_stages(&mut self,ui:&mut eframe::egui::Ui)->Vec<super::chat_panel::Stage>{
+        let Some(c)=self.model_candidate.as_mut() else{return vec![]};
+        let saved=c.saved(&self.view);
+        let detail=c.summary(self.map_copy.locale(),saved);
+        let stage=super::chat_panel::Stage{title:c.submission.model.name().to_owned(),detail:format!("GLB · {} KiB",c.submission.model.glb.len().div_ceil(1024)),
+            status:format!("r{}",self.view.head),tone:if saved{crate::design::Tone::Ok}else{crate::design::Tone::Info}};
+        self.chat_messages.truncate(1);
+        self.chat_messages.push(ChatMessage{speaker:Speaker::Assistant,text:detail});
+        if c.show(ui,self.map_copy.locale(),crate::asset3d::review::title(self.map_copy.locale()),&self.view,self.busy){
+            let submission=c.submission.clone();
+            if c.checking(){
+                self.send(super::Action::CheckModel(submission));
+            }else{
+                c.mark_sent();
+                self.send(super::Action::AdoptModel(submission));
+            }
+        }
+        vec![stage]
     }
 
     pub(super) fn range_stages(

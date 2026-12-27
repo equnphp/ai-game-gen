@@ -38,6 +38,8 @@ pub(crate) struct ImportsPanel {
     notice: Option<String>,
     #[cfg(target_os = "android")]
     pick: Option<crate::asset_panel::MobilePick>,
+    #[cfg(target_os = "android")]
+    gallery: crate::asset3d::gallery::Gallery,
 }
 
 /// 从路径文本里取出非空行。
@@ -127,6 +129,7 @@ impl ImportsPanel {
 
     #[cfg(target_os = "android")]
     pub(crate) fn dismiss_selection(&mut self) -> bool {
+        if self.gallery.dismiss() { return true; }
         let active = self.pick.is_some() || self.notice.is_some();
         if active {
             self.done();
@@ -194,6 +197,11 @@ impl ImportsPanel {
         };
         record_text("imports.state", state);
         if state == "empty" {
+            // 已保存的配对模型无需重新选择导入文件，也不依赖最近一轮对话。
+            #[cfg(target_os = "android")]
+            if let Some(action) = self.gallery.show(ui, copy.locale(), &facts) {
+                return Some(action);
+            }
             // 还没有选择来源：按状态补稿写明来源、依赖与预检都未开始，导入按钮不可用。
             let rows = vec![
                 copy.t("states.imports-ready.row.1").to_owned(),

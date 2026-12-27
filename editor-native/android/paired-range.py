@@ -280,6 +280,7 @@ def paired_range():
     parser.add_argument("--config",type=Path,required=True)
     parser.add_argument("--project",type=uuid.UUID,required=True)
     parser.add_argument("--prompt",required=True)
+    parser.add_argument("--task", choices=["range", "model3d"], default="range")
     args=parser.parse_args()
     require(os.name=="nt" and CLI.is_file() and args.adb.is_absolute() and args.adb.is_file(), "TOOLS_MISSING")
     with CLI.open("rb") as binary:
@@ -304,7 +305,13 @@ def paired_range():
         private("mv",temp,name)
     require(call("get-serialno").decode().strip()==args.serial,"WRONG_DEVICE")
     require(private("test","-d","files/projects/"+project+".ggproject",optional=True) is not None,"WRONG_PROJECT")
-    expected=args.prompt+"。"+INSTRUCTIONS
+    # 模型与靶场各自需要独立配对。授权摘要包含原始输入和完整任务指令。
+    model = any(args.prompt.startswith(p) and args.prompt[len(p):].strip()
+                for p in ("3D:", "3D：", "模型:", "模型："))
+    require(model == (args.task == "model3d"), "TASK_MISMATCH")
+    instructions = ((Path(__file__).resolve().parents[1] / "src" / "asset3d" / "task.txt")
+                    .read_bytes().decode("utf-8") if model else INSTRUCTIONS)
+    expected=args.prompt+"。"+instructions
     require(args.prompt.strip()==args.prompt and args.prompt and len(expected.encode())<=1024
             and expected.isprintable() and expected[0] not in "/!-" and "@" not in expected
             and "://" not in expected and "{file:" not in expected and "{env:" not in expected,"TASK_TEXT")
@@ -312,7 +319,12 @@ def paired_range():
     offer="files/range-"+project+".offer"
     hash_of=lambda b:"sha256:"+hashlib.sha256(b).hexdigest()
     expires=int(call("shell","date","+%s"))*1000+480000
-    grant={"id":task,"project":project,"expires":expires,"promptHash":hash_of(expected.encode()),"model":MODEL_ID}
+    binding=hash_of(expected.encode())
+    if model:
+        schema=(Path(__file__).resolve().parents[1]/"src"/"asset3d"/"schema.json").read_bytes()
+        binding=hash_of("\n".join(("gg-model-assembly/1",hash_of(schema),
+                                 hash_of(instructions.encode()),binding)).encode())
+    grant={"id":task,"project":project,"expires":expires,"promptHash":binding,"model":MODEL_ID}
     old=private("cat",offer,optional=True)
     require(not old or parse(old)["expires"]<=expires-480000,"OFFER_EXISTS")
     publish(offer,grant)
