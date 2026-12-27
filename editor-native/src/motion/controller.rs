@@ -1,6 +1,6 @@
 //! 静态区域的固定步控制。持有实际碰撞版本的借用，换区或重建障碍时必须重建控制器。
 use super::{Error, Motion, Point, Space, diff, dot, offset};
-use std::collections::VecDeque;
+use std::{ops::Deref, sync::Arc};
 
 const HZ: f64 = 60.0;
 const REST: Point = [0., 0.];
@@ -28,15 +28,34 @@ pub enum Progress {
     Blocked,
 }
 
+// 已有静态调用者继续借用；动态运行代共享不可变投影，候选失败时直接丢弃新代。
+#[derive(Clone)]
+enum Surface<'a> {
+    Borrowed(&'a Space),
+    Shared(Arc<Space>),
+}
+impl Deref for Surface<'_> {
+    type Target = Space;
+    fn deref(&self) -> &Space {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Shared(s) => s,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Controller<'a> {
-    space: &'a Space,
+    space: Surface<'a>,
     params: Kinematics,
     radius: u32,
     diagonal: bool,
     position: Point,
     velocity: Point,
     ticks: u64,
-    waypoints: VecDeque<Point>,
+    // 候选帧只复制游标，长路线不需要每步复制。
+    waypoints: Arc<[Point]>,
+    waypoint: usize,
     progress: Progress,
 }
 
@@ -71,6 +90,35 @@ impl<'a> Controller<'a> {
         diagonal: bool,
         params: Kinematics,
     ) -> Result<Self, Error> {
+        Self::from_surface(Surface::Borrowed(space), spawn, radius, diagonal, params)
+    }
+
+    pub(crate) fn shared(
+        space: Arc<Space>,
+        spawn: Point,
+        radius: u32,
+        diagonal: bool,
+        params: Kinematics,
+    ) -> Result<Controller<'static>, Error> {
+        Controller::from_surface(Surface::Shared(space), spawn, radius, diagonal, params)
+    }
+
+    pub(crate) fn replace_space(&mut self, space: Arc<Space>) -> Result<(), Error> {
+        if !space.fit(self.position, self.radius) {
+            return Err(Error::InvalidInput);
+        }
+        self.space = Surface::Shared(space);
+        self.cancel();
+        Ok(())
+    }
+
+    fn from_surface(
+        space: Surface<'a>,
+        spawn: Point,
+        radius: u32,
+        diagonal: bool,
+        params: Kinematics,
+    ) -> Result<Self, Error> {
         if !space.fit(spawn, radius)
             || !(1..=12000).contains(&params.speed_mm_s)
             || !(1..=120000).contains(&params.accel_mm_s2)
@@ -86,7 +134,8 @@ impl<'a> Controller<'a> {
             position: spawn,
             velocity: REST,
             ticks: 0,
-            waypoints: VecDeque::new(),
+            waypoints: Arc::default(),
+            waypoint: 0,
             progress: Progress::Idle,
         })
     }
@@ -113,6 +162,7 @@ impl<'a> Controller<'a> {
         let route = self
             .space
             .plan(self.position, target, self.radius, self.diagonal, budget)?;
+        let mut waypoints = Vec::new();
         let mut origin = self.position;
         let mut points = route.points.into_iter().skip(1).peekable();
         while let Some(p) = points.next() {
@@ -127,9 +177,10 @@ impl<'a> Controller<'a> {
                     continue;
                 }
             }
-            self.waypoints.push_back(p);
+            waypoints.push(p);
             origin = p;
         }
+        self.waypoints = waypoints.into();
         self.progress = if self.waypoints.is_empty() {
             Progress::Arrived
         } else {
@@ -138,13 +189,35 @@ impl<'a> Controller<'a> {
         Ok(())
     }
 
+    pub(crate) fn fits(&self, at: Point) -> bool {
+        self.space.fit(at, self.radius)
+    }
+    pub(crate) fn block_route(&mut self) {
+        self.cancel();
+        self.progress = Progress::Blocked;
+    }
+    pub(crate) fn stop(&mut self) {
+        self.cancel();
+        self.velocity = REST;
+    }
+
     pub fn cancel(&mut self) {
-        self.waypoints.clear();
+        self.waypoints = Arc::default();
+        self.waypoint = 0;
         self.progress = Progress::Idle;
     }
 
     /// 每次调用只提交一个固定步。无效输入不修改控制权、位置、速度或步号。
     pub fn step(&mut self, drive: Drive) -> Result<Motion, Error> {
+        self.step_traced(drive, |_, _, _, _| {})
+    }
+
+    // 记录扫掠真正经过的每段终点。预留的 0.1 mm 退距只用于接触，不可延长感应轨迹。
+    pub(crate) fn step_traced(
+        &mut self,
+        drive: Drive,
+        mut contact: impl FnMut(super::Hit, Point, Point, Point),
+    ) -> Result<Motion, Error> {
         let tick = self.ticks.checked_add(1).ok_or(Error::Limited)?;
         let max = f64::from(self.params.speed_mm_s);
         let brake = f64::from(self.params.brake_mm_s2) / HZ;
@@ -158,7 +231,7 @@ impl<'a> Controller<'a> {
                 }
                 v.map(|c| c / len.max(1.) * max)
             }
-            Drive::Continue => match self.waypoints.front() {
+            Drive::Continue => match self.waypoints.get(self.waypoint) {
                 Some(&point) => {
                     let delta = diff(point, self.position);
                     let distance = length(delta);
@@ -179,11 +252,15 @@ impl<'a> Controller<'a> {
         };
         let mut velocity = approach(self.velocity, desired, change);
         let goal = offset(self.position, velocity, 1. / HZ);
-        let motion = self
-            .space
-            .sweep_with_contacts(self.position, goal, self.radius, |hit| {
+        let motion = self.space.sweep_with_contacts(
+            self.position,
+            goal,
+            self.radius,
+            |hit, end, impact, intended| {
+                contact(hit, end, impact, intended);
                 velocity = offset(velocity, hit.normal, -dot(velocity, hit.normal).min(0.));
-            })?;
+            },
+        )?;
         if motion.exhausted {
             velocity = REST;
         }
@@ -193,16 +270,17 @@ impl<'a> Controller<'a> {
         if auto {
             // 只有实际到达且完成制动才可转向或发布到达。相切终点不算被挡。
             if motion.exhausted || length(diff(motion.end, goal)) > 1e-8 {
-                self.waypoints.clear();
+                self.waypoints = Arc::default();
+                self.waypoint = 0;
                 self.progress = Progress::Blocked;
             } else if velocity == REST
                 && self
                     .waypoints
-                    .front()
+                    .get(self.waypoint)
                     .is_some_and(|&p| length(diff(p, motion.end)) <= 1e-8)
             {
-                self.waypoints.pop_front();
-                if self.waypoints.is_empty() {
+                self.waypoint += 1;
+                if self.waypoint == self.waypoints.len() {
                     self.progress = Progress::Arrived;
                 }
             }

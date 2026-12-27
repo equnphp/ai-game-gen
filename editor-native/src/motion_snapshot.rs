@@ -1,4 +1,4 @@
-//! 普通地图的固定版本通行诊断。只接 Core 的快照回读，不能作为运行或导出票据。
+//! 普通地图的固定版本通行与事件执行。只接 Core 的快照回读，不签发运行或导出票据。
 use crate::{
     core_host::CoreHost,
     map_adoption::{MOTION_CATALOG, check_catalog},
@@ -9,6 +9,21 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+#[path = "motion/effects.rs"]
+mod effects;
+#[path = "motion/events.rs"]
+mod events;
+#[path = "motion/playback.rs"]
+mod playback;
+pub use effects::{Action, Effect};
+pub use events::Event;
+pub use playback::{Frame, Playback, Token};
+#[cfg(test)]
+#[path = "motion/event_rollback_tests.rs"]
+mod event_rollback_tests;
+#[cfg(test)]
+#[path = "motion/gate_tests.rs"]
+mod gate_tests;
 #[path = "motion/projection.rs"]
 mod projection;
 #[cfg(test)]

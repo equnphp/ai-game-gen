@@ -2,7 +2,10 @@
 use super::{INVALID, MISSING, identity, terrain};
 use crate::motion::{Blocker, Controller, Error, Kinematics, Point, Route, Shape, Space};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 struct Zone {
     width: usize,
@@ -11,14 +14,16 @@ struct Zone {
     diagonal: bool,
 }
 
+// 只共享只读的固定版本。运行代的门、触发和控制状态都由各自的 Playback 持有。
+#[derive(Clone)]
 pub struct StaticMap {
     source_hash: String,
-    zones: BTreeMap<String, Zone>,
-    body: Value,
+    zones: Arc<BTreeMap<String, Zone>>,
+    pub(super) body: Arc<Value>,
 }
 
 pub struct ActorSpace {
-    space: Space,
+    pub(super) space: Arc<Space>,
     ids: Vec<String>,
     spawn: Point,
     radius: u32,
@@ -27,6 +32,18 @@ pub struct ActorSpace {
 }
 
 impl ActorSpace {
+    pub(super) fn detached(&self) -> Result<Controller<'static>, Error> {
+        Controller::shared(
+            self.space.clone(),
+            self.spawn,
+            self.radius,
+            self.diagonal,
+            self.params,
+        )
+    }
+    pub(super) fn blockers(&self) -> &[String] {
+        &self.ids
+    }
     pub fn controller(&self) -> Result<Controller<'_>, Error> {
         Controller::new(
             &self.space,
@@ -62,11 +79,11 @@ impl ActorSpace {
 fn int<T: TryFrom<i64>>(v: &Value) -> Result<T, &'static str> {
     v.as_i64().and_then(|n| T::try_from(n).ok()).ok_or(INVALID)
 }
-fn center(v: &Value) -> Result<[i32; 2], &'static str> {
+pub(super) fn center(v: &Value) -> Result<[i32; 2], &'static str> {
     Ok([int(&v["xMm"])?, int(&v["zMm"])?])
 }
 
-fn shape(item: &Value) -> Result<Shape, &'static str> {
+pub(super) fn shape(item: &Value) -> Result<Shape, &'static str> {
     let center = center(item)?;
     match item["kind"].as_str() {
         Some("circle") => Ok(Shape::Circle {
@@ -94,42 +111,44 @@ impl StaticMap {
     }
     /// 只处理入口区的初始状态。禁用和已开启的门不会挡路，隐形墙仍按响应阻挡。
     pub fn at_spawn(&self, actor_id: &str) -> Result<ActorSpace, &'static str> {
+        let spawn = identity(&self.body["actors"][actor_id]["spawnId"])?;
+        self.at_anchor(actor_id, spawn, &self.initial_gates()?)
+    }
+
+    pub(super) fn initial_gates(&self) -> Result<BTreeSet<String>, &'static str> {
+        Ok(self.body["shapes"]
+            .as_object()
+            .ok_or(INVALID)?
+            .iter()
+            .filter(|(_, row)| row["role"] == "gate" && row["open"] == true)
+            .map(|(id, _)| id.to_owned())
+            .collect())
+    }
+
+    // 出生、传送与门状态切换共用同一套角色响应筛选，任何入口都不能绕开实体净空。
+    pub(super) fn at_anchor(
+        &self,
+        actor_id: &str,
+        anchor_id: &str,
+        opened: &BTreeSet<String>,
+    ) -> Result<ActorSpace, &'static str> {
         let actor = self.body["actors"].get(actor_id).ok_or(INVALID)?;
-        let entry = identity(&self.body["entryZoneId"])?;
-        let zone = self.zones.get(entry).ok_or(INVALID)?;
-        let spawn = &self.body["anchors"][identity(&actor["spawnId"])?];
-        if spawn["zoneId"] != entry || spawn["role"] != "spawn" {
+        let anchor = self.body["anchors"].get(anchor_id).ok_or(INVALID)?;
+        let zone_id = identity(&anchor["zoneId"])?;
+        if anchor["role"] == "spawn" {
+            if zone_id != self.body["entryZoneId"] || actor["spawnId"] != anchor_id {
+                return Err(INVALID);
+            }
+        } else if anchor["role"] != "arrival" {
             return Err(INVALID);
         }
-        let spawn = center(spawn)?.map(f64::from);
+        let zone = self.zones.get(zone_id).ok_or(INVALID)?;
+        let spawn = center(anchor)?.map(f64::from);
         let radius = int(&actor["radiusMm"])?;
         if !(50..=2000).contains(&radius) {
             return Err(INVALID);
         }
-        let mut blocking = BTreeMap::new();
-        for (id, item) in self.body["shapes"].as_object().ok_or(INVALID)? {
-            if item["zoneId"] != entry || !item["enabled"].as_bool().ok_or(INVALID)? {
-                continue;
-            }
-            let response = item["responses"]
-                .get(actor_id)
-                .unwrap_or(&item["defaultResponse"]);
-            match (item["role"].as_str(), response.as_str()) {
-                (Some("sensor"), Some("trigger" | "ignore")) | (Some("decor"), Some("ignore")) => {
-                    continue;
-                }
-                (Some("solid" | "gate"), Some("ignore")) => continue,
-                (Some("gate"), Some("block")) if item["open"] == true => continue,
-                (Some("solid" | "gate"), Some("block")) => {
-                    blocking.insert(id.clone(), shape(item)?);
-                }
-                _ => return Err(INVALID),
-            }
-        }
-        // 不能按 JSON 插入顺序改变同一时刻的首个碰撞物。
-        let (ids, shapes): (Vec<_>, Vec<_>) = blocking.into_iter().unzip();
-        let space =
-            Space::new(zone.width, zone.height, &zone.cells, &shapes).map_err(|_| MISSING)?;
+        let (space, ids) = self.collision(actor_id, zone_id, opened)?;
         if !space.fit(spawn, radius) {
             return Err("MOVE_SPAWN_BLOCKED");
         }
@@ -145,6 +164,40 @@ impl StaticMap {
             },
             diagonal: zone.diagonal,
         })
+    }
+
+    pub(super) fn collision(
+        &self,
+        actor_id: &str,
+        entry: &str,
+        opened: &BTreeSet<String>,
+    ) -> Result<(Arc<Space>, Vec<String>), &'static str> {
+        let zone = self.zones.get(entry).ok_or(INVALID)?;
+        let mut blocking = BTreeMap::new();
+        for (id, item) in self.body["shapes"].as_object().ok_or(INVALID)? {
+            if item["zoneId"] != entry || !item["enabled"].as_bool().ok_or(INVALID)? {
+                continue;
+            }
+            let response = item["responses"]
+                .get(actor_id)
+                .unwrap_or(&item["defaultResponse"]);
+            match (item["role"].as_str(), response.as_str()) {
+                (Some("sensor"), Some("trigger" | "ignore")) | (Some("decor"), Some("ignore")) => {
+                    continue;
+                }
+                (Some("solid" | "gate"), Some("ignore")) => continue,
+                (Some("gate"), Some("block")) if opened.contains(id) => continue,
+                (Some("solid" | "gate"), Some("block")) => {
+                    blocking.insert(id.clone(), shape(item)?);
+                }
+                _ => return Err(INVALID),
+            }
+        }
+        // 不能按 JSON 插入顺序改变同一时刻的首个碰撞物。
+        let (ids, shapes): (Vec<_>, Vec<_>) = blocking.into_iter().unzip();
+        let space =
+            Space::new(zone.width, zone.height, &zone.cells, &shapes).map_err(|_| MISSING)?;
+        Ok((Arc::new(space), ids))
     }
 }
 
@@ -182,7 +235,7 @@ pub(super) fn build(
     }
     Ok(StaticMap {
         source_hash,
-        zones,
-        body: body.clone(),
+        zones: Arc::new(zones),
+        body: Arc::new(body.clone()),
     })
 }

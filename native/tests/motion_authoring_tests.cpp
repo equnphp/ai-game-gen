@@ -370,12 +370,131 @@ int main(int argc, char** argv) {
         matches_heads(frozen_b);
         check(read_frozen(snapshot_base, false) == frozen_base && read_frozen(snapshot_a, true) == frozen_a &&
               read_frozen(snapshot_b, true) == frozen_b, "恢复或写入改变历史快照回执");
+        Json gate_sample, transfer_sample;
+        // 默认 CTest 也覆盖真实门与跨区快照；可选参数只控制回读样例是否写到标准输出。
+        {
+            // 在 B 版上一次提交门和两个独立感应源，保留原有终点和两种体型。
+            const auto sample_gate = random_uuid(), approach = random_uuid(), inside = random_uuid();
+            const auto on_open = random_uuid(), on_signal = random_uuid(), on_close = random_uuid();
+            auto gate_shape = wall(zone, small, large, 3500, 1200);
+            gate_shape["name"] = "闭合门"; gate_shape["role"] = "gate";
+            auto approach_shape = body["shapes"][target];
+            approach_shape["name"] = "开门感应"; approach_shape["xMm"] = 4200;
+            approach_shape["zMm"] = 3500; approach_shape["radiusMm"] = 200;
+            approach_shape["responses"] = {{small, "trigger"}, {large, "ignore"}};
+            approach_shape["defaultResponse"] = "ignore";
+            auto inside_shape = approach_shape;
+            inside_shape["name"] = "门内关门感应"; inside_shape["xMm"] = 6000;
+            inside_shape["radiusMm"] = 50;
+            const Json open_action = {{"name", "开门"}, {"sourceId", approach}, {"actorId", small},
+                {"event", "enter"}, {"repeat", "perEntry"},
+                {"action", {{"type", "setOpen"}, {"gateId", sample_gate}, {"open", true}}}};
+            const Json signal_action = {{"name", "开门信号"}, {"sourceId", approach}, {"actorId", small},
+                {"event", "enter"}, {"repeat", "once"}, {"action", {{"type", "signal"}, {"label", "开门"}}}};
+            const Json close_action = {{"name", "门内请求关门"}, {"sourceId", inside}, {"actorId", small},
+                {"event", "enter"}, {"repeat", "perEntry"},
+                {"action", {{"type", "setOpen"}, {"gateId", sample_gate}, {"open", false}}}};
+            const auto saved_gate = commit(h, project, Json::array({
+                set(space, "/shapes/" + sample_gate, gate_shape), set(space, "/shapes/" + approach, approach_shape),
+                set(space, "/shapes/" + inside, inside_shape), set(space, "/flows/" + on_open, open_action),
+                set(space, "/flows/" + on_signal, signal_action), set(space, "/flows/" + on_close, close_action)}));
+            auto expected_gate = body;
+            expected_gate["shapes"][sample_gate] = gate_shape; expected_gate["shapes"][approach] = approach_shape;
+            expected_gate["shapes"][inside] = inside_shape; expected_gate["flows"][on_open] = open_action;
+            expected_gate["flows"][on_signal] = signal_action; expected_gate["flows"][on_close] = close_action;
+            const auto gate_capture = h.data(request("snapshot.capture", {{"purpose", "archive"}, {"label", "运动门事件"}}, project, head(h, project)));
+            check(gate_capture.at("projectId") == project && gate_capture.at("schemaCatalogHash") == motion_catalog &&
+                  gate_capture.at("headRevision") == saved_gate.at("revision"), "门事件快照身份错误");
+            const auto gate_documents = read_frozen(text(gate_capture.at("snapshotId")), true);
+            check(gate_documents.size() == 4 && gate_documents.at(0).at("body") == expected_gate,
+                  "门事件固定文档与提交不一致");
+            for (const auto& doc : gate_documents)
+                check(doc.at("revision") == gate_capture.at("headRevision") && doc.at("versionId").is_string() &&
+                      doc.at("contentHash").is_string() && doc.at("body").is_object(), "门事件样例回执不完整");
+            gate_sample = {{"capture", gate_capture}, {"documents", gate_documents}};
+            check(h.data(request("snapshot.release", {{"consumerId", gate_capture.at("consumerId")}}, project)).at("released") == true,
+                  "门事件快照租约未释放");
+            check(read_frozen(snapshot_a, true) == frozen_a && read_frozen(snapshot_b, true) == frozen_b,
+                  "门事件提交改变 A/B 固定快照");
+
+            // 以 B 版为起点创建独立区域，避免传送夹具混入门事件。
+            restore(snapshot_b);
+            matches_heads(frozen_b);
+            const auto map2 = random_uuid(), chunk2 = random_uuid(), navigation2 = random_uuid();
+            const auto layer2 = random_uuid(), plane2 = random_uuid(), zone2 = random_uuid();
+            const auto arrival = random_uuid(), entrance = random_uuid(), destination = random_uuid();
+            const auto transfer_flow = random_uuid(), destination_flow = random_uuid();
+            Json cells2 = Json::object();
+            for (int y = 0; y < 10; ++y) for (int x = 0; x < 12; ++x) {
+                cells2[std::to_string(x) + "," + std::to_string(y) + "," + layer2] = {{"height", 0}, {"walkable", true},
+                    {"terrain", "ground"}, {"tile", nullptr}, {"tileId", nullptr}, {"layerId", layer2}};
+            }
+            Json chunk_body2 = {{"map", ref(map2, "map.definition")}, {"coord", {{"x", 0}, {"y", 0}}},
+                {"cells", cells2}, {"placements", Json::object()}, {"regions", Json::object()}};
+            Json map_body2 = {{"projection", "orthographic"}, {"tileSize", {{"x", 32}, {"y", 32}}},
+                {"bounds", {{"x", 0}, {"y", 0}, {"z", 12}, {"w", 10}}}, {"chunkSize", 32},
+                {"layers", {{layer2, {{"name", "Ground"}, {"planeId", plane2}, {"z", 0}, {"visible", true}}}}},
+                {"planes", {{plane2, {{"name", "Ground"}, {"baseHeight", 0}}}}},
+                {"chunks", Json::array({ref(chunk2, "map.chunk")})}, {"navigation", ref(navigation2, "map.navigation")}, {"world", nullptr}};
+            const Json zone_body = {{"name", "传送目标区"}, {"map", ref(map2, "map.definition")},
+                {"layerId", layer2}, {"planeId", plane2}, {"neighbors", 4}};
+            const Json arrival_body = {{"name", "传送落点"}, {"zoneId", zone2}, {"xMm", 2500}, {"zMm", 3500},
+                {"yawMilliDeg", 90000}, {"role", "arrival"}};
+            auto entrance_body = body["shapes"][target];
+            entrance_body["name"] = "传送入口"; entrance_body["xMm"] = 4200;
+            entrance_body["zMm"] = 3500; entrance_body["radiusMm"] = 200;
+            entrance_body["responses"] = {{small, "trigger"}, {large, "ignore"}};
+            entrance_body["defaultResponse"] = "ignore";
+            auto destination_body = entrance_body;
+            destination_body["name"] = "落点感应"; destination_body["zoneId"] = zone2;
+            destination_body["xMm"] = 2500;
+            const Json transfer_action = {{"name", "进入目标区"}, {"sourceId", entrance}, {"actorId", small},
+                {"event", "enter"}, {"repeat", "perEntry"}, {"action", {{"type", "transfer"}, {"arrivalId", arrival}}}};
+            const Json destination_action = {{"name", "落点完成"}, {"sourceId", destination}, {"actorId", small},
+                {"event", "enter"}, {"repeat", "perEntry"}, {"action", {{"type", "complete"}}}};
+            const auto saved_transfer = commit(h, project, Json::array({
+                create(chunk2, "map.chunk", chunk_body2), create(navigation2, "map.navigation", nav_body),
+                create(map2, "map.definition", map_body2), set(space, "/zones/" + zone2, zone_body),
+                set(space, "/anchors/" + arrival, arrival_body), set(space, "/shapes/" + entrance, entrance_body),
+                set(space, "/shapes/" + destination, destination_body), set(space, "/flows/" + transfer_flow, transfer_action),
+                set(space, "/flows/" + destination_flow, destination_action)}));
+            auto expected_transfer = body;
+            expected_transfer["zones"][zone2] = zone_body; expected_transfer["anchors"][arrival] = arrival_body;
+            expected_transfer["shapes"][entrance] = entrance_body; expected_transfer["shapes"][destination] = destination_body;
+            expected_transfer["flows"][transfer_flow] = transfer_action; expected_transfer["flows"][destination_flow] = destination_action;
+            const auto transfer_capture = h.data(request("snapshot.capture", {{"purpose", "archive"}, {"label", "运动跨区传送"}}, project, head(h, project)));
+            check(transfer_capture.at("projectId") == project && transfer_capture.at("schemaCatalogHash") == motion_catalog &&
+                  transfer_capture.at("headRevision") == saved_transfer.at("revision"), "传送快照身份错误");
+            const auto transfer_snapshot = text(transfer_capture.at("snapshotId"));
+            Json transfer_documents = Json::array();
+            for (const auto& entry : {std::pair{space, std::string("motion.space")}, std::pair{map, std::string("map.definition")},
+                                      std::pair{navigation, std::string("map.navigation")}, std::pair{chunk, std::string("map.chunk")},
+                                      std::pair{map2, std::string("map.definition")}, std::pair{navigation2, std::string("map.navigation")},
+                                      std::pair{chunk2, std::string("map.chunk")}}) {
+                const auto document = read(h, project, entry.first, transfer_snapshot);
+                check(document.at("documentId") == entry.first && document.at("kind") == entry.second &&
+                      document.at("schemaVersion") == 1 && document.at("versionId").is_string() &&
+                      document.at("contentHash").is_string() && document.at("revision") == transfer_capture.at("headRevision") &&
+                      document.at("body").is_object(), "传送样例固定文档回执不完整");
+                transfer_documents.push_back(document);
+            }
+            check(transfer_documents.size() == 7 && transfer_documents.at(0).at("body") == expected_transfer &&
+                  transfer_documents.at(4).at("body") == map_body2 && transfer_documents.at(5).at("body") == nav_body &&
+                  transfer_documents.at(6).at("body") == chunk_body2, "传送样例正文不一致");
+            transfer_sample = {{"capture", transfer_capture}, {"documents", transfer_documents}};
+            check(h.data(request("snapshot.release", {{"consumerId", transfer_capture.at("consumerId")}}, project)).at("released") == true,
+                  "传送快照租约未释放");
+            check(read_frozen(snapshot_a, true) == frozen_a && read_frozen(snapshot_b, true) == frozen_b,
+                  "传送提交改变 A/B 固定快照");
+        }
         for (const auto& captured : {baseline_snapshot, capture_a, capture_b, deleted_snapshot, restored_snapshot}) {
             const auto released = h.data(request("snapshot.release", {{"consumerId", captured.at("consumerId")}}, project));
             check(released.at("released") == true, "快照租约未释放");
         }
         h.data(request("project.close", Json::object(), project));
         if (emit_snapshots) std::cout << "GG_MOTION_SAMPLES=" << samples.dump() << '\n';
+        if (emit_snapshots) std::cout << "GG_MOTION_GATE=" << gate_sample.dump() << '\n';
+        if (emit_snapshots) std::cout << "GG_MOTION_TRANSFER=" << transfer_sample.dump() << '\n';
         std::cout << "motion authoring passed\n";
         return 0;
     } catch (const std::exception& error) {
