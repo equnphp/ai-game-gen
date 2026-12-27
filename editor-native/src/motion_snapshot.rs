@@ -9,6 +9,28 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+// 单区演练读取固定版本与初始门状态，动画、奖励和存档仍走原单人边界。
+#[path = "motion/crowd.rs"]
+mod crowd;
+#[path = "motion/passage.rs"]
+mod passage;
+#[path = "motion/patrol.rs"]
+mod patrol;
+pub use crowd::{
+    CrowdActorFrame, CrowdBehavior, CrowdCommand, CrowdFrame, CrowdMember, CrowdSession,
+    CrowdStatus, CrowdToken, NarrowPassage, PartyGoal, PartyState, PassagePermit,
+};
+pub use patrol::{Patrol, PatrolPhase};
+#[cfg(test)]
+#[path = "motion/crowd_control_tests.rs"]
+mod crowd_control_tests;
+#[cfg(test)]
+#[path = "motion/crowd_route_tests.rs"]
+mod crowd_route_tests;
+#[cfg(test)]
+#[path = "motion/guard_tests.rs"]
+mod guard_tests;
+
 #[path = "motion/effects.rs"]
 mod effects;
 #[path = "motion/events.rs"]

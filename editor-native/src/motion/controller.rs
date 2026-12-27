@@ -190,10 +190,20 @@ impl<'a> Controller<'a> {
         budget: &mut usize,
         policy: &TravelCost,
     ) -> Result<u32, Error> {
+        self.start_avoiding(target, budget, policy, &[])
+    }
+    pub(crate) fn start_avoiding(
+        &mut self,
+        target: Destination<'_>,
+        budget: &mut usize,
+        policy: &TravelCost,
+        occupied: &[(Point, u32)],
+    ) -> Result<u32, Error> {
         if self.velocity != REST {
             return Err(Error::InvalidInput);
         }
-        let route = self.space.route(
+        let view = self.space.planner(occupied);
+        let route = view.route(
             self.position,
             target,
             self.radius,
@@ -201,7 +211,6 @@ impl<'a> Controller<'a> {
             budget,
             policy,
         )?;
-        self.cancel();
         let mut waypoints = Vec::new();
         let mut origin = self.position;
         let mut points = route.points.into_iter().skip(1).peekable();
@@ -212,7 +221,7 @@ impl<'a> Controller<'a> {
                 // 仅合并同向共线段，保留拐点，不能隔墙抄近路。
                 if a[0] * b[1] == a[1] * b[0]
                     && dot(a, b) > 0.
-                    && self.space.clear(origin, q, self.radius)
+                    && view.clear(origin, q, self.radius)
                 {
                     continue;
                 }
@@ -220,6 +229,7 @@ impl<'a> Controller<'a> {
             waypoints.push(p);
             origin = p;
         }
+        self.cancel();
         self.waypoints = waypoints.into();
         self.progress = if self.waypoints.is_empty() {
             Progress::Arrived
@@ -227,6 +237,21 @@ impl<'a> Controller<'a> {
             Progress::Following
         };
         Ok(route.cost)
+    }
+
+    // 窄道只读查询当前控制器已经选定的路线，不允许从外部写入路点。
+    pub(crate) fn route_intersects(&self, mut crosses: impl FnMut(Point, Point) -> bool) -> bool {
+        let mut from = self.position;
+        for &to in &self.waypoints[self.waypoint..] {
+            if crosses(from, to) {
+                return true;
+            }
+            from = to;
+        }
+        false
+    }
+    pub(crate) fn line_clear(&self, from: Point, to: Point) -> bool {
+        self.space.clear(from, to, self.radius)
     }
 
     pub(crate) fn fits(&self, at: Point) -> bool {

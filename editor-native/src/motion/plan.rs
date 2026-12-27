@@ -38,7 +38,7 @@ impl Destination<'_> {
 
     // 交互圈可能完全位于格心之间。补充从邻近格心向圈边的短接入线，
     // 仍须逐边检查碰撞、斜角和费用。不能从远端跳过中间的地形代价。
-    fn landing(self, space: &Space, at: Point, radius: u32) -> Option<Point> {
+    fn landing(self, space: &Planner<'_>, at: Point, radius: u32) -> Option<Point> {
         let Self::Nearby {
             center,
             reach,
@@ -82,7 +82,7 @@ impl Destination<'_> {
 }
 
 fn links(
-    space: &Space,
+    space: &Planner<'_>,
     point: Point,
     radius: u32,
     entering: bool,
@@ -172,7 +172,7 @@ impl Space {
         mut budget: usize,
         policy: &TravelCost,
     ) -> Result<Route, Error> {
-        self.route(
+        self.planner(&[]).route(
             from,
             Destination::Exact(to),
             radius,
@@ -182,7 +182,39 @@ impl Space {
         )
     }
 
-    pub(crate) fn route(
+    pub(super) fn planner<'a>(&'a self, occupied: &'a [(Point, u32)]) -> Planner<'a> {
+        Planner {
+            terrain: self,
+            occupied,
+        }
+    }
+}
+
+// 临时脚印只参与这次求解，不写回静态形状、寻路代价或快照，也不挤占作者形状额度。
+pub(super) struct Planner<'a> {
+    terrain: &'a Space,
+    occupied: &'a [(Point, u32)],
+}
+impl std::ops::Deref for Planner<'_> {
+    type Target = Space;
+    fn deref(&self) -> &Space {
+        self.terrain
+    }
+}
+impl Planner<'_> {
+    fn free(&self, from: Point, to: Point, radius: u32) -> bool {
+        self.occupied
+            .iter()
+            .all(|&(p, r)| !super::pair_sweep::conflicts(from, to, radius, p, p, r))
+    }
+    fn fit(&self, p: Point, radius: u32) -> bool {
+        self.terrain.fit(p, radius) && self.free(p, p, radius)
+    }
+    pub(super) fn clear(&self, from: Point, to: Point, radius: u32) -> bool {
+        self.terrain.clear(from, to, radius) && self.free(from, to, radius)
+    }
+
+    pub(super) fn route(
         &self,
         from: Point,
         destination: Destination<'_>,

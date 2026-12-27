@@ -17,6 +17,7 @@ pub use controller::{Controller, Drive, Kinematics, Progress};
 pub(crate) use sensing::Volume;
 #[cfg(test)]
 mod geometry_tests;
+pub(crate) mod pair_sweep;
 mod plan;
 #[cfg(test)]
 mod tests;
