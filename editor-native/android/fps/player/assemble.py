@@ -19,6 +19,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT))
+import world_rules
 sys.path.insert(0, str(ROOT.parents[1]))
 # 复用编辑器的 ARM64 与 16 KiB 页校验，禁止把整份编辑器暂存区加入游戏。
 from package_inputs import APK_ABI_PATH, LIBCXX_NAME, RUST_NAME, check_aarch64, check_libcxx_digest, digest
@@ -185,6 +187,8 @@ def stage(args, root):
     check_libcxx_digest(file_digest(native / LIBCXX_NAME))
     # 拒绝上一代只能打开编辑器的入口，最终是否可玩还要安装验证。
     require((b"gamegen/world/world.json" if level["format"] == "gg-world-player/1" else b"fps-level.json") in (native / RUST_NAME).read_bytes(), "Rust 入口缺少独立关卡读取路径")
+    if level["format"] == "gg-world-player/1":
+        world_rules.check_native(world_rules.ROOT, (native / RUST_NAME).read_bytes())
     elf = llvm / "bin/llvm-readelf.exe"
     dyn = run(elf, "-d", native / RUST_NAME)
     deps = set(re.findall(r"Shared library: \[([^\]]+)\]", dyn))
@@ -320,6 +324,11 @@ def build(args):
             make_template(apk, template, expected)
             apk = template
         data = verify(apk, args.sdk, env, level, expected, world)
+        if args.world_template and args.rust:
+            # 空模板可单独生成，缺少下述配对回执的模板不能进入编辑器。
+            # 壳本身不含原生库。把本次构建选定的库、规则和最终无签名模板绑定在外部回执。
+            data["worldBinding"] = world_rules.receipt(
+                world_rules.ROOT, args.rust.read_bytes(), apk.read_bytes())
         proof = root / "receipt.json"
         proof.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         apk.rename(output)
@@ -338,7 +347,7 @@ def main():
     for name in ("toolchain", "output", "sdk", "ndk"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
-    if ((args.template or args.world_template) and args.rust) or (not (args.template or args.world_template) and not args.rust):
+    if (args.template and args.rust) or (not (args.template or args.world_template) and not args.rust):
         parser.error("--template 不接受 --rust；--level 或 --from-apk 必须提供 --rust")
     args.sdk = args.sdk.resolve(strict=True)
     args.ndk = args.ndk.resolve(strict=True)

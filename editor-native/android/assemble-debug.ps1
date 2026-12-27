@@ -116,7 +116,7 @@ if ($FpsPlayer) {
     & $Python -B "$PSScriptRoot/fps/player/assemble.py" --template --toolchain "$out/toolchain-versions.json" --output $playerTemplate --sdk $AndroidSdk --ndk $NdkDir
     if ($LASTEXITCODE) {throw 'Failed to prepare standalone player template.'}
     # 独立应用 ID 与清单，防止用户安装探索游戏时覆盖旧靶场。
-    & $Python -B "$PSScriptRoot/fps/player/assemble.py" --world-template --toolchain "$out/toolchain-versions.json" --output $worldTemplate --sdk $AndroidSdk --ndk $NdkDir
+    & $Python -B "$PSScriptRoot/fps/player/assemble.py" --world-template --rust $RustLibrary --toolchain "$out/toolchain-versions.json" --output $worldTemplate --sdk $AndroidSdk --ndk $NdkDir
     if ($LASTEXITCODE) {throw 'Failed to prepare world template.'}
 }
 $priorWorld = $env:GG_ANDROID_WORLD_TEMPLATE

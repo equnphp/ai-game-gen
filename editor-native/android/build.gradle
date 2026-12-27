@@ -15,6 +15,33 @@ def staged = providers.gradleProperty('gamegenStagedInputs')
 def output = providers.gradleProperty('gamegenBuildDirectory')
 layout.buildDirectory.set(layout.dir(output.map { file(it) }).orElse(layout.projectDirectory.dir('../out/android-editor-debug/gradle')))
 
+// 只消费本次装配生成的模板回执。未选探索组件的编辑器不携带可用的配对值。
+def worldFile = providers.environmentVariable('GG_ANDROID_WORLD_TEMPLATE').orNull
+def templateSha = ''
+def nativeSha = ''
+if (worldFile) {
+    def original = file(worldFile)
+    def receipt = new groovy.json.JsonSlurper().parse(new File(original.parentFile, 'world-template.receipt.json'))
+    def binding = receipt.worldBinding
+    def nativeLib = new File(staged.get(), 'jniLibs/arm64-v8a/libgamegen_editor_native.so')
+    def hashFile = { f ->
+        def md = java.security.MessageDigest.getInstance('SHA-256')
+        f.withInputStream { input ->
+            byte[] buf = new byte[65536]
+            int n
+            while ((n = input.read(buf)) != -1) md.update(buf, 0, n)
+        }
+        md.digest().encodeHex().toString()
+    }
+    templateSha = hashFile(original)
+    nativeSha = hashFile(nativeLib)
+    if (receipt.format != 'gg-world-player-template/1' || binding?.rulesId != 'gg-world-explore-rules/2' ||
+            binding.templateSha256 != 'sha256:' + templateSha || receipt.apk.sha256 != binding.templateSha256 ||
+            binding.binarySha256 != 'sha256:' + nativeSha) {
+        throw new GradleException('World template and staged native library are not a matching build.')
+    }
+}
+
 android {
     namespace 'com.aimeta.gamegen'
     compileSdk 36
@@ -23,10 +50,13 @@ android {
     // 预置与独立部署共用同一份 AIDL，启用 Binder 接口生成。
     buildFeatures {
         aidl true
+        buildConfig true
     }
 
     defaultConfig {
         applicationId 'com.aimeta.gamegen'
+        buildConfigField 'String', 'WORLD_TEMPLATE_SHA256', '"' + templateSha + '"'
+        buildConfigField 'String', 'WORLD_NATIVE_SHA256', '"' + nativeSha + '"'
         minSdk 26
         targetSdk 35
         versionCode 1

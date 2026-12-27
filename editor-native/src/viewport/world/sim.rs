@@ -1,5 +1,6 @@
 //! 地图规则只读全局整数格。显示视角、帧率、分块淘汰顺序均不参与任务生成。
 use super::{
+    contact,
     data::{BAD, Result, Spec},
     terrain,
 };
@@ -25,9 +26,23 @@ pub fn distance(a: Point, b: Point) -> f32 {
 pub fn valid(spec: &Spec, c: Cell) -> bool {
     c.0.unsigned_abs() <= spec.radius as u32 && c.1.unsigned_abs() <= spec.radius as u32
 }
+/// 先验实际触点，再取整。墙外不到半格的点不能被吸附到墙内，非有限值也不能变成原点。
+pub(super) fn ground_target(spec: &Spec, p: Point) -> Option<Cell> {
+    if !p
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= spec.radius as f32)
+    {
+        return None;
+    }
+    let edge = spec.bound() - 1;
+    let (x, z) = cell(p);
+    Some((x.clamp(-edge, edge), z.clamp(-edge, edge)))
+}
 // 障碍仅能出现在偶数交点。所有奇数行和列都是连续通路，单格宽路线不截角。
 pub fn obstacle(spec: &Spec, x: i32, z: i32) -> bool {
-    x % 2 == 0
+    x.unsigned_abs() < u32::from(spec.radius)
+        && z.unsigned_abs() < u32::from(spec.radius)
+        && x % 2 == 0
         && z % 2 == 0
         && (x.abs() > 2 || z.abs() > 2)
         && terrain::scatter(spec.seed, x, z, 7)[0] < 0.26
@@ -43,7 +58,8 @@ fn targets(spec: &Spec) -> Vec<Cell> {
     // 同心方环的四边各自只包含一个角。各环随机起点，首个目标易见，其后跨区探索。
     let mut out = Vec::with_capacity(spec.goal as usize);
     let r = spec.bound();
-    let rings = (r + 1) / 2;
+    // 最外圈矮墙内侧是地图边界。奇数半径不能把目标放在墙上。
+    let rings = r / 2;
     let mut used = BTreeSet::new();
     let mut ring = |layer: i32, out: &mut Vec<Cell>, one: bool| {
         let d = layer * 2 - 1;
@@ -85,8 +101,19 @@ pub struct State {
     pub tick: u64,
     pub pos: Point,
     pub heading: f32,
+    #[serde(deserialize_with = "read_collected")]
     pub collected: BTreeSet<usize>,
     pub completed: bool,
+}
+// 先检查存档原序列，直接反序列化成集合会悄悄接受重复、乱序的目标。
+fn read_collected<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeSet<usize>, D::Error> {
+    let ids = Vec::<usize>::deserialize(d)?;
+    if ids.len() > 128 || ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(serde::de::Error::custom("WORLD_SAVE_INVALID"));
+    }
+    Ok(ids.into_iter().collect())
 }
 impl Default for State {
     fn default() -> Self {
@@ -138,10 +165,7 @@ impl Sim {
         Ok(sim)
     }
     pub fn blocked(&self, p: Point) -> bool {
-        let (x, z) = cell(p);
-        p.iter()
-            .any(|v| !v.is_finite() || v.abs() > self.spec.radius as f32)
-            || obstacle(&self.spec, x, z)
+        contact::blocked(&self.spec, p)
     }
     pub fn nearest(&self) -> Option<Cell> {
         self.goals
@@ -154,16 +178,38 @@ impl Sim {
             })
             .map(|(_, c)| *c)
     }
-    // 长距离自动寻路按 96 格分段，局部 A* 最多 113×113；下一段在抵达端点时计算。
+    // 从手动位置接入导航。人物可能已贴墙，或已走进树干所在格的可走部分，
+    // 不能直接按四舍五入的格心开走，也不能穿过树干接到另一边。
+    fn start_cell(&self) -> Option<Cell> {
+        let at = self.state.pos;
+        let (cx, cz) = cell(at);
+        let mut best = None;
+        for x in cx - 2..=cx + 2 {
+            for z in cz - 2..=cz + 2 {
+                let c = (x, z);
+                let d = distance(at, point(c));
+                if best.is_some_and(|(prior, _)| d >= prior) {
+                    continue;
+                }
+                if contact::clear(&self.spec, at, point(c)) {
+                    best = Some((d, c));
+                }
+            }
+        }
+        best.map(|(_, c)| c)
+    }
+    // 长距离按 96 格分段，局部 A* 最多 113×113。所有段确认可达后一起发布。
     pub fn plan(&mut self, dest: Cell) -> bool {
         self.route.clear();
-        if !valid(&self.spec, dest) || obstacle(&self.spec, dest.0, dest.1) {
+        if !valid(&self.spec, dest) || self.blocked(point(dest)) {
             return false;
         }
-        let from = cell(self.state.pos);
+        let Some(from) = self.start_cell() else {
+            return false;
+        };
         let mut a = from;
         let mut planned = VecDeque::new();
-        if distance(self.state.pos, point(a)) > 0.001 {
+        if self.state.pos != point(a) {
             planned.push_back(a);
         }
         for _ in 0..=12 {
@@ -182,7 +228,7 @@ impl Sim {
                     b.1 += (a.1 - b.1).signum()
                 }
             }
-            let r = self.spec.bound();
+            let r = self.spec.bound() - 1;
             let x0 = (a.0.min(b.0) - 5).max(-r);
             let z0 = (a.1.min(b.1) - 5).max(-r);
             let x1 = (a.0.max(b.0) + 5).min(r);
@@ -204,11 +250,16 @@ impl Sim {
             ) else {
                 return false;
             };
-            planned.extend(
-                path.into_iter()
-                    .skip(1)
-                    .map(|(x, z)| (x as i32 + x0, z as i32 + z0)),
-            );
+            // 基础网格禁止斜穿，最终路径逐段用角色圆形脚印确认，不能只验证落点。
+            let mut prior = a;
+            for (x, z) in path.into_iter().skip(1) {
+                let next = (x as i32 + x0, z as i32 + z0);
+                if !contact::clear(&self.spec, point(prior), point(next)) {
+                    return false;
+                }
+                planned.push_back(next);
+                prior = next;
+            }
             a = b;
         }
         false
@@ -225,19 +276,18 @@ impl Sim {
         } else if let Some(&next) = self.route.front() {
             let p = point(next);
             delta = [(p[0] - at[0]) / speed, (p[1] - at[1]) / speed];
-            if distance(at, p) <= speed {
-                self.route.pop_front();
-            }
         } else {
             delta = [0.; 2]
         }
         let norm = delta[0].hypot(delta[1]).max(1.);
-        let mut pos = at;
-        for i in 0..2 {
-            let mut next = pos;
-            next[i] += speed * (delta[i] / norm);
-            if !self.blocked(next) {
-                pos = next
+        let mut pos = contact::slide(&self.spec, at, delta.map(|d| speed * (d / norm)));
+        // 到达后才消费路点，避免擦碰提前吞掉当前格。
+        if let Some(&next) = self.route.front() {
+            if distance(point(next), pos) <= 0.00004 {
+                pos = point(next);
+                self.route.pop_front();
+            } else if pos == at {
+                self.route.clear();
             }
         }
         self.moving = distance(pos, at) > 0.00001;
@@ -262,6 +312,17 @@ impl Sim {
 mod tests {
     use super::super::data::{View, fixture};
     use super::*;
+    #[test]
+    fn ground_tap_checks_real_bounds_before_snapping_to_the_interior() {
+        let mut w = fixture();
+        w.radius = 17;
+        assert_eq!(ground_target(&w, [-17., 16.8]), Some((-16, 16)));
+        assert_eq!(ground_target(&w, [0.5, -0.5]), Some((1, -1)));
+        for v in [-17.01, 17.01, f32::NAN, f32::INFINITY] {
+            assert_eq!(ground_target(&w, [v, 2.]), None);
+            assert_eq!(ground_target(&w, [2., v]), None);
+        }
+    }
     #[test]
     fn negative_chunk_edges() {
         assert_eq!(chunk([-0.01, 0.]), (-1, 0));

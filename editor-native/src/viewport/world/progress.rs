@@ -28,6 +28,18 @@ impl Save {
         .map_err(|_| BAD)
     }
 }
+// 组包工具在实际库中复核这份规则标识，玩家开槽时也从同一段字节取摘要。
+#[cfg(not(test))]
+fn compiled_rules() -> String {
+    const ID: &str = concat!("gg-world-explore-rules/2=", env!("GG_WORLD_RULES_DIGEST"));
+    #[used]
+    static BINDING: [u8; ID.len()] = *ID.as_bytes().first_chunk().unwrap();
+    let bytes = &BINDING["gg-world-explore-rules/2=".len()..];
+    std::str::from_utf8(bytes)
+        .expect("编入的规则摘要必须为 ASCII")
+        .to_owned()
+}
+
 pub struct Slot {
     root: PathBuf,
     key: String,
@@ -41,13 +53,15 @@ impl Slot {
     }
     pub fn open(root: &Path, id: &str, spec: Spec) -> Result<(Self, Sim)> {
         #[cfg(not(test))]
-        let rules = env!("GG_WORLD_RULES_DIGEST").to_owned();
+        let rules = compiled_rules();
         #[cfg(test)]
         let rules = data::digest(
             concat!(
-                "gg-world-explore-rules/1",
+                "gg-world-explore-rules/2",
                 include_str!("sim.rs"),
                 include_str!("terrain.rs"),
+                include_str!("footprint.rs"),
+                include_str!("contact.rs"),
                 include_str!("../../navigation/grid.rs")
             )
             .as_bytes(),
@@ -116,6 +130,10 @@ impl Slot {
         Ok(())
     }
 }
+#[cfg(test)]
+#[path = "compatibility_tests.rs"]
+mod compatibility_tests;
+
 #[test]
 fn committed_progress_survives_reopen_and_damaged_newest_slot() {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

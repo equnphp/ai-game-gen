@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.DigestOutputStream;
+import java.security.DigestInputStream;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.HashSet;
@@ -274,15 +275,40 @@ final class FpsApkExport {
         return result.toString();
     }
 
+    // 只对世界包要求同代材料；摘要为空、格式不正确或原模板变化时不得进入签名。
+    private static void verifyWorldTemplate(Context context, byte[] buffer) throws Exception {
+        if (BuildConfig.WORLD_TEMPLATE_SHA256 == null || BuildConfig.WORLD_NATIVE_SHA256 == null
+                || !BuildConfig.WORLD_TEMPLATE_SHA256.matches("[a-f0-9]{64}")
+                || !BuildConfig.WORLD_NATIVE_SHA256.matches("[a-f0-9]{64}")) {
+            throw new IOException("FPS_WORLD_BINDING_MISSING");
+        }
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long size = 0;
+        try (InputStream source = context.getAssets().open("world-template.apk")) {
+            for (int n; (n = source.read(buffer)) != -1;) {
+                size += n;
+                if (size > LIMIT) throw new IOException("FPS_TEMPLATE_INVALID");
+                digest.update(buffer, 0, n);
+            }
+        }
+        if (size == 0 || !hex(digest.digest()).equals("sha256:" + BuildConfig.WORLD_TEMPLATE_SHA256)) {
+            throw new IOException("FPS_TEMPLATE_MISMATCH");
+        }
+    }
+
     private static String assemble(Context context, Path unsigned, byte[] level, boolean world) throws Exception {
         String levelPath = world ? WORLD_LEVEL : LEVEL;
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[64 * 1024];
+        if (world) verifyWorldTemplate(context, buffer);
+        MessageDigest templateHash = world ? MessageDigest.getInstance("SHA-256") : null;
         Set<String> names = new HashSet<>();
         try (Position output = new Position(new DigestOutputStream(new BufferedOutputStream(
                      Files.newOutputStream(unsigned, StandardOpenOption.CREATE_NEW, NOFOLLOW)), sha));
              ZipOutputStream zip = new ZipOutputStream(output);
-             ZipInputStream template = new ZipInputStream(context.getAssets().open(world ? "world-template.apk" : "fps-template.apk"))) {
+             InputStream templateRaw = context.getAssets().open(world ? "world-template.apk" : "fps-template.apk");
+             InputStream templateBytes = world ? new DigestInputStream(templateRaw, templateHash) : templateRaw;
+             ZipInputStream template = new ZipInputStream(templateBytes)) {
             // 模板由 assemble.py --template 生成，仅复制运行必需的未签名成员。签名块不属于 ZIP 成员。
             for (ZipEntry item; (item = template.getNextEntry()) != null;) {
                 String name = item.getName();
@@ -294,6 +320,12 @@ final class FpsApkExport {
                 }
                 write(zip, output.count, name, template, item.getSize(), item.getCrc(), 4, buffer);
             }
+            if (world) {
+                // ZIP 读取可能停在目录头；补读原始流尾部，核对实际参与组装的完整模板。
+                while (templateBytes.read(buffer) != -1) { }
+                if (!hex(templateHash.digest()).equals("sha256:" + BuildConfig.WORLD_TEMPLATE_SHA256))
+                    throw new IOException("FPS_TEMPLATE_MISMATCH");
+            }
             CRC32 levelCrc = new CRC32();
             levelCrc.update(level);
             write(zip, output.count, levelPath, new ByteArrayInputStream(level), level.length, levelCrc.getValue(), 4, buffer);
@@ -304,11 +336,32 @@ final class FpsApkExport {
                 long size = Files.size(lib);
                 if (size <= 0 || size > LIMIT - output.count) throw new IOException("APK_SIZE_LIMIT");
                 CRC32 crc = new CRC32();
+                boolean worldNative = world && name.equals("libgamegen_editor_native.so");
+                MessageDigest firstHash = worldNative ? MessageDigest.getInstance("SHA-256") : null;
+                long readBytes = 0;
                 try (InputStream source = Files.newInputStream(lib, NOFOLLOW)) {
-                    for (int n; (n = source.read(buffer)) != -1;) crc.update(buffer, 0, n);
+                    for (int n; (n = source.read(buffer)) != -1;) {
+                        crc.update(buffer, 0, n);
+                        if (worldNative) {
+                            readBytes += n;
+                            if (readBytes > size) throw new IOException("FPS_LIBRARY_MISMATCH");
+                            firstHash.update(buffer, 0, n);
+                        }
+                    }
                 }
+                if (worldNative && (readBytes != size || !hex(firstHash.digest()).equals(
+                        "sha256:" + BuildConfig.WORLD_NATIVE_SHA256))) throw new IOException("FPS_LIBRARY_MISMATCH");
                 try (InputStream source = Files.newInputStream(lib, NOFOLLOW)) {
-                    write(zip, output.count, "lib/arm64-v8a/" + name, source, size, crc.getValue(), 16384, buffer);
+                    if (worldNative) {
+                        // 写入时再次核对同一字节流，避免 CRC 统计后库变化仍混入签名包。
+                        MessageDigest writtenHash = MessageDigest.getInstance("SHA-256");
+                        DigestInputStream verified = new DigestInputStream(source, writtenHash);
+                        write(zip, output.count, "lib/arm64-v8a/" + name, verified, size, crc.getValue(), 16384, buffer);
+                        if (!hex(writtenHash.digest()).equals("sha256:" + BuildConfig.WORLD_NATIVE_SHA256))
+                            throw new IOException("FPS_LIBRARY_MISMATCH");
+                    } else {
+                        write(zip, output.count, "lib/arm64-v8a/" + name, source, size, crc.getValue(), 16384, buffer);
+                    }
                 }
             }
         }

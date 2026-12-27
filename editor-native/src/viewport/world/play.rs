@@ -112,9 +112,9 @@ impl Game {
                 None
             })
         };
-        if let Some(p) = target {
+        if let Some(dest) = target.and_then(|p| sim::ground_target(&self.sim.spec, p)) {
             self.navigate = false;
-            self.sim.plan(sim::cell(p));
+            self.sim.plan(dest);
         }
     }
     pub fn frame(
@@ -446,11 +446,31 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter) {
                     Stroke::new(1.35, rgb(87, 146, 82)),
                 );
             }
-            if sim::obstacle(&s.spec, i, j) {
-                trees.push(a)
+            if let Some(shape) = super::footprint::at(&s.spec, (i, j)) {
+                if shape.rock {
+                    // 俯视图保留同一块岩石的旋转轮廓，不再把所有障碍都绘成树。
+                    let [x, z] = shape.half;
+                    let points = [[-x, -z], [x, -z], [x, z], [-x, z]]
+                        .map(|v| a + pos(land::orient(shape.yaw, v)) * k);
+                    p.add(egui::Shape::convex_polygon(
+                        points.to_vec(),
+                        rgb(92, 116, 130),
+                        Stroke::new(1., rgb(67, 83, 98)),
+                    ));
+                    p.line_segment([points[0], points[1]], Stroke::new(1.5, rgb(173, 191, 188)));
+                } else {
+                    trees.push(a)
+                }
             }
         }
     }
+    let edge = s.spec.radius as f32;
+    p.rect_stroke(
+        Rect::from_min_max(at([-edge, -edge]), at([edge, edge])),
+        0,
+        Stroke::new(k * 0.30, rgb(77, 98, 118)),
+        egui::StrokeKind::Outside,
+    );
     for a in trees {
         p.circle_filled(a + Vec2::splat(k * 0.18), k * 0.56, C::from_black_alpha(51));
         p.circle_filled(a, k * 0.55, rgb(20, 93, 70));

@@ -413,6 +413,47 @@ def read_level_from_apk(path):
     return raw
 
 
+def world_pair(apk, editor, receipt_path, apk_digest):
+    """回读手机导出与签名编辑器的实际成员。只核配对，调用方仍须单独验签。"""
+    import io
+    # 隔离解释器不带脚本路径，只从当前工具所在目录载入实现。
+    import importlib.util
+    module = importlib.util.spec_from_file_location("world_rules", Path(__file__).with_name("world_rules.py"))
+    rules = importlib.util.module_from_spec(module)
+    module.loader.exec_module(rules)
+    require(receipt_path.stat().st_size <= LEVEL_LIMIT, "FPS_WORLD_BINDING_INVALID")
+    proof = json.loads(receipt_path.read_bytes(), object_pairs_hook=unique)
+    require(isinstance(proof, dict) and proof.get("format") == "gg-world-player-template/1"
+            and isinstance(proof.get("apk"), dict), "FPS_WORLD_BINDING_INVALID")
+    template = "assets/world-template.apk"
+    native = LIB_DIR + "libgamegen_editor_native.so"
+    with apk.open("rb") as actual, zipfile.ZipFile(editor) as host, zipfile.ZipFile(actual) as game:
+        require(all(host.namelist().count(path) == 1 and 0 < host.getinfo(path).file_size <= APK_LIMIT
+                    for path in LIBS | {template}), "FPS_WORLD_HOST_INVALID")
+        original = host.read(template)
+        require(rules.digest(original) == proof["apk"].get("sha256"), "FPS_WORLD_TEMPLATE_MISMATCH")
+        try:
+            binding = rules.receipt(rules.ROOT, host.read(native), original)
+        except ValueError as error:
+            raise ValueError("FPS_WORLD_RULE_MISMATCH") from error
+        require(proof.get("worldBinding") == binding, "FPS_WORLD_BINDING_INVALID")
+        # 手机只补入两个安装库和一个世界封套，模板中的启动代码与资源必须逐项相等。
+        with zipfile.ZipFile(io.BytesIO(original)) as shell:
+            items = shell.infolist()
+            require(len(items) <= ENTRY_LIMIT and sum(i.file_size for i in items) <= APK_LIMIT
+                    and len(items) == len(set(shell.namelist()))
+                    and set(shell.namelist()) == set(game.namelist()) - LIBS - {WORLD},
+                    "FPS_WORLD_TEMPLATE_MISMATCH")
+            require(all(shell.read(i) == game.read(i.filename) for i in items), "FPS_WORLD_TEMPLATE_MISMATCH")
+        require(all(game.read(name) == host.read(name) for name in LIBS), "FPS_WORLD_LIBRARY_MISMATCH")
+        actual.seek(0)
+        checksum = hashlib.sha256()
+        for chunk in iter(lambda: actual.read(1024 * 1024), b""):
+            checksum.update(chunk)
+        require("sha256:" + checksum.hexdigest() == apk_digest, "FPS_APK_CHANGED")
+        return binding
+
+
 def verify(apk, previous=None):
     level, result = inspect(apk)
     if previous is not None:
@@ -431,9 +472,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--world-editor", type=Path, help="签名编辑器 APK，需同时指定 --world-receipt")
+    parser.add_argument("--world-receipt", type=Path, help="同次构建的 world-template.receipt.json")
     args = parser.parse_args()
+    if bool(args.world_editor) != bool(args.world_receipt):
+        parser.error("世界配对必须同时提供编辑器和模板回执")
     try:
-        print(json.dumps(verify(args.apk, args.previous), ensure_ascii=False, separators=(",", ":")))
+        result = verify(args.apk, args.previous)
+        if args.world_editor:
+            require(result["mode"] == "explore", "FPS_WORLD_PLAYER_REQUIRED")
+            result["worldBinding"] = world_pair(args.apk, args.world_editor, args.world_receipt, result["apkSha256"])
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError,
             zipfile.BadZipFile, EOFError, struct.error, UnicodeError) as error:
         code = str(error) if re.fullmatch(r"FPS_[A-Z_]+", str(error)) else "FPS_INVALID_APK"

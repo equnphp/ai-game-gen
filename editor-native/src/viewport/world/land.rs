@@ -94,12 +94,24 @@ fn tile(w: &Spec, (cx, cz): Cell) -> Vec<DrawObject> {
                 }
             }
             if x.abs() == r || z.abs() == r {
-                parts[4].append(&trunk, &trs([a, h, b], 0., [1., 0.32, 1.]));
-            } else if sim::obstacle(w, x, z) {
+                // 外墙只在本格对应的边生成，内表面与世界边界齐平；角点覆盖两边。
+                if x.abs() == r {
+                    parts[4].append(
+                        &trunk,
+                        &trs([a + a.signum() * 0.15, h, b], 0., [0.30, 0.32, 1.]),
+                    );
+                }
+                if z.abs() == r {
+                    parts[4].append(
+                        &trunk,
+                        &trs([a, h, b + b.signum() * 0.15], 0., [1., 0.32, 0.30]),
+                    );
+                }
+            } else if let Some(shape) = super::footprint::at(w, (x, z)) {
                 // 把底部投影收进对应地块，沿实际三角地面采样，避免跨斜坡悬空。
                 let shadow = &mut parts[9];
                 let offset = shadow.positions.len() as u32;
-                let span = if n < 0.28 { 0.65 } else { 0.87 };
+                let span = if shape.rock { 0.65 } else { 0.87 };
                 for i in 0..=12 {
                     let (u, v) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
                     let radius = if i == 0 { 0. } else { span };
@@ -113,14 +125,11 @@ fn tile(w: &Spec, (cx, cz): Cell) -> Vec<DrawObject> {
                             .extend([offset, offset + i, offset + i % 12 + 1]);
                     }
                 }
-                if n < 0.28 {
-                    parts[4].append(
-                        &trunk,
-                        &trs([a, h + 0.22, b], t * 0.55, [0.96, 0.85 + q * 0.53, 0.86]),
-                    );
-                } else {
+                let size = [2. * shape.half[0], shape.height, 2. * shape.half[1]];
+                parts[if shape.rock { 4 } else { 5 }]
+                    .append(&trunk, &trs([a, h + shape.lift, b], shape.yaw, size));
+                if !shape.rock {
                     let s = 0.86 + t * 0.44;
-                    parts[5].append(&trunk, &trs([a, h + 0.38, b], n, [0.32, 1.18, 0.32]));
                     parts[6].append(&crown, &trs([a, h + 0.54, b], q, [0.87, s * 1.48, 0.87]));
                     parts[7].append(&crown, &trs([a, h + 1.04, b], n, [0.67, s * 1.34, 0.67]));
                     parts[10].append(

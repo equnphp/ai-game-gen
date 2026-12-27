@@ -5,8 +5,9 @@ fn main() {
     android_preview();
     // 存档与生成、碰撞、寻路规则绑定。运行时只携带摘要，玩家包不嵌入研发源文件。
     let mut rules = Sha256::new();
-    rules.update(b"gg-world-explore-rules/1");
-    for path in ["src/viewport/world/sim.rs", "src/viewport/world/terrain.rs", "src/navigation/grid.rs"] {
+    rules.update(b"gg-world-explore-rules/2");
+    for path in ["src/viewport/world/sim.rs", "src/viewport/world/terrain.rs",
+                 "src/viewport/world/footprint.rs", "src/viewport/world/contact.rs", "src/navigation/grid.rs"] {
         println!("cargo:rerun-if-changed={path}");
         rules.update(std::fs::read(path).expect("世界规则源文件缺失"));
     }

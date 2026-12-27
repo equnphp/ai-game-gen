@@ -1,10 +1,16 @@
 //! 原生探索世界与已有工程独立保存。编辑器只传用户选定的版本，玩家只读包内配方。
 mod catalog;
+mod contact;
 mod copy;
 mod data;
+mod footprint;
 mod land;
+#[cfg(test)]
+mod movement_tests;
 mod play;
 mod progress;
+#[cfg(test)]
+mod route_clearance_tests;
 mod sim;
 mod terrain;
 use super::{RenderState, Viewport, fps::package::Export};
