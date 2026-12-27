@@ -10,6 +10,12 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 // 单区战斗的成长、装备与战利品只在本局生效，不共用单人存档。
+#[path = "motion/skill_tree.rs"]
+mod skill_tree;
+#[path = "motion/status_rules.rs"]
+mod status_rules;
+pub use skill_tree::{LearnError, SkillNode, SkillTree};
+pub use status_rules::{ActiveEffect, EffectDef, EffectKind};
 #[path = "motion/growth.rs"]
 mod growth;
 #[path = "motion/item_catalog.rs"]
@@ -33,14 +39,31 @@ mod passage;
 #[path = "motion/patrol.rs"]
 mod patrol;
 pub use crowd::{
-    CharacterKit, CharacterState, CombatCommand, CombatContact, CombatEvent, CombatFrame,
-    CombatOrder, CombatRefusal, CombatSession, Combatant, CrowdActorFrame, CrowdBehavior,
-    CrowdCommand, CrowdFrame, CrowdMember, CrowdSession, CrowdStatus, CrowdToken, DefeatReceipt,
-    DefeatReward, FighterFrame, GearRule, GroundDrop, InventoryOrder, InventoryReceipt, ItemError,
-    ItemGrant, ItemStack, KnockbackBlock, NarrowPassage, PartyGoal, PartyState, PassagePermit,
-    ProgressFrame, ProgressionSetup, ReceiptId, StackId, StrikeFrame,
+    AdventureFrame, AdventureRules, AdventureSlot, CharacterKit, CharacterState, CombatCommand,
+    CombatContact, CombatEvent, CombatFrame, CombatOrder, CombatRefusal, CombatSession, Combatant,
+    CrowdActorFrame, CrowdBehavior, CrowdCommand, CrowdFrame, CrowdMember, CrowdSession,
+    CrowdStatus, CrowdToken, DefeatReceipt, DefeatReward, EffectLink, EffectTrigger, EnemyBrain,
+    FighterFrame, GearRule, GroundDrop, InventoryOrder, InventoryReceipt, ItemError, ItemGrant,
+    ItemStack, KnockbackBlock, NarrowPassage, PartyGoal, PartyState, PassagePermit, ProgressFrame,
+    ProgressionSetup, Projectile, ProjectileSpec, ReceiptId, SkillBehavior, StackId, StackMode,
+    StatusInstance, StrikeFrame,
 };
 pub use patrol::{Patrol, PatrolPhase};
+#[cfg(test)]
+#[path = "motion/ability_enemy_tests.rs"]
+mod ability_enemy_tests;
+#[cfg(test)]
+#[path = "motion/ability_projectile_tests.rs"]
+mod ability_projectile_tests;
+#[cfg(test)]
+#[path = "motion/ability_save_tests.rs"]
+mod ability_save_tests;
+#[cfg(test)]
+#[path = "motion/ability_status_tests.rs"]
+mod ability_status_tests;
+#[cfg(test)]
+#[path = "motion/ability_tree_tests.rs"]
+mod ability_tree_tests;
 #[cfg(test)]
 #[path = "motion/combat_action_tests.rs"]
 mod combat_action_tests;

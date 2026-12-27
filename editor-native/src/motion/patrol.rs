@@ -1,7 +1,7 @@
 //! 单角色、单区的固定步巡逻决策；感知、寻路和物理运动由调用方执行。
 use crate::motion::Point;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum PatrolPhase {
     Patrol,
     Dwell,
@@ -10,7 +10,7 @@ pub enum PatrolPhase {
     Return,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Patrol {
     points: Vec<Point>,
     dwell_ticks: u32,

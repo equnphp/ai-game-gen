@@ -22,7 +22,7 @@ const INPUT: &str = "MOVE_INPUT_INVALID";
 const BLOCKED: &str = "MOVE_SPAWN_BLOCKED";
 const LIMIT: u32 = 3600;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub enum CrowdBehavior {
     Idle,
     Manual(Point),
@@ -37,7 +37,7 @@ pub enum CrowdBehavior {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct CrowdMember {
     pub id: Uuid,
     pub actor_id: String,
@@ -106,6 +106,8 @@ pub enum PartyState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CrowdToken {
+    // 本次打开的句柄与存档中的原运行代分离，读档前的令牌不可复用。
+    handle: Uuid,
     run: Uuid,
     tick: u64,
     epoch: u64,
@@ -235,6 +237,7 @@ struct World {
 }
 
 pub struct CrowdSession {
+    handle: Uuid,
     run: Uuid,
     zone: Uuid,
     epoch: u64,
@@ -310,6 +313,7 @@ impl CrowdSession {
         };
         let frame = world.snapshot(0, passage.as_ref())?;
         Ok(Self {
+            handle: Uuid::new_v4(),
             run: Uuid::new_v4(),
             zone,
             epoch: 0,
@@ -376,6 +380,7 @@ impl CrowdSession {
 
     pub fn token(&self) -> CrowdToken {
         CrowdToken {
+            handle: self.handle,
             run: self.run,
             tick: self.frame.tick,
             epoch: self.epoch,

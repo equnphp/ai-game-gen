@@ -210,9 +210,9 @@ impl Actor {
     }
 }
 
-struct Trace {
-    knots: Vec<(f64, Point)>,
-    radius: u32,
+pub(super) struct Trace {
+    pub(super) knots: Vec<(f64, Point)>,
+    pub(super) radius: u32,
     stopped: bool,
     blocker: Option<Uuid>,
 }
@@ -255,7 +255,7 @@ impl Trace {
         self.knots.iter().all(|k| k.1 == self.start())
     }
 
-    fn at(segment: &[(f64, Point)], time: f64) -> Point {
+    pub(super) fn at(segment: &[(f64, Point)], time: f64) -> Point {
         let (t0, p0) = segment[0];
         let (t1, p1) = segment[1];
         if time <= t0 {
@@ -448,7 +448,7 @@ impl World {
         session: &CrowdSession,
         tick: u64,
         forced: &BTreeMap<Uuid, Point>,
-    ) -> Result<BTreeMap<Uuid, KnockbackBlock>> {
+    ) -> Result<(BTreeMap<Uuid, KnockbackBlock>, BTreeMap<Uuid, Trace>)> {
         let lane = session.passage.as_ref();
         let occupant = match lane {
             Some(l) => l.occupant(&self.actors)?,
@@ -530,7 +530,7 @@ impl World {
         }
         self.detours(session, tick, &rank, &traces, &aims);
         self.clear_departed(lane, occupant)?;
-        Ok(blocked)
+        Ok((blocked, traces))
     }
     fn positions(&self) -> BTreeMap<Uuid, Point> {
         self.actors

@@ -4,6 +4,18 @@ use crate::motion_snapshot::{
     CombatStats, MeleeSkill, StrikePhase, combat_stats::recover, melee_shape::touches_sector,
 };
 
+#[path = "adventure.rs"]
+mod adventure;
+pub use adventure::*;
+#[path = "adventure_slot.rs"]
+mod adventure_slot;
+#[path = "conditions.rs"]
+mod conditions;
+#[path = "enemy.rs"]
+mod enemy;
+#[path = "projectiles.rs"]
+mod projectiles;
+pub use adventure_slot::AdventureSlot;
 #[path = "progression.rs"]
 mod progression;
 pub use progression::*;
@@ -17,7 +29,7 @@ const INVALID: &str = "COMBAT_BINDING_INVALID";
 const BAD_ORDER: &str = "COMBAT_COMMAND_INVALID";
 const LIMIT_REACHED: &str = "COMBAT_CLOCK_LIMIT";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Combatant {
     pub member: CrowdMember,
     pub stats: CombatStats,
@@ -33,6 +45,7 @@ pub struct CombatCommand {
 }
 #[derive(Clone, Debug)]
 pub enum CombatOrder {
+    Learn(Uuid),
     Item(InventoryOrder),
     Move(CrowdBehavior),
     Strike {
@@ -46,7 +59,7 @@ pub enum CombatOrder {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CombatContact {
     Hit,
     Blocked,
@@ -54,6 +67,9 @@ pub enum CombatContact {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombatRefusal {
+    ProjectileLimit,
+    Locked,
+    Learn(crate::motion_snapshot::LearnError),
     Item(ItemError),
     Busy,
     Stunned,
@@ -72,7 +88,7 @@ pub enum KnockbackBlock {
     Permit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Impulse {
     source: Uuid,
     serial: u64,
@@ -82,6 +98,42 @@ struct Impulse {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CombatEvent {
+    Learned {
+        actor: Uuid,
+        skill: Uuid,
+        remaining: u32,
+    },
+    EffectFull {
+        actor: Uuid,
+        effect: Uuid,
+    },
+    Effect {
+        actor: Uuid,
+        status: StatusInstance,
+    },
+    Pulse {
+        actor: Uuid,
+        source: Uuid,
+        serial: u64,
+        effect: Uuid,
+        healing: bool,
+        amount: u32,
+    },
+    ProjectileFull {
+        actor: Uuid,
+        serial: u64,
+    },
+    Fired {
+        actor: Uuid,
+        serial: u64,
+    },
+    ProjectileEnd {
+        actor: Uuid,
+        serial: u64,
+        position: Point,
+        hit: Option<Uuid>,
+        terrain: bool,
+    },
     Inventory(InventoryReceipt),
     Reward(DefeatReceipt),
     Knockback {
@@ -126,8 +178,9 @@ pub enum CombatEvent {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StrikeFrame {
+    pub launched: bool,
     pub serial: u64,
     pub skill: Uuid,
     pub target: Uuid,
@@ -141,7 +194,7 @@ pub struct StrikeFrame {
     /// 目标失效后仅保留历史身份和动作时间，不再采样或转移到另一个实例。
     pub target_lost: bool,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FighterFrame {
     pub hp: u32,
     pub stamina: u32,
@@ -176,6 +229,7 @@ impl FighterFrame {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CombatFrame {
+    pub adventure: AdventureFrame,
     pub progression: Option<Arc<ProgressFrame>>,
     pub movement: CrowdFrame,
     /// 死者保留最后的数值记录，运动帧中不再有其实体。
@@ -190,6 +244,11 @@ struct Binding {
 }
 
 pub struct CombatSession {
+    abilities: AdventureRules,
+    domain: Option<String>,
+    spawn: World,
+    initial: Option<Arc<ProgressFrame>>,
+    saves: BTreeMap<(Uuid, Uuid), adventure_slot::Cursor>,
     rules: Option<progression::Rules>,
     crowd: CrowdSession,
     roster: BTreeMap<Uuid, Binding>,
@@ -199,6 +258,8 @@ pub struct CombatSession {
 
 // 暂存整个固定步。复用已有控制器的路点和地形共享引用，不提前修改任何已发布状态。
 struct Turn {
+    adventure: AdventureFrame,
+    pending: Vec<(Uuid, Uuid, u64, EffectLink)>,
     progression: Option<Arc<ProgressFrame>>,
     tick: u64,
     world: World,
@@ -297,12 +358,18 @@ impl CombatSession {
         let crowd = CrowdSession::start(map, zone, bodies, passage)?;
         let frame = CombatFrame {
             movement: crowd.frame.clone(),
+            adventure: Default::default(),
             progression: None,
             fighters,
             events: Vec::new(),
         };
         Ok(Self {
             rules: None,
+            abilities: Default::default(),
+            domain: None,
+            spawn: crowd.world.clone(),
+            initial: None,
+            saves: BTreeMap::new(),
             crowd,
             roster,
             skills,
@@ -340,6 +407,8 @@ impl CombatSession {
     ) -> Result<(World, CombatFrame)> {
         let (tick, world) = self.crowd.candidate(token)?;
         let mut turn = Turn {
+            adventure: self.frame.adventure.clone(),
+            pending: Vec::new(),
             progression: self.frame.progression.clone(),
             tick,
             world,
@@ -348,7 +417,7 @@ impl CombatSession {
             forced: BTreeMap::new(),
         };
         turn.prepare(self, commands)?;
-        let blocked = turn.world.advance(&self.crowd, tick, &turn.forced)?;
+        let (blocked, traces) = turn.world.advance(&self.crowd, tick, &turn.forced)?;
         for (&id, f) in &self.frame.fighters {
             if let Some(push) = f.impulse {
                 let p = self.frame.movement.members[&id].position;
@@ -368,11 +437,14 @@ impl CombatSession {
                 });
             }
         }
-        turn.resolve(self)?;
+        turn.resolve(self, &traces)?;
+        turn.publish_effects(self)?;
+        turn.recalculate_points(self)?;
         let movement = turn.world.snapshot(tick, self.crowd.passage.as_ref())?;
         let frame = CombatFrame {
             movement,
             fighters: turn.fighters,
+            adventure: turn.adventure,
             progression: turn.progression,
             events: turn.events,
         };

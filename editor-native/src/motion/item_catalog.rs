@@ -5,14 +5,16 @@ use uuid::{Uuid, Variant};
 
 const INVALID: &str = "RPG_ITEM_INVALID";
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(
+    Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub enum GearSlot {
     Weapon,
     Armor,
     Accessory,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum ItemKind {
     Gear { slot: GearSlot, bonus: StatBonus },
     Remedy { hp: u32, stamina: u32 },
@@ -20,7 +22,7 @@ pub enum ItemKind {
     Key,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ItemDef {
     pub id: Uuid,
     pub stack_limit: u32,

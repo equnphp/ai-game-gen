@@ -213,6 +213,16 @@ impl Space {
         });
         best
     }
+    pub(crate) fn projectile_hit(&self, from: Point, to: Point, radius: u32) -> Option<f64> {
+        let r = f64::from(radius);
+        if (0..2).any(|i| from[i] < r || from[i] > self.extent()[i] - r)
+            || self.visit(from, from, r, |b| b.overlap(from, r))
+        {
+            return Some(0.);
+        }
+        self.first(from, to, r).map(|hit| hit.time)
+    }
+
     pub fn clear(&self, from: Point, to: Point, radius: u32) -> bool {
         self.fit(from, radius)
             && self.fit(to, radius)

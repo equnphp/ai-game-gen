@@ -3,7 +3,7 @@
 const INVALID: &str = "RPG_GROWTH_INVALID";
 const MAX_BONUS: u32 = 1_000_000;
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StatBonus {
     pub attack: u32,
     pub defense: u32,
@@ -36,13 +36,13 @@ impl StatBonus {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LevelStep {
     pub xp: u64,
     pub bonus: StatBonus,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct GrowthTable {
     // 只在构造时接收并校验；外部不能修改门槛或累计增量。
     levels: Vec<LevelStep>,

@@ -163,6 +163,11 @@ mod platform {
             Ok(Some(data))
         }
 
+        // 重试确认已落盘但回执未知的一代，不再次改名覆盖任何文件。
+        pub(in super::super) fn sync_directory(&self) -> Result<(), &'static str> {
+            self.dir.sync_all().map_err(|_| STORAGE)
+        }
+
         pub(in super::super) fn replace(
             &self,
             parity: usize,
@@ -216,6 +221,9 @@ impl SlotStore {
         Err(STORAGE)
     }
     pub(super) fn read(&self, _: usize) -> Result<Option<Vec<u8>>, &'static str> {
+        Err(STORAGE)
+    }
+    pub(super) fn sync_directory(&self) -> Result<(), &'static str> {
         Err(STORAGE)
     }
     pub(super) fn replace(&self, _: usize, _: &[u8]) -> Result<(), &'static str> {

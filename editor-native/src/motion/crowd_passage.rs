@@ -2,7 +2,7 @@
 use super::movement::Aim;
 use super::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct NarrowPassage {
     pub id: Uuid,
     /// 两端中心按坐标递增，通道沿 X 或 Z。两侧各有一个不占用通道的退让点。

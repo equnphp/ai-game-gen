@@ -3,11 +3,34 @@ use super::*;
 
 #[derive(Default)]
 struct Impact {
-    credit: Option<progression::Credit>,
+    by_actor: BTreeMap<Uuid, (u32, u64)>,
+    direct: bool,
     damage: u32,
     stun: u32,
     distance: u32,
     push: Option<Impulse>,
+}
+
+impl Impact {
+    // 同一攻击者一帧中可能有多发命中和周期伤害，按合计有效伤害归属，序号取最小值。
+    fn add(&mut self, source: Uuid, serial: u64, damage: u32) -> Result<()> {
+        self.damage = self.damage.checked_add(damage).ok_or(INVALID)?;
+        let totals = self.by_actor.entry(source).or_insert((0, serial));
+        totals.0 = totals.0.checked_add(damage).ok_or(INVALID)?;
+        totals.1 = totals.1.min(serial);
+        Ok(())
+    }
+    fn credit(&self) -> Result<progression::Credit> {
+        self.by_actor
+            .iter()
+            .map(|(&actor, &(damage, serial))| progression::Credit {
+                actor,
+                serial,
+                damage,
+            })
+            .reduce(|a, b| if a.beats(b) { a } else { b })
+            .ok_or(INVALID)
+    }
 }
 
 fn faces(from: Point, to: Point, heading: f64, half: u16) -> bool {
@@ -40,7 +63,11 @@ impl Turn {
 
     fn contact(&self, game: &CombatSession, id: Uuid) -> Option<StrikeFrame> {
         let action = self.fighters[&id].action?;
-        if action.target_lost || action.phase != StrikePhase::Active || action.contact.is_some() {
+        if game.projectile(action.skill).is_some()
+            || action.target_lost
+            || action.phase != StrikePhase::Active
+            || action.contact.is_some()
+        {
             return None;
         }
         let a = self.world.actors.get(&id)?;
@@ -79,7 +106,12 @@ impl Turn {
             && f.stamina >= stats.block_cost
             && faces(
                 b.body.position(),
-                self.world.actors[&id].body.position(),
+                if action.launched {
+                    let q = b.body.position();
+                    [q[0] - action.heading.sin(), q[1] - action.heading.cos()]
+                } else {
+                    self.world.actors[&id].body.position()
+                },
                 b.heading,
                 stats.block_half_angle_deg,
             )
@@ -90,30 +122,68 @@ impl Turn {
         CombatContact::Hit
     }
 
-    pub(super) fn resolve(&mut self, game: &CombatSession) -> Result<()> {
+    fn poison(&mut self, game: &CombatSession, impacts: &mut BTreeMap<Uuid, Impact>) -> Result<()> {
+        for (&target, list) in &self.adventure.effects {
+            for s in list {
+                let def = game.abilities.effects[&s.effect];
+                if def.kind != crate::motion_snapshot::EffectKind::Poison {
+                    continue;
+                }
+                let amount = s.pulse(def, self.tick);
+                if amount == 0 {
+                    continue;
+                }
+                let source = s.active.source;
+                let serial = s.active.serial;
+                impacts
+                    .entry(target)
+                    .or_default()
+                    .add(source, serial, amount)?;
+                self.events.push(CombatEvent::Pulse {
+                    actor: target,
+                    source,
+                    serial,
+                    effect: s.effect,
+                    healing: false,
+                    amount,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        game: &CombatSession,
+        traces: &BTreeMap<Uuid, movement::Trace>,
+    ) -> Result<()> {
         // BTreeMap 的实例顺序只用于分配有限格挡体力和并列击退，不偏袒先入场者。
-        let pairs = self
+        let mut pairs = self
             .world
             .actors
             .keys()
             .filter_map(|&id| self.contact(game, id).map(|a| (id, a)))
             .collect::<Vec<_>>();
         let mut impacts = BTreeMap::<Uuid, Impact>::new();
+        self.poison(game, &mut impacts)?;
+        pairs.extend(self.fly(game, traces)?);
+        pairs.sort_by_key(|(id, a)| (*id, a.serial));
         for (id, action) in pairs {
             let skill = game.skills[&action.skill];
             let target = action.target;
             let result = self.defend(game, id, action);
-            self.fighters
+            if let Some(current) = self
+                .fighters
                 .get_mut(&id)
-                .unwrap()
-                .action
-                .as_mut()
-                .unwrap()
-                .contact = Some(result);
+                .and_then(|f| f.action.as_mut())
+                .filter(|a| a.serial == action.serial)
+            {
+                current.contact = Some(result);
+            }
             let damage = if result == CombatContact::Hit {
                 action
                     .power
-                    .saturating_sub(self.stats(game, target).defense)
+                    .saturating_sub(self.defense(game, target))
                     .max(1)
             } else {
                 0
@@ -129,20 +199,25 @@ impl Turn {
                 continue;
             }
             let impact = impacts.entry(target).or_default();
-            impact.damage = impact.damage.checked_add(damage).ok_or(INVALID)?;
-            let hit = progression::Credit {
-                actor: id,
-                serial: action.serial,
-                damage,
-            };
-            if impact.credit.is_none_or(|prev| hit.beats(prev)) {
-                impact.credit = Some(hit)
-            }
+            impact.add(id, action.serial, damage)?;
+            impact.direct = true;
+            self.queue_effects(
+                game,
+                id,
+                target,
+                action.serial,
+                action.skill,
+                EffectTrigger::OnHit,
+            );
             impact.stun = impact.stun.max(skill.hitstun);
             if skill.knockback_mm > impact.distance {
                 // 同步多击只使用最强的一次位移，防止叠加后超出固定步扫掠预算。
-                let p = self.world.actors[&id].body.position();
                 let q = self.world.actors[&target].body.position();
+                let p = if action.launched {
+                    [q[0] - action.heading.sin(), q[1] - action.heading.cos()]
+                } else {
+                    self.world.actors[&id].body.position()
+                };
                 let k = f64::from(skill.knockback_mm) / (q[0] - p[0]).hypot(q[1] - p[1]);
                 impact.push = Some(Impulse {
                     source: id,
@@ -156,7 +231,10 @@ impl Turn {
         let mut dead = BTreeSet::new();
         let mut credits = Vec::new();
         for (id, impact) in impacts {
-            let credit = impact.credit.ok_or(INVALID)?;
+            let credit = impact.credit()?;
+            for (&source, &(amount, _)) in &impact.by_actor {
+                self.remember_damage(game, id, source, amount)?;
+            }
             if self.take_hit(game, id, impact)? {
                 credits.push((id, credit));
                 dead.insert(id);
@@ -186,6 +264,10 @@ impl Turn {
             self.events.push(CombatEvent::Death { actor: id });
             return Ok(true);
         }
+        // 周期伤害本身不新增受击保护、硬直或打断。
+        if !impact.direct {
+            return Ok(false);
+        }
         f.protected_until = end(game.roster[&id].stats.protection_ticks)?;
         if let Some(a) = f.action {
             // 不可打断的招式仍扣生命，存活时保留已承诺的动作和位置。
@@ -207,6 +289,12 @@ impl Turn {
     }
 
     fn remove_defeated(&mut self, dead: &BTreeSet<Uuid>) {
+        self.adventure
+            .targets
+            .retain(|id, target| !dead.contains(id) && !dead.contains(target));
+        self.adventure
+            .threat
+            .retain(|(id, source), _| !dead.contains(id) && !dead.contains(source));
         for &id in dead {
             self.world.release(id);
             self.world.actors.remove(&id);
@@ -221,6 +309,7 @@ impl Turn {
             }
             let f = self.fighters.get_mut(&id).unwrap();
             if let Some(action) = &mut f.action
+                && !action.launched
                 && !action.target_lost
                 && dead.contains(&action.target)
             {

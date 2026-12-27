@@ -1,6 +1,6 @@
 //! 单角色战斗数值校验和固定步整数恢复，不包含战斗状态或时间调度。
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct CombatStats {
     pub team: u16,
     pub max_hp: u32,

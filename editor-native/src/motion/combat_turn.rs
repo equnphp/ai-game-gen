@@ -20,13 +20,21 @@ impl Turn {
             }
             match &cmd.order {
                 CombatOrder::Item(order) => order.check(game, cmd.id)?,
+                CombatOrder::Learn(_) if !game.abilities.trees.contains_key(&cmd.id) => {
+                    return Err(BAD_ORDER);
+                }
                 CombatOrder::Strike {
                     target,
                     skill,
                     heading,
                 } => {
                     if !heading.is_finite()
-                        || !binding.skills.contains(skill)
+                        || (!binding.skills.contains(skill)
+                            && !game
+                                .abilities
+                                .trees
+                                .get(&cmd.id)
+                                .is_some_and(|t| t.nodes().contains_key(skill)))
                         || !game
                             .roster
                             .get(target)
@@ -46,9 +54,14 @@ impl Turn {
                 _ => {}
             }
         }
+        // 先结束上一帧已到期的动作，避免过期的不可打断招式额外抵消一帧眩晕。
+        for &id in game.roster.keys() {
+            self.elapse(game, id)?;
+        }
+        self.prepare_effects(game)?;
+        self.choose_enemies(game)?;
         for (&id, binding) in &game.roster {
             let cmd = orders.get(&id).copied();
-            self.elapse(game, id)?;
             let f = &self.fighters[&id];
             if f.hp == 0 {
                 if cmd.is_some() {
@@ -105,6 +118,7 @@ impl Turn {
             let phase = game.skills[&a.skill].phase(elapsed);
             if a.phase == StrikePhase::Active
                 && phase != Some(StrikePhase::Active)
+                && !a.launched
                 && !a.target_lost
                 && a.contact.is_none()
             {
@@ -139,6 +153,7 @@ impl Turn {
 
     fn issue(&mut self, game: &CombatSession, id: Uuid, order: &CombatOrder) -> Result<()> {
         match order {
+            CombatOrder::Learn(skill) => self.learn(game, id, *skill)?,
             CombatOrder::Item(item) => {
                 if let Some(reason) = self.item_order(game, id, *item)? {
                     self.refuse(id, CombatRefusal::Item(reason))
@@ -162,21 +177,30 @@ impl Turn {
                 target,
                 heading,
             } => {
-                let adjusted =
-                    game.effective_skill(self.progression.as_deref(), id, game.skills[skill])?;
+                if !game.roster[&id].skills.contains(skill)
+                    && !self
+                        .adventure
+                        .learned
+                        .get(&id)
+                        .is_some_and(|set| set.contains(skill))
+                {
+                    self.refuse(id, CombatRefusal::Locked);
+                    return Ok(());
+                }
+                let adjusted = self.adjusted(game, id, *skill)?;
                 if self.fighters[target].hp == 0 {
                     self.refuse(id, CombatRefusal::TargetLost)
                 } else if let Some(reason) = self.cost_check(id, adjusted) {
                     self.refuse(id, reason)
                 } else {
-                    self.launch(id, adjusted, *target, *heading)?
+                    self.launch(game, id, adjusted, *target, *heading)?
                 }
             }
         }
         Ok(())
     }
 
-    fn cost_check(&self, id: Uuid, skill: MeleeSkill) -> Option<CombatRefusal> {
+    pub(super) fn cost_check(&self, id: Uuid, skill: MeleeSkill) -> Option<CombatRefusal> {
         let f = &self.fighters[&id];
         if f.ready_at.get(&skill.id).is_some_and(|&at| self.tick < at) {
             Some(CombatRefusal::Cooldown)
@@ -187,7 +211,27 @@ impl Turn {
         }
     }
 
-    fn launch(&mut self, id: Uuid, skill: MeleeSkill, target: Uuid, heading: f64) -> Result<()> {
+    fn launch(
+        &mut self,
+        game: &CombatSession,
+        id: Uuid,
+        skill: MeleeSkill,
+        target: Uuid,
+        heading: f64,
+    ) -> Result<()> {
+        // 前摇也占用弹体名额。容量不足时，在扣体力和启动冷却前拒绝。
+        if game.projectile(skill.id).is_some() {
+            let reserved = self
+                .fighters
+                .values()
+                .filter_map(|f| f.action)
+                .filter(|a| !a.launched && !a.target_lost && game.projectile(a.skill).is_some())
+                .count();
+            if self.adventure.projectiles.len() + reserved >= 128 {
+                self.refuse(id, CombatRefusal::ProjectileLimit);
+                return Ok(());
+            }
+        }
         self.hold(id, [0.; 2]);
         self.world.actors.get_mut(&id).unwrap().heading = heading;
         let f = self.fighters.get_mut(&id).unwrap();
@@ -197,6 +241,7 @@ impl Turn {
             .insert(skill.id, skill.ready_tick(self.tick).ok_or(LIMIT_REACHED)?);
         f.serial = serial;
         f.action = Some(StrikeFrame {
+            launched: false,
             serial,
             target,
             skill: skill.id,
@@ -208,6 +253,7 @@ impl Turn {
             contact: None,
             target_lost: false,
         });
+        self.queue_effects(game, id, id, serial, skill.id, EffectTrigger::OnCast);
         self.events.push(CombatEvent::Started {
             actor: id,
             serial,
@@ -229,14 +275,16 @@ impl Turn {
         let b = &self.world.actors[target];
         let p = a.body.position();
         let q = b.body.position();
-        let skill = game.effective_skill(self.progression.as_deref(), id, game.skills[&key])?;
+        let Some(skill) = self.choose_skill(game, id, *target, key)? else {
+            return Ok(());
+        };
         if self.cost_check(id, skill).is_none()
             && game.crowd.sight.can_approach(p, q, patrol.sight_mm())
             && self.can_reach(game, id, *target, skill)
         {
             let target = *target;
             // 视线记忆由运动步统一刷新，避免起招时重复推进巡逻状态。
-            self.launch(id, skill, target, (q[0] - p[0]).atan2(q[1] - p[1]))?;
+            self.launch(game, id, skill, target, (q[0] - p[0]).atan2(q[1] - p[1]))?;
         }
         Ok(())
     }

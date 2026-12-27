@@ -24,7 +24,7 @@ serde_json = "=1.0.145"
 # 用于 Android OpenCode 消息页和运动玩家冻结正文校验，关闭网络与文件引用。
 jsonschema = { version = "=0.61.2", default-features = false }
 sha2 = "=0.10.9"
-uuid = { version = "=1.18.1", features = ["v4"] }
+uuid = { version = "=1.18.1", features = ["v4","serde"] }
 # 名称类别与模型配方的 Unicode 字母及数字范围一致，沿用锁内版本。
 unicode-general-category = "=1.1.0"
 unicode-width = "=0.2.3"

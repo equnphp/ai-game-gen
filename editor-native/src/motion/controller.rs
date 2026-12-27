@@ -240,6 +240,20 @@ impl<'a> Controller<'a> {
     }
 
     // 近战沿两角色中心连线核实各自的物理阻挡，独立于可见性和导航脚印。
+    // 弹体在实体响应层和视线层各做一次连续扫掠，发射者死亡后仍用同一份静态空间。
+    pub(crate) fn projectile_hit(&self, from: Point, to: Point, r: u32) -> Option<f64> {
+        self.space.projectile_hit(from, to, r)
+    }
+
+    pub(crate) fn restore_foot(&mut self, p: Point, tick: u64) -> Result<(), Error> {
+        if !self.fits(p) {
+            return Err(Error::InvalidInput);
+        }
+        self.stop();
+        self.position = p;
+        self.resume_motion([0.; 2], tick)
+    }
+
     pub(crate) fn attack_clear(&self, target: Point) -> bool {
         self.space.can_approach(self.position, target, u32::MAX)
     }

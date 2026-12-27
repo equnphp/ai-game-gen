@@ -4,7 +4,7 @@ use uuid::{Uuid, Variant};
 const INVALID: &str = "COMBAT_SKILL_INVALID";
 const MAX_TICKS: u32 = 3600;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct MeleeSkill {
     pub id: Uuid,
     /// 攻击范围为双方圆脚表面之间的距离，单位毫米。
@@ -25,7 +25,7 @@ pub struct MeleeSkill {
     pub knockback_mm: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StrikePhase {
     Windup,
     Active,
