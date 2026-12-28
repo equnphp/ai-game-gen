@@ -1,6 +1,8 @@
 //! Android 项目对话的单写入口。界面只能看到提交后的索引，不能直接取得数据库句柄。
+pub(crate) mod history;
 mod store;
 use crate::{core_host::CoreHost, job_store::Result};
+use history::{Page, Query, Reading};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::PathBuf, sync::mpsc, thread};
 use store::Store;
@@ -91,8 +93,15 @@ impl Command {
         })
     }
 }
+enum Work {
+    Write(Command),
+    Read(Query, mpsc::Sender<Result<Page>>),
+}
 pub(crate) struct Client {
-    input: Option<mpsc::SyncSender<Command>>,
+    input: Option<mpsc::SyncSender<Work>>,
+    reading: Option<Reading>,
+    pub page: Option<Page>,
+    pub page_error: bool,
     updates: mpsc::Receiver<Result<Index>>,
     worker: Option<thread::JoinHandle<()>>,
     pub active: Option<Command>,
@@ -104,7 +113,7 @@ impl Client {
     pub fn start(ctx: egui::Context, projects: PathBuf) -> Self {
         // getNoBackupFilesDir 只取应用 Context 路径，不连接模型或启动 Binder 服务。
         let root = crate::android_entry::opencode_host().and_then(|host| host.scope_root());
-        let (input, commands) = mpsc::sync_channel::<Command>(1);
+        let (input, commands) = mpsc::sync_channel::<Work>(1);
         let (results, updates) = mpsc::channel();
         let worker = thread::spawn(move || {
             let open = || -> Result<_> {
@@ -130,7 +139,20 @@ impl Client {
                 return;
             }
             ctx.request_repaint();
-            for cmd in commands {
+            for job in commands {
+                let cmd = match job {
+                    Work::Write(cmd) => cmd,
+                    Work::Read(key, tx) => {
+                        // 查询没有建库、创建会话或打开工程的副作用。
+                        let page = store
+                            .as_ref()
+                            .ok_or_else(|| STORAGE.to_owned())
+                            .and_then(|db| db.history(key));
+                        let _ = tx.send(page);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                };
                 let result = (|| -> Result<_> {
                     if store.is_none() {
                         store = Store::open(&core, &dir, true)?;
@@ -147,6 +169,9 @@ impl Client {
         });
         Self {
             input: Some(input),
+            reading: None,
+            page: None,
+            page_error: false,
             updates,
             worker: Some(worker),
             active: None,
@@ -156,7 +181,7 @@ impl Client {
         }
     }
     pub fn idle(&self) -> bool {
-        self.loaded && self.active.is_none() && self.error.is_none()
+        self.loaded && self.reading.is_none() && self.active.is_none() && self.error.is_none()
     }
     pub fn submit(&mut self, project: Option<Uuid>, change: Change) -> bool {
         if !self.idle() {
@@ -168,7 +193,7 @@ impl Client {
                 if self
                     .input
                     .as_ref()
-                    .is_some_and(|tx| tx.try_send(cmd.clone()).is_ok()) =>
+                    .is_some_and(|tx| tx.try_send(Work::Write(cmd.clone())).is_ok()) =>
             {
                 self.active = Some(cmd);
                 true
@@ -184,6 +209,7 @@ impl Client {
         }
     }
     pub fn poll(&mut self) -> Option<Option<Command>> {
+        self.poll_page();
         match self.updates.try_recv() {
             Ok(Ok(data)) => {
                 self.loaded = true;

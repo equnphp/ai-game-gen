@@ -306,3 +306,47 @@ fn project_switch_resets_pending_input_origin() {
     phone.received(true, Some(&a.to_string()));
     assert_eq!(phone.input, "下一轮");
 }
+
+#[test]
+fn history_cursor_keeps_its_project_and_ceiling() {
+    use crate::project_dialogue::{
+        Item,
+        history::{Page, Query, SIZE},
+    };
+    let mut item = Item {
+        project: Uuid::new_v4(),
+        conversation: Uuid::new_v4(),
+        name: String::new(),
+        shell: false,
+        version: 201,
+        modified: 0,
+        draft: String::new(),
+        first: String::new(),
+        queue: vec![],
+        recent: vec![],
+    };
+    let mut page = Page {
+        key: Query::latest(&item),
+        records: vec![],
+        older: true,
+    };
+    assert!(page.adjacent(false).is_none());
+    item.version += 10;
+    for n in 1..=6 {
+        page.key = page.adjacent(true).unwrap();
+        assert_eq!(page.key.offset, n * SIZE);
+        assert_eq!(page.key.ceiling, 201);
+        assert!(page.key.matches(&item));
+    }
+    page.older = false;
+    assert!(page.adjacent(true).is_none());
+    assert_eq!(page.adjacent(false).unwrap().offset, 150);
+    item.version = 200;
+    assert!(!page.key.matches(&item));
+    item.version = 211;
+    item.conversation = Uuid::new_v4();
+    assert!(!page.key.matches(&item));
+    item.conversation = page.key.conversation;
+    item.project = Uuid::new_v4();
+    assert!(!page.key.matches(&item));
+}

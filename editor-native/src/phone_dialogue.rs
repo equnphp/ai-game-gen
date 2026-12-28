@@ -54,6 +54,7 @@ enum Sheet {
     Question,
     Confirm,
     Detail,
+    History,
 }
 
 #[derive(Default)]

@@ -34,6 +34,18 @@ impl Phone {
             }
             if item.shell {
                 self.summaries.insert(key, item.first.clone());
+            } else if let Some(r) = item.recent.last() {
+                // 冷启动时也显示已核对的公开答复摘要，不能从当前工程猜测用户之前说过什么。
+                self.summaries.insert(
+                    key,
+                    r.answer
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(150)
+                        .collect(),
+                );
             }
         }
     }

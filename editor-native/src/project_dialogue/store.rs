@@ -67,6 +67,23 @@ fn check_file(path: &Path) -> Result<bool> {
 fn text_limit(s: &str) -> Result<()> {
     need(s.len() <= 65536 && !s.contains('\0'), "DIALOGUE_LIMIT")
 }
+impl Record {
+    fn check(&self) -> Result<()> {
+        text_limit(&self.user)?;
+        text_limit(&self.answer)?;
+        need(
+            !self.user.trim().is_empty()
+                && !self.answer.trim().is_empty()
+                && !self.session.is_nil()
+                && self.hash.strip_prefix("sha256:").is_some_and(|v| {
+                    v.len() == 64
+                        && v.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                }),
+            SCOPE,
+        )
+    }
+}
 impl Store {
     pub(super) fn open(core: &CoreHost, base: &Path, create: bool) -> Result<Option<Self>> {
         let mut dir = base.to_owned();
@@ -155,6 +172,39 @@ impl Store {
             _lock: lock,
         }))
     }
+    pub(super) fn history(&self, key: Query) -> Result<Page> {
+        let offset = i64::try_from(key.offset).map_err(|_| SCOPE)?;
+        need(
+            key.ceiling > 0 && offset < key.ceiling && key.offset % history::SIZE == 0,
+            SCOPE,
+        )?;
+        // 左连接使缺了任意一侧正文的损坏轮次可见并报错，不能静默跳过。
+        let rows=self.db.query(
+            "SELECT t.origin,t.base,u.body,a.body FROM turn t JOIN project p ON p.conversation=t.conversation LEFT JOIN message u ON u.turn=t.id AND u.role='user' LEFT JOIN message a ON a.turn=t.id AND a.role='assistant' WHERE p.owner=? AND p.project=? AND p.conversation=? AND p.version>=? AND t.seq<=? AND t.status='readback' ORDER BY t.seq DESC LIMIT ? OFFSET ?",
+            &[json!(self.owner),json!(key.project),json!(key.conversation),json!(key.ceiling),json!(key.ceiling),json!(history::SIZE+1),json!(offset)])?;
+        let older = rows.len() > history::SIZE;
+        let mut records = Vec::new();
+        for r in rows.iter().take(history::SIZE) {
+            let (session, hash): (Uuid, String) =
+                serde_json::from_str(&string(&r[1])?).map_err(|_| STORAGE)?;
+            let record = Record {
+                request: uid(&r[0])?,
+                session,
+                hash,
+                user: string(&r[2])?,
+                answer: string(&r[3])?,
+            };
+            record.check()?;
+            records.push(record);
+        }
+        need(offset == 0 || !records.is_empty(), "HISTORY_GAP")?;
+        records.reverse();
+        Ok(Page {
+            key,
+            records,
+            older,
+        })
+    }
     pub(super) fn load(&self) -> Result<Index> {
         let mut index = Index::default();
         let d = self.db.query(
@@ -171,21 +221,24 @@ impl Store {
         let rows=self.db.query("SELECT project,conversation,name,shell,version,modified,COALESCE((SELECT text FROM entry WHERE conversation=p.conversation AND purpose='next' AND target='root'),''),COALESCE((SELECT body FROM turn t JOIN message m ON t.id=m.turn WHERE t.conversation=p.conversation AND role='user' ORDER BY t.seq DESC LIMIT 1),'') FROM project p WHERE owner=? ORDER BY modified DESC",&[json!(self.owner)])?;
         for r in rows {
             let project = uid(&r[0])?;
-            let mut recent = Vec::new();
-            // 展示页保留最近 30 轮。旧轮次仍保存在库中，不能把摘要当作新的模型指令。
-            for record in self.db.query("SELECT t.origin,t.base,u.body,a.body FROM turn t JOIN message u ON u.turn=t.id AND u.role='user' JOIN message a ON a.turn=t.id AND a.role='assistant' WHERE t.conversation=? AND t.status='readback' ORDER BY t.seq DESC LIMIT 30",&[r[1].clone()])?{
-                let (session,hash):(Uuid,String)=serde_json::from_str(&string(&record[1])?).map_err(|_|STORAGE)?;
-                recent.push(Record{request:uid(&record[0])?,session,hash,user:string(&record[2])?,answer:string(&record[3])?});
-            }
-            recent.reverse();
+            let conversation = uid(&r[1])?;
+            let version = integer(&r[4])?;
+            let recent = self
+                .history(Query {
+                    project,
+                    conversation,
+                    ceiling: version,
+                    offset: 0,
+                })?
+                .records;
             index.items.insert(
                 project,
                 Item {
                     project,
-                    conversation: uid(&r[1])?,
+                    conversation,
                     name: string(&r[2])?,
                     shell: integer(&r[3])? == 1,
-                    version: integer(&r[4])?,
+                    version,
                     modified: integer(&r[5])?,
                     draft: string(&r[6])?,
                     first: string(&r[7])?,
@@ -219,6 +272,16 @@ impl Store {
             let conv=json!(cmd.conversation);
             let old=json!(cmd.version);
             let owner=json!(self.owner);
+            if let Change::Record(record)=&cmd.change {
+                record.check()?;
+                let origin=db.query("SELECT conversation,base FROM turn WHERE origin=? AND status='readback'",&[json!(record.request)])?;
+                if let [r]=origin.as_slice() {
+                    let stored:(Uuid,String)=serde_json::from_str(&string(&r[1])?).map_err(|_|STORAGE)?;
+                    need(r[0]==conv && stored.0==record.session && stored.1==record.hash,"HISTORY_GAP")?;
+                    need(only(db,"SELECT count(*) FROM project WHERE owner=? AND project=? AND conversation=?",&[owner,project.clone(),conv])?==1,SCOPE)?;
+                    return db.run("INSERT INTO receipt VALUES(?,?,?,?)",&[op.clone(),json!(fingerprint),project,old]);
+                }
+            }
             match &cmd.change{
                 Change::First{id,text}=>{
                     text_limit(text)?;
@@ -247,8 +310,6 @@ impl Store {
                     changed(db)?;
                     match change{
                         Change::Record(record)=>{
-                            text_limit(&record.user)?;text_limit(&record.answer)?;
-                            need(!record.user.trim().is_empty()&&!record.answer.trim().is_empty()&&record.hash.strip_prefix("sha256:").is_some_and(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())),SCOPE)?;
                             let base=json!(serde_json::to_string(&(record.session,&record.hash)).map_err(|_|STORAGE)?);
                             db.run("INSERT INTO turn VALUES(?,?,?,'readback',?,?)",&[op.clone(),conv.clone(),version.clone(),json!(record.request),base])?;
                             for (role,text) in [("user",&record.user),("assistant",&record.answer)]{

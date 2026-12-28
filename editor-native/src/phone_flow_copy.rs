@@ -1,5 +1,5 @@
 // 列序：英语、简体中文、繁体中文、日语、韩语、西班牙语、法语。
-pub(super) const FLOW: [[&str; 7]; 31] = [
+pub(super) const FLOW: [[&str; 7]; 34] = [
     ["Queue for the next turn", "排到下一轮", "排到下一輪", "次のターンに予約", "다음 차례에 추가", "Poner en cola para el siguiente turno", "Mettre en attente pour le prochain tour"],
     ["Next turn draft", "下一轮草稿", "下一輪草稿", "次のターンの下書き", "다음 차례 초안", "Borrador del siguiente turno", "Brouillon du prochain tour"],
     ["Add to the current task", "补充当前任务", "補充目前任務", "現在のタスクに追加", "현재 작업에 추가", "Añadir a la tarea actual", "Ajouter à la tâche en cours"],
@@ -31,4 +31,7 @@ pub(super) const FLOW: [[&str; 7]; 31] = [
     ["Not adopted in this turn", "本轮未采用", "本輪未採用", "このターンでは採用されませんでした", "이번 차례에 적용되지 않음", "No adoptado en este turno", "Non adopté lors de ce tour"],
     ["Continue editing", "继续编辑", "繼續編輯", "編集を続ける", "계속 편집", "Continuar editando", "Continuer à modifier"],
     ["Saved on this device. This version can't send the project draft to a model yet.", "项目草稿已保存在本机。当前版本还不能把这份草稿发给模型。", "專案草稿已儲存在本機。目前版本還不能將這份草稿傳給模型。", "下書きは端末に保存されました。このバージョンではまだモデルに送信できません。", "이 기기에 초안을 저장했습니다. 이 버전에서는 아직 모델에 보낼 수 없습니다.", "Borrador guardado en el dispositivo. Esta versión aún no puede enviarlo al modelo.", "Brouillon enregistré sur cet appareil. Cette version ne permet pas encore de l’envoyer au modèle."],
+    ["View full conversation", "查看全部对话原文", "查看全部對話原文", "会話の原文をすべて表示", "대화 원문 전체 보기", "Ver conversación completa", "Afficher la conversation complète"],
+    ["Earlier messages", "更早的消息", "更早的訊息", "以前のメッセージ", "이전 메시지", "Mensajes anteriores", "Messages précédents"],
+    ["Newer messages", "后面的消息", "後面的訊息", "新しいメッセージ", "이후 메시지", "Mensajes siguientes", "Messages suivants"],
 ];

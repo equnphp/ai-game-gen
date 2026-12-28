@@ -535,6 +535,7 @@ impl Editor {
                     Sheet::Question => t(c, 42),
                     Sheet::Deliverables => t(c, 19),
                     Sheet::Detail => t(c, 49),
+                    Sheet::History => flow(c, 31),
                     Sheet::Templates => t(c, 14),
                     _ => t(c, if has_project { 22 } else { 13 }),
                 };
@@ -567,7 +568,20 @@ impl Editor {
                     u.close();
                 }
                 egui::ScrollArea::vertical()
-                    .id_salt(("sheet-body", sheet as u8))
+                    .id_salt((
+                        "sheet-body",
+                        sheet as u8,
+                        self.view.project_id.as_deref(),
+                        if sheet == Sheet::History {
+                            self.phone
+                                .storage
+                                .as_ref()
+                                .and_then(|s| s.page.as_ref())
+                                .map(|p| p.key)
+                        } else {
+                            None
+                        },
+                    ))
                     .max_height(
                         (space.height() - if sheet == Sheet::Confirm { 168. } else { 115. })
                             .max(62.),
@@ -583,6 +597,85 @@ impl Editor {
             });
         if response.should_close() {
             self.phone.dismiss_sheet();
+        }
+    }
+    fn history_link(&mut self, ui: &mut Ui) {
+        use crate::project_dialogue::history::Query;
+        let Some(id) = self
+            .view
+            .project_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return;
+        };
+        let Some(client) = self.phone.storage.as_mut() else {
+            return;
+        };
+        let Some(item) = client.index.items.get(&id).filter(|i| !i.recent.is_empty()) else {
+            return;
+        };
+        let key = Query::latest(item);
+        if button_row(
+            ui,
+            "open-transcript",
+            flow(self.map_copy, 31),
+            false,
+            client.idle(),
+        ) && client.read_page(key)
+        {
+            self.phone.sheet = Sheet::History;
+        }
+    }
+    fn phone_history(&mut self, ui: &mut Ui) {
+        let c = self.map_copy;
+        let Some(id) = self
+            .view
+            .project_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return;
+        };
+        let Some(client) = self.phone.storage.as_mut() else {
+            return;
+        };
+        if client.is_reading() {
+            ui.spinner();
+            return;
+        }
+        let page = client.page.as_ref().filter(|p| {
+            p.key.project == id
+                && client
+                    .index
+                    .items
+                    .get(&id)
+                    .is_some_and(|item| p.key.matches(item))
+        });
+        let Some(page) = page.filter(|_| !client.page_error) else {
+            paragraph(ui, flow(c, 22), 14., AMBER);
+            return;
+        };
+        let mut query = None;
+        paragraph(ui, flow(c, 12), 13., MUTED);
+        if let Some(key) = page.adjacent(true)
+            && button_row(ui, "older", flow(c, 32), false, client.idle())
+        {
+            query = Some(key);
+        }
+        // 只回显当时保存的正文，不恢复按钮、外发授权或旧的可写候选。
+        for row in &page.records {
+            bubble(ui, &row.user);
+            assistant(ui, c, &row.answer, false);
+            ui.separator();
+        }
+        if let Some(key) = page.adjacent(false)
+            && button_row(ui, "newer", flow(c, 33), false, client.idle())
+        {
+            query = Some(key);
+        }
+        if let Some(key) = query {
+            client.read_page(key);
         }
     }
     fn sheet_content(&mut self, ui: &mut Ui, sheet: Sheet, has_project: bool) {
@@ -627,6 +720,7 @@ impl Editor {
                         self.open_adventure(None);
                         ui.close();
                     }
+                    self.history_link(ui);
                     if button_row(ui, "history", c.t("hTitle"), false, !self.busy) {
                         self.open_versions();
                         ui.close();
@@ -735,6 +829,7 @@ impl Editor {
                 if sheet == Sheet::Detail {
                     text_row(ui, flow(c, 10), 15., true);
                     paragraph(ui, flow(c, 11), 13., MUTED);
+                    self.history_link(ui);
                     if let Some(changes) = &self.phone.changes {
                         text_row(
                             ui,
@@ -796,6 +891,7 @@ impl Editor {
                     ui.close();
                 }
             }
+            Sheet::History => self.phone_history(ui),
             Sheet::None => {}
         }
     }
