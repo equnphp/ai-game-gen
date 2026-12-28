@@ -1,6 +1,6 @@
 //! 战斗是固定快照的可选玩法。训练目标只在本次运行中投影成机械哨兵，不改作者文档。
 use super::{
-    INVALID, Ray, math, pick, scene, sentinel,
+    Gun, INVALID, Ray, flight, impacts, math, pick, scene, sentinel,
     tactics::{Brain, Motion},
 };
 use crate::navigation::grid::{Cell, route};
@@ -114,6 +114,9 @@ struct Bot {
     motion: f32,
     flash: u64,
     hurt: u64,
+    reaction: Option<sentinel::Reaction>,
+    limp_until: u64,
+    disarm_until: u64,
     down: u64,
     waypoints: Vec<Cell>,
     goal: Option<Cell>,
@@ -122,7 +125,10 @@ struct Bot {
 pub(super) struct Battle {
     arena: Arena,
     bots: Vec<Bot>,
+    outfit: sentinel::Outfit,
     player_size: [f32; 2],
+    previous_feet: V,
+    pub(super) incoming: flight::Volley,
     pub hp: u8,
     pub damage_until: u64,
 }
@@ -132,6 +138,7 @@ impl Battle {
         ids: &BTreeSet<String>,
         player: V,
         player_size: [f32; 2],
+        outfit: sentinel::Outfit,
     ) -> Result<Self, String> {
         let anchors: Vec<_> = scene
             .objects
@@ -156,7 +163,7 @@ impl Battle {
             {
                 return Err("FPS_UNREACHABLE_SPAWN".into());
             }
-            let slot = sentinel::spawn(scene, &id);
+            let slot = sentinel::spawn_dressed(scene, &id, outfit);
             bots.push(Bot {
                 id,
                 slot,
@@ -168,6 +175,9 @@ impl Battle {
                 aiming: false,
                 flash: 0,
                 hurt: 0,
+                reaction: None,
+                limp_until: 0,
+                disarm_until: 0,
                 down: 0,
                 waypoints: vec![],
                 goal: None,
@@ -176,7 +186,10 @@ impl Battle {
         }
         let result = Self {
             arena,
+            outfit,
             player_size,
+            previous_feet: player,
+            incoming: Default::default(),
             bots,
             hp: 100,
             damage_until: 0,
@@ -184,18 +197,57 @@ impl Battle {
         result.animate(scene, player, 0);
         Ok(result)
     }
-    pub fn damage(&mut self, id: &str, power: u8, tick: u64) -> bool {
-        let Some(bot) = self.bots.iter_mut().find(|b| b.id == id && b.hp > 0) else {
+    /// 必须由实际三角形的绘制槽位定位，不能按世界高度推断弯腿或抬臂的部位。
+    pub(super) fn strike(
+        &mut self,
+        id: &str,
+        slot: usize,
+        gun: Gun,
+        tick: u64,
+    ) -> Option<(sentinel::Zone, u8, bool)> {
+        use sentinel::Zone::*;
+        let b = self.bots.iter_mut().find(|b| b.id == id && b.hp > 0)?;
+        let zone = sentinel::zone(slot.checked_sub(b.slot)?)?;
+        let (light, charged, stun) = match zone {
+            Head => (75, 100, 21),
+            Torso => (40, 100, 9),
+            LeftArm | RightArm => (25, 60, 12),
+            LeftLeg | RightLeg => (30, 70, 10),
+            Weapon => (12, 35, 16),
+        };
+        let heavy = gun == Gun::Rail;
+        let power = match gun {
+            Gun::Mp5 => light * 3 / 4,
+            Gun::Rail => charged,
+            Gun::Pulse => light,
+        };
+        let actual = power.min(b.hp);
+        b.reaction = Some(sentinel::Reaction { zone, heavy, tick });
+        b.hurt = b.hurt.max(tick + stun);
+        match zone {
+            LeftLeg | RightLeg => b.limp_until = tick + if heavy { 70 } else { 46 },
+            LeftArm | RightArm | Weapon => b.disarm_until = tick + if heavy { 68 } else { 40 },
+            _ => {}
+        }
+        b.hp -= actual;
+        if b.hp == 0 {
+            b.down = tick;
+        }
+        Some((zone, actual, b.hp == 0))
+    }
+
+    #[cfg(test)]
+    fn damage(&mut self, id: &str, power: u8, tick: u64) -> bool {
+        let Some(bot) = self.bots.iter().find(|b| b.id == id) else {
             return false;
         };
-        bot.hp = bot.hp.saturating_sub(power);
-        bot.hurt = tick + 9;
-        if bot.hp == 0 {
-            bot.down = tick;
-            true
-        } else {
-            false
-        }
+        self.strike(
+            id,
+            bot.slot,
+            if power >= 100 { Gun::Rail } else { Gun::Pulse },
+            tick,
+        )
+        .is_some_and(|x| x.2)
     }
     pub fn health(&self, id: &str) -> Option<u8> {
         self.bots.iter().find(|b| b.id == id).map(|b| b.hp)
@@ -317,7 +369,10 @@ impl Battle {
             Motion::Retreat => Some(shift(dir, -1.72)),
         };
         // 被同伴挡住时改走切向空位。每次横移都作废旧路，不能从侧面直接折返旧路径穿墙。
-        let overlap = overlaps_player(eye[1] - self.player_size[1] * EYE_RATIO, self.player_size[1]);
+        let overlap = overlaps_player(
+            eye[1] - self.player_size[1] * EYE_RATIO,
+            self.player_size[1],
+        );
         let contact = (self.player_size[0] + SENTINEL_RADIUS).max(1.1);
         let viable = |p: &V| {
             let separation = (eye[0] - p[0]).hypot(eye[2] - p[2]);
@@ -343,7 +398,11 @@ impl Battle {
         {
             bot.waypoints.pop();
         }
-        if let Some(p) = next {
+        if let Some(mut p) = next {
+            if tick < bot.limp_until {
+                // 先裁短下一步，再用真实位移计算步态，避免仅减动画速度造成滑步。
+                p = math::add(bot.at, math::scale(math::sub(p, bot.at), 0.34));
+            }
             let stride = math::length(math::sub(p, at));
             bot.at = p;
             bot.phase += stride * 5.;
@@ -354,19 +413,22 @@ impl Battle {
     #[cfg(test)]
     fn step(&mut self, scene: &mut scene::Scene, eye: V, tick: u64) -> u8 {
         let bounds = pick::BoundsCache::new(scene);
-        self.step_with_bounds(scene, eye, tick, &bounds)
+        self.step_with_bounds(scene, eye, tick, &bounds, &mut Default::default())
+            .unwrap()
     }
+
     pub fn step_with_bounds(
         &mut self,
         scene: &mut scene::Scene,
         eye: V,
         tick: u64,
         bounds: &pick::BoundsCache,
-    ) -> u8 {
-        let mut shots = 0u8;
+        impacts: &mut impacts::Impacts,
+    ) -> Result<u8, String> {
         let Some(goal) = self.arena.nearest(eye) else {
-            return 0;
+            return Err(INVALID.into());
         };
+        let feet = math::sub(eye, [0., self.player_size[1] * EYE_RATIO, 0.]);
         for i in 0..self.bots.len() {
             let b = &mut self.bots[i];
             if b.hp == 0 {
@@ -374,22 +436,57 @@ impl Battle {
             }
             let chest = math::add(b.at, [0., 1.20, 0.]);
             let dist = math::length(math::sub(eye, chest));
-            // 超出交战距离时只寻路。瞄准与射击使用同一帧的遮挡结果，不能隔墙扣血。
-            let visible = dist < 15. && Ray::between(eye,chest).is_some_and(|r|
+            // 视线决定是否瞄准。已经飞出的子弹仍按当前遮挡和玩家位移独立结算。
+            let visible=tick>=b.disarm_until && dist<15. && Ray::between(eye,chest).is_some_and(|r|
                 matches!(bounds.pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==b.id));
             let d = b.brain.step(tick, dist, visible, tick < b.hurt);
-            b.aiming = d.aiming;
+            b.aiming = d.aiming || d.fire;
             b.motion = (b.motion - 0.14).max(0.);
             if d.fire {
-                self.hp = self.hp.saturating_sub(7);
-                self.damage_until = tick + 18;
+                let muzzle = sentinel::muzzle(scene, b.slot).ok_or(INVALID)?;
+                let center = math::add(feet, [0., self.player_size[1] * 0.62, 0.]);
+                self.incoming
+                    .launch(chest, muzzle, center, Gun::Pulse, Some(b.slot))?;
                 b.flash = tick + 8;
-                shots += 1;
             }
-            self.move_agent(i, eye, goal, d.movement, tick);
+            let motion =
+                if tick < b.hurt && b.reaction.is_some_and(|r| r.zone == sentinel::Zone::Head) {
+                    Motion::Hold
+                } else {
+                    d.movement
+                };
+            self.move_agent(i, eye, goal, motion, tick);
+        }
+        let player = flight::Player {
+            feet,
+            previous: self.previous_feet,
+            size: self.player_size,
+        };
+        self.previous_feet = feet;
+        let mut landed = 0;
+        for stop in self.incoming.advance(scene, bounds, tick, Some(player))? {
+            match stop {
+                flight::Stop::Player if self.hp > 0 => {
+                    self.hp = self.hp.saturating_sub(7);
+                    self.damage_until = tick + 18;
+                    landed += 1;
+                }
+                flight::Stop::World {
+                    contact,
+                    point,
+                    gun,
+                } => {
+                    if let Some(hit) =
+                        impacts::Impact::record(scene, contact, point, tick, gun == Gun::Rail)
+                    {
+                        impacts.push(hit);
+                    }
+                }
+                _ => {}
+            }
         }
         self.animate(scene, eye, tick);
-        shots
+        Ok(landed)
     }
 
     pub fn animate(&self, scene: &mut scene::Scene, player: V, tick: u64) {
@@ -405,8 +502,10 @@ impl Battle {
                     tick,
                     flash_until: b.flash,
                     hurt_until: b.hurt,
+                    reaction: b.reaction,
                     down_at: (b.hp == 0).then_some(b.down),
                     aiming: b.aiming && b.hp > 0,
+                    outfit: self.outfit,
                 },
             );
         }

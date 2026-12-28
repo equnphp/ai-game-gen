@@ -18,6 +18,12 @@ const PLAYER_RADIUS: f64 = 0.35;
 // 提案字段缺失时的保守错误码。输入已过校验，正常路径不应触达，仅防御性兜底。
 const SHAPE: &str = "RANGE_CONVERT_SHAPE";
 
+// 新版战斗字段必须完整闭合，旧版规则保持原来的五字段。
+// 版本与战斗枚举只在对话校验入口判定一次；这里保留采用流程使用的形状错误码。
+pub(crate) fn rules_version(proposal: &Value) -> Result<u32, String> {
+    crate::opencode_session::android_fps::rules_version(proposal).map_err(|_| SHAPE.to_string())
+}
+
 // 对象 ID：SHA256(seed 字节 + 固定角色标识 + index) 前 16 字节，经
 // uuid::Builder::from_random_bytes 装配为稳定 UUID v4。同 seed、同角色、同序号必得同一 ID。
 pub(crate) fn object_id(seed: &Uuid, role: &str, index: usize) -> Uuid {
@@ -63,6 +69,7 @@ pub(crate) fn convert(
     scene_id: &str,
     seed: Uuid,
 ) -> Result<(Value, Value), String> {
+    let version = rules_version(proposal)?;
     // 场景名直接取自提案 name；出生坐标与朝向取自 spawn。
     let name = proposal
         .get("name")
@@ -177,14 +184,17 @@ pub(crate) fn convert(
         "objects": objects,
     });
 
-    // 规则体恰五字段；朝向只在此出现，不写入任何 transform。
-    let rules = json!({
+    // 旧规则体保持原样；新版只透传已校验的战斗配置。
+    let mut rules = json!({
         "sceneDocumentId": scene_id,
         "playerObjectId": player_id.to_string(),
         "targetObjectIds": target_ids,
         "goal": "hit_all_targets",
         "yawCdeg": yaw,
     });
+    if version == 2 {
+        rules["combat"] = proposal["combat"].clone();
+    }
     Ok((scene, rules))
 }
 
@@ -352,5 +362,58 @@ mod tests {
         let mut p = proposal();
         p["spawn"] = json!({"xM": 0, "zM": 4});
         assert!(convert(&p, "d", seed).is_err());
+    }
+
+    #[test]
+    fn v2_preserves_combat_and_v1_rules_remain_unchanged() {
+        let old = proposal();
+        let mut new = old.clone();
+        new["format"] = json!("gg-scene3d-target-range-proposal/2");
+        new["combat"] = json!({
+            "mode":"combat", "weapon":"rail", "recoil":"strong",
+            "enemy":{"outfit":"urban", "goggles":"smoke", "armor":"black"},
+            "ballistics":"projectile", "hitReaction":"regional"
+        });
+        let (scene1, rules1) = convert(&old, "doc", Uuid::nil()).unwrap();
+        let (scene2, mut rules2) = convert(&new, "doc", Uuid::nil()).unwrap();
+        assert_eq!(rules_version(&old).unwrap(), 1);
+        assert_eq!(rules_version(&new).unwrap(), 2);
+        assert_eq!(scene1, scene2);
+        assert_eq!(rules2["combat"], new["combat"]);
+        assert_eq!(rules2.as_object().unwrap().len(), 6);
+        rules2.as_object_mut().unwrap().remove("combat");
+        assert_eq!(rules1, rules2);
+    }
+
+    #[test]
+    fn combat_is_required_closed_and_typed() {
+        let mut v2 = proposal();
+        v2["format"] = json!("gg-scene3d-target-range-proposal/2");
+        assert!(convert(&v2, "doc", Uuid::nil()).is_err());
+        v2["combat"] = json!({
+            "mode":"range", "weapon":"mp5", "recoil":"light",
+            "enemy":{"outfit":"woodland", "goggles":"amber", "armor":"olive"},
+            "ballistics":"projectile", "hitReaction":"regional"
+        });
+        assert!(convert(&v2, "doc", Uuid::nil()).is_ok());
+        for path in ["mode", "weapon", "recoil", "ballistics", "hitReaction"] {
+            let mut bad = v2.clone();
+            bad["combat"][path] = json!("invalid");
+            assert!(convert(&bad, "doc", Uuid::nil()).is_err());
+        }
+        for path in ["outfit", "goggles", "armor"] {
+            let mut bad = v2.clone();
+            bad["combat"]["enemy"][path] = json!(false);
+            assert!(convert(&bad, "doc", Uuid::nil()).is_err());
+        }
+        let mut bad = v2.clone();
+        bad["combat"]["enemy"]["extra"] = json!(1);
+        assert!(convert(&bad, "doc", Uuid::nil()).is_err());
+        let mut bad = v2.clone();
+        bad["combat"]["extra"] = json!(1);
+        assert!(convert(&bad, "doc", Uuid::nil()).is_err());
+        let mut bad = v2.clone();
+        bad["format"] = json!("gg-scene3d-target-range-proposal/1");
+        assert!(convert(&bad, "doc", Uuid::nil()).is_err());
     }
 }

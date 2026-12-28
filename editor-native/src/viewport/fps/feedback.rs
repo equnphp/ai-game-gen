@@ -94,12 +94,21 @@ impl Impact {
         };
         let v = cross(n, u);
         let concrete = self.surface == Surface::Concrete;
-        let color = match self.surface {
-            Surface::Concrete => [0.88, 0.81, 0.69],
-            Surface::Steel => [1., 0.61, 0.12],
-            Surface::Armor => [1., 0.39, 0.08],
+        let lifetime = match self.surface {
+            Surface::Concrete => 15,
+            Surface::Steel => 9,
+            Surface::Armor => 11,
         };
-        if age < 5 {
+        if age >= lifetime {
+            return;
+        }
+        let color = match self.surface {
+            Surface::Concrete => [0.76, 0.69, 0.57],
+            Surface::Steel => [1., 0.67, 0.18],
+            Surface::Armor => [0.56, 0.94, 1.],
+        };
+        let flash_life = if concrete { 6 } else { 4 };
+        if age < flash_life {
             let radius = (if self.heavy { 0.24 } else { 0.16 }) * (1. + age as f32 * 0.16);
             let axis = normalize(cross(pole, to_eye)).unwrap_or(u);
             batch.push(Quad {
@@ -108,12 +117,37 @@ impl Impact {
                 v: scale(cross(to_eye, axis), radius),
                 clip: FULL,
                 color,
-                alpha: 1. - age as f32 / 5.,
-                style: Style::Flash,
+                alpha: (1. - age as f32 / flash_life as f32) * if concrete { 0.45 } else { 1. },
+                style: if concrete { Style::Mist } else { Style::Flash },
                 seed: 0.,
             });
         }
-        let seed = self.tick ^ (self.slot as u64).rotate_left(17);
+        // 六段接触面环分别表现尘环、钢火花环和装甲的青白冲击环。
+        let ring_life = match self.surface { Surface::Concrete => 10, Surface::Steel => 4, Surface::Armor => 7 };
+        if age < ring_life {
+            let base = if self.heavy { 0.16 } else { 0.11 };
+            let radius = base * (1.0 + age as f32 * if concrete { 0.11 } else { 0.17 });
+            for segment in 0..6 {
+                let angle = (segment as f32 + 0.5) * std::f32::consts::TAU / 6.0;
+                let radial = add(scale(u, angle.cos()), scale(v, angle.sin()));
+                let tangent = add(scale(u, -angle.sin()), scale(v, angle.cos()));
+                batch.push(Quad {
+                    origin: add(origin, scale(radial, radius)),
+                    u: scale(tangent, radius * 0.48),
+                    v: scale(radial, if concrete { 0.032 } else { 0.014 }),
+                    clip: FULL,
+                    color,
+                    alpha: (1.0 - age as f32 / ring_life as f32) * if concrete { 0.5 } else { 0.85 },
+                    style: if concrete { Style::Mist } else { Style::Spark },
+                    seed: segment as f32,
+                });
+            }
+        }
+        // 同一物体同一帧的不同命中也应具有稳定、不同的喷射方向。
+        let seed = self.tick ^ (self.slot as u64).rotate_left(17)
+            ^ u64::from(self.point[0].to_bits()).rotate_left(7)
+            ^ u64::from(self.point[1].to_bits()).rotate_left(27)
+            ^ u64::from(self.point[2].to_bits()).rotate_left(43);
         let world = |offset: V, steps: f32| {
             let d = add(
                 add(scale(u, offset[0]), scale(v, offset[1])),
@@ -122,12 +156,14 @@ impl Impact {
             let t = steps / 60.;
             add(origin, add(d, [0., -4.905 * t * t, 0.]))
         };
-        for index in 0..12 {
+        // 六个环段加六颗粒子与贴痕、闪光之和不超过单个命中的批次预算。
+        for index in 0..6 {
             let Some((head, tail, alpha)) = sparks::trail(seed, index, age, self.heavy) else {
                 break;
             };
-            let a = world(head, age as f32 + 1.);
-            let b = world(tail, age as f32 + 0.2);
+            let speed = match self.surface { Surface::Concrete => 0.65, Surface::Steel => 1.0, Surface::Armor => 0.8 };
+            let a = world(scale(head, speed), age as f32 + 1.);
+            let b = world(scale(tail, speed), age as f32 + 0.2);
             // 重力拉回碰撞平面后消失，不再投射到平面背后。
             if dot(sub(a, self.point), n) < 0. || dot(sub(b, self.point), n) < 0. {
                 continue;
@@ -149,7 +185,7 @@ impl Impact {
                 v: scale(side, width),
                 clip: FULL,
                 color,
-                alpha,
+                alpha: alpha * if concrete { 0.8 } else { 1. },
                 style: if concrete { Style::Chip } else { Style::Spark },
                 seed: 0.,
             });

@@ -285,7 +285,7 @@ const PARTS: [Part; 24] = [
 ];
 
 // 在生成时构建切角网格及平面法线；后续换枪仅改矩阵、颜色，不重新分配几何。
-fn chamfered(size: [f32; 3]) -> Mesh {
+pub(super) fn chamfered(size: [f32; 3]) -> Mesh {
     let [x, y, z] = size.map(|v| v * 0.5);
     let cut = x.min(z) * 0.28;
     let ring = [
@@ -328,7 +328,28 @@ fn chamfered(size: [f32; 3]) -> Mesh {
 }
 
 pub(super) struct Weapon {
-    slot: usize,
+    pub(super) slot: usize,
+}
+
+fn tip(heavy: bool) -> [f32; 3] {
+    [0., 0.001, if heavy { -0.21 } else { -0.17 }]
+}
+
+fn mount(view_inverse: Mat4, tick: u64, recoil: f32, motion: f32) -> Mat4 {
+    let cycle = (tick % 240) as f32 * std::f32::consts::TAU / 240.;
+    let sway = 0.0015 + motion * 0.002;
+    view_inverse
+        * Mat4::translation([
+            0.100 + cycle.sin() * sway,
+            -0.112 + (cycle * 2.).sin() * sway * 0.55 - recoil * 0.004,
+            -0.26 + recoil * 0.012,
+        ])
+        * Quat::from_axis_x(-recoil * 0.045).to_mat4()
+}
+
+// 逻辑开火与绘制共享枪口变换，不依赖上一个显示帧或枪口闪光是否仍可见。
+pub(super) fn muzzle(view_inverse: Mat4, heavy: bool, tick: u64, motion: f32) -> [f32; 3] {
+    mount(view_inverse, tick, 1., motion.clamp(0., 1.)).transform_point(tip(heavy))
 }
 
 impl Weapon {
@@ -383,30 +404,18 @@ impl Weapon {
         } else {
             0.
         };
-        let cycle = (tick % 240) as f32 * std::f32::consts::TAU / 240.;
-        let sway = 0.0015 + motion * 0.002;
-        let mount = view_inverse
-            * Mat4::translation([
-                0.100 + cycle.sin() * sway,
-                -0.112 + (cycle * 2.).sin() * sway * 0.55 - recoil * 0.004,
-                -0.26 + recoil * 0.012,
-            ])
-            * Quat::from_axis_x(-recoil * 0.045).to_mat4();
+        let mount = mount(view_inverse, tick, recoil, motion);
         for (object, part) in objects.iter_mut().zip(PARTS.iter()) {
             let mut location = if heavy { part.heavy } else { part.compact };
             if part.flame && recoil > 0. {
                 // 闪焰只在开火回弹期位于枪口，结束后回到不透光机匣内部。
-                location = if heavy {
-                    [0., 0.001, -0.21]
-                } else {
-                    [0., 0.001, -0.17]
-                };
+                location = tip(heavy);
             }
             object.world = mount
                 * Mat4::translation(location)
                 * Mat4::scaling(if heavy { part.heavy_scale } else { [1.; 3] });
             if part.flame && recoil > 0. {
-                scene.presentation.muzzle = Some((object.world.transform_point([0.;3]),recoil));
+                scene.presentation.muzzle = Some((object.world.transform_point([0.; 3]), recoil));
             }
             object.color = if heavy {
                 part.heavy_color
@@ -451,11 +460,11 @@ mod tests {
             for tick in [0, 30, 60, 120, 180] {
                 for recoil in [0., 1.] {
                     weapon.pose(&mut scene, Mat4::IDENTITY, heavy, tick, recoil, 1.);
-                    assert_eq!(scene.presentation.muzzle.is_some(),recoil>0.);
-                    if let Some((xyz,energy))=scene.presentation.muzzle {
-                        assert_eq!(energy,recoil);
-                        let flame=PARTS.iter().position(|part|part.flame).unwrap();
-                        assert_eq!(xyz,scene.objects[flame].world.transform_point([0.;3]));
+                    assert_eq!(scene.presentation.muzzle.is_some(), recoil > 0.);
+                    if let Some((xyz, energy)) = scene.presentation.muzzle {
+                        assert_eq!(energy, recoil);
+                        let flame = PARTS.iter().position(|part| part.flame).unwrap();
+                        assert_eq!(xyz, scene.objects[flame].world.transform_point([0.; 3]));
                     }
                     for object in &scene.objects {
                         assert!(object.world.inverse().is_some());

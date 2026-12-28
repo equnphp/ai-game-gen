@@ -5,7 +5,7 @@
 // 规则单独注册。没有规则的场景继续使用历史 scene3d 注册和原有快照摘要。
 namespace gg::fps_rules {
 inline bool supports(const Document& d) {
-    return d.kind=="scene3d.fps_rules" && d.schema==1 && d.body.is_object();
+    return d.kind=="scene3d.fps_rules" && (d.schema==1 || d.schema==2) && d.body.is_object();
 }
 inline const Json& schema() {
     static const Json value=parse(R"json({
@@ -29,15 +29,48 @@ inline Json describe() {
         {"fieldUnits",{{"/yawCdeg","centidegree"}}},{"semanticRuleIds",{"core-model.scene3d.fps_rules.1"}},
         {"limits",{{"bytes",4096},{"operations",64},{"targets",12}}}};
 }
+// v2 使用独立 Schema 和身份；复制 v1 投影，不修改历史冻结字节或语义。
+inline const Json& schema_v2() {
+    static const Json value=[] {
+        Json result=schema();
+        result["properties"]["schemaVersion"]["const"]=2;
+        auto& body=result["properties"]["body"];
+        body["required"].push_back("combat");
+        body["properties"]["combat"]=parse(R"json({"type":"object","additionalProperties":false,
+          "required":["mode","weapon","recoil","enemy","ballistics","hitReaction"],
+          "properties":{"mode":{"enum":["combat","range"]},"weapon":{"enum":["mp5","pulse","rail"]},
+          "recoil":{"enum":["standard","strong","light"]},"ballistics":{"const":"projectile"},
+          "hitReaction":{"const":"regional"},"enemy":{"type":"object","additionalProperties":false,
+          "required":["outfit","goggles","armor"],"properties":{
+          "outfit":{"enum":["woodland","desert","urban"]},"goggles":{"enum":["amber","smoke"]},
+          "armor":{"enum":["olive","sand","black"]}}}}})json");
+        return result;
+    }();
+    return value;
+}
+inline Json describe_v2() {
+    auto result=describe();
+    result["schemaVersion"]=2;
+    result["schemaJson"]=schema_v2();
+    result["schemaHash"]=hash(schema_v2().dump());
+    result["semanticRuleIds"]=Json::array({"core-model.scene3d.fps_rules.2"});
+    return result;
+}
 inline const std::string& identity() {
     const auto& base=scene3d_model::bound_registry_hash();
     require(base.has_value(),"UNSUPPORTED_SCHEMA");
     static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe()}}.dump());
     return value;
 }
+inline const std::string& identity_v2() {
+    const auto& base=scene3d_model::bound_registry_hash();
+    require(base.has_value(),"UNSUPPORTED_SCHEMA");
+    static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe_v2()}}.dump());
+    return value;
+}
 inline void validate(const Document& d) {
     require(supports(d) && uuid(d.id) && d.body.dump().size()<=4096,"UNSUPPORTED_SCHEMA");
-    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},schema());
+    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},d.schema==2?schema_v2():schema());
     require(d.body.at("yawCdeg").is_number_integer(),"TYPE_MISMATCH");
 }
 inline std::vector<Reference> references(const Document& d) {

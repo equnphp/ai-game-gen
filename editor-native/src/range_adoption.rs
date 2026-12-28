@@ -24,6 +24,13 @@ pub(crate) struct Review {
     pub count: usize,
 }
 
+// 版本与正文必须同时匹配，不能把旧版回读当成新版采用成功。
+fn rules_readback_matches(read: &Value, version: u32, expected: &Value) -> bool {
+    read["kind"] == "scene3d.fps_rules"
+        && read["schemaVersion"] == version
+        && read["body"] == *expected
+}
+
 impl Candidate {
     fn document_id(&self) -> String {
         range_objects::object_id(&self.start, "rules", 0).to_string()
@@ -78,6 +85,7 @@ impl Candidate {
             return Err("FPS_EMPTY_SCENE_REQUIRED".into());
         }
         let (body, rules) = range_objects::convert(&self.data, scene, self.start)?;
+        let version = range_objects::rules_version(&self.data)?;
         let mut ops = vec![];
         for key in ["name", "gravity", "moveSpeed", "objects"] {
             if doc["body"][key] != body[key] {
@@ -85,7 +93,7 @@ impl Candidate {
             }
         }
         ops.push(json!({"kind":"create_document","documentId":self.document_id(),"documentKind":"scene3d.fps_rules",
-            "schemaVersion":1,"body":rules}));
+            "schemaVersion":version,"body":rules}));
         let proposal = request(
             host,
             "document.propose",
@@ -153,6 +161,7 @@ impl Review {
             }
         };
         let (expected, expected_rules) = range_objects::convert(&c.data, &self.scene, c.start)?;
+        let rules_version = range_objects::rules_version(&c.data)?;
         let scene = request(
             host,
             "document.read",
@@ -179,11 +188,33 @@ impl Review {
                         .any(|x| x["id"] == o["id"] && x["kind"] == o["kind"])
                 })
             })
-            || rules["kind"] != "scene3d.fps_rules"
-            || rules["body"] != expected_rules
+            || !rules_readback_matches(&rules, rules_version, &expected_rules)
         {
             return Err("FPS_READBACK".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_readback_requires_exact_version_kind_and_body() {
+        let body = json!({"goal":"hit_all_targets", "combat":{"mode":"combat"}});
+        let mut value = json!({"kind":"scene3d.fps_rules", "schemaVersion":2, "body":body});
+        assert!(rules_readback_matches(&value, 2, &body));
+        assert!(!rules_readback_matches(&value, 1, &body));
+        value["body"]["combat"]["mode"] = json!("range");
+        assert!(!rules_readback_matches(&value, 2, &body));
+        value["body"] = body.clone();
+        value["kind"] = json!("scene3d");
+        assert!(!rules_readback_matches(&value, 2, &body));
+        value["kind"] = json!("scene3d.fps_rules");
+        value.as_object_mut().unwrap().remove("schemaVersion");
+        assert!(!rules_readback_matches(&value, 2, &body));
+        value["schemaVersion"] = json!(1);
+        assert!(rules_readback_matches(&value, 1, &body));
     }
 }

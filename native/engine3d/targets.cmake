@@ -136,6 +136,28 @@ if(GG_BUILD_ENGINE3D)
   if(WIN32)
     target_link_options(gg-playtest3d PRIVATE -static)
   endif()
+  # 两代射击规则经真实 Core 任务入口验证：v2 身份独立、v1 字节不变、同快照不可混写。
+  add_executable(gg-scene3d-fps-rules-tests
+    "${GG_ENGINE3D_ROOT}/../tests/scene3d_fps_rules_v2_tests.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/tasks/core.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/schema/request.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/session.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/migration.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/application/references.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/assets.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/proposal.cpp"
+    "${GG_ENGINE3D_ROOT}/../core/assets/catalog.cpp"
+    "${GG_ENGINE3D_ROOT}/../platform/platform.cpp")
+  target_include_directories(gg-scene3d-fps-rules-tests PRIVATE "${CMAKE_BINARY_DIR}/generated")
+  target_compile_features(gg-scene3d-fps-rules-tests PRIVATE cxx_std_20)
+  set_target_properties(gg-scene3d-fps-rules-tests PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+  target_compile_definitions(gg-scene3d-fps-rules-tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(gg-scene3d-fps-rules-tests PRIVATE gg_repository bcrypt)
+  if(WIN32)
+    target_link_options(gg-scene3d-fps-rules-tests PRIVATE -static)
+  endif()
+  add_test(NAME scene3d.fps_rules COMMAND gg-scene3d-fps-rules-tests "${CMAKE_BINARY_DIR}/fps-rules-smoke")
+  set_tests_properties(scene3d.fps_rules PROPERTIES ENVIRONMENT "PATH=${GG_ENGINE3D_TOOLCHAIN_BIN}\;$ENV{PATH}")
   get_filename_component(GG_PLAYTEST_TOOLCHAIN_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 endif()
 

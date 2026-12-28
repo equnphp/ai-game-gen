@@ -9,7 +9,7 @@ pub(super) enum Surface {
     Armor,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Impact {
     pub slot: usize,
     pub point: [f32; 3],
@@ -22,18 +22,29 @@ pub(super) struct Impact {
 #[derive(Default)]
 pub(super) struct Impacts {
     slots: [Option<Impact>; CAPACITY],
+    originals: [Option<Impact>; CAPACITY],
     next: usize,
     last_tick: Option<u64>,
+    same_tick_count: usize,
 }
 
 impl Impacts {
     pub(super) fn push(&mut self, mut value: Impact) {
-        if self.last_tick.is_some_and(|last| value.tick <= last)
+        if self.last_tick.is_some_and(|last| value.tick < last)
             || !value.point.iter().all(|n| n.is_finite())
             || !value.normal.iter().all(|n| n.is_finite())
         {
             return;
         }
+        // 按原始接触记录去重，不能把归一化后近似相同的法线误认为重复。
+        if self.originals.iter().flatten().any(|previous| *previous == value) {
+            return;
+        }
+        // 单帧最多接收容量条，保证这一帧的去重记录不会被新命中挤掉。
+        if self.last_tick == Some(value.tick) && self.same_tick_count == CAPACITY {
+            return;
+        }
+        let original = value;
         // 接受长度与 1 相差不超过 0.001 的法线，再统一归一化。
         let length = value
             .normal
@@ -48,7 +59,9 @@ impl Impacts {
             *component = (f64::from(*component) / length) as f32;
         }
         self.slots[self.next] = Some(value);
+        self.originals[self.next] = Some(original);
         self.next = (self.next + 1) % CAPACITY;
+        self.same_tick_count = if self.last_tick == Some(value.tick) { self.same_tick_count + 1 } else { 1 };
         self.last_tick = Some(value.tick);
     }
 
@@ -87,7 +100,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_strictly_increasing_ticks() {
+    fn empty_same_tick_and_reject_out_of_order() {
         let mut pool = Impacts::default();
         assert_eq!(pool.active(0).count(), 0);
         pool.push(impact(0, Surface::Concrete));
@@ -98,13 +111,40 @@ mod tests {
             .active(2)
             .map(|(item, age)| (item.tick, item.surface, age))
             .collect();
-        assert_eq!(values, [(0, Surface::Concrete, 2), (2, Surface::Armor, 0)]);
+        assert_eq!(values, [(0, Surface::Concrete, 2), (0, Surface::Steel, 2), (2, Surface::Armor, 0)]);
         assert_eq!(
             pool.active(1)
                 .map(|(item, _)| item.tick)
                 .collect::<Vec<_>>(),
-            [0]
+            [0, 0]
         );
+    }
+
+    #[test]
+    fn same_frame_deduplicates_exact_input_and_retains_distinct_contacts() {
+        let mut pool = Impacts::default();
+        let first = impact(9, Surface::Steel);
+        pool.push(first);
+        pool.push(first);
+        pool.push(Impact { point: [1.1, 2., 3.], ..first });
+        pool.push(Impact { normal: [0., 1.0005, 0.], ..first });
+        pool.push(Impact { heavy: true, ..first });
+        assert_eq!(pool.active(9).count(), 4);
+        pool.push(impact(8, Surface::Armor));
+        assert_eq!(pool.active(9).count(), 4);
+    }
+
+    #[test]
+    fn same_frame_keeps_bounded_deduplication_history() {
+        let mut pool = Impacts::default();
+        for index in 0..CAPACITY + 3 {
+            pool.push(Impact { slot: index, ..impact(12, Surface::Steel) });
+        }
+        pool.push(Impact { slot: 0, ..impact(12, Surface::Steel) });
+        assert_eq!(pool.active(12).map(|(hit, _)| hit.slot).collect::<Vec<_>>(),
+                   (0..CAPACITY).collect::<Vec<_>>());
+        pool.push(impact(13, Surface::Armor));
+        assert_eq!(pool.active(13).count(), CAPACITY);
     }
 
     #[test]

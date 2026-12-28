@@ -50,8 +50,11 @@ pub(crate) fn ray_triangle(ray: &Ray, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> 
 
 /// 射线与轴对齐包围盒（滑动平面法）。
 pub(crate) fn hits_bounds(ray: &Ray, bounds: [[f32; 3]; 2]) -> bool {
+    intersects_box(ray, bounds, f32::MAX)
+}
+
+fn intersects_box(ray: &Ray, bounds: [[f32; 3]; 2], mut far: f32) -> bool {
     let mut near = 0f32;
-    let mut far = f32::MAX;
     for axis in 0..3 {
         if ray.dir[axis].abs() <= 1e-9 {
             if ray.origin[axis] < bounds[0][axis] || ray.origin[axis] > bounds[1][axis] {
@@ -110,30 +113,43 @@ impl BoundsCache {
         self.pick_surface_with_budget(scene, ray, TRIANGLE_BUDGET)
     }
 
+    /// 只查询本固定步的有限线段。哨兵的所有关节共享对象 ID，发射者整体排除。
+    pub(super) fn segment(
+        &self, scene: &Scene, ray: &Ray, length: f32, shooter: Option<&str>,
+    ) -> (PickOutcome, Option<Contact>) {
+        if !length.is_finite() || length <= 0. {
+            return (PickOutcome::Miss, None);
+        }
+        let cached = (self.bounds.len() == scene.objects.len()).then_some(self.bounds.as_slice());
+        pick_impl::<true>(scene, ray, TRIANGLE_BUDGET, cached, Some((length, shooter)))
+    }
+
     fn pick_with_budget(&self, scene: &Scene, ray: &Ray, budget: u64) -> PickOutcome {
         // 长度变化不能再按槽位对应；不猜测新布局，退回原始路径。
         let cached = (self.bounds.len() == scene.objects.len()).then_some(self.bounds.as_slice());
-        pick_impl::<false>(scene, ray, budget, cached).0
+        pick_impl::<false>(scene, ray, budget, cached, None).0
     }
 
     fn pick_surface_with_budget(&self, scene: &Scene, ray: &Ray, budget: u64) -> (PickOutcome, Option<Contact>) {
         let cached = (self.bounds.len() == scene.objects.len()).then_some(self.bounds.as_slice());
-        pick_impl::<true>(scene, ray, budget, cached)
+        pick_impl::<true>(scene, ray, budget, cached, None)
     }
 }
 
 /// 用给定三角形预算拾取；命中取离相机最近的对象。
 pub(crate) fn pick_with_budget(scene: &Scene, ray: &Ray, budget: u64) -> PickOutcome {
-    pick_impl::<false>(scene, ray, budget, None).0
+    pick_impl::<false>(scene, ray, budget, None, None).0
 }
 
 fn pick_impl<const SURFACE: bool>(scene: &Scene, ray: &Ray, mut budget: u64,
-             cached: Option<&[Option<[[f32; 3]; 2]>]>) -> (PickOutcome, Option<Contact>) {
+             cached: Option<&[Option<[[f32; 3]; 2]>]>,
+             segment: Option<(f32, Option<&str>)>) -> (PickOutcome, Option<Contact>) {
+    let (far, skip) = segment.unwrap_or((f32::MAX, None));
     let mut best: Option<PickHit> = None;
     let mut best_t = f32::MAX;
     let mut winning_triangle = None;
     for (index, object) in scene.objects.iter().enumerate() {
-        if !object.pickable {
+        if !object.pickable || skip == Some(object.id.as_str()) {
             continue;
         }
         let Some(mesh) = object.shape.mesh() else { continue };
@@ -141,7 +157,7 @@ fn pick_impl<const SURFACE: bool>(scene: &Scene, ray: &Ray, mut budget: u64,
             Shape::Shared { bounds, .. } => *bounds,
             _ => cached.and_then(|bounds| bounds[index]).unwrap_or_else(|| local_bounds(mesh)),
         };
-        if !hits_bounds(ray, world_bounds(&object.world, local)) {
+        if !intersects_box(ray, world_bounds(&object.world, local), far) {
             continue;
         }
         for triangle in mesh.triangles() {
@@ -153,7 +169,7 @@ fn pick_impl<const SURFACE: bool>(scene: &Scene, ray: &Ray, mut budget: u64,
             let b = object.world.transform_point(triangle[1]);
             let c = object.world.transform_point(triangle[2]);
             if let Some(t) = ray_triangle(ray, a, b, c)
-                && t < best_t
+                && t <= far && t < best_t
             {
                 best_t = t;
                 best = Some(PickHit { object_id: object.id.clone(), world_hit: ray.point(t) });

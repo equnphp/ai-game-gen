@@ -1,6 +1,7 @@
 //! 仅提交给 GPU 的短时效果。实例既不占场景槽位，也不改动拾取、阴影与物理列表。
 pub(super) const STRIDE: usize = 80;
-pub(super) const LIMIT: usize = 16 * (1 + 1 + 12);
+// 16 个材质接触点和最多 32 条弹道各自保留预算，避免密集交火挤掉曳光。
+pub(super) const LIMIT: usize = 16 * 16 + 32 * 6;
 pub(super) type V = [f32; 3];
 
 #[repr(u8)]
@@ -12,6 +13,7 @@ pub(super) enum Style {
     Chip,
     Flash,
     Mist,
+    Flame,
 }
 
 pub(super) struct Quad {

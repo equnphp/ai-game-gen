@@ -39,7 +39,8 @@ fn arena_with_player_size(
     }
     let ids = anchors.iter().map(|(id, _)| (*id).to_owned()).collect();
     let battle =
-        Battle::open(&mut scene, &ids, player, player_size).expect("合成场地与出生点应有效");
+        Battle::open(&mut scene, &ids, player, player_size, sentinel::Outfit::default())
+        .expect("合成场地与出生点应有效");
     (scene, battle)
 }
 

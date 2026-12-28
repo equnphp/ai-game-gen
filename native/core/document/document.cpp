@@ -32,7 +32,7 @@ bool known_entity(const Json& e) {
 }
 void validate_document_impl(const Document& d,ModelRegistry registry) {
     if (scene3d_model::supports(d)) {
-        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::fps_rules || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::fps_rules || registry==ModelRegistry::fps_rules_v2 || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
         scene3d_model::validate(d); return;
     }
     if (registered_model(d)) { validate_model(d,registry); return; }
@@ -169,7 +169,7 @@ void validate_state(const State& s, const std::string& settings_id,ModelRegistry
                 }
             }
     // C 的几何及资源规则依赖完整候选，须等全局身份和引用全部解析完再执行。
-    if(registry==ModelRegistry::fps_rules)fps_rules::validate_links(s);
+    if(registry==ModelRegistry::fps_rules || registry==ModelRegistry::fps_rules_v2)fps_rules::validate_links(s);
     if(includes_maps(registry))map_model::validate_state(s);
     if(registry==ModelRegistry::motion)motion_registry::validate_links(s);
     if(includes_animation(registry))animation_model::validate_state(s,registry);

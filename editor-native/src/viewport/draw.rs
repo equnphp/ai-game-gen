@@ -1045,11 +1045,49 @@ impl VertexMeshes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     include!("draw/ray_probe.rs");
     include!("draw/lighting_tests.rs");
+
+    pub(in crate::viewport) fn read_pixels(device:&wgpu::Device,queue:&wgpu::Queue,gpu:&Gpu)->Vec<u8>{
+        let [width,height]=gpu.size.map(|n|n as usize);
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport.readback"),
+            size: (width * 4 * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu.color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &output,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some((width * 4) as u32),
+                    rows_per_image: Some(height as u32),
+                },
+            },
+            wgpu::Extent3d {
+                width: width as u32,
+                height: height as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = output.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |x| x.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let pixels = slice.get_mapped_range().unwrap();
+        pixels.to_vec()
+    }
 
     #[test]
     fn object_stride_rounds_up_to_alignment() {
@@ -1119,7 +1157,7 @@ mod tests {
     }
 
     /// 无窗口请求一个适配器和设备；没有图形适配器时返回 None。
-    fn headless_device() -> Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)> {
+    pub(in crate::viewport) fn headless_device() -> Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = settle(|| instance.poll_all(true), instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,

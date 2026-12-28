@@ -71,10 +71,51 @@ fn position(v: &Value, y: f64) -> Result<Point, String> {
     ])
 }
 
+// 提案版本只由格式与战斗参数决定：旧版不带 combat，新版必须带完整闭合的六项。
+// 该函数是版本与枚举的唯一判定处，安卓采用流程与对话校验共用。
+pub(crate) fn rules_version(proposal: &Value) -> Result<u32, String> {
+    let invalid = || INVALID.to_string();
+    match proposal.get("format").and_then(Value::as_str) {
+        Some("gg-scene3d-target-range-proposal/1") if proposal.get("combat").is_none() => Ok(1),
+        Some("gg-scene3d-target-range-proposal/2") => {
+            let combat = proposal.get("combat").and_then(Value::as_object).ok_or_else(invalid)?;
+            let enemy = combat.get("enemy").and_then(Value::as_object).ok_or_else(invalid)?;
+            let allowed = |obj: &serde_json::Map<String, Value>, key: &str, choices: &[&str]| {
+                obj.get(key).and_then(Value::as_str).is_some_and(|s| choices.contains(&s))
+            };
+            if combat.len() != 6
+                || enemy.len() != 3
+                || !allowed(combat, "mode", &["combat", "range"])
+                || !allowed(combat, "weapon", &["mp5", "pulse", "rail"])
+                || !allowed(combat, "recoil", &["standard", "strong", "light"])
+                || !allowed(combat, "ballistics", &["projectile"])
+                || !allowed(combat, "hitReaction", &["regional"])
+                || !allowed(enemy, "outfit", &["woodland", "desert", "urban"])
+                || !allowed(enemy, "goggles", &["amber", "smoke"])
+                || !allowed(enemy, "armor", &["olive", "sand", "black"])
+            {
+                return Err(invalid());
+            }
+            Ok(2)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 pub(crate) fn validate(raw: &str) -> Result<Value, String> {
     let v = wire::parse(raw.as_bytes(), 65536).map_err(|_| "FPS_JSON_INVALID")?;
-    shape(&v, &["format", "name", "arena", "spawn", "targets", "goal"])?;
-    if v["format"] != "gg-scene3d-target-range-proposal/1"
+    let version = rules_version(&v)?;
+    let mut root = vec!["format", "name", "arena", "spawn", "targets", "goal"];
+    if version == 2 {
+        root.push("combat");
+    }
+    shape(&v, &root)?;
+    let format = if version == 2 {
+        "gg-scene3d-target-range-proposal/2"
+    } else {
+        "gg-scene3d-target-range-proposal/1"
+    };
+    if v["format"] != format
         || v["goal"] != "hit_all_targets"
         || !v["name"].as_str().is_some_and(|n| {
             !n.trim().is_empty() && n.chars().count() <= 80 && !n.chars().any(char::is_control)
@@ -273,6 +314,56 @@ mod tests {
         assert_eq!(covered["targets"].as_array().unwrap().len(), 4);
         assert_eq!(validate(&open.to_string()).unwrap(), open);
         assert_eq!(validate(&covered.to_string()).unwrap(), covered);
+    }
+
+    fn combat() -> Value {
+        json!({"mode":"combat","weapon":"mp5","recoil":"strong","ballistics":"projectile",
+            "hitReaction":"regional","enemy":{"outfit":"urban","goggles":"smoke","armor":"black"}})
+    }
+
+    // 模型只能经对话给出这些参数；枚举、闭合和版本由校验入口守住，运行时不再猜测。
+    #[test]
+    fn combat_proposal_is_closed_typed_and_versioned() {
+        let mut p = range();
+        p["format"] = json!("gg-scene3d-target-range-proposal/2");
+        p["combat"] = combat();
+        assert_eq!(validate(&p.to_string()).unwrap(), p);
+        let cases: [(&[&str], Value); 8] = [
+            (&["combat", "weapon"], json!("ak47")),
+            (&["combat", "recoil"], json!("heavy")),
+            (&["combat", "mode"], json!("pvp")),
+            (&["combat", "ballistics"], json!("hitscan")),
+            (&["combat", "hitReaction"], json!("uniform")),
+            (&["combat", "enemy", "outfit"], json!("navy")),
+            (&["combat", "enemy", "goggles"], json!(true)),
+            (&["combat", "enemy", "armor"], json!(3)),
+        ];
+        for (path, bad) in cases {
+            let mut q = p.clone();
+            let mut at = &mut q;
+            for key in path {
+                at = &mut at[*key];
+            }
+            *at = bad;
+            assert_eq!(validate(&q.to_string()).unwrap_err(), "FPS_SCHEMA_INVALID");
+        }
+        let mut q = p.clone();
+        q["combat"]["enemy"]["extra"] = json!(1);
+        assert!(validate(&q.to_string()).is_err());
+        let mut q = p.clone();
+        q["combat"]["extra"] = json!(1);
+        assert!(validate(&q.to_string()).is_err());
+        let mut q = p.clone();
+        q["combat"].as_object_mut().unwrap().remove("mode");
+        assert!(validate(&q.to_string()).is_err());
+        // 新版缺 combat、旧版夹带 combat 都拒绝；旧版六字段照常可用。
+        let mut q = p.clone();
+        q.as_object_mut().unwrap().remove("combat");
+        assert!(validate(&q.to_string()).is_err());
+        let mut q = range();
+        q["combat"] = combat();
+        assert!(validate(&q.to_string()).is_err());
+        assert_eq!(validate(&range().to_string()).unwrap(), range());
     }
 
     #[test]

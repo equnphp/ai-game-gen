@@ -151,7 +151,7 @@ const std::string& Session::author_registry_hash() const {
     if(format_==2 && is_open()) {
         const auto state=const_cast<Session*>(this)->load_state();
         const auto generation=minimum_registry(state);
-        if(generation==ModelRegistry::scene3d || generation==ModelRegistry::fps_rules || generation==ModelRegistry::motion)
+        if(generation==ModelRegistry::scene3d || generation==ModelRegistry::fps_rules || generation==ModelRegistry::fps_rules_v2 || generation==ModelRegistry::motion)
             return registry_hash(generation);
     }
     return registry_hash(format_==2?active_author_registry():ModelRegistry::legacy);
@@ -197,7 +197,7 @@ void Session::open_metadata() {
         else if (registered_model(d)) {
             // 未安装的组件/节点或未来闭合字段只读保留，不能通过打开工程抹掉原文。
             try {validate_model(d,d.kind=="motion.space"?ModelRegistry::motion:
-                                  d.kind=="scene3d.fps_rules"?ModelRegistry::fps_rules:
+                                  d.kind=="scene3d.fps_rules"?(d.schema==2?ModelRegistry::fps_rules_v2:ModelRegistry::fps_rules):
                 scene3d_model::supports(d)?ModelRegistry::scene3d:active_author_registry());}catch(const Error&){known=false;}
         }
     }

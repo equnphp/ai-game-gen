@@ -41,6 +41,12 @@ fn alpha(batch: &Batch) -> f32 {
     f32::from_le_bytes(batch.bytes()[28..32].try_into().unwrap())
 }
 
+fn colors(batch: &Batch) -> Vec<[f32; 3]> {
+    batch.bytes().chunks_exact(STRIDE).map(|row| {
+        [64, 68, 72].map(|offset| f32::from_le_bytes(row[offset..offset + 4].try_into().unwrap()))
+    }).collect()
+}
+
 fn scene_state(scene: &Scene) -> Vec<(String, String, String, Mat4, Shape, [f32; 3], bool)> {
     scene.objects.iter().map(|o| (
         o.id.clone(), o.name.clone(), o.kind.clone(), o.world, o.shape.clone(), o.color, o.pickable,
@@ -136,4 +142,58 @@ fn armor_sparks_expire_before_static_marks_and_hide_from_back() {
     impacts.draw(&scene, eye, 216, &mut batch);
     assert_eq!(impacts.active(216).count(), 0);
     assert!(batch.bytes().is_empty());
+}
+
+#[test]
+fn same_tick_marks_precede_material_specific_spray() {
+    let scene = Scene {
+        objects: vec![object("floor", "range-floor", [-3., 0., 0.]),
+                      object("steel", "range-cover", [0., 0., 0.]),
+                      object("armor", "sentinel", [3., 0., 0.])],
+        ..Default::default()
+    };
+    let cache = BoundsCache::new(&scene);
+    let mut impacts = Impacts::default();
+    for x in [-3., 0., 3.] {
+        let (_, hit) = shot(&scene, &cache, [x, 0., 10.], 100);
+        impacts.push(hit);
+        impacts.push(hit);
+    }
+    assert_eq!(impacts.active(100).count(), 3);
+    let mut batch = Batch::default();
+    impacts.draw(&scene, [0., 0., 10.], 100, &mut batch);
+    let style = styles(&batch);
+    assert_eq!(&style[..2], &[Style::Concrete as u8, Style::Metal as u8]);
+    assert!(style[2..].contains(&(Style::Mist as u8)));
+    assert!(style[2..].contains(&(Style::Spark as u8)));
+    let colors = colors(&batch);
+    assert!(colors.contains(&[0.76, 0.69, 0.57]));
+    assert!(colors.contains(&[1., 0.67, 0.18]));
+    assert!(colors.contains(&[0.56, 0.94, 1.]));
+    assert!(batch.bytes().len() <= STRIDE * 16 * 14);
+}
+
+#[test]
+fn material_transients_expire_at_different_times() {
+    let scene = Scene {
+        objects: vec![object("floor", "range-floor", [-3., 0., 0.]),
+                      object("steel", "range-cover", [0., 0., 0.]),
+                      object("armor", "sentinel", [3., 0., 0.])],
+        ..Default::default()
+    };
+    let cache = BoundsCache::new(&scene);
+    let mut batch = Batch::default();
+    for (x, kind) in [(-3., Surface::Concrete), (0., Surface::Steel), (3., Surface::Armor)] {
+        let (_, hit) = shot(&scene, &cache, [x, 0., 10.], 100);
+        assert_eq!(hit.surface, kind);
+        let mut impacts = Impacts::default();
+        impacts.push(hit);
+        impacts.draw(&scene, [x, 0., 10.], 109, &mut batch);
+        let current = styles(&batch);
+        match kind {
+            Surface::Concrete => assert!(current.contains(&(Style::Mist as u8))),
+            Surface::Steel => assert_eq!(current, [Style::Metal as u8]),
+            Surface::Armor => assert!(!current.contains(&(Style::Flash as u8))),
+        }
+    }
 }

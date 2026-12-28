@@ -11,6 +11,13 @@ use std::{
 };
 
 mod cadence;
+mod capsule;
+mod flight;
+mod mp5;
+mod recoil;
+mod shooting;
+mod trails;
+use recoil::Gun;
 pub(super) mod clock;
 mod combat;
 mod decal;
@@ -70,9 +77,16 @@ pub(crate) fn capture(host: &mut CoreHost, view: &Snapshot) -> Result<Level, Str
                 None,
                 json!({"snapshotId":lock["snapshotId"],"documentId":doc["id"]}),
             )?;
+            // 场景固定为第一版；规则文档可为旧版或带战斗参数的第二版，版本须与工程文档列表一致。
+            let version = if doc["kind"] == "scene3d.fps_rules" {
+                doc["schemaVersion"].as_i64().filter(|v| matches!(v, 1 | 2))
+            } else {
+                doc["schemaVersion"].as_i64().filter(|v| *v == 1)
+            };
             if body["contentHash"] != doc["contentHash"]
                 || body["kind"] != doc["kind"]
-                || body["schemaVersion"] != 1
+                || version.is_none()
+                || body["schemaVersion"].as_i64() != version
             {
                 return Err(INVALID.into());
             }
@@ -231,6 +245,9 @@ impl Player {
             }
             self.waiting = None;
             self.ready_surface = None;
+            if level.rules.get("combat").is_some() {
+                self.combat = starts_in_combat(level);
+            }
             self.run = Some(Run::open(level, self.combat)?)
         }
         if !self.game_only && self.export.show(ui, level, self.combat, locale)? {
@@ -270,6 +287,36 @@ impl Player {
 
 pub(super) mod input;
 use input::{Input, Role};
+
+// 第二版规则的战斗配置：开局武器、后坐力档位和敌人外观。枚举已由 Core 校验，兜底取旧规则配置。
+#[derive(Clone, Copy)]
+struct Loadout {
+    gun: Gun,
+    kick: f32,
+    outfit: sentinel::Outfit,
+}
+impl Loadout {
+    fn read(rules: &Value) -> Self {
+        let combat = &rules["combat"];
+        Self {
+            gun: match combat["weapon"].as_str() {
+                Some("mp5") => Gun::Mp5,
+                Some("rail") => Gun::Rail,
+                _ => Gun::Pulse,
+            },
+            kick: match combat["recoil"].as_str() {
+                Some("strong") => 1.35,
+                Some("light") => 0.7,
+                _ => 1.,
+            },
+            outfit: sentinel::Outfit::read(&combat["enemy"]),
+        }
+    }
+}
+// 只有第二版规则写明开局模式；旧规则与独立游戏壳保留调用方选择的模式。
+fn starts_in_combat(level: &Level) -> bool {
+    level.rules["combat"]["mode"] == "combat"
+}
 enum Command {
     Switch,
     Export,
@@ -280,7 +327,10 @@ enum Command {
 
 struct Run {
     battle: Option<combat::Battle>,
-    heavy: bool,
+    gun: Gun,
+    kick: recoil::Recoil,
+    rounds: flight::Volley,
+    reserve: Vec<scene::DrawObject>,
     cadence: cadence::Cadence,
     impacts: impacts::Impacts,
     effects: super::effects::Batch,
@@ -395,24 +445,40 @@ impl Run {
         // C++ 复制并规范化快照。传入的切片和三浮点输出仅在同步调用期间借用。
         let ptr = unsafe { gg_fps_open(bytes.as_ptr(), bytes.len(), position.as_mut_ptr()) };
         let physics = Physics(std::ptr::NonNull::new(ptr).ok_or("FPS_PHYSICS_OPEN")?);
+        // 对话规则决定开局武器、后坐力档位与敌人外观；旧规则保持原配置。
+        let loadout = Loadout::read(&level.rules);
         let battle = if combat {
             Some(combat::Battle::open(
                 &mut scene,
                 &targets,
                 position,
                 player_size,
+                loadout.outfit,
             )?)
         } else {
             None
         };
-        let key = key ^ if combat { u64::MAX } else { 0 };
+        // 运行身份同时区分模式、开局武器和后坐力档位，旧规则的值保持不变。
+        let key = (key ^ if combat { u64::MAX } else { 0 })
+            ^ (loadout.gun as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ u64::from(loadout.kick.to_bits() & 0xFFFF);
         let weapon = weapon::Weapon::spawn(&mut scene);
-        // 几何及对象顺序从此固定。本局仅更新姿态、颜色和是否参与拾取。
+        let mut reserve = mp5::model();
+        if loadout.gun == Gun::Mp5 {
+            // 开局即持 MP5 时沿用切枪规则：只交换第一人称模型，可拾取几何与哨兵顺序不变。
+            let active = scene.objects.split_off(weapon.slot);
+            scene.objects.append(&mut reserve);
+            reserve = active;
+        }
+        // 可拾取几何与哨兵顺序从此固定，切枪仅更换列表尾部的第一人称模型。
         let bounds = pick::BoundsCache::new(&scene);
         let step_m = (body["moveSpeed"].as_f64().ok_or(INVALID)? / 60.) as f32;
         Ok(Self {
             battle,
-            heavy: false,
+            gun: loadout.gun,
+            kick: recoil::Recoil::scaled(loadout.kick),
+            rounds: Default::default(),
+            reserve,
             cadence: Default::default(),
             impacts: Default::default(),
             effects: Default::default(),
@@ -444,8 +510,12 @@ impl Run {
     }
 
     fn camera(&self) -> ([f32; 3], [f32; 3]) {
-        let (s, c) = (self.yaw as f32 * 0.01).to_radians().sin_cos();
-        let (sp, cp) = (self.pitch as f32 * 0.01).to_radians().sin_cos();
+        let [dx, dy] = self.kick.angles();
+        let (s, c) = (self.yaw as f32 * 0.01 + dx).to_radians().sin_cos();
+        let (sp, cp) = (self.pitch as f32 * 0.01 + dy)
+            .clamp(-89., 89.)
+            .to_radians()
+            .sin_cos();
         (
             math::add(self.position, [0., self.eye_height, 0.]),
             [s * cp, sp, -c * cp],
@@ -467,20 +537,22 @@ impl Run {
         if self.completed() || self.dead() {
             return Ok(());
         }
+        self.kick.advance();
         let delta = std::mem::take(&mut self.controls.look_delta);
         self.yaw += (delta.x * 13.).round() as i32;
         self.pitch -= (delta.y * 13.).round() as i32;
         if let Some(p) = self.controls.tap.take() {
             let aim = (p - rect.center()) * ((FOV * 0.5).tan() * 2. / rect.height());
             let (_, dir) = self.camera();
-            let (s, c) = (self.yaw as f32 * 0.01).to_radians().sin_cos();
+            let [dx, dy] = self.kick.angles();
+            let (s, c) = (self.yaw as f32 * 0.01 + dx).to_radians().sin_cos();
             let up = math::cross([c, 0., s], dir);
             let d = math::add(
                 dir,
                 math::add(math::scale([c, 0., s], aim.x), math::scale(up, -aim.y)),
             );
-            self.yaw = (d[0].atan2(-d[2]).to_degrees() * 100.).round() as i32;
-            self.pitch = (d[1].atan2(d[0].hypot(d[2])).to_degrees() * 100.).round() as i32;
+            self.yaw = ((d[0].atan2(-d[2]).to_degrees() - dx) * 100.).round() as i32;
+            self.pitch = ((d[1].atan2(d[0].hypot(d[2])).to_degrees() - dy) * 100.).round() as i32;
         }
         self.yaw = (self.yaw + 18000).rem_euclid(36000) - 18000;
         self.pitch = self.pitch.clamp(-8900, 8900);
@@ -501,93 +573,69 @@ impl Run {
         }
         self.position = candidate;
         self.tick += 1;
-        let mut impact = None;
-        if self.controls.take_fire() && self.cadence.ready(self.tick) {
-            let (eye, dir) = self.camera();
-            let ray = Ray::between(eye, math::add(eye, dir)).ok_or(INVALID)?;
-            // 复用唯一的玩法射线。预算失败不得计入开火、命中或生成粒子。
-            let (outcome, contact) = self.bounds.pick_surface(&self.scene, &ray);
-            if outcome == pick::PickOutcome::Limit {
-                return Err("VIEWPORT_PICK_LIMIT".into());
+        self.advance_shots()
+    }
+
+    fn render_key(&self) -> u64 {
+        self.key
+            ^ if self.gun == Gun::Mp5 {
+                0x5a37_9bf1_07de_42ac
+            } else {
+                0
             }
-            if !self.cadence.fire(self.tick, self.heavy) {
-                return Err(INVALID.into());
-            }
-            self.shots += 1;
-            // 下一枪无论击中与否，都不能继承上一发的准星命中反馈。
-            self.hit_flash = 0;
-            self.event("shot.fired", None);
-            if let (pick::PickOutcome::Hit(hit), Some(contact)) = (&outcome, contact) {
-                impact = impacts::Impact::record(
-                    &self.scene,
-                    contact,
-                    hit.world_hit,
-                    self.tick,
-                    self.heavy,
-                );
-            }
-            match outcome {
-                pick::PickOutcome::Hit(hit)
-                    if self.targets.contains(&hit.object_id)
-                        && !self.hits.contains(&hit.object_id) =>
-                {
-                    let killed = if let Some(b) = self.battle.as_mut() {
-                        // 只有实际扣血才反馈命中，不能把无目标当成非致命攻击。
-                        let before = b.health(&hit.object_id).ok_or(INVALID)?;
-                        let down =
-                            b.damage(&hit.object_id, if self.heavy { 100 } else { 40 }, self.tick);
-                        if b.health(&hit.object_id).ok_or(INVALID)? >= before {
-                            return Err(INVALID.into());
-                        }
-                        down
-                    } else {
-                        true
-                    };
-                    self.hit_flash = self.tick + 14;
-                    if killed {
-                        self.hits.insert(hit.object_id.clone());
-                        self.event(
-                            if self.battle.is_some() {
-                                "enemy.down"
-                            } else {
-                                "target.hit"
-                            },
-                            Some(&hit.object_id),
-                        );
-                        if self.battle.is_none() {
-                            for o in &mut self.scene.objects {
-                                if o.id == hit.object_id {
-                                    o.color = [0.10, 0.90, 0.67];
-                                }
-                            }
-                        }
-                        if self.completed() {
-                            self.event("run.completed", None);
-                        }
-                    } else {
-                        self.event("enemy.hit", Some(&hit.object_id));
-                    }
-                }
-                _ => {}
-            }
+    }
+
+    fn present_shots(
+        &mut self,
+        eye: [f32; 3],
+        view: Mat4,
+        visual_tick: u64,
+    ) -> Result<f32, String> {
+        self.impacts
+            .draw(&self.scene, eye, visual_tick, &mut self.effects);
+        self.rounds.draw(&mut self.effects, eye, visual_tick);
+        if let Some(b) = &self.battle {
+            b.incoming.draw(&mut self.effects, eye, visual_tick);
         }
-        let eye = self.camera().0;
-        let tick = self.tick;
-        if let Some(b) = self.battle.as_mut() {
-            if self.hits.len() == self.targets.len() {
-                b.animate(&mut self.scene, eye, tick);
-            } else if b.step_with_bounds(&mut self.scene, eye, tick, &self.bounds) > 0 {
-                let died = b.hp == 0;
-                self.event("player.hit", None);
-                if died {
-                    self.event("player.down", None);
-                }
+        // 冷却随上一发实际武器，换枪不能带走上一把枪的枪口火光。
+        let recoil = if self.cadence.fired_gun() == Some(self.gun) {
+            self.cadence.flash(visual_tick)
+        } else {
+            0.
+        };
+        // 轨道炮的缓慢回正独立于五步枪口闪光，按同一实际出膛时刻采样。
+        let settle = if self.gun == Gun::Rail && self.cadence.fired_gun() == Some(Gun::Rail) {
+            let remaining = self.cadence.recovery(visual_tick);
+            remaining * (1. - recoil)
+        } else {
+            0.
+        };
+        let hand = view.inverse().ok_or(INVALID)?
+            * Mat4::translation([0., -0.008 * settle, 0.011 * settle]);
+        let movement = self.controls.motion.length();
+        if self.gun == Gun::Mp5 {
+            mp5::pose(
+                &mut self.scene,
+                self.weapon.slot,
+                hand,
+                self.tick,
+                recoil,
+                movement,
+            );
+            if let Some((tip, power)) = self.scene.presentation.muzzle {
+                mp5::flash(&mut self.effects, hand, tip, power, self.tick);
             }
+        } else {
+            self.weapon.pose(
+                &mut self.scene,
+                hand,
+                self.gun == Gun::Rail,
+                self.tick,
+                recoil,
+                movement,
+            );
         }
-        if let Some(record) = impact {
-            self.impacts.push(record);
-        }
-        Ok(())
+        Ok(recoil)
     }
 
     fn frame(
@@ -684,7 +732,7 @@ impl Run {
                             .controls
                             .touch((device_id.0, id.0), phase, pos, role, stick)
                         {
-                            self.heavy = !self.heavy;
+                            self.cycle_weapon();
                             self.event("weapon.changed", None);
                         }
                     }
@@ -729,36 +777,17 @@ impl Run {
         let vp = projection * view;
         let visual_tick = self.tick + self.finish_time.floor() as u64;
         // 一局 60 秒，天气按关卡快照和固定步演进。击杀后的特效收尾不能继续推进天气。
-        let climate = crate::weather::Settings { period: 20, ..Default::default() };
+        let climate = crate::weather::Settings {
+            period: 20,
+            ..Default::default()
+        };
         self.scene.presentation.weather = climate.sample(self.tick, self.key as u32);
         self.scene.presentation.weather_tick = self.tick;
         let active = focus && !frozen && !paused;
         let indoor = active && super::canopy::sheltered(&self.scene, eye);
-        self.ambience.update(climate, self.tick, self.key as u32, 0, indoor, active);
-        self.impacts
-            .draw(&self.scene, eye, visual_tick, &mut self.effects);
-        // 冷却随上一发实际武器，换枪不能带走上一把枪的枪口火光。
-        let recoil = if self.cadence.fired_heavy() == Some(self.heavy) {
-            self.cadence.flash(visual_tick)
-        } else {
-            0.
-        };
-        // 轨道炮的缓慢回正独立于五步枪口闪光，按同一实际出膛时刻采样。
-        let settle = if self.heavy && self.cadence.fired_heavy() == Some(true) {
-            let remaining = self.cadence.recovery(visual_tick);
-            remaining * (1. - recoil)
-        } else {
-            0.
-        };
-        self.weapon.pose(
-            &mut self.scene,
-            view.inverse().ok_or(INVALID)?
-                * Mat4::translation([0., -0.008 * settle, 0.011 * settle]),
-            self.heavy,
-            self.tick,
-            recoil,
-            self.controls.motion.length(),
-        );
+        self.ambience
+            .update(climate, self.tick, self.key as u32, 0, indoor, active);
+        let recoil = self.present_shots(eye, view, visual_tick)?;
         let physical = (rect.size() * ui.ctx().pixels_per_point()).round();
         viewport
             .ensure_target(state, [physical.x as u32, physical.y as u32])
@@ -774,7 +803,7 @@ impl Run {
             2.,
             &vp,
             eye,
-            self.key,
+            self.render_key(),
             Some(&self.effects),
         );
         if limited {
@@ -878,7 +907,9 @@ impl Run {
         if editor {
             button(export, "APK", white);
         }
-        let weapon = if self.heavy {
+        let weapon = if self.gun == Gun::Mp5 {
+            "MP5"
+        } else if self.gun == Gun::Rail {
             [
                 "Railgun",
                 "轨道炮",
@@ -899,7 +930,11 @@ impl Run {
                 "Impulsion",
             ][i]
         };
-        button(gun, weapon, if self.heavy { orange } else { glow });
+        button(
+            gun,
+            weapon,
+            if self.gun == Gun::Rail { orange } else { glow },
+        );
         if let Some(b) = &self.battle {
             let hp =
                 Rect::from_min_size(rect.left_top() + Vec2::new(20., 65.), Vec2::new(163., 26.));
@@ -1116,3 +1151,6 @@ impl Run {
         Ok(Command::None)
     }
 }
+
+#[cfg(test)]
+mod shooting_tests;

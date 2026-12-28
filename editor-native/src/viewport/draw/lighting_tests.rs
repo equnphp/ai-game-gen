@@ -58,39 +58,7 @@ fn device_lighting_changes_surface_and_releases_flash() {
         if disable_rays.get() || over_limit.get() {
             assert_eq!(gpu.lighting.as_ref().unwrap().rays.last, [0; 4]);
         }
-        let output = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lighting.readback"),
-            size: (width * 4 * height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &gpu.color,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &output,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some((width * 4) as u32),
-                    rows_per_image: Some(height as u32),
-                },
-            },
-            wgpu::Extent3d {
-                width: width as u32,
-                height: height as u32,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit(Some(encoder.finish()));
-        let slice = output.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |x| x.unwrap());
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let pixels = slice.get_mapped_range().unwrap();
+        let pixels=read_pixels(&device,&queue,&gpu);
         // 全幅回读另核对粒子是否运动；亮度均值专用于遮挡和地表材质。
         image_hash.set(
             pixels

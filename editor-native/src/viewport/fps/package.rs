@@ -39,12 +39,20 @@ impl Package {
         Ok(p)
     }
 }
+// 独立游戏壳与导出校验只接收五个规则字段；对话给出的战斗参数属于编辑器试玩配置。
+fn standalone_rules(rules: &Value) -> Value {
+    let mut out = rules.clone();
+    if let Some(fields) = out.as_object_mut() {
+        fields.remove("combat");
+    }
+    out
+}
 fn export(level: &Level, combat: bool, locale: usize) -> Result<String, String> {
     let payload = Package {
         format: "gg-fps-player/1".into(),
         snapshot: level.snapshot.clone(),
         scene: level.scene.clone(),
-        rules: level.rules.clone(),
+        rules: standalone_rules(&level.rules),
         locale,
         mode: if combat { "combat" } else { "range" }.into(),
     };

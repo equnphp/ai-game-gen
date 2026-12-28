@@ -34,6 +34,13 @@ struct Out {
         rgb=mix(rgb,vec3f(1.,0.98,0.79),0.60*smoothstep(0.,0.85,q.x));
     } else if kind<3.5 {
         a*=1.-smoothstep(0.56,0.92,abs(q.y)+0.37*abs(q.x));
+    } else if kind>5.5 {
+        // 枪焰中心由白转橙，外围四向衰减。只用本发固定步作为形状种子。
+        let spikes=pow(abs(q.x*q.x-q.y*q.y)/max(r*r,0.0001),6.);
+        let edge=0.52+0.4*spikes+0.055*sin(31.*q.y+14.*q.x+i.params.z);
+        let t=r/edge;
+        rgb=mix(vec3f(1.,1.,0.92),rgb,smoothstep(0.07,0.57,t));
+        a*=(1.-smoothstep(0.1,1.,t))*(1.-0.4*t);
     } else if kind>4.5 {
         // 雾气不使用火星的白色亮芯。
         a*=1.-smoothstep(0.,1.,r);
