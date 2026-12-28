@@ -227,12 +227,13 @@ impl Editor {
         }
         self.chat_messages = page;
         let ops = data["proposalSchema"] == crate::opencode_session::OPS_SCHEMA;
-        let playable=data["proposalSchema"]==crate::project_dialogue::production::schema();
+        let tuning=data["proposalSchema"]==crate::project_dialogue::production::tune_schema();
+        let playable=tuning || data["proposalSchema"]==crate::project_dialogue::production::schema();
         if (playable || ops || data["proposalSchema"]
             == "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd")
             && let Some(message) = self.chat_messages.last()
             && message.speaker == Speaker::Assistant
-            && let Ok(proposal) = (if playable {crate::opencode_session::android_fps::playable(&message.text)}else{crate::opencode_session::android_fps::validate(&message.text)})
+            && let Ok(proposal) = (if tuning {crate::opencode_session::android_fps::tune(&message.text)}else if playable {crate::opencode_session::android_fps::playable(&message.text)}else{crate::opencode_session::android_fps::validate(&message.text)})
             && ops == (proposal["goal"] == "defuse")
             && let (Some(snapshot), Some(branch)) = (
                 data["sourceSnapshot"].as_str(),
@@ -294,6 +295,20 @@ impl Editor {
     fn range_summary(&self, c: &crate::range_adoption::Candidate) -> String {
         let p = &c.data;
         let i = self.map_copy.locale();
+        if c.tuning(){
+            let label=|row:[&'static str;7]|row[i];
+            let mut parts=vec![label(["Keep map","保留原地图","保留原地圖","マップ維持","지도 유지","Conservar mapa","Conserver la carte"])];
+            if p["outfit"]!="keep"{parts.push(label(["Human","人类角色","人類角色","人間","사람","Humanos","Humains"]))}
+            let mut flags=vec![];
+            for(k,name)in [
+                ("ak47","AK-47"),("squad",label(["Squad","战术协同","戰術協同","連携","협동","Escuadrón","Escouade"])),
+                ("shotAudio",label(["Sound","枪声","槍聲","銃声","총성","Sonido","Son"])),
+                ("playerGrenades",label(["Grenades","我方手雷","我方手雷","手榴弾","수류탄","Granadas","Grenades"])),
+                ("enemyGrenades",label(["Enemy grenades","敌方手雷","敵方手雷","敵手榴弾","적 수류탄","Granadas enemigas","Grenades adverses"]))
+            ]{flags.push(format!("{}{}",if p[k]==true{"✓"}else{"×"},name))}
+            let guns=p["enemyWeapons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" / ").to_uppercase();
+            return format!("{}\n{}\n{}",parts.join(" · "),guns,flags.join("  "))
+        }
         let cover = [
             "Cover",
             "掩体",
@@ -441,6 +456,9 @@ impl Editor {
                         "Reglas",
                         "Règles",
                     ][i];
+                    if c.tuning() {
+                        ui.label(format!("r{}  ·  {}  {} → {}  ·  {}  1 → 1",c.base,added,review.count,review.count,rules));
+                    }else{
                     ui.label(format!(
                         "r{}  ·  {}  0 → {}  ·  {}  +1",
                         c.base, added, review.count, rules
@@ -505,6 +523,7 @@ impl Editor {
                         4.,
                         egui::Color32::from_rgb(35, 91, 210),
                     );
+                    }
                     ui.add_space(12.);
                     ui.horizontal_wrapped(|ui| {
                         let cancel = [

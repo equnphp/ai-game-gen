@@ -10,6 +10,25 @@ type V = [f32; 3];
 pub(super) mod mission;
 #[path = "perception.rs"]
 mod perception;
+#[path = "tactical_cover.rs"]
+mod tactical_cover;
+
+struct Equipment {
+    gun: Gun,
+    grenade: bool,
+    spotted: u16,
+    muzzle: Option<V>,
+}
+
+// 伤害随命中弹丸携带的枪种结算，不能从射击者的当前装备反查。
+fn incoming_damage(gun: Gun) -> u8 {
+    match gun {
+        Gun::Pulse => 7,
+        Gun::Mp5 => 6,
+        Gun::Ak47 => 11,
+        Gun::Rail => 18,
+    }
+}
 
 const SENTINEL_RADIUS: f32 = 0.46;
 const SENTINEL_HEIGHT: f32 = 1.95;
@@ -107,14 +126,59 @@ impl Arena {
             .min_by_key(|&(a, b)| idx.abs_diff(a).pow(2) + row.abs_diff(b).pow(2))
     }
 }
+// 逻辑感知有独立朝向。表演层只消费实际位移与动作，不反馈目标坐标给寻路。
+#[derive(Default)]
+struct Locomotion {
+    travel: V,
+    heading: Option<f32>,
+    aim: f32,
+    toss: Option<(u64, V)>,
+}
+impl Locomotion {
+    const RELEASE: u64 = 21;
+    fn phase(&self, tick: u64) -> f32 {
+        self.toss
+            .map_or(0., |(start, _)| {
+                tick.saturating_sub(start) as f32 / (Self::RELEASE * 2) as f32
+            })
+            .min(1.)
+    }
+    fn blend(&mut self, delta: V, aiming: bool, look: V) {
+        if let Some(direction) = math::normalize(delta) {
+            // 急转弯时按短弧分步调整落脚轴，避免转向当帧左右腿交换位置。
+            if self.travel == [0.; 3] {
+                self.travel = direction;
+            } else {
+                let old = self.travel[0].atan2(self.travel[2]);
+                let change = direction[0].atan2(direction[2]) - old;
+                let (x, z) = (old + change.sin().atan2(change.cos()).clamp(-0.36, 0.36)).sin_cos();
+                self.travel = [x, 0., z];
+            }
+        }
+        self.aim = (self.aim + if aiming { 0.13 } else { -0.09 }).clamp(0., 1.);
+        if look[0].hypot(look[2]) > 0.0001 {
+            let desired = look[0].atan2(look[2]);
+            let now = self.heading.unwrap_or(desired);
+            let change = desired - now;
+            // 穿过正负半圈走最短弧，按固定步限速，避免巡逻折返时瞬间翻身。
+            self.heading = Some(now + change.sin().atan2(change.cos()).clamp(-0.17, 0.17));
+        }
+    }
+    fn target(&self, at: V, goal: V) -> V {
+        let Some(yaw) = self.heading else { return goal };
+        let d = (goal[0] - at[0]).hypot(goal[2] - at[2]).max(0.1);
+        [at[0] + yaw.sin() * d, goal[1], at[2] + yaw.cos() * d]
+    }
+}
 struct Bot {
+    locomotion: Locomotion,
     id: String,
     at: V,
     hp: u8,
     slot: usize,
     phase: f32,
     brain: Brain,
-    sense:perception::Sense,
+    sense: perception::Sense,
     aiming: bool,
     motion: f32,
     flash: u64,
@@ -137,12 +201,101 @@ pub(super) struct Battle {
     pub(super) incoming: flight::Volley,
     pub hp: u8,
     pub damage_until: u64,
-    stride:f32,
-    shot:Option<V>,
-    decoy:Option<(u64,V)>,
-    next_decoy:u64,
+    stride: f32,
+    shot: Option<V>,
+    decoy: Option<(u64, V)>,
+    next_decoy: u64,
+    squad: Option<tactical_cover::Squad>,
+    equipment: Vec<Equipment>,
+    throw_pending: Option<(V, V)>,
+    next_throw: u64,
 }
 impl Battle {
+    /// 只在构造本局时启用。旧关卡继续使用原巡逻与交战逻辑。
+    pub(super) fn enable_squad(&mut self, on: bool) {
+        self.squad = on.then(|| tactical_cover::Squad::new(self.bots.len()));
+    }
+
+    pub(super) fn equip_squad(&mut self, scene: &mut scene::Scene, guns: &[Gun], grenades: bool) {
+        for (i, (bot, gear)) in self.bots.iter().zip(&mut self.equipment).enumerate() {
+            if !guns.is_empty() {
+                gear.gun = guns[i % guns.len()];
+                sentinel::equip(scene, bot.slot, gear.gun);
+            }
+            gear.grenade = grenades;
+        }
+    }
+
+    // 开火声只取真正发射的固定步；枪口余晖持续的后续帧不能重复播放。
+    pub(super) fn fired_this_tick(&self, tick: u64) -> impl Iterator<Item = (V, Gun)> + '_ {
+        self.bots
+            .iter()
+            .zip(&self.equipment)
+            .filter(move |(bot, _)| bot.hp > 0 && Some(bot.flash) == tick.checked_add(8))
+            .map(|(bot, gear)| {
+                (
+                    gear.muzzle
+                        .unwrap_or_else(|| math::add(bot.at, [0., 1.35, 0.])),
+                    gear.gun,
+                )
+            })
+    }
+
+    pub(super) fn take_throw(&mut self) -> Option<(V, V)> {
+        self.throw_pending.take()
+    }
+
+    /// 玩家与全部队员共用同一爆心、射线遮挡、距离衰减；无阵营免伤。
+    pub(super) fn blast(
+        &mut self,
+        center: V,
+        tick: u64,
+        scene: &scene::Scene,
+        bounds: &pick::BoundsCache,
+        eye: V,
+    ) {
+        let damage = |target: V, skip: Option<&str>| -> u8 {
+            let d = math::length(math::sub(target, center));
+            if !d.is_finite() || d >= 5. {
+                return 0;
+            }
+            if d > 0.001 {
+                let Some(ray) = Ray::between(center, target) else {
+                    return 0;
+                };
+                if !matches!(
+                    bounds.segment(scene, &ray, d, skip).0,
+                    pick::PickOutcome::Miss
+                ) {
+                    return 0;
+                }
+            }
+            ((5. - d) * 30.).ceil().min(100.) as u8
+        };
+        let body = math::sub(eye, [0., self.player_size[1] * (EYE_RATIO - 0.6), 0.]);
+        let power = damage(body, None);
+        if power > 0 && self.hp > 0 {
+            self.hp = self.hp.saturating_sub(power);
+            self.damage_until = tick + 18;
+        }
+        for b in self.bots.iter_mut().filter(|b| b.hp > 0) {
+            let power = damage(math::add(b.at, [0., 1.15, 0.]), Some(&b.id));
+            if power == 0 {
+                continue;
+            }
+            b.hp = b.hp.saturating_sub(power);
+            b.hurt = b.hurt.max(tick + 15);
+            b.reaction = Some(sentinel::Reaction {
+                zone: sentinel::Zone::Torso,
+                tick,
+                heavy: true,
+            });
+            if b.hp == 0 {
+                b.down = tick;
+            }
+        }
+    }
+
     pub fn open(
         scene: &mut scene::Scene,
         ids: &BTreeSet<String>,
@@ -175,13 +328,14 @@ impl Battle {
             }
             let slot = sentinel::spawn_dressed(scene, &id, outfit);
             bots.push(Bot {
+                locomotion: Default::default(),
                 id,
                 slot,
                 at,
                 hp: 100,
                 phase: 0.,
                 brain: Brain::new(i),
-                sense:perception::Sense::new(at,&arena,player,i),
+                sense: perception::Sense::new(at, &arena, player, i),
                 motion: 0.,
                 aiming: false,
                 flash: 0,
@@ -202,10 +356,24 @@ impl Battle {
             player_size,
             previous_feet: player,
             incoming: Default::default(),
+            squad: None,
+            equipment: (0..bots.len())
+                .map(|_| Equipment {
+                    gun: Gun::Pulse,
+                    grenade: false,
+                    spotted: 0,
+                    muzzle: None,
+                })
+                .collect(),
+            throw_pending: None,
+            next_throw: 210,
             bots,
             hp: 100,
             damage_until: 0,
-            stride:0.,shot:None,decoy:None,next_decoy:0,
+            stride: 0.,
+            shot: None,
+            decoy: None,
+            next_decoy: 0,
         };
         result.animate(scene, player, 0);
         Ok(result)
@@ -231,6 +399,7 @@ impl Battle {
         let heavy = gun == Gun::Rail;
         let power = match gun {
             Gun::Mp5 => light * 3 / 4,
+            Gun::Ak47 => light + light / 4,
             Gun::Rail => charged,
             Gun::Pulse => light,
         };
@@ -345,22 +514,30 @@ impl Battle {
         if tick >= bot.next_plan && (bot.goal != Some(goal) || bot.waypoints.is_empty()) {
             let start = self.arena.nearest(bot.at)?;
             // 对队友占据的格子加代价而非彻底封死窄路，移动时仍做实体防穿透。
-            let traffic = self.mission.as_ref().map(|_|{
-                let mut costs=self.arena.cost.clone();
-                for (j,other) in self.bots.iter().enumerate() {
-                    if i==j || other.hp==0 {continue}
-                    if let Some((x,y))=self.arena.nearest(other.at){
-                        for z in y.saturating_sub(2)..=(y+2).min(self.arena.h-1) {
-                            for a in x.saturating_sub(2)..=(x+2).min(self.arena.w-1) {
-                                let c=&mut costs[z*self.arena.w+a];
-                                if *c>0 { *c=if a.abs_diff(x).max(z.abs_diff(y))<2 {12} else {3}; }
+            let traffic = (self.mission.is_some() || self.squad.is_some()).then(|| {
+                let mut costs = self.arena.cost.clone();
+                for (j, other) in self.bots.iter().enumerate() {
+                    if i == j || other.hp == 0 {
+                        continue;
+                    }
+                    if let Some((x, y)) = self.arena.nearest(other.at) {
+                        for z in y.saturating_sub(2)..=(y + 2).min(self.arena.h - 1) {
+                            for a in x.saturating_sub(2)..=(x + 2).min(self.arena.w - 1) {
+                                let c = &mut costs[z * self.arena.w + a];
+                                if *c > 0 {
+                                    *c = if a.abs_diff(x).max(z.abs_diff(y)) < 2 {
+                                        12
+                                    } else {
+                                        3
+                                    };
+                                }
                             }
                         }
                     }
                 }
                 costs
             });
-            let bot=&mut self.bots[i];
+            let bot = &mut self.bots[i];
             bot.next_plan = tick + 24;
             bot.goal = Some(goal);
             bot.waypoints = route(
@@ -375,9 +552,15 @@ impl Battle {
             bot.waypoints.reverse();
             bot.waypoints.pop();
         }
-        let bot=&self.bots[i];
+        let bot = &self.bots[i];
         let next = self.arena.center(*bot.waypoints.last()?);
-        let speed = if self.mission.is_some() { 2.70 } else { 1.95 };
+        let speed = if self.mission.is_some() {
+            2.70
+        } else if self.squad.is_some() {
+            2.43
+        } else {
+            1.95
+        };
         let delta = math::sub(next, bot.at);
         let len = math::length(delta);
         if len <= speed / 60. {
@@ -390,7 +573,13 @@ impl Battle {
         let at = self.bots[i].at;
         let offset = math::sub(eye, at);
         let dist = offset[0].hypot(offset[2]);
-        let dir = math::normalize([offset[0], 0., offset[2]]).unwrap_or([0., 0., 1.]);
+        // 遮挡后，绕路与横移也只按已知方向计算，玩家实时位置仅用于胶囊防穿透。
+        let facing = if self.squad.is_some() && self.mission.is_none() {
+            math::sub(self.bots[i].sense.gaze(), at)
+        } else {
+            offset
+        };
+        let dir = math::normalize([facing[0], 0., facing[2]]).unwrap_or([0., 0., 1.]);
         let side = [dir[2], 0., -dir[0]];
         let shift = |toward: V, step: f32| math::add(at, math::scale(toward, step / 60.));
         let candidate = match motion {
@@ -420,8 +609,13 @@ impl Battle {
             _ if i % 2 == 0 => -1.,
             _ => 1.,
         };
-        let next = direct.or_else(|| Some(shift(side, direction * 1.20)).filter(viable))
-            .or_else(|| self.mission.as_ref().map(|_|shift(side,-direction*1.20)).filter(viable));
+        let next = direct
+            .or_else(|| Some(shift(side, direction * 1.20)).filter(viable))
+            .or_else(|| {
+                (self.mission.is_some() || self.squad.is_some())
+                    .then(|| shift(side, -direction * 1.20))
+                    .filter(viable)
+            });
         let bot = &mut self.bots[i];
         if direct.is_none() || motion != Motion::Advance {
             bot.goal = None;
@@ -439,7 +633,6 @@ impl Battle {
             let stride = math::length(math::sub(p, at));
             bot.at = p;
             bot.phase += stride * 5.;
-            bot.motion = (bot.motion + stride * 12.).min(1.);
         }
     }
 
@@ -465,7 +658,12 @@ impl Battle {
         if let Some(m) = &mut self.mission {
             m.recover(&self.bots, &self.arena)
         }
-        let noise=self.stimuli(eye,feet,tick);
+        let noise = self.stimuli(eye, feet, tick);
+        let squad = self.squad.as_mut().filter(|_| self.mission.is_none());
+        if let Some(squad) = squad {
+            // 先拍下所有人的感知，再分配任务，避免同一步后面的队员看到先移动者的新位置。
+            squad.observe(&self.arena, &self.bots, scene, bounds, eye, tick, noise);
+        }
         for i in 0..self.bots.len() {
             let b = &mut self.bots[i];
             if b.hp == 0 {
@@ -474,20 +672,56 @@ impl Battle {
             let chest = math::add(b.at, [0., 1.20, 0.]);
             let dist = math::length(math::sub(eye, chest));
             // 视线决定是否瞄准。已经飞出的子弹仍按当前遮挡和玩家位移独立结算。
-            let visible=tick>=b.disarm_until && dist<(if self.mission.is_some(){24.}else{15.}) && Ray::between(eye,chest).is_some_and(|r|
-                matches!(bounds.pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==b.id));
-            let (goal, decision, aiming, fire, call) = if let Some(m) = &mut self.mission {
-                let (cell,movement,aiming,fire)=m.decide(i, b, &self.arena, eye, tick, visible);
-                (cell,movement,aiming,fire,false)
+            let visible = if let Some(s) = self.squad.as_ref().filter(|_| self.mission.is_none()) {
+                s.visible(i)
             } else {
-                b.perceive(&self.arena,eye,tick,visible,noise)
+                tick>=b.disarm_until && dist<(if self.mission.is_some(){24.}else{15.}) && Ray::between(eye,chest).is_some_and(|r|
+                    matches!(bounds.pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==b.id))
+            };
+            let (goal, decision, aiming, fire, call) = if let Some(m) = &mut self.mission {
+                let (cell, movement, aiming, fire) =
+                    m.decide(i, b, &self.arena, eye, tick, visible);
+                (cell, movement, aiming, fire, false)
+            } else if let Some(squad) = &mut self.squad {
+                squad.decide(i, b, &self.arena, self.equipment[i].gun, tick)
+            } else {
+                b.perceive(&self.arena, eye, tick, visible, noise)
             };
             b.aiming = aiming || fire;
-            b.motion = (b.motion - 0.14).max(0.);
+
+            // 只在确实看见目标、已观察足够长且有反应时间时投掷。全队共享冷却，
+            // 每人只携带一枚；已进入物理世界的投掷物不再读取对手坐标。
+            let gear = &mut self.equipment[i];
+            if gear.grenade
+                && visible
+                && (6.0..=12.5).contains(&dist)
+                && tick >= b.hurt
+                && tick >= b.disarm_until
+                && math::dot(
+                    math::normalize(math::sub(b.sense.gaze(), b.at)).unwrap_or([0.; 3]),
+                    math::normalize(math::sub(eye, b.at)).unwrap_or([0.; 3]),
+                ) > 0.35
+            {
+                gear.spotted = gear.spotted.saturating_add(1);
+            } else {
+                gear.spotted = 0;
+            }
+            let throwing = !fire
+                && gear.spotted >= 55
+                && tick >= self.next_throw
+                && self.throw_pending.is_none();
+            if throwing {
+                // 预备动作记录当时所见位置。离手之前受击可打断，离手后不能追踪目标。
+                b.locomotion.toss = Some((tick, eye));
+                self.next_throw = tick + 480;
+                gear.grenade = false;
+                b.disarm_until = tick + 43;
+                b.aiming = false;
+            }
             if fire {
                 let muzzle = sentinel::muzzle(scene, b.slot).ok_or(INVALID)?;
                 let mut center = math::add(feet, [0., self.player_size[1] * 0.62, 0.]);
-                if self.mission.is_some() {
+                if self.mission.is_some() || self.squad.is_some() {
                     // 根据可见的上一步位移有限预判，按实际飞行时间补偿抛物线，保留侧移闪避窗口。
                     let dt = (math::length(math::sub(center, muzzle)) / 27.).min(0.90);
                     center = math::add(
@@ -497,17 +731,54 @@ impl Battle {
                     center[1] += 4.905 * dt * dt;
                 }
                 self.incoming
-                    .launch(chest, muzzle, center, Gun::Pulse, Some(b.slot))?;
+                    .launch(chest, muzzle, center, gear.gun, Some(b.slot))?;
+                gear.muzzle = Some(muzzle);
                 b.flash = tick + 8;
             }
-            let motion =
-                if tick < b.hurt && b.reaction.is_some_and(|r| r.zone == sentinel::Zone::Head) {
-                    Motion::Hold
-                } else {
-                    decision
-                };
-            if call {self.alert_nearby(i,eye,tick);}
+            if let Some((start, _)) = b.locomotion.toss {
+                let age = tick.saturating_sub(start);
+                if age <= Locomotion::RELEASE && tick < b.hurt || age >= 2 * Locomotion::RELEASE {
+                    b.locomotion.toss = None;
+                }
+            }
+            let origin = b.at;
+            let motion = if b.locomotion.toss.is_some()
+                || tick < b.hurt && b.reaction.is_some_and(|r| r.zone == sentinel::Zone::Head)
+            {
+                Motion::Hold
+            } else {
+                decision
+            };
+            if call {
+                self.alert_nearby(i, eye, tick);
+            }
             self.move_agent(i, eye, goal, motion, tick);
+            let bot = &mut self.bots[i];
+            let delta = math::sub(bot.at, origin);
+            // 常规横移是最慢的完整步幅，单步速度不得再次缩短支撑脚的后移距离。
+            let fraction = (math::length(delta) * 60. / 1.48).min(1.);
+            bot.motion += (fraction - bot.motion).clamp(-0.10, 0.18);
+            let gaze = bot
+                .locomotion
+                .toss
+                .map_or_else(|| bot.sense.gaze(), |(_, target)| target);
+            bot.locomotion.blend(
+                delta,
+                bot.aiming && bot.locomotion.toss.is_none(),
+                math::sub(gaze, bot.at),
+            );
+            // 和姿势解算共用本步已限速的朝向，投出后禁止继续跟踪目标。
+            if let Some((start, aim)) = bot.locomotion.toss {
+                if tick.saturating_sub(start) == Locomotion::RELEASE {
+                    let facing = if self.squad.is_some() {
+                        bot.locomotion.target(bot.at, aim)
+                    } else {
+                        aim
+                    };
+                    self.throw_pending =
+                        Some((sentinel::throw_origin(bot.at, facing, self.outfit), aim));
+                }
+            }
         }
         let player = flight::Player {
             feet,
@@ -518,8 +789,8 @@ impl Battle {
         let mut landed = 0;
         for stop in self.incoming.advance(scene, bounds, tick, Some(player))? {
             match stop {
-                flight::Stop::Player if self.hp > 0 => {
-                    self.hp = self.hp.saturating_sub(7);
+                flight::Stop::Player(gun) if self.hp > 0 => {
+                    self.hp = self.hp.saturating_sub(incoming_damage(gun));
                     self.damage_until = tick + 18;
                     landed += 1;
                 }
@@ -545,6 +816,17 @@ impl Battle {
         Ok(landed)
     }
 
+    // 仅为准备阶段绘制手中道具，离手当帧由物理投掷物接管。
+    pub(super) fn held_grenade(&self, scene: &scene::Scene, tick: u64) -> Option<V> {
+        let bot = self.bots.iter().find(|b| {
+            b.hp > 0
+                && b.locomotion.toss.is_some_and(|(start, _)| {
+                    (3..Locomotion::RELEASE).contains(&tick.saturating_sub(start))
+                })
+        })?;
+        sentinel::throw_palm(scene, bot.slot, self.outfit)
+    }
+
     pub fn animate(&self, scene: &mut scene::Scene, player: V, tick: u64) {
         for (i, b) in self.bots.iter().enumerate() {
             sentinel::pose(
@@ -552,11 +834,24 @@ impl Battle {
                 b.slot,
                 sentinel::Pose {
                     at: b.at,
-                    player: self
-                        .mission
-                        .as_ref()
-                        .and_then(|m| m.face(i))
-                        .unwrap_or_else(||if self.mission.is_none(){b.sense.gaze()}else{player}),
+                    player: if self.mission.is_some() {
+                        self.mission
+                            .as_ref()
+                            .and_then(|m| m.face(i))
+                            .unwrap_or(player)
+                    } else if self.squad.is_some() {
+                        let target = b.locomotion.toss.map_or_else(|| b.sense.gaze(), |(_, v)| v);
+                        b.locomotion.target(b.at, target)
+                    } else {
+                        b.sense.gaze()
+                    },
+                    travel: b.locomotion.travel,
+                    throwing: if b.hp == 0 {
+                        0.
+                    } else {
+                        b.locomotion.phase(tick)
+                    },
+                    aim_blend: b.locomotion.aim,
                     phase: b.phase,
                     motion: b.motion,
                     tick,

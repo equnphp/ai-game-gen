@@ -38,7 +38,10 @@ pub(super) fn append(out: &mut Vec<u8>, effects: Option<&Batch>, muzzle: Option<
             {
                 continue;
             }
-            let strength = alpha.clamp(0., 1.) * 3.5;
+            // 爆炸只发送一盏灯。Flash 的 seed 在着色器中闲置，-6 表示 6 米照明；
+            // 原有命中、环境闪光和独立枪口槽仍按原来的半径及强度处理。
+            let blast = get(44) == -6.;
+            let strength = alpha.clamp(0., 1.) * if blast { 19. } else { 3.5 };
             let Some(index) = (1..COUNT).min_by(|&a, &b| lights[a][7].total_cmp(&lights[b][7]))
             else {
                 continue;
@@ -48,7 +51,7 @@ pub(super) fn append(out: &mut Vec<u8>, effects: Option<&Batch>, muzzle: Option<
                     p[0],
                     p[1],
                     p[2],
-                    1.65,
+                    if blast { 6. } else { 1.65 },
                     color[0].clamp(0., 1.),
                     color[1].clamp(0., 1.),
                     color[2].clamp(0., 1.),
@@ -67,6 +70,25 @@ pub(super) fn append(out: &mut Vec<u8>, effects: Option<&Batch>, muzzle: Option<
 mod tests {
     use super::*;
     use crate::viewport::effects::{Quad, Style};
+
+    #[test]
+    fn blast_uses_one_shadowed_light_without_replacing_muzzle() {
+        let mut batch = Batch::default();
+        batch.push(Quad {
+            origin: [0., 0.45, 1.],
+            u: [1., 0., 0.],
+            v: [0., 1., 0.],
+            clip: [-1., -1., 1., 1.],
+            color: [1., 0.48, 0.07],
+            alpha: 0.5,
+            style: Style::Flash,
+            seed: -6.,
+        });
+        let lights = append(&mut Vec::new(), Some(&batch), Some(([0., 1., 0.], 1.)));
+        assert_eq!((lights[0][3], lights[0][7]), (2.8, 5.));
+        assert_eq!((lights[1][3], lights[1][7]), (6., 9.5));
+        assert_eq!(lights[2][7] + lights[3][7], 0.);
+    }
 
     #[test]
     fn only_real_finite_flashes_are_bounded_and_decay() {

@@ -363,7 +363,7 @@ impl Editor {
         let enabled = embedded
             && (!production
                 || (self.phone.pair.error.is_none()
-                    && self.view.head == "0"
+                    && self.playable_scope(message)
                     && self.view.range_context.is_some()))
             && !self.view.read_only
             && self.phone.storage.as_ref().is_none_or(|s| s.idle())

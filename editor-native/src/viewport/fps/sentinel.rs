@@ -1,4 +1,7 @@
-//! 第一人称战斗使用的原创机械哨兵；几何只在生成时构造。
+//! 第一人称战斗的机械哨兵和人物共用分区、拾取与枪口协议。
+mod human;
+// 最后一名人物倒地时也必须有完整的表现时间，不延长权威世界的生存期。
+pub(super) const SETTLE_TICKS: u64 = 29;
 use super::super::{
     math::{self, Mat4, Quat},
     mesh::Mesh,
@@ -6,7 +9,15 @@ use super::super::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Zone { Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg, Weapon }
+pub(super) enum Zone {
+    Head,
+    Torso,
+    LeftArm,
+    RightArm,
+    LeftLeg,
+    RightLeg,
+    Weapon,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Reaction {
@@ -17,7 +28,9 @@ pub(super) struct Reaction {
 
 // 各槽位对应同一实例的连续部件；枪支先于右臂判定。
 pub(super) fn zone(relative_slot: usize) -> Option<Zone> {
-    if matches!(relative_slot, 12 | 13) { return Some(Zone::Weapon); }
+    if matches!(relative_slot, 12 | 13) {
+        return Some(Zone::Weapon);
+    }
     Some(match PARTS.get(relative_slot)?.joint {
         Joint::Body => Zone::Torso,
         Joint::Head => Zone::Head,
@@ -32,6 +45,10 @@ pub(super) fn zone(relative_slot: usize) -> Option<Zone> {
 pub(super) struct Pose {
     pub(super) at: [f32; 3],
     pub(super) player: [f32; 3],
+    // 固定步传入最近移动方向与动作包络；仅作用在可见模型，不改变寻路与发射时刻。
+    pub(super) travel: [f32; 3],
+    pub(super) throwing: f32,
+    pub(super) aim_blend: f32,
     pub(super) phase: f32,
     pub(super) motion: f32,
     pub(super) tick: u64,
@@ -77,6 +94,9 @@ pub(super) enum Cloth {
     Woodland,
     Desert,
     Urban,
+    HumanUrban,
+    HumanWoodland,
+    HumanDesert,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Lens {
@@ -97,15 +117,29 @@ pub(super) struct Outfit {
 }
 impl Default for Outfit {
     fn default() -> Self {
-        Self { cloth: Cloth::Woodland, lens: Lens::Amber, plate: Plate::Olive }
+        Self {
+            cloth: Cloth::Woodland,
+            lens: Lens::Amber,
+            plate: Plate::Olive,
+        }
     }
 }
 impl Cloth {
+    fn human(self) -> bool {
+        matches!(
+            self,
+            Self::HumanUrban | Self::HumanDesert | Self::HumanWoodland
+        )
+    }
+
     pub fn color(self) -> [f32; 3] {
         match self {
             Self::Woodland => [0.30, 0.35, 0.25],
             Self::Desert => [0.70, 0.61, 0.44],
             Self::Urban => [0.40, 0.43, 0.47],
+            Self::HumanUrban => [0.44, 0.475, 0.494],
+            Self::HumanWoodland => [0.38, 0.414, 0.266],
+            Self::HumanDesert => [0.703, 0.578, 0.407],
         }
     }
 }
@@ -132,6 +166,9 @@ impl Outfit {
         let cloth = match value["outfit"].as_str() {
             Some("desert") => Cloth::Desert,
             Some("urban") => Cloth::Urban,
+            Some("human_urban") => Cloth::HumanUrban,
+            Some("human_woodland") => Cloth::HumanWoodland,
+            Some("human_desert") => Cloth::HumanDesert,
             _ => Cloth::Woodland,
         };
         let lens = match value["goggles"].as_str() {
@@ -379,6 +416,9 @@ pub(super) fn spawn(scene: &mut scene::Scene, id: &str) -> usize {
 }
 
 pub(super) fn spawn_dressed(scene: &mut scene::Scene, id: &str, outfit: Outfit) -> usize {
+    if outfit.cloth.human() {
+        return human::spawn(scene, id, outfit);
+    }
     let slot = scene.objects.len();
     for (index, part) in PARTS.into_iter().enumerate() {
         scene.objects.push(scene::DrawObject {
@@ -401,14 +441,58 @@ pub(super) fn spawn_dressed(scene: &mut scene::Scene, id: &str, outfit: Outfit) 
     slot
 }
 
-/// 枪口位于第 13 个枪管局部 +Z 端面，复用该部件当前关节与朝向。
+/// 仅在开局冻结拾取包围盒和 GPU 几何之前调用，旧角色及其他实例不变。
+pub(super) fn equip(scene: &mut scene::Scene, slot: usize, gun: super::Gun) {
+    let Some(end) = slot.checked_add(PARTS.len()) else {
+        return;
+    };
+    if let Some(objects) = scene.objects.get_mut(slot..end) {
+        human::equip(objects, gun.label());
+    }
+}
+
+/// 从已解算的手套关节取掌心，旧外观没有这个动作。
+pub(super) fn throw_palm(scene: &scene::Scene, slot: usize, outfit: Outfit) -> Option<[f32; 3]> {
+    if !outfit.cloth.human() {
+        return None;
+    }
+    Some(
+        scene
+            .objects
+            .get(slot + 11)?
+            .world
+            .transform_point(human::PALM),
+    )
+}
+
+/// 固定步投出时使用同一帧的观察朝向，避免从不可见的敌人中心产生手雷。旧机械角色仍在原点投出。
+pub(super) fn throw_origin(at: [f32; 3], look: [f32; 3], outfit: Outfit) -> [f32; 3] {
+    if !outfit.cloth.human() {
+        return math::add(at, [0., 1.63, 0.]);
+    }
+    let dir = math::sub(look, at);
+    let face = Quat::from_axis_angle([0., 1., 0.], dir[0].atan2(dir[2]));
+    math::add(at, face.rotate(human::throw_target(0.5, [0.; 3])))
+}
+
+/// 枪口使用第 13 槽枪管实际端点，复用该部件当前关节与朝向。
 pub(super) fn muzzle(scene: &scene::Scene, slot: usize) -> Option<[f32; 3]> {
     let end = slot.checked_add(PARTS.len())?;
     let parts = scene.objects.get(slot..end)?;
     let world = &parts[13].world;
-    if !world.is_finite() { return None; }
-    let position = world.transform_point([0., 0., PARTS[13].size[2] * 0.5]);
-    position.iter().all(|value| value.is_finite()).then_some(position)
+    if !world.is_finite() {
+        return None;
+    }
+    let tip = if parts[0].kind == "sentinel-human" {
+        human::tip(&parts[13].kind)
+    } else {
+        [0., 0., PARTS[13].size[2] * 0.5]
+    };
+    let position = world.transform_point(tip);
+    position
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(position)
 }
 
 fn around(pivot: [f32; 3], angle: f32) -> Mat4 {
@@ -424,6 +508,9 @@ pub(super) fn pose(scene: &mut scene::Scene, slot: usize, state: Pose) {
     let Some(objects) = scene.objects.get_mut(slot..end) else {
         return;
     };
+    if objects[0].kind == "sentinel-human" {
+        return human::pose(objects, state);
+    }
     let to = math::sub(state.player, state.at);
     let yaw = to[0].atan2(to[2]);
     let fall = state
@@ -453,19 +540,44 @@ pub(super) fn pose(scene: &mut scene::Scene, slot: usize, state: Pose) {
     let response = state.reaction.and_then(|hit| {
         let age = state.tick.checked_sub(hit.tick)?;
         let duration = if hit.heavy { 16 } else { 12 };
-        if age >= duration { return None; }
+        if age >= duration {
+            return None;
+        }
         let decay = 1. - age as f32 / duration as f32;
-        Some((hit.zone, decay * decay * (if hit.heavy { 1.0 } else { 0.65 }) * (1. - fall)))
+        Some((
+            hit.zone,
+            decay * decay * (if hit.heavy { 1.0 } else { 0.65 }) * (1. - fall),
+        ))
     });
-    let hit = |zone| response.filter(|(z, _)| *z == zone).map_or(0., |(_, power)| power);
+    let hit = |zone| {
+        response
+            .filter(|(z, _)| *z == zone)
+            .map_or(0., |(_, power)| power)
+    };
     let upper = around([0., 0.86, 0.], -0.22 * hit(Zone::Torso));
     let head = upper * around([0., 1.47, 0.], -0.38 * hit(Zone::Head));
     let left_hip = around([-0.16, 0.87, 0.], swing - 0.18 * hit(Zone::LeftLeg));
     let right_hip = around([0.16, 0.87, 0.], -swing - 0.18 * hit(Zone::RightLeg));
-    let left_knee = left_hip * around([-0.16, 0.50, 0.], -0.65 * gait.max(0.) - 0.38 * hit(Zone::LeftLeg));
-    let right_knee = right_hip * around([0.16, 0.50, 0.], -0.65 * (-gait).max(0.) - 0.38 * hit(Zone::RightLeg));
-    let left_arm = upper * around([-0.34, 1.40, 0.], -0.24 * gait + idle - 0.42 * hit(Zone::LeftArm));
-    let right_arm = upper * around([0.34, 1.40, 0.], 0.20 * gait + idle - pitch - recoil * 0.23 - 0.42 * hit(Zone::RightArm));
+    let left_knee = left_hip
+        * around(
+            [-0.16, 0.50, 0.],
+            -0.65 * gait.max(0.) - 0.38 * hit(Zone::LeftLeg),
+        );
+    let right_knee = right_hip
+        * around(
+            [0.16, 0.50, 0.],
+            -0.65 * (-gait).max(0.) - 0.38 * hit(Zone::RightLeg),
+        );
+    let left_arm = upper
+        * around(
+            [-0.34, 1.40, 0.],
+            -0.24 * gait + idle - 0.42 * hit(Zone::LeftArm),
+        );
+    let right_arm = upper
+        * around(
+            [0.34, 1.40, 0.],
+            0.20 * gait + idle - pitch - recoil * 0.23 - 0.42 * hit(Zone::RightArm),
+        );
 
     for (index, (object, part)) in objects.iter_mut().zip(PARTS.iter()).enumerate() {
         let joint = match part.joint {
@@ -478,8 +590,15 @@ pub(super) fn pose(scene: &mut scene::Scene, slot: usize, state: Pose) {
             Joint::LeftShin => left_knee,
             Joint::RightShin => right_knee,
         };
-        let weapon_kick = if zone(index) == Some(Zone::Weapon) { hit(Zone::Weapon) } else { 0. };
-        object.world = root * joint * Mat4::translation([0., 0., -0.09 * weapon_kick]) * Mat4::translation(part.center);
+        let weapon_kick = if zone(index) == Some(Zone::Weapon) {
+            hit(Zone::Weapon)
+        } else {
+            0.
+        };
+        object.world = root
+            * joint
+            * Mat4::translation([0., 0., -0.09 * weapon_kick])
+            * Mat4::translation(part.center);
         object.pickable = state.down_at.is_none();
         let base = state.outfit.dress(index, part.color);
         object.color = if state.down_at.is_some() {
@@ -505,6 +624,9 @@ mod tests {
         Pose {
             at: [1., 0., 2.],
             player: [1., 1.6, 8.],
+            travel: [0.; 3],
+            throwing: 0.,
+            aim_blend: 0.,
             phase: 0.,
             motion: 0.,
             tick: 20,
@@ -521,11 +643,21 @@ mod tests {
     #[test]
     fn outfit_survives_pose_and_keeps_lights_and_accents() {
         let mut scene = scene::Scene::default();
-        let first = spawn_dressed(&mut scene, "one", Outfit {
-            cloth: Cloth::Desert, lens: Lens::Smoke, plate: Plate::Black,
-        });
+        let first = spawn_dressed(
+            &mut scene,
+            "one",
+            Outfit {
+                cloth: Cloth::Desert,
+                lens: Lens::Smoke,
+                plate: Plate::Black,
+            },
+        );
         let mut s = state();
-        s.outfit = Outfit { cloth: Cloth::Desert, lens: Lens::Smoke, plate: Plate::Black };
+        s.outfit = Outfit {
+            cloth: Cloth::Desert,
+            lens: Lens::Smoke,
+            plate: Plate::Black,
+        };
         pose(&mut scene, first, s);
         assert_eq!(scene.objects[first + 3].color, Cloth::Desert.color());
         assert_eq!(scene.objects[first + 5].color, Lens::Smoke.color());
@@ -600,11 +732,21 @@ mod tests {
     #[test]
     fn slots_map_to_actual_joints_and_weapon() {
         for (slot, expected) in [
-            (0, Zone::Torso), (3, Zone::Head), (5, Zone::Head),
-            (6, Zone::LeftArm), (7, Zone::RightArm), (12, Zone::Weapon),
-            (13, Zone::Weapon), (14, Zone::LeftLeg), (15, Zone::RightLeg),
-            (18, Zone::LeftLeg), (21, Zone::RightLeg), (23, Zone::Torso),
-        ] { assert_eq!(zone(slot), Some(expected)); }
+            (0, Zone::Torso),
+            (3, Zone::Head),
+            (5, Zone::Head),
+            (6, Zone::LeftArm),
+            (7, Zone::RightArm),
+            (12, Zone::Weapon),
+            (13, Zone::Weapon),
+            (14, Zone::LeftLeg),
+            (15, Zone::RightLeg),
+            (18, Zone::LeftLeg),
+            (21, Zone::RightLeg),
+            (23, Zone::Torso),
+        ] {
+            assert_eq!(zone(slot), Some(expected));
+        }
         assert_eq!(zone(PARTS.len()), None);
     }
 
@@ -615,11 +757,25 @@ mod tests {
         let other = spawn(&mut scene, "two");
         let mut s = state();
         pose(&mut scene, first, s);
-        let baseline: Vec<_> = scene.objects[first..other].iter().map(|o| (o.world, o.color)).collect();
+        let baseline: Vec<_> = scene.objects[first..other]
+            .iter()
+            .map(|o| (o.world, o.color))
+            .collect();
         let untouched = scene.objects[other].world;
-        for (body, slot) in [(Zone::Head,3), (Zone::Torso,0), (Zone::LeftArm,8),
-            (Zone::RightArm,9), (Zone::LeftLeg,18), (Zone::RightLeg,19), (Zone::Weapon,13)] {
-            s.reaction = Some(Reaction { zone: body, tick: 20, heavy: false });
+        for (body, slot) in [
+            (Zone::Head, 3),
+            (Zone::Torso, 0),
+            (Zone::LeftArm, 8),
+            (Zone::RightArm, 9),
+            (Zone::LeftLeg, 18),
+            (Zone::RightLeg, 19),
+            (Zone::Weapon, 13),
+        ] {
+            s.reaction = Some(Reaction {
+                zone: body,
+                tick: 20,
+                heavy: false,
+            });
             s.tick = 20;
             pose(&mut scene, first, s);
             assert_ne!(scene.objects[first + slot].world, baseline[slot].0);
@@ -629,13 +785,26 @@ mod tests {
             let reaction = s.reaction;
             s.reaction = None;
             pose(&mut scene, first, s);
-            let settled = (scene.objects[first + slot].world, scene.objects[first + slot].color);
+            let settled = (
+                scene.objects[first + slot].world,
+                scene.objects[first + slot].color,
+            );
             s.reaction = reaction;
             pose(&mut scene, first, s);
-            assert_eq!((scene.objects[first + slot].world, scene.objects[first + slot].color), settled);
+            assert_eq!(
+                (
+                    scene.objects[first + slot].world,
+                    scene.objects[first + slot].color
+                ),
+                settled
+            );
             s.tick = 20;
         }
-        s.reaction = Some(Reaction { zone: Zone::Head, tick: 25, heavy: true });
+        s.reaction = Some(Reaction {
+            zone: Zone::Head,
+            tick: 25,
+            heavy: true,
+        });
         s.tick = 24;
         pose(&mut scene, first, s);
         assert_eq!(scene.objects[first + 3].world, baseline[3].0);
@@ -652,7 +821,11 @@ mod tests {
         let mut scene = scene::Scene::default();
         let first = spawn(&mut scene, "one");
         let mut s = state();
-        s.reaction = Some(Reaction { zone: Zone::Head, tick: 20, heavy: true });
+        s.reaction = Some(Reaction {
+            zone: Zone::Head,
+            tick: 20,
+            heavy: true,
+        });
         s.down_at = Some(20);
         pose(&mut scene, first, s);
         assert!(scene.objects.iter().all(|o| !o.pickable));
@@ -674,14 +847,22 @@ mod tests {
         let mut s = state();
         pose(&mut scene, first, s);
         let initial = muzzle(&scene, first).unwrap();
-        assert_eq!(initial, scene.objects[first + 13].world
-            .transform_point([0., 0., PARTS[13].size[2] * 0.5]));
+        assert_eq!(
+            initial,
+            scene.objects[first + 13]
+                .world
+                .transform_point([0., 0., PARTS[13].size[2] * 0.5])
+        );
         s.aiming = true;
         s.player[1] += 3.;
         pose(&mut scene, first, s);
         let aimed = muzzle(&scene, first).unwrap();
         assert_ne!(aimed, initial);
-        assert_eq!(aimed, scene.objects[first + 13].world
-            .transform_point([0., 0., PARTS[13].size[2] * 0.5]));
+        assert_eq!(
+            aimed,
+            scene.objects[first + 13]
+                .world
+                .transform_point([0., 0., PARTS[13].size[2] * 0.5])
+        );
     }
 }

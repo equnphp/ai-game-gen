@@ -12,7 +12,9 @@ pub fn schema() -> String {
     digest(format!("fps/1\n{TASK}").as_bytes())
 }
 pub fn instructions(text: &str) -> &'static str {
-    if requested(text) && !ops_requested(text) {
+    if tuning(text) {
+        TUNE
+    } else if requested(text) && !ops_requested(text) {
         TASK
     } else {
         system_task(text)
@@ -20,7 +22,7 @@ pub fn instructions(text: &str) -> &'static str {
 }
 const PREFIX: &str = "按对话制作3D射击试玩：";
 pub fn requested(text: &str) -> bool {
-    text.starts_with(PREFIX)
+    text.starts_with(PREFIX) || tuning(text)
 }
 fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -113,4 +115,45 @@ pub fn preflight(projects: &Path, project: Uuid, message: &str) -> Result<()> {
         projects.is_dir() && !project.is_nil(),
         "DIALOGUE_UNAVAILABLE",
     )
+}
+
+// 只传当前会话中明确的升级要求，不向模型开放对象 ID、文档路径或工程写权限。
+const UPDATE: &str = "根据对话调整现有射击关卡：";
+const TUNE: &str = "只返回一行紧凑JSON，无解释无围栏。只含以下字段：format固定fps-tune/1，outfit按要求选human_urban、human_desert、human_woodland或keep。enemyWeapons是每名敌人依次持有的武器数组，各项仅mp5、ak47、rail、pulse，按人数给出，超过四人循环，要求不同则不能重复。squad高级战术、shotAudio枪声与爆炸声、ak47玩家额外武器、playerGrenades玩家手雷、enemyGrenades敌方手雷必须各为布尔值。开启手雷后自动带预警和爆炸光效。禁止改变其他配置与地图。";
+pub fn tuning(s: &str) -> bool {
+    s.starts_with(UPDATE)
+}
+pub fn tune_schema() -> String {
+    digest(format!("fps-tune/1\n{TUNE}").as_bytes())
+}
+pub fn tune_prompt(item: &Item) -> Option<String> {
+    if item.shell || item.pair.pending.is_some() || item.pair.has_questions() {
+        return None;
+    }
+    let mut iter = item
+        .recent
+        .iter()
+        .rev()
+        .filter(|r| r.session == item.conversation && r.delivery.is_some());
+    let last = iter.next()?;
+    if last.delivery.as_ref()?["kind"] != "plan" {
+        return None;
+    }
+    let mut text = format!(
+        "{UPDATE}以最后要求优先。{}。{}",
+        clean(&last.user),
+        clean(&last.answer)
+    );
+    // 若方案分两次讨论，保留上一份需求中的约束；绝不引入其他项目或未完成的轮次。
+    if let Some(old) = iter.find(|r| r.delivery.as_ref().is_some_and(|b| b["kind"] == "plan")) {
+        let expanded = format!(
+            "{UPDATE}先前要求：{}。最新要求与方案：{}",
+            clean(&old.user),
+            &text[UPDATE.len()..]
+        );
+        if expanded.len() + TUNE.len() + 3 <= 4096 {
+            text = expanded
+        }
+    }
+    (text.len() + TUNE.len() + 3 <= 4096).then_some(text)
 }

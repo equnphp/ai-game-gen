@@ -336,18 +336,230 @@ fn dropped_objective_is_retrieved_before_planting() {
 
 // 三维开阔场：实际固定步由侦测、警戒到呼叫，至少一名队友侧移。
 #[test]
-fn nearby_squad_flanks_and_decoy_is_rate_limited(){
-    let eye=[0.,1.6,0.];
-    let (mut scene,mut b)=arena(&[("one",[-2.,0.,7.]),("two",[2.,0.,7.])],vec![],eye);
-    let origin=b.bots[1].at;
-    for t in 1..=44{b.step(&mut scene,eye,t);}
-    assert_eq!(b.cue("two",1),Some("包抄"));
-    for t in 45..=100{b.step(&mut scene,eye,t);}
-    assert!(math::length(math::sub(b.bots[1].at,origin))>0.3);
-    b.noisy_action(eye,[0.,0.,1.],101,true,false);
-    let first=b.decoy;
+fn nearby_squad_flanks_and_decoy_is_rate_limited() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut b) = arena(
+        &[("one", [-2., 0., 7.]), ("two", [2., 0., 7.])],
+        vec![],
+        eye,
+    );
+    let origin = b.bots[1].at;
+    for t in 1..=44 {
+        b.step(&mut scene, eye, t);
+    }
+    assert_eq!(b.cue("two", 1), Some("包抄"));
+    for t in 45..=100 {
+        b.step(&mut scene, eye, t);
+    }
+    assert!(math::length(math::sub(b.bots[1].at, origin)) > 0.3);
+    b.noisy_action(eye, [0., 0., 1.], 101, true, false);
+    let first = b.decoy;
     assert!(first.is_some());
-    b.noisy_action(eye,[1.,0.,0.],102,true,false);
-    assert_eq!(b.decoy,first);
-    assert!(!b.ready_to_throw(370)&&b.ready_to_throw(371));
+    b.noisy_action(eye, [1., 0., 0.], 102, true, false);
+    assert_eq!(b.decoy, first);
+    assert!(!b.ready_to_throw(370) && b.ready_to_throw(371));
+}
+
+// 枪声跟随实际发射，不把余晖误当新子弹。不同弹种按飞行阶段保存的枪种扣血。
+#[test]
+fn squad_damage_and_sound_are_bound_to_fired_round() {
+    let eye = [0., 1.6, 0.];
+    let (_, mut b) = arena(&[("a", [-3., 0., 7.]), ("b", [3., 0., 7.])], vec![], eye);
+    assert!(b.squad.is_none());
+    assert_eq!(incoming_damage(Gun::Pulse), 7);
+    assert_eq!(incoming_damage(Gun::Mp5), 6);
+    assert_eq!(incoming_damage(Gun::Ak47), 11);
+    assert_eq!(incoming_damage(Gun::Rail), 18);
+    b.equipment[1].gun = Gun::Ak47;
+    b.bots[1].flash = 38;
+    assert_eq!(b.fired_this_tick(30).next().unwrap().1, Gun::Ak47);
+    assert_eq!(b.fired_this_tick(31).count(), 0);
+    b.bots[1].hp = 0;
+    assert_eq!(b.fired_this_tick(30).count(), 0);
+}
+
+#[test]
+fn squad_cannot_track_through_cover_even_when_hurt() {
+    let initial = [0., 1.6, 3.8];
+    let wall = box_object("wall", [0., 1.5, 2.], [15., 3., 0.4]);
+    let (mut scene, mut b) = arena(&[("one", [0., 0., 6.])], vec![wall], initial);
+    b.enable_squad(true);
+    b.step(&mut scene, initial, 1);
+    assert_eq!(b.bots[0].sense.gaze(), initial);
+    b.bots[0].hurt = 18;
+    b.equipment[0].grenade = true;
+    b.next_throw = 1;
+    for tick in 2..=60 {
+        let hidden = [if tick % 2 == 0 { -3. } else { 3. }, 1.6, -1.];
+        b.step(&mut scene, hidden, tick);
+        assert_eq!(b.bots[0].sense.gaze(), initial);
+        assert_eq!(b.fired_this_tick(tick).count(), 0);
+        assert!(b.take_throw().is_none());
+    }
+}
+
+#[test]
+fn squad_rear_blind_spot_and_sound_are_distinct_from_sight() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut b) = arena(&[("one", [0., 0., 6.])], vec![], eye);
+    b.enable_squad(true);
+    b.bots[0]
+        .sense
+        .direct(0, [0., 1.4, 9.], false, false, false);
+    b.step(&mut scene, eye, 1);
+    assert!(!b.squad.as_ref().unwrap().visible(0));
+    let sound = [2., 1.6, 5.];
+    b.shot = Some(sound);
+    b.bots[0]
+        .sense
+        .direct(1, [0., 1.4, 9.], false, false, false);
+    b.step(&mut scene, eye, 2);
+    assert_eq!(b.cue("one", 1), Some("查探"));
+    assert_ne!(b.bots[0].sense.gaze(), eye);
+    assert_eq!(b.fired_this_tick(2).count(), 0);
+}
+
+#[test]
+fn squad_one_grenade_per_carrier_and_no_throw_without_inventory() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut b) = arena(&[("one", [0., 0., 8.])], vec![], eye);
+    b.enable_squad(true);
+    b.equipment[0].grenade = true;
+    let mut thrown = 0;
+    let mut shots = 0;
+    for tick in 1..=740 {
+        b.step(&mut scene, eye, tick);
+        shots += b.fired_this_tick(tick).count();
+        if let Some((origin, target)) = b.take_throw() {
+            assert!(tick >= 210);
+            assert!((origin[1] - 1.63).abs() < 0.001);
+            assert_eq!(target, eye);
+            assert!(b.take_throw().is_none());
+            thrown += 1;
+        }
+    }
+    assert!(shots > 0);
+    assert_eq!(thrown, 1);
+}
+
+#[test]
+fn blast_respects_cover_and_can_hurt_the_thrower_and_the_player() {
+    let eye = [0., 1.6, -1.];
+    let wall = box_object("wall", [0., 1.5, 0.], [10., 3., 0.4]);
+    let (scene, mut b) = arena(
+        &[("one", [0., 0., 1.]), ("far", [7., 0., 1.])],
+        vec![wall],
+        eye,
+    );
+    let bounds = pick::BoundsCache::new(&scene);
+    b.blast([0., 1.1, 1.], 18, &scene, &bounds, eye);
+    assert_eq!(b.hp, 100);
+    assert_eq!(b.health("one"), Some(0));
+    assert_eq!(b.health("far"), Some(100));
+    b.blast([3., 1.1, -1.], 19, &scene, &bounds, eye);
+    assert!(b.hp > 0 && b.hp < 100);
+    assert_eq!(b.damage_until, 37);
+    b.blast([0., 1.1, -1.], 20, &scene, &bounds, eye);
+    assert_eq!(b.hp, 0);
+}
+
+#[test]
+fn squad_continuous_noise_does_not_restart_the_reaction_timer() {
+    let eye = [0., 1.6, -3.];
+    let wall = box_object("wall", [0., 1.5, 0.], [12., 3., 0.4]);
+    let (mut scene, mut b) = arena(&[("one", [0., 0., 6.])], vec![wall], eye);
+    b.enable_squad(true);
+    let origin = b.bots[0].at;
+    for t in 1..=60 {
+        if t % 5 == 1 {
+            b.shot = Some(eye);
+        }
+        b.step(&mut scene, eye, t);
+        if t == 5 {
+            assert_eq!(b.cue("one", 1), Some("查探"));
+        }
+        assert_eq!(b.fired_this_tick(t).count(), 0);
+    }
+    assert!(math::length(math::sub(origin, b.bots[0].at)) > 0.2);
+    assert_eq!(b.cue("one", 1), Some("搜索"));
+}
+
+#[test]
+fn squad_covering_role_rotates_and_replaces_downed_members() {
+    let eye = [0., 1.6, 0.];
+    let (scene, mut b) = arena(&[("a", [-3., 0., 6.]), ("b", [3., 0., 6.])], vec![], eye);
+    let bounds = pick::BoundsCache::new(&scene);
+    b.enable_squad(true);
+    let squad = b.squad.as_mut().unwrap();
+    for t in 1..=148 {
+        squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, t, None);
+        assert!(squad.visible(0) && squad.visible(1));
+        assert_eq!(squad.support(), Some(if t < 148 { 0 } else { 1 }));
+    }
+    b.bots[1].hp = 0;
+    squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, 149, None);
+    assert_eq!(squad.support(), Some(0));
+}
+
+#[test]
+fn gait_uses_world_displacement_and_turns_across_the_wrap() {
+    let mut a = Locomotion::default();
+    a.blend([0.04, 0., 0.], true, [0.01, 0., -1.]);
+    assert_eq!(a.travel, [1., 0., 0.]);
+    let first = a.heading.unwrap();
+    a.blend([0.; 3], true, [-0.01, 0., -1.]);
+    assert!(a.heading.unwrap() > first && a.heading.unwrap() - first < 0.04);
+    assert!(a.aim > 0. && a.aim < 1.);
+    a.toss = Some((18, [0.; 3]));
+    assert_eq!(a.phase(18 + Locomotion::RELEASE), 0.5);
+    assert_eq!(a.phase(18), 0.);
+}
+
+// 真正从战斗层推进到离手帧，检查出手前受击、出手后移动目标以及枪与雷的互斥。
+#[test]
+fn human_throw_releases_once_from_the_palm_and_can_be_interrupted() {
+    let seen = [0., 1.6, 0.];
+    let player = [1., 1.6, 0.];
+    let outfit = sentinel::Outfit::read(&serde_json::json!({"outfit":"human_urban"}));
+    for interrupt in [false, true] {
+        let mut scene = scene::Scene::default();
+        scene
+            .objects
+            .push(box_object("base", [0., -0.5, 0.], [20., 1., 20.]));
+        scene
+            .objects
+            .push(box_object("guard", [0., 0., 8.], [0.3; 3]));
+        let mut b = Battle::open(
+            &mut scene,
+            &["guard".to_owned()].into_iter().collect(),
+            seen,
+            [0.44, 1.8],
+            outfit,
+        )
+        .unwrap();
+        b.enable_squad(true);
+        b.bots[0].locomotion.toss = Some((0, seen));
+        b.bots[0].disarm_until = 43;
+        let slot = b.bots[0].slot;
+        let mut released = 0;
+        for tick in 1..=42 {
+            if interrupt && tick == 20 {
+                b.strike("guard", slot, Gun::Mp5, tick).unwrap();
+            }
+            b.step(&mut scene, player, tick);
+            assert_eq!(b.fired_this_tick(tick).count(), 0);
+            assert_eq!(
+                b.held_grenade(&scene, tick).is_some(),
+                (3..21).contains(&tick) && !(interrupt && tick >= 20)
+            );
+            if let Some((point, target)) = b.take_throw() {
+                assert_eq!(tick, 21);
+                assert_eq!(target, seen);
+                let palm = sentinel::throw_palm(&scene, slot, outfit).unwrap();
+                assert!(math::length(math::sub(point, palm)) < 0.001);
+                released += 1;
+            }
+        }
+        assert_eq!(released, usize::from(!interrupt));
+    }
 }

@@ -137,6 +137,7 @@ const std::string& registry_hash(ModelRegistry registry) {
     if(registry==ModelRegistry::fps_rules)return fps_rules::identity();
     if(registry==ModelRegistry::fps_rules_v2)return fps_rules::identity_v2();
     if(registry==ModelRegistry::fps_rules_v3)return fps_rules::identity_v3();
+    if(registry==ModelRegistry::fps_rules_v4)return fps_rules::identity_v4();
     if(registry==ModelRegistry::scene3d) {
         const auto& scene3d=scene3d_model::bound_registry_hash();
         require(scene3d.has_value(),"UNSUPPORTED_SCHEMA");
@@ -162,6 +163,7 @@ std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     if(scene3d_model::available() && digest==fps_rules::identity())return ModelRegistry::fps_rules;
     if(scene3d_model::available() && digest==fps_rules::identity_v2())return ModelRegistry::fps_rules_v2;
     if(scene3d_model::available() && digest==fps_rules::identity_v3())return ModelRegistry::fps_rules_v3;
+    if(scene3d_model::available() && digest==fps_rules::identity_v4())return ModelRegistry::fps_rules_v4;
     if(scene3d_model::known_registry_hash(std::string(digest)))return ModelRegistry::scene3d;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
     if(digest==registry_hash(ModelRegistry::graph2))return ModelRegistry::graph2;
@@ -654,6 +656,7 @@ Json describe_model(const std::string& kind,int version) {
     if(kind=="scene3d.fps_rules" && version==1 && scene3d_model::available())return fps_rules::describe();
     if(kind=="scene3d.fps_rules" && version==2 && scene3d_model::available())return fps_rules::describe_v2();
     if(kind=="scene3d.fps_rules" && version==3 && scene3d_model::available())return fps_rules::describe_v3();
+    if(kind=="scene3d.fps_rules" && version==4 && scene3d_model::available())return fps_rules::describe_v4();
     if(kind=="scene3d" && version==1)return scene3d_model::describe();
     if(kind=="asset.metadata" && version==1)return {{"kind",kind},{"schemaVersion",1},{"namespace","asset_metadata"},
         {"schemaJson",asset_metadata_schema()},{"schemaHash",hash(asset_metadata_schema().dump())},
@@ -757,6 +760,10 @@ Json list_models(const Json& params) {
         rules3["registryHash"]=fps_rules::identity_v3();
         rules3["baseRegistryHash"]=*scene3d_model::bound_registry_hash();
         entries.emplace("scene3d.fps_rules@3",std::move(rules3));
+        auto rules4=fps_rules::describe_v4(); rules4.erase("schemaJson");
+        rules4["registryHash"]=fps_rules::identity_v4();
+        rules4["baseRegistryHash"]=*scene3d_model::bound_registry_hash();
+        entries.emplace("scene3d.fps_rules@4",std::move(rules4));
     }
     if(includes_animation(registry)) {
         auto clip=describe_model("animation.clip",1);clip.erase("schemaJson");

@@ -66,6 +66,42 @@ impl Sense {
         self.mark = point;
         self.face = point;
     }
+    // 队长只下达移动目的地。身体朝向使用最后一次真实观察结果，不朝墙后的相机转动。
+    pub(super) fn direct(
+        &mut self,
+        tick: u64,
+        point: V,
+        visible: bool,
+        moving: bool,
+        listening: bool,
+    ) {
+        self.enter(
+            if listening {
+                Mode::Listen
+            } else if moving {
+                Mode::Flank
+            } else if visible {
+                Mode::Engage
+            } else {
+                Mode::Search
+            },
+            tick,
+            point,
+        );
+    }
+
+    pub(super) fn patrol(&mut self, tick: u64, at: V) -> V {
+        if distance(at, if self.outbound { self.far } else { self.home }) < 0.45 {
+            self.outbound = !self.outbound;
+        }
+        self.enter(
+            Mode::Patrol,
+            tick,
+            if self.outbound { self.far } else { self.home },
+        );
+        self.mark
+    }
+
     pub(super) fn gaze(&self) -> V {
         self.face
     }
@@ -309,6 +345,7 @@ mod tests {
         let at = [0.; 3];
         let p = [0., 0., 6.];
         let mut bot = Bot {
+            locomotion: Default::default(),
             id: "a".into(),
             slot: 0,
             at,

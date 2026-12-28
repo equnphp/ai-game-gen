@@ -4,7 +4,23 @@ use crate::viewport::effects::V;
 
 impl Run {
     pub(super) fn cycle_weapon(&mut self) {
+        // 两种写实模型各有独立缓存。先归还 AK 再沿用 MP5 与旧枪间的交换。
+        if self.gun == Gun::Mp5 && !self.ak_model.is_empty() {
+            let mut active = self.scene.objects.split_off(self.weapon.slot);
+            self.scene.objects.append(&mut self.ak_model);
+            std::mem::swap(&mut self.reserve, &mut active);
+            self.ak_model = active;
+            self.bounds = pick::BoundsCache::new(&self.scene);
+            self.gun = Gun::Ak47;
+            return;
+        }
         let next = self.gun.next();
+        if self.gun == Gun::Ak47 {
+            let active = self.scene.objects.split_off(self.weapon.slot);
+            self.scene.objects.append(&mut self.ak_model);
+            self.ak_model = active;
+            self.bounds = pick::BoundsCache::new(&self.scene);
+        }
         if (self.gun == Gun::Mp5) != (next == Gun::Mp5) {
             let active = self.scene.objects.split_off(self.weapon.slot);
             self.scene.objects.append(&mut self.reserve);
@@ -25,7 +41,9 @@ impl Run {
             pick::PickOutcome::Hit(hit) => hit.world_hit,
         };
         let motion = self.controls.motion.length();
-        let tip = if self.gun == Gun::Mp5 {
+        let tip = if self.gun == Gun::Ak47 {
+            super::ak47::muzzle(view, self.tick, motion)
+        } else if self.gun == Gun::Mp5 {
             mp5::muzzle(view, self.tick, motion)
         } else {
             weapon::muzzle(view, self.gun == Gun::Rail, self.tick, motion)
@@ -46,8 +64,20 @@ impl Run {
             m.holding = defusing;
         }
         let fire = self.controls.take_fire() && !defusing && self.cadence.ready(self.tick);
-        if let Some(b)=&mut self.battle{
-            b.noisy_action(eye,dir,self.tick,std::mem::take(&mut self.controls.throw),fire);
+        if let Some(b) = &mut self.battle {
+            b.noisy_action(
+                eye,
+                dir,
+                self.tick,
+                std::mem::take(&mut self.controls.throw),
+                fire,
+            );
+        }
+        if std::mem::take(&mut self.controls.frag)
+            && !defusing
+            && self.frags.player(eye, dir, self.tick)
+        {
+            self.event("grenade.thrown", None);
         }
         if fire {
             self.aim(eye, dir)?;
@@ -60,6 +90,7 @@ impl Run {
                 return Err(INVALID.into());
             }
             self.shots += 1;
+            self.audio.shot(self.gun, 0., 0., false);
             self.hit_flash = 0;
             self.event("shot.fired", None);
             self.kick.kick(self.gun);
@@ -91,6 +122,13 @@ impl Run {
                     &self.bounds,
                     &mut self.impacts,
                 )?;
+                for (at, gun) in b.fired_this_tick(self.tick) {
+                    let (d, pan, wall) = self.frags.spatial(eye, dir, at);
+                    self.audio.shot(gun, d, pan, wall);
+                }
+                if let Some((from, to)) = b.take_throw() {
+                    self.frags.enemy(from, to, self.tick);
+                }
                 let dead = b.hp == 0;
                 let armed = b.mission.as_ref().is_some_and(|m| m.deadline.is_some());
                 let outcome = b.mission.as_ref().and_then(|m| m.outcome);
@@ -115,6 +153,37 @@ impl Run {
                 }
                 if dead {
                     self.event("player.down", None);
+                }
+            }
+        }
+        if !self.completed() && !self.dead() {
+            for point in self.frags.advance(self.tick, eye, dir, &mut self.audio) {
+                self.event("grenade.blast", None);
+                if let Some(b) = self.battle.as_mut() {
+                    let before = b.hp;
+                    b.blast(point, self.tick, &self.scene, &self.bounds, eye);
+                    let lost = before.saturating_sub(b.hp);
+                    let down = b.hp == 0;
+                    let fallen = self
+                        .targets
+                        .iter()
+                        .filter(|id| !self.hits.contains(*id) && b.health(id) == Some(0))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    b.animate(&mut self.scene, eye, self.tick);
+                    if lost > 0 {
+                        self.event("player.hit", None);
+                        if down {
+                            self.event("player.down", None)
+                        }
+                    }
+                    for id in fallen {
+                        self.event("enemy.down", Some(&id));
+                        self.hits.insert(id);
+                    }
+                    if self.completed() && !self.dead() {
+                        self.event("run.completed", None);
+                    }
                 }
             }
         }

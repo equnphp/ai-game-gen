@@ -4,6 +4,7 @@ pub(super) enum Gun {
     Pulse,
     Mp5,
     Rail,
+    Ak47,
 }
 impl Gun {
     pub fn next(self) -> Self {
@@ -11,12 +12,14 @@ impl Gun {
             Self::Pulse => Self::Mp5,
             Self::Mp5 => Self::Rail,
             Self::Rail => Self::Pulse,
+            Self::Ak47 => Self::Rail,
         }
     }
     pub fn interval(self) -> u64 {
         match self {
             Self::Pulse => 8,
             Self::Mp5 => 5,
+            Self::Ak47 => 7,
             Self::Rail => 46,
         }
     }
@@ -24,6 +27,7 @@ impl Gun {
         match self {
             Self::Pulse => "pulse",
             Self::Mp5 => "mp5",
+            Self::Ak47 => "ak47",
             Self::Rail => "rail",
         }
     }
@@ -73,6 +77,7 @@ impl Recoil {
         ];
         let up = match gun {
             Gun::Mp5 => 0.46,
+            Gun::Ak47 => 0.92,
             Gun::Pulse => 0.68,
             Gun::Rail => 1.36,
         };

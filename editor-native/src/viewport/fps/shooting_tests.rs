@@ -47,7 +47,10 @@ fn rules_v2_sets_starting_weapon_recoil_and_enemy_outfit() {
         r.scene.objects.len() + r.reserve.len(),
         plain.scene.objects.len() + plain.reserve.len()
     );
-    assert_eq!(r.reserve.len(), plain.scene.objects.len() - plain.weapon.slot);
+    assert_eq!(
+        r.reserve.len(),
+        plain.scene.objects.len() - plain.weapon.slot
+    );
     r.cycle_weapon();
     assert_eq!(r.gun, Gun::Rail);
     r.cycle_weapon();
@@ -66,8 +69,14 @@ fn rules_v2_sets_starting_weapon_recoil_and_enemy_outfit() {
     let (a, b) = (first(&r), first(&plain));
     let outfit = sentinel::Outfit::read(&level.rules["combat"]["enemy"]);
     assert_eq!(r.scene.objects[a + 5].color, outfit.lens.color());
-    assert_ne!(r.scene.objects[a + 5].color, plain.scene.objects[b + 5].color);
-    assert_eq!(r.scene.objects[a + 23].color, plain.scene.objects[b + 23].color);
+    assert_ne!(
+        r.scene.objects[a + 5].color,
+        plain.scene.objects[b + 5].color
+    );
+    assert_eq!(
+        r.scene.objects[a + 23].color,
+        plain.scene.objects[b + 23].color
+    );
     assert_eq!(r.scene.objects[a + 3].color, outfit.cloth.color());
     assert_eq!(r.scene.objects[a + 2].color, outfit.plate.color());
     assert_eq!(r.scene.objects[a].color, plain.scene.objects[b].color);
@@ -346,4 +355,178 @@ fn device_burst_and_recovery() {
     }
     assert_eq!(r.shots, 7);
     assert!(r.events.iter().any(|e| e["type"] == "enemy.hit"));
+}
+
+// 第四代读取的是本次模型给出的整组战斗配置，不能因切枪重置弹道、角色或冷却。
+#[test]
+fn tuned_preview_uses_stable_people_switches_and_one_grenade() {
+    let mut l = level_with(None);
+    l.rules["combat"] = json!({"mode":"combat","weapon":"mp5","recoil":"standard",
+        "enemy":{"outfit":"human_urban","armor":"black","goggles":"smoke"},
+        "ak47":true,"squad":true,"enemyWeapons":["ak47","mp5"],"shotAudio":true,
+        "playerGrenades":true,"enemyGrenades":true});
+    let mut r = Run::open(&l, true).unwrap();
+    let size = r.scene.objects.len();
+    assert!(r.scene.objects.iter().any(|o| o.kind == "sentinel-skin"));
+    let start = r.render_key();
+    for _ in 0..3 {
+        r.cycle_weapon();
+        assert_eq!(r.gun, Gun::Ak47);
+        assert_ne!(r.render_key(), start);
+        assert_eq!(r.scene.objects.len() - r.weapon.slot, ak47::model().len());
+        r.cycle_weapon();
+        assert_eq!(r.gun, Gun::Rail);
+        r.cycle_weapon();
+        assert_eq!(r.gun, Gun::Pulse);
+        r.cycle_weapon();
+        assert_eq!(r.gun, Gun::Mp5);
+        assert_eq!(r.scene.objects.len(), size);
+    }
+    r.cycle_weapon();
+    r.controls.frag = true;
+    for _ in 0..153 {
+        step(&mut r)
+    }
+    assert_eq!(r.frags.left, 1);
+    assert_eq!(
+        r.events
+            .iter()
+            .filter(|e| e["type"] == "grenade.blast")
+            .count(),
+        1
+    );
+}
+
+// 用合成场地和真实关节、持枪网格及 GPU 做近景校对。镜头只存在于测试，不读写用户工程。
+#[test]
+#[ignore = "需要可回读的 Android GPU"]
+fn device_human_gait() {
+    use sentinel::{Outfit, Pose, Reaction, Zone};
+    use std::io::Write;
+    let (_instance, device, queue) = draw::tests::headless_device().unwrap();
+    let mut gpu = draw::Gpu::new(&device, [640, 512]).unwrap();
+    let mut r = open(false);
+    r.scene.objects.truncate(r.weapon.slot);
+    r.scene.objects.retain(|o| !r.targets.contains(&o.id));
+    let outfit = Outfit::read(&json!({"outfit":"human_urban","armor":"black","goggles":"smoke"}));
+    let slot = sentinel::spawn_dressed(&mut r.scene, "walk-probe", outfit);
+    sentinel::equip(&mut r.scene, slot, Gun::Ak47);
+    let record = std::env::var("GG_GAIT_CAPTURE").as_deref() == Ok("1");
+    let mut out =
+        record.then(|| std::fs::File::create_new(std::env::temp_dir().join("walk.rgba")).unwrap());
+    let mut last: Option<Vec<u8>> = None;
+    let mut at = [-0.9, 0., 0.];
+    let mut phase = 0.;
+    for tick in 0..360u64 {
+        let dir = match tick {
+            0..80 => [0., 0., 1.],
+            80..152 => [1., 0., 0.],
+            _ => [0., 0., -1.],
+        };
+        let k = tick as f32;
+        let speed = match tick {
+            0..80 => (k.min(80. - k) / 8.).min(1.),
+            80..152 => ((k - 80.).min(152. - k) / 8.).min(1.),
+            152..228 => ((k - 152.).min(228. - k) / 8.).min(1.),
+            _ => 0.,
+        };
+        let distance = speed * 1.58 / 60.;
+        at = math::add(at, math::scale(dir, distance));
+        phase += distance * 5.;
+        let throwing = ((k - 232.) / 42.).clamp(0., 1.);
+        let aim = ((k - 53.) / 10.).clamp(0., 1.) * (1. - ((k - 222.) / 10.).clamp(0., 1.))
+            + ((k - 274.) / 10.).clamp(0., 1.);
+        let hurt = (292..310).contains(&tick);
+        sentinel::pose(
+            &mut r.scene,
+            slot,
+            Pose {
+                at,
+                player: math::add(at, [0., 1.5, 6.]),
+                travel: dir,
+                throwing,
+                aim_blend: aim,
+                phase,
+                motion: speed,
+                tick,
+                flash_until: if (108..128).contains(&tick) {
+                    tick + (8 - tick % 8)
+                } else {
+                    0
+                },
+                hurt_until: if hurt { 310 } else { 0 },
+                down_at: (tick >= 318).then_some(318),
+                aiming: aim > 0.5,
+                reaction: hurt.then_some(Reaction {
+                    zone: Zone::LeftLeg,
+                    tick: 292,
+                    heavy: true,
+                }),
+                outfit,
+            },
+        );
+        if tick == 253 {
+            let hand = sentinel::throw_palm(&r.scene, slot, outfit).unwrap();
+            let release = sentinel::throw_origin(at, math::add(at, [0., 1.5, 6.]), outfit);
+            assert!(math::length(math::sub(hand, release)) < 0.001);
+            r.frags.enemy(release, math::add(at, [0., 1.5, 8.]), tick);
+        }
+        if tick >= 253 {
+            r.frags
+                .advance(tick, [0., 1.5, 8.], [0., 0., -1.], &mut r.audio);
+        }
+        if tick % 2 != 0
+            || (!record
+                && ![0, 18, 52, 90, 138, 174, 222, 246, 252, 274, 292, 332, 358].contains(&tick))
+        {
+            continue;
+        }
+        let tilt = ((k - 317.) / 31.).clamp(0., 1.);
+        let target = math::add(at, [0., 0.94 - 0.51 * tilt, -0.70 * tilt]);
+        let eye = math::add(
+            target,
+            [1.10 + 0.69 * tilt, 0.30 + 0.93 * tilt, 1.94 - 0.67 * tilt],
+        );
+        let view = Mat4::look_at(eye, target, [0., 1., 0.]).unwrap();
+        let vp = Mat4::perspective(FOV, 1.25, 0.05, 160.).unwrap() * view;
+        let mut fx = crate::viewport::effects::Batch::default();
+        r.frags.draw(&mut fx, eye, tick);
+        if (235..253).contains(&tick) {
+            blast_fx::grenade(
+                &mut fx,
+                eye,
+                sentinel::throw_palm(&r.scene, slot, outfit).unwrap(),
+                [0.; 3],
+                frags::FUSE,
+            );
+        }
+        assert_eq!(
+            gpu.render(
+                &device,
+                &queue,
+                &r.scene,
+                &[],
+                &[],
+                &[],
+                1.25,
+                &vp,
+                eye,
+                r.render_key(),
+                Some(&fx)
+            ),
+            (r.scene.objects.len(), false)
+        );
+        let rgba = draw::tests::read_pixels(&device, &queue, &gpu);
+        assert_eq!(rgba.len(), 640 * 512 * 4);
+        if tick < 318 && tick % 18 == 0 {
+            assert!(
+                last.as_deref() != Some(&rgba[..]),
+                "动作没有改变画面 {tick}"
+            );
+            last = Some(rgba.clone());
+        }
+        if let Some(f) = out.as_mut() {
+            f.write_all(&rgba).unwrap();
+        }
+    }
 }

@@ -5,7 +5,7 @@
 // 规则单独注册。没有规则的场景继续使用历史 scene3d 注册和原有快照摘要。
 namespace gg::fps_rules {
 inline bool supports(const Document& d) {
-    return d.kind=="scene3d.fps_rules" && (d.schema==1 || d.schema==2 || d.schema==3) && d.body.is_object();
+    return d.kind=="scene3d.fps_rules" && (d.schema==1 || d.schema==2 || d.schema==3 || d.schema==4) && d.body.is_object();
 }
 inline const Json& schema() {
     static const Json value=parse(R"json({
@@ -109,10 +109,51 @@ inline const std::string& identity_v3() {
     static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe_v3()}}.dump());
     return value;
 }
+// 第四代仅扩展歼灭战的战斗配置。独立登记并保留旧场景、目标引用和所有旧快照身份。
+inline const Json& schema_v4() {
+    static const Json value=[] {
+        Json result=schema_v2();
+        result["properties"]["schemaVersion"]["const"]=4;
+        auto& combat=result["properties"]["body"]["properties"]["combat"];
+        auto& props=combat["properties"];
+        props["mode"]=Json{{"const","combat"}};
+        props["weapon"]["enum"].push_back("ak47");
+        props["enemy"]["properties"]["outfit"]["enum"].push_back("human_urban");
+        props["enemy"]["properties"]["outfit"]["enum"].push_back("human_desert");
+        props["enemy"]["properties"]["outfit"]["enum"].push_back("human_woodland");
+        for(auto field:{"squad","shotAudio","playerGrenades","enemyGrenades","ak47"}) {
+            combat["required"].push_back(field);
+            props[field]=Json{{"type","boolean"}};
+        }
+        combat["required"].push_back("enemyWeapons");
+        props["enemyWeapons"]=Json{{"type","array"},{"minItems",2},{"maxItems",12},{"items",props["weapon"]}};
+        return result;
+    }();
+    return value;
+}
+inline Json describe_v4() {
+    auto result=describe_v2();
+    result["schemaVersion"]=4;
+    result["schemaJson"]=schema_v4();
+    result["schemaHash"]=hash(schema_v4().dump());
+    result["semanticRuleIds"]=Json::array({"core-model.scene3d.fps_rules.4"});
+    return result;
+}
+inline const std::string& identity_v4() {
+    const auto& base=scene3d_model::bound_registry_hash();
+    require(base.has_value(),"UNSUPPORTED_SCHEMA");
+    static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe_v4()}}.dump());
+    return value;
+}
 inline void validate(const Document& d) {
     require(supports(d) && uuid(d.id) && d.body.dump().size()<=4096,"UNSUPPORTED_SCHEMA");
-    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},d.schema==3?schema_v3():d.schema==2?schema_v2():schema());
+    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},d.schema==4?schema_v4():d.schema==3?schema_v3():d.schema==2?schema_v2():schema());
     require(d.body.at("yawCdeg").is_number_integer(),"TYPE_MISMATCH");
+    if(d.schema==4) {
+        const auto& c=d.body.at("combat");
+        require(c.at("enemyWeapons").size()==d.body.at("targetObjectIds").size(),"INVALID_REFERENCE");
+        require(c.at("weapon")!="ak47" || c.at("ak47")==true,"INVALID_MESSAGE");
+    }
     if(d.schema==3) {
         const auto& objective=d.body.at("objective");
         require(objective.at("fuseSeconds").is_number_integer() && objective.at("roundsToWin").is_number_integer(),"TYPE_MISMATCH");

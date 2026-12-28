@@ -27,6 +27,8 @@ fn arena_paint(p:vec3f,n:vec3f,tint:vec4f,aa:f32)->Paint {
     var albedo = tint.rgb;
     var glow = vec3f(0.);
     var material=finish(key);
+    if key==4.25 { material=vec2f(0.015,0.87); }
+    if key==4.5 { material=vec2f(0.0,0.55); }
     // 一米和两米世界刻度的混凝土接缝，远处逐渐退掉细节，避免移动时高频闪烁。
     let near = 1.-smoothstep(0.018,0.095,aa);
     if key==1. {

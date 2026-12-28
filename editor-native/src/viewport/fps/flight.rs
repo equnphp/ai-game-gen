@@ -24,7 +24,7 @@ pub(super) enum Stop {
         point: V,
         gun: Gun,
     },
-    Player,
+    Player(Gun),
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +62,7 @@ impl Volley {
         } else {
             match gun {
                 Gun::Mp5 => 82.,
+                Gun::Ak47 => 110.,
                 Gun::Rail => 132.,
                 Gun::Pulse => 93.,
             }
@@ -177,7 +178,7 @@ impl Round {
             {
                 if world.is_none_or(|(p, _)| t * distance + 0.00001 < math::dot(sub(p, start), dir))
                 {
-                    return Ok(Some((add(start, scale(delta, t)), Stop::Player)));
+                    return Ok(Some((add(start, scale(delta, t)), Stop::Player(self.gun))));
                 }
             }
         }

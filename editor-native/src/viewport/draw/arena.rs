@@ -28,6 +28,9 @@ pub(super) fn material(kind: &str) -> f32 {
         "range-floor" => 1.,
         "range-wall" => 2.,
         "range-cover" => 3.,
+        // 衣物和皮肤保留人物自身的基色，不借用旧机械哨兵的金属反光。
+        "sentinel-human" => 4.25,
+        "sentinel-skin" => 4.5,
         "sentinel-light" | "range-target" => 5.,
         "view" => 6.,
         "view-light" => 7.,

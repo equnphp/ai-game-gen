@@ -1,4 +1,4 @@
-//! 射击关卡仅允许显式采用到发送时的空白 3D 场景；模型没有路径和操作选择权。
+//! 新关仅写空白场景，调整战斗只替换规则文档。模型没有路径和操作选择权。
 use crate::{
     author_transaction, core_host::CoreHost, project::Snapshot, range_objects, request,
     request_with_id,
@@ -22,6 +22,7 @@ pub(crate) struct Review {
     pub proposal: String,
     pub validated: String,
     pub count: usize,
+    preserved: Option<(Value, Value)>,
 }
 
 // 版本与正文必须同时匹配，不能把旧版回读当成新版采用成功。
@@ -31,7 +32,37 @@ fn rules_readback_matches(read: &Value, version: u32, expected: &Value) -> bool 
         && read["body"] == *expected
 }
 
+// 调整提案不能携带任何场景可写路径。武器数组按稳定的目标 ID 顺序展开到实际人数。
+fn update_rules(old: &Value, patch: &Value) -> Result<Value, String> {
+    if old["goal"] != "hit_all_targets" || old["combat"]["mode"] != "combat" {
+        return Err("FPS_EMPTY_SCENE_REQUIRED".into());
+    }
+    let mut result = old.clone();
+    let n = old["targetObjectIds"].as_array().ok_or("FPS_EMPTY")?.len();
+    let guns = patch["enemyWeapons"]
+        .as_array()
+        .filter(|x| !x.is_empty() && x.len() <= n)
+        .ok_or("FPS_EMPTY")?;
+    let cfg = &mut result["combat"];
+    if patch["outfit"] != "keep" {
+        cfg["enemy"]["outfit"] = patch["outfit"].clone();
+    }
+    for field in [
+        "squad",
+        "shotAudio",
+        "ak47",
+        "playerGrenades",
+        "enemyGrenades",
+    ] {
+        cfg[field] = patch[field].clone()
+    }
+    cfg["enemyWeapons"] = Value::Array(guns.iter().cycle().take(n).cloned().collect());
+    Ok(result)
+}
 impl Candidate {
+    pub(crate) fn tuning(&self) -> bool {
+        self.data["format"] == "fps-tune/1"
+    }
     fn document_id(&self) -> String {
         range_objects::object_id(&self.start, "rules", 0).to_string()
     }
@@ -53,10 +84,22 @@ impl Candidate {
                 .as_ref()
                 .is_some_and(|(s, _)| s == &self.snapshot)
             && view.documents.iter().any(|d| d["kind"] == "scene3d")
-            && !view
-                .documents
-                .iter()
-                .any(|d| d["kind"] == "scene3d.fps_rules")
+            && if self.tuning() {
+                view.documents
+                    .iter()
+                    .filter(|d| d["kind"] == "scene3d.fps_rules")
+                    .count()
+                    == 1
+                    && view.documents.iter().any(|d| {
+                        d["kind"] == "scene3d.fps_rules"
+                            && matches!(d["schemaVersion"].as_u64(), Some(2 | 4))
+                    })
+            } else {
+                !view
+                    .documents
+                    .iter()
+                    .any(|d| d["kind"] == "scene3d.fps_rules")
+            }
     }
     pub fn inspect(&self, host: &mut CoreHost, view: &Snapshot) -> Result<Review, String> {
         if !self.current(view) {
@@ -77,21 +120,50 @@ impl Candidate {
             Some(&self.base),
             json!({"documentId":scene}),
         )?;
-        if doc["kind"] != "scene3d"
-            || doc["schemaVersion"] != 1
-            || doc["body"]["objects"] != json!([])
-            || doc["body"]["resources"] != json!([])
-        {
+        if doc["kind"] != "scene3d" || doc["schemaVersion"] != 1 {
             return Err("FPS_EMPTY_SCENE_REQUIRED".into());
         }
-        let (body, rules) = range_objects::convert(&self.data, scene, self.start)?;
-        let version = range_objects::rules_version(&self.data)?;
         let mut ops = vec![];
-        for key in ["name", "gravity", "moveSpeed", "objects"] {
-            if doc["body"][key] != body[key] {
-                ops.push(json!({"kind":"set_field","documentId":scene,"path":format!("/{key}"),"value":body[key]}));
+        let (body, rules, version, preserved) = if self.tuning() {
+            let rule = view
+                .documents
+                .iter()
+                .find(|d| d["kind"] == "scene3d.fps_rules")
+                .ok_or("FPS_EMPTY")?;
+            let old = request(
+                host,
+                "document.read",
+                Some(project),
+                Some(&self.base),
+                json!({"documentId":rule["id"]}),
+            )?;
+            if old["contentHash"] != rule["contentHash"]
+                || old["body"]["sceneDocumentId"] != scene
+                || old["schemaVersion"] != rule["schemaVersion"]
+            {
+                return Err("REVISION_CONFLICT".into());
             }
-        }
+            let rules = update_rules(&old["body"], &self.data)?;
+            // 删除旧规则与创建新代以同一笔事务提交，失败不会留下没有规则的中间版本。
+            ops.push(json!({"kind":"delete_document","documentId":rule["id"]}));
+            (
+                doc["body"].clone(),
+                rules.clone(),
+                4,
+                Some((doc["contentHash"].clone(), rules)),
+            )
+        } else {
+            if doc["body"]["objects"] != json!([]) || doc["body"]["resources"] != json!([]) {
+                return Err("FPS_EMPTY_SCENE_REQUIRED".into());
+            }
+            let (body, rules) = range_objects::convert(&self.data, scene, self.start)?;
+            for key in ["name", "gravity", "moveSpeed", "objects"] {
+                if doc["body"][key] != body[key] {
+                    ops.push(json!({"kind":"set_field","documentId":scene,"path":format!("/{key}"),"value":body[key]}));
+                }
+            }
+            (body, rules, range_objects::rules_version(&self.data)?, None)
+        };
         ops.push(json!({"kind":"create_document","documentId":self.document_id(),"documentKind":"scene3d.fps_rules",
             "schemaVersion":version,"body":rules}));
         let proposal = request(
@@ -119,6 +191,7 @@ impl Candidate {
             return Err("FPS_VALIDATION_MISMATCH".into());
         }
         Ok(Review {
+            preserved,
             candidate: self.clone(),
             scene: scene.into(),
             count: body["objects"].as_array().ok_or("FPS_EMPTY")?.len(),
@@ -160,8 +233,6 @@ impl Review {
                 Err(e) => author_transaction::lookup(host, project, id)?.ok_or(e)?,
             }
         };
-        let (expected, expected_rules) = range_objects::convert(&c.data, &self.scene, c.start)?;
-        let rules_version = range_objects::rules_version(&c.data)?;
         let scene = request(
             host,
             "document.read",
@@ -176,6 +247,17 @@ impl Review {
             Some(&revision),
             json!({"documentId":c.document_id()}),
         )?;
+        if let Some((digest, expected)) = &self.preserved {
+            if scene["kind"] != "scene3d"
+                || scene["contentHash"] != *digest
+                || !rules_readback_matches(&rules, 4, expected)
+            {
+                return Err("FPS_READBACK".into());
+            }
+            return Ok(());
+        }
+        let (expected, expected_rules) = range_objects::convert(&c.data, &self.scene, c.start)?;
+        let rules_version = range_objects::rules_version(&c.data)?;
         // Core 可规范化对象顺序和浮点表示，按身份核对成员。
         let objects = scene["body"]["objects"].as_array().ok_or("FPS_READBACK")?;
         if scene["kind"] != "scene3d"
@@ -235,4 +317,19 @@ mod tests {
         value["schemaVersion"] = json!(1);
         assert!(rules_readback_matches(&value, 1, &body));
     }
+}
+
+#[test]
+fn tuning_preserves_ids_and_objective() {
+    let original = json!({"goal":"hit_all_targets","yawCdeg":613,"targetObjectIds":["B","A","C"],
+        "sceneDocumentId":"scene","combat":{"mode":"combat","weapon":"mp5","enemy":{"outfit":"urban"}}});
+    let patch = json!({"format":"fps-tune/1","enemyWeapons":["mp5","ak47","rail"],"outfit":"human_urban",
+        "squad":true,"shotAudio":true,"ak47":true,"playerGrenades":true,"enemyGrenades":true});
+    let result = update_rules(&original, &patch).unwrap();
+    for key in ["goal", "targetObjectIds", "sceneDocumentId", "yawCdeg"] {
+        assert_eq!(result[key], original[key]);
+    }
+    assert_eq!(result["combat"]["enemyWeapons"], patch["enemyWeapons"]);
+    assert_eq!(result["combat"]["weapon"], "mp5");
+    assert!(update_rules(&json!({"goal":"defuse"}), &patch).is_err());
 }

@@ -10,9 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod ak47;
+mod blast_fx;
 mod cadence;
 mod capsule;
 mod flight;
+mod frags;
+mod gun_audio;
 mod mp5;
 mod recoil;
 mod shooting;
@@ -83,7 +87,7 @@ pub(crate) fn capture(host: &mut CoreHost, view: &Snapshot) -> Result<Level, Str
             let version = if doc["kind"] == "scene3d.fps_rules" {
                 doc["schemaVersion"]
                     .as_i64()
-                    .filter(|v| matches!(v, 1 | 2 | 3))
+                    .filter(|v| matches!(v, 1 | 2 | 3 | 4))
             } else {
                 doc["schemaVersion"].as_i64().filter(|v| *v == 1)
             };
@@ -266,6 +270,7 @@ impl Player {
                 run.controls = Input::default();
                 run.clock.pause();
                 run.ambience.stop();
+                run.audio.active(false);
             }
             return Ok(());
         }
@@ -317,6 +322,7 @@ impl Loadout {
         Self {
             gun: match combat["weapon"].as_str() {
                 Some("mp5") => Gun::Mp5,
+                Some("ak47") => Gun::Ak47,
                 Some("rail") => Gun::Rail,
                 _ => Gun::Pulse,
             },
@@ -347,6 +353,10 @@ struct Run {
     kick: recoil::Recoil,
     rounds: flight::Volley,
     reserve: Vec<scene::DrawObject>,
+    ak_model: Vec<scene::DrawObject>,
+    audio: gun_audio::GunAudio,
+    shot_audio: bool,
+    frags: frags::Frags,
     cadence: cadence::Cadence,
     impacts: impacts::Impacts,
     effects: super::effects::Batch,
@@ -502,7 +512,47 @@ impl Run {
                 score,
             )?;
         }
+        let cfg = &level.rules["combat"];
+        let frags = frags::Frags::setup(&scene, combat && cfg["playerGrenades"] == true)?;
+        let mut ak_model = if cfg["ak47"] == true {
+            ak47::model()
+        } else {
+            vec![]
+        };
+        if let Some(b) = &mut battle
+            && let Some(gear) = cfg["enemyWeapons"].as_array()
+        {
+            // 规则绑定原始目标顺序；运行时按 UUID 排序，不能把武器随排序移给别人。
+            let ids = level.rules["targetObjectIds"].as_array().ok_or(INVALID)?;
+            if ids.len() != gear.len() {
+                return Err(INVALID.into());
+            }
+            let guns = targets
+                .iter()
+                .map(|id| {
+                    let index = ids.iter().position(|v| v == id).ok_or(INVALID)?;
+                    Ok(match gear[index].as_str() {
+                        Some("mp5") => Gun::Mp5,
+                        Some("ak47") => Gun::Ak47,
+                        Some("rail") => Gun::Rail,
+                        Some("pulse") => Gun::Pulse,
+                        _ => return Err(INVALID),
+                    })
+                })
+                .collect::<Result<Vec<_>, &str>>()?;
+            b.enable_squad(cfg["squad"] == true);
+            b.equip_squad(&mut scene, &guns, cfg["enemyGrenades"] == true);
+            b.animate(&mut scene, position, 0);
+        }
         let weapon = weapon::Weapon::spawn(&mut scene);
+        if loadout.gun == Gun::Ak47 {
+            if ak_model.is_empty() {
+                return Err(INVALID.into());
+            }
+            let old = scene.objects.split_off(weapon.slot);
+            scene.objects.append(&mut ak_model);
+            ak_model = old;
+        }
         let mut reserve = mp5::model();
         if loadout.gun == Gun::Mp5 {
             // 开局即持 MP5 时沿用切枪规则：只交换第一人称模型，可拾取几何与哨兵顺序不变。
@@ -519,6 +569,10 @@ impl Run {
             kick: recoil::Recoil::scaled(loadout.kick),
             rounds: Default::default(),
             reserve,
+            ak_model,
+            audio: Default::default(),
+            shot_audio: cfg["shotAudio"] == true,
+            frags,
             cadence: Default::default(),
             impacts: Default::default(),
             effects: Default::default(),
@@ -619,7 +673,9 @@ impl Run {
 
     fn render_key(&self) -> u64 {
         self.key
-            ^ if self.gun == Gun::Mp5 {
+            ^ if self.gun == Gun::Ak47 {
+                0x951a_d349_ac3f_8e17
+            } else if self.gun == Gun::Mp5 {
                 0x5a37_9bf1_07de_42ac
             } else {
                 0
@@ -632,11 +688,15 @@ impl Run {
         view: Mat4,
         visual_tick: u64,
     ) -> Result<f32, String> {
+        self.frags.draw(&mut self.effects, eye, visual_tick);
         self.impacts
             .draw(&self.scene, eye, visual_tick, &mut self.effects);
         self.rounds.draw(&mut self.effects, eye, visual_tick);
         if let Some(b) = &self.battle {
             b.incoming.draw(&mut self.effects, eye, visual_tick);
+            if let Some(palm) = b.held_grenade(&self.scene, self.tick) {
+                blast_fx::grenade(&mut self.effects, eye, palm, [0.; 3], frags::FUSE);
+            }
         }
         // 冷却随上一发实际武器，换枪不能带走上一把枪的枪口火光。
         let recoil = if self.cadence.fired_gun() == Some(self.gun) {
@@ -654,8 +714,13 @@ impl Run {
         let hand = view.inverse().ok_or(INVALID)?
             * Mat4::translation([0., -0.008 * settle, 0.011 * settle]);
         let movement = self.controls.motion.length();
-        if self.gun == Gun::Mp5 {
-            mp5::pose(
+        if matches!(self.gun, Gun::Mp5 | Gun::Ak47) {
+            let pose = if self.gun == Gun::Mp5 {
+                mp5::pose
+            } else {
+                ak47::pose
+            };
+            pose(
                 &mut self.scene,
                 self.weapon.slot,
                 hand,
@@ -705,6 +770,7 @@ impl Run {
         );
         let ops = self.objective().is_some();
         let interact = Rect::from_center_size(fire - Vec2::new(140., 0.), Vec2::new(142., 50.));
+        let frag_button = interact.translate(Vec2::new(0., -76.));
         let terminal = self.terminal();
         let (focus, events) = ui.input(|s| (s.focused, s.raw.events.clone()));
         let epoch = crate::android_entry::pause_epoch();
@@ -741,6 +807,7 @@ impl Run {
                 self.controls = Input::default();
                 self.clock.pause();
                 self.ambience.stop();
+                self.audio.active(false);
                 return Ok(Command::Export);
             } else if !ops && !paused && pressed(mode) {
                 return Ok(Command::Switch);
@@ -766,7 +833,9 @@ impl Run {
                             && interact.contains(pos)
                         {
                             Role::Defuse
-                        } else if !ops && self.battle.is_some() && interact.contains(pos){
+                        } else if self.frags.enabled && frag_button.contains(pos) {
+                            Role::Frag
+                        } else if !ops && self.battle.is_some() && interact.contains(pos) {
                             Role::Decoy
                         } else if gun.contains(pos) {
                             Role::Gun
@@ -789,6 +858,12 @@ impl Run {
             }
         }
         // 继续点击只解除暂停。结算与最后一个固定步在同一帧显示，结算后永不推进。
+        self.audio.active(
+            self.shot_audio
+                && focus
+                && !self.clock.paused()
+                && (!terminal || self.finish_time < sentinel::SETTLE_TICKS as f64),
+        );
         for _ in 0..self.clock.advance(dt, focus, terminal) {
             if self.pause_epoch != crate::android_entry::pause_epoch() {
                 self.controls = Input::default();
@@ -803,10 +878,11 @@ impl Run {
         let frozen = self.terminal();
         let paused = !frozen && self.clock.paused();
         let (eye, dir) = self.camera();
-        // 只给倒地和已发射的粒子 22 步收尾，失焦和挂起时间不计入。
-        if frozen && self.finish_time < 22. {
+        // 只给倒地和已发射的粒子留出完整收尾时间，失焦和挂起时间不计入。
+        if frozen && self.finish_time < sentinel::SETTLE_TICKS as f64 {
             if terminal && focus && !interrupted && dt < 0.35 {
-                self.finish_time = (self.finish_time + dt.min(0.1) * 60.).min(22.);
+                self.finish_time =
+                    (self.finish_time + dt.min(0.1) * 60.).min(sentinel::SETTLE_TICKS as f64);
             }
             if self.completed()
                 && let Some(b) = &self.battle
@@ -817,7 +893,7 @@ impl Run {
                     self.tick + self.finish_time.floor() as u64,
                 );
             }
-            if focus && self.finish_time < 22. {
+            if focus && self.finish_time < sentinel::SETTLE_TICKS as f64 {
                 ui.ctx().request_repaint();
             }
         }
@@ -905,8 +981,14 @@ impl Run {
                     ),
                     Vec2::new(34., 4.),
                 );
-                if let Some(cue)=self.battle.as_ref().and_then(|b|b.cue(&o.id,i)){
-                    label(hp_bar.center()-Vec2::new(0.,12.),Align2::CENTER_CENTER,cue,13.,orange);
+                if let Some(cue) = self.battle.as_ref().and_then(|b| b.cue(&o.id, i)) {
+                    label(
+                        hp_bar.center() - Vec2::new(0., 12.),
+                        Align2::CENTER_CENTER,
+                        cue,
+                        13.,
+                        orange,
+                    );
                 }
                 painter.rect_filled(hp_bar, 2., panel);
                 painter.rect_filled(
@@ -968,7 +1050,9 @@ impl Run {
         if editor && !ops {
             button(export, "APK", white);
         }
-        let weapon = if self.gun == Gun::Mp5 {
+        let weapon = if self.gun == Gun::Ak47 {
+            "AK-47"
+        } else if self.gun == Gun::Mp5 {
             "MP5"
         } else if self.gun == Gun::Rail {
             [
@@ -1016,9 +1100,87 @@ impl Run {
                 if b.hp <= 30 { orange } else { glow },
             );
             if !ops && !frozen && !paused {
-                let ready=b.ready_to_throw(self.tick);
-                let wording=if ready{["Throw decoy","投掷诱饵","投擲誘餌","おとり投擲","미끼 투척","Lanzar señuelo","Lancer un leurre"]}else{["Recharging","冷却中","冷卻中","準備中","준비 중","Recargando","Recharge"]};
-                button(interact,wording[i],if ready{glow}else{white});
+                if self.frags.enabled {
+                    let name = [
+                        "Grenade",
+                        "手榴弹",
+                        "手榴彈",
+                        "手榴弾",
+                        "수류탄",
+                        "Granada",
+                        "Grenade",
+                    ][i];
+                    button(
+                        frag_button,
+                        &format!("{} ×{}", name, self.frags.left),
+                        if self.frags.left > 0 { orange } else { white },
+                    );
+                }
+                if let Some(([x, y], remaining, d)) = self.frags.warning(eye, dir, self.tick) {
+                    // 瞄准点周边的箭头指向来雷，背后也能看见。读秒与伤害使用同一固定时钟。
+                    let a = Vec2::new(x, y);
+                    let a = if a.length_sq() < 0.0001 {
+                        Vec2::Y
+                    } else {
+                        a.normalized()
+                    };
+                    let n = Vec2::new(-a.y, a.x);
+                    let at = center + a * 55.;
+                    let red = if remaining <= 40 && remaining % 12 < 6 {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(255, 72, 46)
+                    };
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![at + a * 12., at - a * 5. + n * 8., at - a * 5. - n * 8.],
+                        red,
+                        Stroke::new(1., panel),
+                    ));
+                    let alert = [
+                        "Grenade!",
+                        "手雷警告",
+                        "手雷警告",
+                        "手榴弾！",
+                        "수류탄!",
+                        "¡Granada!",
+                        "Grenade !",
+                    ][i];
+                    let tag = Rect::from_center_size(
+                        rect.center_top() + Vec2::new(0., 79.),
+                        Vec2::new(214., 34.),
+                    );
+                    painter.rect_filled(tag, 8., Color32::from_rgb(124, 27, 16));
+                    label(
+                        tag.center(),
+                        Align2::CENTER_CENTER,
+                        &format!("{}  {:.1} m  ·  {:.1} s", alert, d, remaining as f32 / 60.),
+                        15.,
+                        white,
+                    );
+                }
+                let ready = b.ready_to_throw(self.tick);
+                let wording = if ready {
+                    [
+                        "Throw decoy",
+                        "投掷诱饵",
+                        "投擲誘餌",
+                        "おとり投擲",
+                        "미끼 투척",
+                        "Lanzar señuelo",
+                        "Lancer un leurre",
+                    ]
+                } else {
+                    [
+                        "Recharging",
+                        "冷却中",
+                        "冷卻中",
+                        "準備中",
+                        "준비 중",
+                        "Recargando",
+                        "Recharge",
+                    ]
+                };
+                button(interact, wording[i], if ready { glow } else { white });
             }
             if b.damage_until > self.tick && !self.dead() {
                 painter.rect_stroke(rect, 0., Stroke::new(5., orange), egui::StrokeKind::Inside);

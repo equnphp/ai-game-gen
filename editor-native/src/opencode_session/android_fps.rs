@@ -721,3 +721,29 @@ mod tests {
         assert_eq!(validate(&proposal.to_string()).unwrap_err(), "FPS_GEOMETRY");
     }
 }
+
+// 战斗更新与整图生成严格分开。任何额外字段（包括坐标、命令、对象标识）均拒绝。
+#[cfg(target_os="android")]
+pub(crate) fn tune(raw:&str)->Result<Value,String>{
+    let v=wire::parse(raw.as_bytes(),4096).map_err(|_|INVALID)?;
+    shape(&v,&["format","outfit","enemyWeapons","squad","shotAudio","ak47","playerGrenades","enemyGrenades"])?;
+    let guns=v["enemyWeapons"].as_array().ok_or(INVALID)?;
+    if v["format"]!="fps-tune/1" || !matches!(v["outfit"].as_str(),Some("keep"|"human_urban"|"human_desert"|"human_woodland"))
+        || !(1..=12).contains(&guns.len()) || !guns.iter().all(|g|matches!(g.as_str(),Some("mp5"|"ak47"|"rail"|"pulse")))
+        || !["squad","shotAudio","ak47","playerGrenades","enemyGrenades"].iter().all(|k|v[*k].is_boolean()){
+        return Err(INVALID.into())
+    }
+    Ok(v)
+}
+#[cfg(all(test,target_os="android"))]
+#[test]
+fn tune_is_closed_and_never_edits_layout(){
+    let mut row=json!({"format":"fps-tune/1","outfit":"human_urban","enemyWeapons":["ak47","mp5","rail"],
+        "squad":true,"shotAudio":true,"ak47":true,"playerGrenades":true,"enemyGrenades":true});
+    assert_eq!(tune(&row.to_string()).unwrap(),row);
+    row["cover"]=json!([]);
+    assert!(tune(&row.to_string()).is_err());
+    row.as_object_mut().unwrap().remove("cover");
+    row["ak47"]=json!(1);
+    assert!(tune(&row.to_string()).is_err());
+}

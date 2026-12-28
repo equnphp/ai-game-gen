@@ -10,6 +10,7 @@ pub(in crate::viewport) enum Role {
     Gun,
     Defuse,
     Decoy,
+    Frag,
 }
 
 struct Look {
@@ -30,6 +31,7 @@ pub(in crate::viewport) struct Input {
     tap_fire: bool,
     pub motion: Vec2,
     pub throw:bool,
+    pub frag:bool,
     pub look_delta: Vec2,
     pub tap: Option<Pos2>,
 }
@@ -68,6 +70,7 @@ impl Input {
                 }
                 match role {
                     Role::Decoy => self.throw=true,
+                    Role::Frag => self.frag=true,
                     Role::Defuse if self.disarm.is_none() => self.disarm = own,
                     Role::Gun if self.gun.is_none() => {
                         self.gun = own;

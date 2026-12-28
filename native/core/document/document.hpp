@@ -32,12 +32,13 @@ struct Reference {
 };
 std::vector<Reference> references(const Document& document);
 bool known_document(const Document& document);
-enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d, animation_1, animation_2, fps_rules, fps_rules_v2, motion, fps_rules_v3 };
+enum class ModelRegistry { legacy, graph2, text_map, project_export, public_offline, scene3d, animation_1, animation_2, fps_rules, fps_rules_v2, motion, fps_rules_v3, fps_rules_v4 };
 // 同一快照只能使用一代规则。旧版登记身份不可被新玩法覆盖。
 inline bool is_fps_registry(ModelRegistry registry) {
-    return registry==ModelRegistry::fps_rules || registry==ModelRegistry::fps_rules_v2 || registry==ModelRegistry::fps_rules_v3;
+    return registry==ModelRegistry::fps_rules || registry==ModelRegistry::fps_rules_v2 || registry==ModelRegistry::fps_rules_v3 || registry==ModelRegistry::fps_rules_v4;
 }
 inline ModelRegistry fps_registry(int version) {
+    if(version==4)return ModelRegistry::fps_rules_v4;
     if(version==3)return ModelRegistry::fps_rules_v3;
     if(version==2)return ModelRegistry::fps_rules_v2;
     require(version==1,"UNSUPPORTED_SCHEMA");

@@ -118,7 +118,7 @@ impl AndroidAgentHost {
             .check_turn_installation(&installation)
             .map_err(denied)?;
         let binding = &installation.installed.binding;
-        let schema = if crate::motion_snapshot::recipe::requested(text) {
+        let schema = if crate::project_dialogue::production::tuning(text) { crate::project_dialogue::production::tune_schema() } else if crate::motion_snapshot::recipe::requested(text) {
             crate::motion_snapshot::recipe::schema_hash()
         } else if crate::asset3d::requested(text) {
             crate::asset3d::schema_hash()

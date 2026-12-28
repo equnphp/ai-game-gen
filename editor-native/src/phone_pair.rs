@@ -53,8 +53,16 @@ impl Editor {
                 .and_then(|s| Uuid::parse_str(s).ok())
         })
     }
+    // 同一入口按已保存的规则代次选择任务。旧双点与训练档没有隐式迁移。
+    pub(super) fn can_tune(&self)->bool {
+        self.view.head!="0" && self.view.documents.iter().filter(|d|d["kind"]=="scene3d.fps_rules").count()==1
+        && self.view.documents.iter().any(|d| d["kind"]=="scene3d.fps_rules" && matches!(d["schemaVersion"].as_u64(),Some(2|4)))
+    }
+    pub(super) fn playable_scope(&self,text:&str)->bool{
+        if crate::project_dialogue::production::tuning(text){self.can_tune()}else{self.view.head=="0"}
+    }
     pub(super) fn prepare_playable(&mut self, id: Uuid, text: String) {
-        if self.active_pair_id() != Some(id) || self.view.read_only || self.view.head != "0" {
+        if self.active_pair_id() != Some(id) || self.view.read_only || !self.playable_scope(&text) {
             return;
         }
         self.phone.pair.target = None;
@@ -331,16 +339,16 @@ impl Editor {
         }
         // 已建档 3D 项目可在最近一轮讨论后直接制作，不需要复制旧方案或向电脑手填命令。
         if !item.shell
-            && self.view.head == "0"
+            && (self.view.head == "0" || self.can_tune())
             && !self.view.read_only
             && self.view.range_context.is_some()
             && self.view.documents.iter().any(|d| d["kind"] == "scene3d")
-            && self.range_candidate.is_none()
+            && self.range_candidate.as_ref().is_none_or(|c|c.present(&self.view))
             && self.opencode_pending.is_none()
             && self.opencode_unconfirmed.is_none()
-            && let Some(text) = crate::project_dialogue::production::prompt(item)
+            && let Some(text) = (if self.can_tune(){crate::project_dialogue::production::tune_prompt(item)}else{crate::project_dialogue::production::prompt(item)})
             && self.phone.input.is_empty()
-            && button_row(ui, "make-playable", rt(c, 5), true, idle && !self.busy)
+            && button_row(ui, "make-playable", if self.can_tune(){["Update combat from chat","根据对话调整战斗","根據對話調整戰鬥","会話から戦闘を調整","대화로 전투 조정","Ajustar combate","Ajuster le combat"][c.locale()]}else{rt(c, 5)}, true, idle && !self.busy)
         {
             self.prepare_playable(id, text);
             return;
