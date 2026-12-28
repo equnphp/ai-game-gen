@@ -265,6 +265,11 @@ impl AdventureWorld {
     pub fn frame(&self) -> &CombatFrame {
         self.game.frame()
     }
+    // 只读当前装配的技能时间表，不拷贝或改写战斗状态。
+    pub(crate) fn strike_timing(&self, skill: Uuid) -> (u64, u64, u64) {
+        let rule = &self.game.skills[&skill];
+        (rule.windup.into(), rule.active.into(), rule.recovery.into())
+    }
     pub fn pause(&mut self, pause: bool) {
         self.game.set_paused(pause)
     }

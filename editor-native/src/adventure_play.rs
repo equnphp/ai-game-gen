@@ -7,7 +7,13 @@ use crate::motion_snapshot::{
 use egui::{Color32 as C, Rect, Stroke};
 use std::time::{Duration, Instant};
 
+#[path = "adventure_actor.rs"]
+mod actor;
+#[path = "adventure_pose.rs"]
+mod poses;
+
 pub(super) struct Run {
+    actors: poses::Cast,
     game: AdventureWorld,
     recipe: Recipe,
     lighting: light_preview::Preview,
@@ -34,6 +40,7 @@ impl Run {
     ) -> Self {
         let paused = game.generation() > 0;
         Self {
+            actors: poses::Cast::new(&game),
             game,
             weather,
             ambience: Default::default(),
@@ -60,6 +67,7 @@ impl Run {
     fn save(&mut self, dest: Option<usize>, i: usize) -> bool {
         match self.game.checkpoint(dest) {
             Ok(()) => {
+                self.actors.observe(&self.game);
                 self.stop(self.paused);
                 self.notice = if self.preview {
                     String::new()
@@ -93,14 +101,15 @@ impl Run {
         for _ in 0..n {
             let current = self.game.active();
             let right = self.game.right_exit();
-            let frame = match self.game.step(orders.as_slice()) {
+            match self.game.step(orders.as_slice()) {
                 Err(e) => {
                     self.stop(true);
                     self.notice = e.into();
                     break;
                 }
-                Ok(f) => f,
-            };
+                Ok(_) => self.actors.observe(&self.game),
+            }
+            let frame = self.game.frame();
             orders = None;
             for event in &frame.events {
                 match event {
@@ -143,13 +152,7 @@ impl Run {
         let p = ui.painter_at(rect);
         // 世界位置与可见窗口分离，只绘制足点附近的格子，指针命中用相同偏移反算。
         let [w, h] = self.game.dimensions();
-        let foot = self
-            .game
-            .frame()
-            .movement
-            .members
-            .get(&id(1))
-            .map_or([2500., 4500.], |a| a.position);
+        let foot = self.actors.hero_foot().unwrap_or([2500., 4500.]);
         let left = (foot[0] as f32 / 1000. - 6.).clamp(0., w as f32 - 12.);
         let top = (foot[1] as f32 / 1000. - 4.).clamp(0., h as f32 - 8.);
         let at = |x: f32, y: f32| rect.min + vec2(x - left, y - top) * (width / 12.);
@@ -249,25 +252,26 @@ impl Run {
             let q = px(drop.position) + vec2(if drop.grant.item == id(71) { -5. } else { 5. }, 0.);
             p.rect_filled(Rect::from_center_size(q, vec2(9., 10.)), 2, C::GOLD);
         }
+        let tint = |hero| if hero {
+            C::from_rgb(92, 227, 255)
+        } else {
+            C::from_rgb(255, 118, 108)
+        };
+        let radius = unit * 0.32;
+        for (hero, position, pose) in self.actors.fallen() {
+            actor::draw(&p, px(position), radius, tint(hero), hero, pose);
+        }
         for (k, m) in &f.movement.members {
             let pos = px(m.position);
             let hero = *k == id(1);
-            let radius = unit * 0.32;
-            let color = if hero {
-                C::from_rgb(92, 227, 255)
-            } else {
-                C::from_rgb(255, 118, 108)
-            };
+            let color = tint(hero);
             p.circle_filled(
                 pos - vec2(sky.direction[0], sky.direction[2]) * radius * 0.6
                     + vec2(0., radius * 0.25),
                 radius,
                 C::from_black_alpha(95),
             );
-            p.circle_filled(pos, radius, color);
-            let dir = vec2(m.heading.sin() as f32, m.heading.cos() as f32);
-            p.line_segment([pos, pos + dir * radius * 1.4], Stroke::new(3., C::WHITE));
-            p.circle_filled(pos, radius * 0.51, C::from_rgb(32, 47, 63));
+            actor::draw(&p, pos, radius, color, hero, self.actors.pose(k));
             let hp = f.fighters[k].hp as f32
                 / if hero {
                     self.recipe.hp
