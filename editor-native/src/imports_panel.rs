@@ -11,6 +11,12 @@ use eframe::egui::{self, RichText};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+// 只在有角色预览渲染器的安卓构建提示动捕入口，其他平台保持原稿。
+const ACTOR_PREVIEW: bool = cfg!(all(target_os = "android", gg_android_fps));
+fn choose_text(copy: map_copy::Copy) -> &'static str {
+    copy.t(if ACTOR_PREVIEW { "imports.ui.actor.choose" } else { "imports.ui.choose" })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ImportFacts<'a> {
     /// Core 返回的已导入资产列表；尚未读取时为 None。
@@ -214,7 +220,7 @@ impl ImportsPanel {
             "failed" => (Tone::Error, copy.t("imports.ui.failed.banner.1").to_owned(), notice.unwrap_or("").to_owned()),
             "diff" => (Tone::Info, copy.t("imports.diff.banner.1").to_owned(), copy.t("imports.diff.note.1").to_owned()),
             "inspect" => (Tone::Ok, copy.t("imports.inspect.banner.1").to_owned(), copy.t("imports.inspect.note.1").to_owned()),
-            _ => (Tone::Info, copy.t("imports.state.inspect.title").to_owned(), copy.t("imports.ui.choose").to_owned()),
+            _ => (Tone::Info, copy.t("imports.state.inspect.title").to_owned(), choose_text(copy).to_owned()),
         };
         record_text("imports.state", state);
         if state == "empty" {
@@ -225,8 +231,8 @@ impl ImportsPanel {
                 copy.t("states.imports-ready.row.3").replace("{0}", copy.t("imports.ui.pending")),
             ];
             let content = Content {
-                heading: copy.t("states.shared.content"), icon: "组件包", title: copy.t("imports.ui.choose").to_owned(),
-                note: Some(copy.t("states.imports-ready.note").to_owned()), footnote: None, dark: false,
+                heading: copy.t("states.shared.content"), icon: "组件包", title: choose_text(copy).to_owned(),
+                note: Some(copy.t(if ACTOR_PREVIEW { "imports.ui.actor.note" } else { "states.imports-ready.note" }).to_owned()), footnote: None, dark: false,
                 action: (copy.t("states.imports-ready.action"), !choosing && !facts.busy),
             };
             let status = Status {
@@ -307,7 +313,7 @@ impl ImportsPanel {
                     record_index("imports.row", index, egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), before.y), egui::pos2(ui.max_rect().right(), after)));
                 }
             } else {
-                let note = ui.label(RichText::new(copy.t("imports.ui.choose")).size(13.).color(design::MUTED));
+                let note = ui.label(RichText::new(choose_text(copy)).size(13.).color(design::MUTED));
                 record("imports.choose", note.rect);
             }
             #[cfg(not(target_os = "android"))]
