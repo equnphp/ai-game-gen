@@ -829,6 +829,7 @@ impl Battle {
 
     pub fn animate(&self, scene: &mut scene::Scene, player: V, tick: u64) {
         for (i, b) in self.bots.iter().enumerate() {
+            sentinel::select_detail(scene,b.slot,math::length(math::sub(player,b.at)));
             sentinel::pose(
                 scene,
                 b.slot,

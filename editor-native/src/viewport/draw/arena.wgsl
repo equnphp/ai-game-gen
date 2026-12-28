@@ -33,7 +33,7 @@ fn fresnel(f0:vec3f,cosine:f32)->vec3f {
     return f0+(vec3f(1.)-f0)*fifth(1.-clamp(cosine,0.,1.));
 }
 // GGX 法线分布和高度相关的 Smith 遮蔽。V 已包含分母 4(N·V)(N·L)，不要重复除。
-fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32)->vec3f {
+fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32, coat:ActorFinish)->vec3f {
     let metal=surface.x;
     let rough=clamp(surface.y,0.18,1.);
     let alpha=rough*rough;
@@ -51,7 +51,12 @@ fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32)-
     let smith=0.5/max(ggxv+ggxl,0.00001);
     let diffuse=base*(1.-metal);
     let spec=f*distribution*smith;
-    let direct=((vec3f(1.)-f)*diffuse/3.14159265+spec)*vec3f(3.96,3.53,3.12)*nl*visibility;
+    let lambert=(vec3f(1.)-f)*diffuse/3.14159265;
+    let energy=vec3f(3.96,3.53,3.12);
+    var direct=(lambert+spec)*energy*nl*visibility;
+    if obj.tint.a>4. && obj.tint.a<5. {
+        direct=actor_direct(coat.key,coat,n,v,l,h,lambert,spec)*energy*visibility;
+    }
 
     // 解析天空和地面的近似反射。粗糙面压低高频亮带，没有依赖外部环境贴图。
     let bounce=mix(vec3f(0.24,0.19,0.15),vec3f(0.43,0.56,0.72),clamp(0.5*n.y+0.5,0.,1.));
@@ -63,7 +68,7 @@ fn lighting(base:vec3f, n:vec3f,v:vec3f,l:vec3f, surface:vec2f, visibility:f32)-
 }
 
 // 本地点光使用同一套材质 BRDF，半径外严格为零；不改变太阳阴影或环境项。
-fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLight,i:u32)->vec3f {
+fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLight,i:u32,coat:ActorFinish,geom:vec3f)->vec3f {
     let radius=source.position_radius.w;
     if radius<=0. || source.color_power.w<=0. { return vec3f(0.); }
     let delta=source.position_radius.xyz-p;
@@ -86,26 +91,36 @@ fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLigh
     let ggxl=nv*sqrt(nl*nl*(1.-a2)+a2);
     let smith=0.5/max(ggxv+ggxl,0.00001);
     let diffuse=base*(1.-surface.x);
-    let brdf=(vec3f(1.)-f)*diffuse/3.14159265+f*distribution*smith;
-    return point_visibility(i,p,n,delta)*brdf*source.color_power.rgb*source.color_power.w*nl*edge*edge/(1.+0.35*d2);
+    let lambert=(vec3f(1.)-f)*diffuse/3.14159265;
+    let spec=f*distribution*smith;
+    // 几何法线负责阴影偏置，织纹只改变光照，不改变遮挡或投影位置。
+    let vis=point_visibility(i,p,geom,delta);
+    if obj.tint.a>4. && obj.tint.a<5. {
+        let response=actor_direct(coat.key,coat,n,v,l,h,lambert,spec);
+        return vis*response*source.color_power.rgb*source.color_power.w*edge*edge/(1.+0.35*d2);
+    }
+    return vis*(lambert+spec)*source.color_power.rgb*source.color_power.w*nl*edge*edge/(1.+0.35*d2);
 }
 
 @fragment fn lit(v: Surface) -> @location(0) vec4f {
     let p = v.world;
     let delta = frame.eye.xyz-p;
     let distance = max(length(delta),0.001);
-    let view = delta/distance;
-    let n = normalize(select(-v.normal,v.normal,dot(v.normal,view)>=0.));
+    let view = actor_unit(delta,vec3f(0.,0.,1.));
+    let geom = actor_unit(select(-v.normal,v.normal,dot(v.normal,view)>=0.),view);
     let l = sun.direction.xyz;
     let key = obj.tint.a;
     let hand = key>=6.;
     let emissive = key==5. || key==7.;
-    let coat=arena_paint(p,n,obj.tint,pixel_width(p));
+    let footprint=pixel_width(p);
+    let paint=arena_paint(p,geom,obj.tint,footprint);
+    let coat=actor_finish(key,v.local,geom,paint,footprint);
+    let n=coat.normal;
     let albedo=coat.albedo;
-    let glow=coat.glow;
+    let glow=paint.glow;
     let material=coat.material;
     let ray=traced(v.clip.xy,p,distance);
-    let vis=select(min(shadow_factor(p,n),ray.visibility),1.,hand);
+    let vis=select(min(shadow_factor(p,geom),ray.visibility),1.,hand);
     let base=select(albedo/12.92,pow((albedo+0.055)/1.055,vec3f(2.4)),albedo>vec3f(0.04045));
     var surface_base=base;
     var daylight=1.;
@@ -115,9 +130,9 @@ fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLigh
         daylight=cloud_shade(p)*(1.-sun.climate.w*0.32);
         flash=sun.ground.z;
     }
-    var linear=lighting(surface_base,n,view,l,material,vis)*daylight+surface_base*flash+glow;
+    var linear=lighting(surface_base,n,view,l,material,vis,coat)*daylight+surface_base*flash+glow;
     for (var i=0u; i<4u; i+=1u) {
-        linear+=point_light(surface_base,n,view,p,material,sun.points[i],i);
+        linear+=point_light(surface_base,n,view,p,material,sun.points[i],i,coat,geom);
     }
     if emissive {linear+=base*1.35;}
     if !hand && !emissive {

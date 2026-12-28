@@ -1,7 +1,20 @@
 //! 有界的骨骼动画、渲染矩阵表与 CPU 参考蒙皮；矩阵列主序，变换与顶点均为模型空间。
 use std::sync::OnceLock;
+#[path = "auto_rig.rs"]
+mod auto_rig;
+#[path = "bvh_motion.rs"]
+mod bvh_motion;
+#[path = "obj_body.rs"]
+mod obj_body;
+#[path = "performance.rs"]
+mod performance;
 #[path = "pose_layer.rs"]
 mod pose_layer;
+#[path = "retarget.rs"]
+mod retarget;
+pub(crate) use performance::Performance;
+#[cfg(test)]
+pub(crate) use performance::tests::reference as rig_fixture;
 
 pub(crate) type Vec3 = [f32; 3];
 pub(crate) type Matrix = [f32; 16];

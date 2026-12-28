@@ -1,7 +1,7 @@
 //! 模型与资源画板：本地模型导入、预检状态、对象绑定影响与已导入资源。
 //! 导入沿既有的 ImportAssets 动作与回执；预检由 Core 在导入时执行，未导入前如实显示待预检。
 use crate::{
-    clip_panel::preview,
+
     design::{self, ButtonKind, Tone},
     map_copy, project::Action,
     state_panel::{self, Content, Picked, Status},
@@ -34,6 +34,12 @@ pub(crate) struct ImportsPanel {
     paths: Option<String>,
     request: Option<Uuid>,
     report_open: bool,
+    #[cfg(gg_android_fps)]
+    pub(crate) render: Option<eframe::egui_wgpu::RenderState>,
+    #[cfg(gg_android_fps)]
+    actor:crate::viewport::actor_preview::Preview,
+    #[cfg(gg_android_fps)]
+    actor_pending:bool,
     #[cfg(target_os = "android")]
     notice: Option<String>,
     #[cfg(target_os = "android")]
@@ -115,6 +121,8 @@ impl ImportsPanel {
 
     /// 导入回执已到：清掉路径输入，等待资产列表刷新。
     pub(crate) fn done(&mut self) {
+        #[cfg(gg_android_fps)]
+        {self.actor=Default::default(); self.actor_pending=false;}
         #[cfg(not(target_os = "android"))]
         {
             self.paths = None;
@@ -158,6 +166,19 @@ impl ImportsPanel {
         let selected = self.paths.as_deref().map(files).unwrap_or_default();
         #[cfg(target_os = "android")]
         let selected = self.pick.as_ref().map_or_else(Vec::new, |pick| pick.files().to_vec());
+        // 一次手动选择 OBJ 或 BVH，亦可将二者一起选择。预览不自动绑定到当前工程。
+        #[cfg(all(gg_android_fps,target_os="android"))]
+        {
+            self.actor_pending=false;
+            match self.actor.update(ui,self.render.as_ref(),&selected){
+                Ok(ready)=>self.actor_pending=!ready,
+                Err(code)=>{
+                    // 人形拟合失败的普通 OBJ 仍允许作为原件导入，损坏的动作不能被当成有效绑定。
+                    self.actor_pending=selected.iter().any(|p|p.extension().is_some_and(|e|e.eq_ignore_ascii_case("bvh")));
+                    self.notice=Some(code.to_owned());
+                },
+            }
+        }
         let name = selected.first().map(file_name);
         #[cfg(target_os = "android")]
         let choosing = self.pick.is_some() && selected.is_empty();
@@ -301,6 +322,8 @@ impl ImportsPanel {
                 let selected = self.paths.as_deref().map(files).unwrap_or_default();
                 let ready = !changed_source && facts.writable && !facts.busy && !selected.is_empty()
                     && selected.len() <= 64 && selected.iter().all(|path| path.is_absolute());
+                #[cfg(gg_android_fps)]
+                let ready=ready && !self.actor_pending;
                 let label = if state == "diff" { "imports.diff.button.1" } else { "imports.shared.button.2" };
                 let response = ui.add_enabled(ready, design::button(copy.t(label), Some("对勾"), ButtonKind::Primary));
                 record("imports.import_button", response.rect);
@@ -331,7 +354,10 @@ impl ImportsPanel {
             let context = subject.as_deref()
                 .map(|subject| copy.t("imports.ui.context").replace("{0}", subject))
                 .unwrap_or_else(|| copy.t("imports.ui.scene").to_owned());
-            preview(ui, &context, None);
+            #[cfg(gg_android_fps)]
+            crate::clip_panel::preview_id(ui,&context,self.actor.texture());
+            #[cfg(not(gg_android_fps))]
+            crate::clip_panel::preview(ui, &context, None);
             let bound = binding(facts.scene, facts.object)
                 .map(|(_, id, version)| copy.t("imports.ui.binding").replace("{0}", id).replace("{1}", version));
             record_text("imports.bound", bound.as_deref().unwrap_or(""));

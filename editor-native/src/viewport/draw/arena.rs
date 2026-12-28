@@ -31,6 +31,9 @@ pub(super) fn material(kind: &str) -> f32 {
         // 衣物和皮肤保留人物自身的基色，不借用旧机械哨兵的金属反光。
         "sentinel-human" => 4.25,
         "sentinel-skin" => 4.5,
+        "sentinel-hair" => 4.75,
+        "sentinel-eye" => 4.625,
+        "sentinel-hood" => 4.375,
         "sentinel-light" | "range-target" => 5.,
         "view" => 6.,
         "view-light" => 7.,
@@ -202,6 +205,7 @@ impl Lighting {
                     include_str!("arena_paint.wgsl"),
                     "\n", include_str!("district.wgsl"),
                     "\n",
+                    include_str!("actor_material.wgsl"), "\n",
                     include_str!("arena.wgsl"),
                     "\n",
                     include_str!("land.wgsl"),

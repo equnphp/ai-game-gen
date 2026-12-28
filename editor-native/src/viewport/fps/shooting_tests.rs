@@ -411,6 +411,8 @@ fn device_human_gait() {
     let outfit = Outfit::read(&json!({"outfit":"human_urban","armor":"black","goggles":"smoke"}));
     let slot = sentinel::spawn_dressed(&mut r.scene, "walk-probe", outfit);
     sentinel::equip(&mut r.scene, slot, Gun::Ak47);
+    // 近距离镜头与实际玩法采用同一档位选择，避免错误使用中景网格。
+    sentinel::select_detail(&mut r.scene,slot,2.);
     let record = std::env::var("GG_GAIT_CAPTURE").as_deref() == Ok("1");
     let mut out =
         record.then(|| std::fs::File::create_new(std::env::temp_dir().join("walk.rgba")).unwrap());

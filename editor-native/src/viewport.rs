@@ -15,7 +15,9 @@ pub(crate) mod world;
 mod draw;
 mod effects;
 mod gesture;
-mod math;
+pub(crate) mod math;
+#[cfg(gg_android_fps)]
+pub(crate) mod actor_preview;
 pub(crate) use math::Quat;
 mod mesh;
 mod pick;

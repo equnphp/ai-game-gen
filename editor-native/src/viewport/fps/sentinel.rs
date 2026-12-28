@@ -1,6 +1,8 @@
 //! 第一人称战斗的机械哨兵和人物共用分区、拾取与枪口协议。
 mod blend_weights;
 mod human;
+pub(in crate::viewport) use human::motion_body::{preview_body, preview_motion};
+pub(super) use human::residency::select as select_detail;
 // 最后一名人物倒地时也必须有完整的表现时间，不延长权威世界的生存期。
 pub(super) const SETTLE_TICKS: u64 = 29;
 use super::super::{

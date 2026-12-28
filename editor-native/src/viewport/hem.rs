@@ -1,6 +1,10 @@
 //! 移动端的闭合衣摆。腰部环固定，下缘用定步长 Verlet 和位置约束求解。
 //! 只负责次级运动，不能反向修改骨架、碰撞体或角色速度。
 use super::math::{Mat4, Quat, add, dot, length, normalize, scale, sub};
+#[path = "cloth_solver.rs"]
+pub(crate) mod cloth_solver;
+use cloth_solver::{Capsule, Cloth};
+use std::sync::Arc;
 type V = [f32; 3];
 pub(super) const COUNT: usize = 16;
 type Ring = [V; COUNT];
@@ -12,8 +16,8 @@ pub(super) struct Hem {
     anchor: Ring,
     rest: Ring,
     outward: Ring,
-    drop: [f32; COUNT],
-    edge: [f32; COUNT],
+    sheet: Arc<Cloth>,
+    pelvis: Capsule,
     points: Ring,
     previous: Ring,
     last: Option<(u64, Mat4)>,
@@ -28,30 +32,68 @@ impl Hem {
     pub(super) fn bind(rest: Ring, anchor: Ring) -> Option<Self> {
         let center = scale(rest.iter().copied().fold([0.; 3], add), 1. / COUNT as f32);
         let mut outward = [[0.; 3]; COUNT];
-        let mut drop = [0.; COUNT];
-        let mut edge = [0.; COUNT];
+
         for i in 0..COUNT {
             let mut d = sub(rest[i], center);
             d[1] = 0.;
             outward[i] = normalize(d)?;
-            drop[i] = length(sub(rest[i], anchor[i]));
-            edge[i] = length(sub(rest[i], rest[(i + 1) % COUNT]));
-            if !(0.001..=1.).contains(&drop[i]) || !(0.001..=1.).contains(&edge[i]) {
+            if !(0.001..=1.).contains(&length(sub(rest[i], anchor[i])))
+                || !(0.001..=1.).contains(&length(sub(rest[i], rest[(i + 1) % COUNT])))
+            {
                 return None;
             }
         }
+        // 复用渲染器的下摆环及其相邻固定环，缝合最后一个扇区。
+        let faces: [[usize; 3]; 2 * COUNT] = std::array::from_fn(|k| {
+            let i = k / 2;
+            let j = (i + 1) % COUNT;
+            if k % 2 == 0 {
+                [i, i + COUNT, j + COUNT]
+            } else {
+                [i, j + COUNT, j]
+            }
+        });
+        let mut vertices = [[0.; 3]; 2 * COUNT];
+        vertices[..COUNT].copy_from_slice(&rest);
+        vertices[COUNT..].copy_from_slice(&anchor);
+        let pins: [bool; COUNT * 2] = std::array::from_fn(|i| i >= COUNT);
+        const GAP: f32 = 0.003;
+        let sheet = Arc::new(Cloth::bind(&vertices, &faces, &pins, GAP)?);
+        // 以胯部近似胶囊体阻挡向内折叠，局部切平面再限制服装紧贴范围。
+        let radius = rest
+            .iter()
+            .map(|&p| length(sub(p, center)))
+            .fold(f32::INFINITY, f32::min)
+            - GAP
+            - 0.004;
+        if !(0.0001..=16.).contains(&radius) {
+            return None;
+        }
+        let pelvis = Capsule {
+            a: add(center, [0., -0.04, 0.]),
+            b: add(center, [0., 0.09, 0.]),
+            radius,
+        };
         Some(Self {
             rest,
             anchor,
             outward,
-            drop,
-            edge,
+            sheet,
+            pelvis,
             points: rest,
             previous: rest,
             last: None,
         })
     }
     pub(super) fn step(&mut self, tick: u64, frame: Mat4) -> Option<[Mat4; COUNT]> {
+        if !frame.is_finite()
+            || frame.0[3] != 0.
+            || frame.0[7] != 0.
+            || frame.0[11] != 0.
+            || (frame.0[15] - 1.).abs() > 1e-5
+        {
+            return None;
+        }
         let inv = frame.inverse()?;
         let change = self.last.and_then(|(old_tick, old)| {
             if tick == old_tick && frame == old {
@@ -70,40 +112,30 @@ impl Hem {
                 self.previous = self.rest;
             }
             Some(Some(delta)) => {
-                let gravity = inv.transform_dir([0., -9.81 / (60. * 60.), 0.]);
-                let prior = self.points;
+                const N: usize = 2 * COUNT;
+                let mut positions = [[0.; 3]; N];
+                let mut previous = [[0.; 3]; N];
+                positions[..COUNT].copy_from_slice(&self.points);
+                positions[COUNT..].copy_from_slice(&self.anchor);
+                previous[..COUNT].copy_from_slice(&self.previous);
+                previous[COUNT..].copy_from_slice(&self.anchor);
+                self.sheet.step(
+                    &mut positions,
+                    &mut previous,
+                    delta,
+                    inv.transform_dir([0., -9.81, 0.]),
+                    &[self.pelvis],
+                    &mut [[0.; 3]; N],
+                    &mut [[0.; 3]; N],
+                    &mut [0; N],
+                )?;
                 for i in 0..COUNT {
-                    let p = delta.transform_point(prior[i]);
-                    let v = delta.transform_dir(sub(prior[i], self.previous[i]));
-                    self.previous[i] = p;
-                    self.points[i] = add(p, add(scale(v, 0.84), gravity));
+                    let mut d = scale(sub(positions[i], self.rest[i]), 0.973);
+                    let normal = self.outward[i];
+                    d = add(d, scale(normal, (-0.004 - dot(normal, d)).max(0.)));
+                    self.points[i] = add(self.rest[i], capped(d, MAX_DRIFT));
                 }
-                // 周向长度与悬挂长度分别限伸，双向交替投影减少环缝偏置。
-                for iteration in 0..5 {
-                    for k in 0..COUNT {
-                        let i = if iteration % 2 == 0 { k } else { COUNT - 1 - k };
-                        let j = (i + 1) % COUNT;
-                        let d = sub(self.points[j], self.points[i]);
-                        let len = length(d);
-                        if len > 1e-6 {
-                            let fix = scale(d, 0.38 * (len - self.edge[i]) / len);
-                            self.points[i] = add(self.points[i], fix);
-                            self.points[j] = sub(self.points[j], fix);
-                        }
-                    }
-                    for i in 0..COUNT {
-                        let a = self.anchor[i];
-                        let mut p = self.points[i];
-                        if let Some(dir) = normalize(sub(p, a)) {
-                            p = add(a, scale(dir, self.drop[i]));
-                        }
-                        // 局部支撑平面近似胯部。约束允许 4 毫米向内余量，随后限制离身距离。
-                        let mut d = scale(sub(p, self.rest[i]), 0.973);
-                        let normal = self.outward[i];
-                        d = add(d, scale(normal, (-0.004 - dot(normal, d)).max(0.)));
-                        self.points[i] = add(self.rest[i], capped(d, MAX_DRIFT));
-                    }
-                }
+                self.previous.copy_from_slice(&previous[..COUNT]);
             }
             Some(None) => {} // 同一逻辑帧的投影、拾取或重绘不能多积分一次。
         }

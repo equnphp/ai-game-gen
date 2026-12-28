@@ -1,5 +1,7 @@
 //! 独立的成年人物网格。仍使用战斗的 24 个分区槽，绘制、拾取、遮挡、枪口和受击共用变换。
 //! 关键截面以厘米定义，沿肢体轴扫掠；在绑定时一次性转成米。角色共享绑定网格，动作和拾取缓存独立。
+#[path = "anatomy.rs"]
+mod anatomy;
 use super::{
     Mesh, Outfit, Pose, Zone, around,
     math::{self, Mat4, Quat, add, scale, sub},
@@ -539,6 +541,9 @@ fn paint(outfit: Outfit, index: usize, gun: &str, tone: u8) -> V {
 // 相邻骨用同一角色绑定空间。只存部件真正触及的关节，刚性附件仍走原路径。
 fn shape(slot: usize, mesh: Mesh) -> scene::Shape {
     use crate::viewport::skinning::{Influence, SkinInstance};
+    if matches!(slot, 3..=11) {
+        return anatomy::shape(slot, mesh);
+    }
     if slot == 0 {
         // 战术衫前两圈依次为下摆和腰部锚点。上端跟胸，下端跟胯，衣摆骨只作用于自由边。
         let hem = Hem::bind(
@@ -576,7 +581,7 @@ fn shape(slot: usize, mesh: Mesh) -> scene::Shape {
         // 两个武器槽可在出生后按实例换装。
         return scene::Shape::Solid { mesh };
     }
-    if !matches!(slot,6..=11|14..=19) {
+    if !matches!(slot, 14..=19) {
         return scene::Shape::Shared {
             bounds: scene::mesh_bounds(&mesh),
             mesh: std::sync::Arc::new(mesh),
@@ -601,28 +606,20 @@ fn shape(slot: usize, mesh: Mesh) -> scene::Shape {
     }
 }
 
-fn rest_shapes() -> &'static [scene::Shape; 24] {
-    static BIND: std::sync::OnceLock<[scene::Shape; 24]> = std::sync::OnceLock::new();
-    BIND.get_or_init(|| {
-        let mut meshes: [Mesh; 24] = Default::default();
-        uniform(&mut meshes);
-        let [skin, dark, eyes] = &mut meshes[3..6] else {
-            unreachable!()
-        };
-        face(skin, dark, eyes);
-        limbs(&mut meshes, 0);
-        limbs(&mut meshes, 1);
-        (meshes[12], meshes[13]) = rifle("sentinel-mp5");
-        std::array::from_fn(|i| shape(i, std::mem::take(&mut meshes[i])))
-    })
-}
+#[path = "detail.rs"]
+mod detail;
+#[path = "residency.rs"]
+pub(in crate::viewport::fps) mod residency;
 
 pub(super) fn spawn(scene: &mut scene::Scene, id: &str, outfit: Outfit) -> usize {
     let first = scene.objects.len();
     let tone = id.bytes().last().unwrap_or(0);
-    for (i, shape) in rest_shapes().iter().cloned().enumerate() {
+    for (i, shape) in residency::initial().into_iter().enumerate() {
         let kind = match i {
             3 | 8 | 9 => "sentinel-skin",
+            4 => "sentinel-hood",
+            5 => "sentinel-eye",
+            2 | 20 | 21 | 23 => "sentinel-gear",
             13 => "sentinel-mp5",
             _ => "sentinel-human",
         };
@@ -830,19 +827,20 @@ pub(super) fn throw_target(t: f32, grip: V) -> V {
     }
 }
 
+fn arm_bind(i: usize) -> [V; 3] {
+    if i == 0 {
+        [[-0.21, 1.39, 0.01], [-0.2, 1.20, 0.23], [0.05, 1.391, 0.53]]
+    } else {
+        [[0.21, 1.39, 0.01], [0.27, 1.17, 0.08], PALM]
+    }
+}
 fn reach(upper: Mat4, carry: Mat4, s: &Pose, hurt: [f32; 2], active: f32) -> [Mat4; 6] {
     let mut arms = [Mat4::IDENTITY; 6];
     let toss = s.throwing.clamp(0., 1.);
     let throwing = ease(toss / 0.28) * ease((1. - toss) / 0.28) * active;
     for i in 0..2 {
         let side = if i == 0 { -1. } else { 1. };
-        let shoulder = [side * 0.21, 1.39, 0.01];
-        let elbow = if i == 0 {
-            [-0.2, 1.20, 0.23]
-        } else {
-            [0.27, 1.17, 0.08]
-        };
-        let hand = if i == 0 { [0.05, 1.391, 0.53] } else { PALM };
+        let [shoulder, elbow, hand] = arm_bind(i);
         let grip = carry * around(shoulder, 0.29 * hurt[i]);
         let mut palm = grip.transform_point(hand);
         let mut throw = 0.;
@@ -964,41 +962,7 @@ pub(super) fn pose(objects: &mut [Object], s: Pose) {
         _ => upper,
     });
     for (i, o) in objects.iter_mut().enumerate() {
-        let joint = joints[i];
-        if let scene::Shape::Skinned { skin } = &mut o.shape {
-            if i == 0 {
-                // 衣摆骨以胸口为绑定原点，物理解算参考系随腰带移动；上衣不带动枪、护甲或骨架。
-                let chest = Mat4::translation(CHEST);
-                let waist = body.belt * chest;
-                if let Some(inverse) = (upper * chest).inverse()
-                    && let Some(hem) = skin.hem.as_mut()
-                    && let Some(drape) = hem.step(s.tick, root * waist)
-                {
-                    let rel = inverse * waist;
-                    let ok = skin.update(|j| match j {
-                        0 => Mat4::IDENTITY,
-                        1 => rel,
-                        _ => rel * drape[j - 2],
-                    });
-                    debug_assert!(ok, "衣摆矩阵必须有效");
-                }
-            } else if let Some(inverse) = joint.inverse() {
-                // 主骨保持单位阵，局部形变只来自邻骨，不能重复乘角色位移和朝向。
-                let ok = skin.update(|j| {
-                    if j == i {
-                        Mat4::IDENTITY
-                    } else {
-                        inverse * joints[j]
-                    }
-                });
-                debug_assert!(ok, "人体关节不得退化");
-            }
-        }
-        o.world = if i == 0 {
-            root * joint * Mat4::translation(CHEST)
-        } else {
-            root * joint
-        };
+        deform(o, i, s, root, &joints);
         o.pickable = s.down_at.is_none();
         let base = if i == 12 {
             wood
@@ -1014,6 +978,48 @@ pub(super) fn pose(objects: &mut [Object], s: Pose) {
     }
 }
 
+#[path = "motion_body.rs"]
+pub(in crate::viewport) mod motion_body;
+/// 战斗与动捕共用关节变形，避免两个入口出现不同的接缝、衣摆或局部原点。
+fn deform(o: &mut Object, i: usize, s: Pose, root: Mat4, joints: &[Mat4; 24]) {
+    let joint = joints[i];
+    if let scene::Shape::Skinned { skin } = &mut o.shape {
+        if matches!(i, 3..=11) {
+            anatomy::pose(skin, i, s, root, joints);
+        } else if i == 0 {
+            // 衣摆骨以胸口为绑定原点，物理解算参考系随腰带移动；上衣不带动枪、护甲或骨架。
+            let chest = Mat4::translation(CHEST);
+            let waist = joints[1] * chest;
+            if let Some(inverse) = (joints[0] * chest).inverse()
+                && let Some(hem) = skin.hem.as_mut()
+                && let Some(drape) = hem.step(s.tick, root * waist)
+            {
+                let rel = inverse * waist;
+                let ok = skin.update(|j| match j {
+                    0 => Mat4::IDENTITY,
+                    1 => rel,
+                    _ => rel * drape[j - 2],
+                });
+                debug_assert!(ok, "衣摆矩阵必须有效");
+            }
+        } else if let Some(inverse) = joint.inverse() {
+            // 主骨保持单位阵，局部形变只来自邻骨，不能重复乘角色位移和朝向。
+            let ok = skin.update(|j| {
+                if j == i {
+                    Mat4::IDENTITY
+                } else {
+                    inverse * joints[j]
+                }
+            });
+            debug_assert!(ok, "人体关节不得退化");
+        }
+    }
+    o.world = if i == 0 {
+        root * joint * Mat4::translation(CHEST)
+    } else {
+        root * joint
+    };
+}
 #[cfg(test)]
 mod tests {
     use super::*;

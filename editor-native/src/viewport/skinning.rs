@@ -29,12 +29,19 @@ pub(super) struct Bone {
     pub normal: Mat4,
 }
 
+// 模板本身不持有驻留引用，实例释放后弱缓存可回收该档所有绑定。
+#[derive(Debug)]
+pub(super) struct DetailLevel {
+    pub tier: u8,
+    pub shapes: Vec<super::scene::Shape>,
+}
 #[derive(Debug, Clone)]
 pub(crate) struct SkinInstance {
     pub(super) bind: Arc<Binding>,
     pub(super) palette: Vec<Bone>,
     pub(super) bounds: Bounds,
     posed: OnceLock<Mesh>,
+    pub(super) resident: Option<Arc<DetailLevel>>,
     pub(super) hem: Option<Box<super::hem::Hem>>,
     staging: Vec<Bone>,
 }
@@ -103,6 +110,7 @@ impl SkinInstance {
             palette,
             bounds,
             posed: OnceLock::new(),
+            resident: None,
             hem: None,
             staging: vec![],
         })

@@ -31,6 +31,7 @@ mod impacts;
 mod objective_hud;
 pub(super) mod package;
 mod sentinel;
+pub(super) use sentinel::{preview_body, preview_motion};
 mod sparks;
 mod tactics;
 mod weapon;

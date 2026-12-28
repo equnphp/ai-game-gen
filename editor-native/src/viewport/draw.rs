@@ -14,6 +14,8 @@ use eframe::egui::mutex::RwLock;
 use wgpu::util::DeviceExt;
 
 mod arena;
+#[cfg(test)]
+mod actor_material_tests;
 mod skin;
 mod ray_bvh;
 mod ray_extent;

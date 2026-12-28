@@ -297,6 +297,10 @@ impl ClipPanel {
 
 /// 播放头画面（figure.media）：比例 1.9，下方 10px 说明条；没有解码画面时填深色底。
 pub(crate) fn preview(ui: &mut egui::Ui, caption: &str, frame: Option<&egui::TextureHandle>) {
+    preview_id(ui,caption,frame.map(egui::TextureHandle::id));
+}
+/// GPU 原生纹理和原缩略图沿用同一预览画板、标题与边距。
+pub(crate) fn preview_id(ui:&mut egui::Ui,caption:&str,frame:Option<egui::TextureId>){
     const VIEW: egui::Color32 = egui::Color32::from_rgb(26, 48, 70);
     const CAPTION_LINE: egui::Color32 = egui::Color32::from_rgb(213, 226, 241);
     let width = ui.available_width();
@@ -309,7 +313,7 @@ pub(crate) fn preview(ui: &mut egui::Ui, caption: &str, frame: Option<&egui::Tex
     record("clip.preview", rect);
     match frame {
         Some(image) => {
-            painter.image(image.id(), view, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)), egui::Color32::WHITE);
+            painter.image(image, view, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)), egui::Color32::WHITE);
         }
         None => {
             painter.rect_filled(view, 0, VIEW);

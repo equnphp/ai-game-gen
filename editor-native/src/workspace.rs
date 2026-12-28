@@ -772,6 +772,8 @@ impl Editor {
                 return
             }
         }
+        #[cfg(gg_android_fps)]
+        {self.imports.render=self.render_state.clone();}
         if let Some(action) = self.imports.show(ui, self.map_copy, facts) {
             self.scene_notice = None;
             self.send(action);

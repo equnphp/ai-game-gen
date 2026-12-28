@@ -89,12 +89,15 @@ impl Quat {
         add(add(v, scale(t, self.w)), cross(q, t))
     }
 
-    /// 把 from 方向转到 to 方向的最短旋转；两个单位向量相反时绕 X 轴转 180°。
+    /// 把 from 方向转到 to 方向的最短旋转；两个单位向量相反时选垂直轴转 180°。
     pub fn between(from: [f32; 3], to: [f32; 3]) -> Quat {
         let (Some(from), Some(to)) = (normalize(from), normalize(to)) else { return Self::IDENTITY };
         let cosine = dot(from, to);
         if cosine < -1. + 1e-6 {
-            return Quat { x: 1., y: 0., z: 0., w: 0. };
+            // 展臂参考姿势可能沿 X 轴完全反向，旋转轴必须与来源垂直。
+            let hint = if from[0].abs() < 0.8 { [1., 0., 0.] } else { [0., 1., 0.] };
+            let Some([x,y,z]) = normalize(sub(hint,scale(from,dot(hint,from)))) else {return Self::IDENTITY};
+            return Quat { x, y, z, w: 0. };
         }
         let cross = cross(from, to);
         Quat { x: cross[0], y: cross[1], z: cross[2], w: 1. + cosine }.normalized().unwrap_or(Self::IDENTITY)
@@ -409,6 +412,8 @@ mod tests {
         assert!(close(to_z.rotate([0., 1., 0.]), [0., 0., 1.]));
         let same = Quat::between([0., 1., 0.], [0., 2., 0.]);
         assert!(close(same.rotate([1., 0., 0.]), [1., 0., 0.]));
+        let across = Quat::between([1., 0., 0.], [-1., 0., 0.]);
+        assert!(close(across.rotate([1., 0., 0.]), [-1., 0., 0.]));
         let opposite = Quat::between([0., 1., 0.], [0., -1., 0.]);
         assert!(close(opposite.rotate([0., 1., 0.]), [0., -1., 0.]));
         assert_eq!(Quat::between([0.; 3], [1., 0., 0.]), Quat::IDENTITY);
