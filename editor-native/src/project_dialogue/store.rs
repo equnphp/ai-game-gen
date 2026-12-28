@@ -180,19 +180,46 @@ impl Store {
         )?;
         // 左连接使缺了任意一侧正文的损坏轮次可见并报错，不能静默跳过。
         let rows=self.db.query(
-            "SELECT t.origin,t.base,u.body,a.body FROM turn t JOIN project p ON p.conversation=t.conversation LEFT JOIN message u ON u.turn=t.id AND u.role='user' LEFT JOIN message a ON a.turn=t.id AND a.role='assistant' WHERE p.owner=? AND p.project=? AND p.conversation=? AND p.version>=? AND t.seq<=? AND t.status='readback' ORDER BY t.seq DESC LIMIT ? OFFSET ?",
+            "SELECT t.origin,t.base,u.body,a.body,e.text,g.text FROM turn t LEFT JOIN entry g ON g.conversation=t.conversation AND g.purpose='authorization' AND g.target=t.origin LEFT JOIN entry e ON e.conversation=t.conversation AND e.purpose='pair_receipt' AND e.target=t.origin JOIN project p ON p.conversation=t.conversation LEFT JOIN message u ON u.turn=t.id AND u.role='user' LEFT JOIN message a ON a.turn=t.id AND a.role='assistant' WHERE p.owner=? AND p.project=? AND p.conversation=? AND p.version>=? AND t.seq<=? AND t.status='readback' ORDER BY t.seq DESC LIMIT ? OFFSET ?",
             &[json!(self.owner),json!(key.project),json!(key.conversation),json!(key.ceiling),json!(key.ceiling),json!(history::SIZE+1),json!(offset)])?;
         let older = rows.len() > history::SIZE;
         let mut records = Vec::new();
         for r in rows.iter().take(history::SIZE) {
             let (session, hash): (Uuid, String) =
                 serde_json::from_str(&string(&r[1])?).map_err(|_| STORAGE)?;
+            // 依据只从该轮授权时的实际内容还原，不能拿今天的最近消息推断过去发了什么。
+            let mut context = Vec::new();
+            let mut decision = false;
             let record = Record {
                 request: uid(&r[0])?,
                 session,
-                hash,
+                hash: hash.clone(),
                 user: string(&r[2])?,
                 answer: string(&r[3])?,
+                delivery: if session == key.conversation {
+                    let receipt: pair::Receipt =
+                        serde_json::from_str(&string(&r[4])?).map_err(|_| STORAGE)?;
+                    let grant: pair::Plan =
+                        serde_json::from_str(&string(&r[5])?).map_err(|_| STORAGE)?;
+                    need(
+                        grant.project == key.project
+                            && grant.conversation == key.conversation
+                            && grant.input() == string(&r[2])?,
+                        SCOPE,
+                    )?;
+                    receipt.check(&grant)?;
+                    decision = grant.first || grant.answering;
+                    for source in grant.wire["items"].as_array().ok_or(STORAGE)? {
+                        context.push(string(&source["text"])?);
+                    }
+                    let body = receipt.archived(uid(&r[0])?, &string(&r[3])?)?;
+                    need(receipt.result_hash()? == hash, SCOPE)?;
+                    Some(body)
+                } else {
+                    None
+                },
+                context,
+                decision,
             };
             record.check()?;
             records.push(record);
@@ -218,7 +245,7 @@ impl Store {
                 text: string(&r[2])?,
             });
         }
-        let rows=self.db.query("SELECT project,conversation,name,shell,version,modified,COALESCE((SELECT text FROM entry WHERE conversation=p.conversation AND purpose='next' AND target='root'),''),COALESCE((SELECT body FROM turn t JOIN message m ON t.id=m.turn WHERE t.conversation=p.conversation AND role='user' ORDER BY t.seq DESC LIMIT 1),'') FROM project p WHERE owner=? ORDER BY modified DESC",&[json!(self.owner)])?;
+        let rows=self.db.query("SELECT project,conversation,name,shell,version,modified,COALESCE((SELECT text FROM entry WHERE conversation=p.conversation AND purpose='next' AND target='root'),''),COALESCE((SELECT body FROM turn t JOIN message m ON t.id=m.turn WHERE t.conversation=p.conversation AND role='user' ORDER BY t.seq ASC LIMIT 1),'') FROM project p WHERE owner=? ORDER BY modified DESC",&[json!(self.owner)])?;
         for r in rows {
             let project = uid(&r[0])?;
             let conversation = uid(&r[1])?;
@@ -244,6 +271,7 @@ impl Store {
                     first: string(&r[7])?,
                     queue: Vec::new(),
                     recent,
+                    pair: pair_state(&self.db, conversation, project)?,
                 },
             );
         }
@@ -316,6 +344,76 @@ impl Store {
                                 db.run("INSERT INTO message VALUES(?,?,?,?)",&[json!(Uuid::new_v4()),op.clone(),json!(role),json!(text)])?;
                             }
                         }
+                        Change::Reserve(intent)=>{
+                            let state=pair_state(db,uid(&conv)?,uid(&project)?)?;
+                            need(only(db,"SELECT shell FROM project WHERE conversation=?",&[conv.clone()])?==1
+                                && state.intent.is_none() && state.pending.is_none()
+                                && state.last_id==Some(intent.origin) && state.last.as_ref().is_some_and(|v|v["kind"]=="plan")
+                                && matches!(intent.mode.as_str(),"2d"|"2.5d"|"3d"),SCOPE)?;
+                            save_data(db,&conv,"materialize","intent",&json!(intent),&version)?;
+                        }
+                        Change::Joined{request,branch,settings,scene}=>{
+                            // 恢复时必须回读同一对根文档。标题相同或目录存在均不能证明工程归属。
+                            let intent=pair_state(db,uid(&conv)?,uid(&project)?)?.intent.ok_or(SCOPE)?;
+                            need(intent.request==*request && intent.settings==*settings && intent.scene==*scene && !branch.is_nil(),SCOPE)?;
+                            db.run("UPDATE project SET shell=0 WHERE project=? AND conversation=? AND shell=1",&[project.clone(),conv.clone()])?;
+                            changed(db)?;
+                            save_data(db,&conv,"materialize","bound",&json!([intent,branch]),&version)?;
+                            save_data(db,&conv,"materialize","intent",&Value::Null,&version)?;
+                        }
+                        Change::Answers(target,texts)=>{
+                            let state=pair_state(db,uid(&conv)?,uid(&project)?)?;
+                            need(state.pending.is_none()&&state.last_id==Some(*target)&&state.has_questions(),SCOPE)?;
+                            need(texts.len()<=4&&texts.iter().all(|s|text_limit(s).is_ok()),SCOPE)?;
+                            save_data(db,&conv,"answer",&target.to_string(),&json!(texts),&version)?;
+                        }
+                        Change::Grant(plan)=>{
+                            need(json!(plan.project)==project && json!(plan.conversation)==conv && cmd.version==plan.version,SCOPE)?;
+                            let state=pair_state(db,plan.conversation,plan.project)?;
+                            need(state.pending.is_none() && state.last_id==plan.previous,"STALE")?;
+                            let source=if plan.answering{json!(state.response()?)}else if plan.first {
+                                only(db,"SELECT m.body FROM turn t JOIN message m ON t.id=m.turn WHERE t.conversation=? AND t.seq=1 AND t.status='awaiting_grant' AND m.role='user'",&[conv.clone()])?
+                            }else{
+                                only(db,"SELECT text FROM entry WHERE conversation=? AND purpose='next' AND target='root'",&[conv.clone()])?
+                            };
+                            need(source==plan.input(),"STALE")?;
+                            if !plan.first && !plan.answering {save_next(db,&conv,"",&version)?;}
+                            save_data(db,&conv,"authorization",&plan.request.to_string(),&json!(plan),&version)?;
+                            save_data(db,&conv,"outbox","active",&json!(plan),&version)?;
+                            save_data(db,&conv,"failure","active",&Value::Null,&version)?;
+                        }
+                        Change::Finish(receipt)=>{
+                            let state=pair_state(db,uid(&conv)?,uid(&project)?)?;
+                            let p=state.pending.ok_or(SCOPE)?;
+                            receipt.check(&p)?;
+                            need(matches!(receipt.status.as_str(),"succeeded"|"failed"),SCOPE)?;
+                            save_data(db,&conv,"pair_receipt",&p.request.to_string(),&json!(receipt),&version)?;
+                            if receipt.status=="succeeded" {
+                                let body=receipt.body()?;
+                                let answer=pair::visible(&body);
+                                let base=json!(serde_json::to_string(&(p.conversation,receipt.result_hash()?)).map_err(|_|STORAGE)?);
+                                let turn=if p.first{
+                                    let id=only(db,"SELECT id FROM turn WHERE conversation=? AND seq=1 AND status='awaiting_grant'",&[conv.clone()])?;
+                                    db.run("UPDATE turn SET origin=?,status='readback',base=? WHERE id=? AND conversation=? AND status='awaiting_grant'",&[json!(p.request),base,id.clone(),conv.clone()])?;
+                                    changed(db)?;
+                                    id
+                                }else{
+                                    db.run("INSERT INTO turn VALUES(?,?,?,'readback',?,?)",&[op.clone(),conv.clone(),version.clone(),json!(p.request),base])?;
+                                    db.run("INSERT INTO message VALUES(?,?,'user',?)",&[json!(Uuid::new_v4()),op.clone(),json!(p.input())])?;
+                                    op.clone()
+                                };
+                                db.run("INSERT INTO message VALUES(?,?,'assistant',?)",&[json!(Uuid::new_v4()),turn,json!(answer)])?;
+                                save_data(db,&conv,"delivery","current",&json!([p.request,body]),&version)?;
+                            }else{
+                                // 失败后只恢复原文，绝不覆盖在途的新输入，不因联网自动重发。
+                                save_data(db,&conv,"failure","active",&json!(p.input()),&version)?;
+                                save_data(db,&conv,"invalid","active",&json!(receipt.output_tokens.is_some()),&version)?;
+                                if !p.first && !p.answering && only(db,"SELECT count(*) FROM entry WHERE conversation=? AND purpose='next' AND target='root' AND text<>''",&[conv.clone()])?==0{
+                                    save_next(db,&conv,p.input(),&version)?;
+                                }
+                            }
+                            save_data(db,&conv,"outbox","active",&Value::Null,&version)?;
+                        }
                         Change::Next(text)=>save_next(db,&conv,text,&version)?,
                         Change::Enqueue(text)=>{
                             text_limit(text)?;
@@ -352,4 +450,53 @@ fn changed(db: &Sqlite) -> Result<()> {
 fn save_next(db: &Sqlite, conv: &Value, text: &str, version: &Value) -> Result<()> {
     text_limit(text)?;
     db.run("INSERT INTO entry VALUES(?,?,'next','root',?,?) ON CONFLICT(conversation,purpose,target) DO UPDATE SET text=excluded.text,version=excluded.version",&[json!(Uuid::new_v4()),conv.clone(),json!(text),version.clone()])
+}
+
+// 主库的 entry 已有 (conversation,purpose,target) 唯一约束。旧版记录不需要重写。
+fn save_data(
+    db: &Sqlite,
+    conv: &Value,
+    purpose: &str,
+    target: &str,
+    data: &Value,
+    version: &Value,
+) -> Result<()> {
+    db.run("INSERT INTO entry VALUES(?,?,?,?,?,?) ON CONFLICT(conversation,purpose,target) DO UPDATE SET text=excluded.text,version=excluded.version",
+        &[json!(Uuid::new_v4()),conv.clone(),json!(purpose),json!(target),json!(data.to_string()),version.clone()])
+}
+fn pair_state(db: &Sqlite, conversation: Uuid, project: Uuid) -> Result<pair::State> {
+    let mut state = pair::State::default();
+    for row in db.query("SELECT purpose,text FROM entry WHERE conversation=? AND ((purpose IN ('outbox','failure','invalid') AND target='active') OR (purpose='delivery' AND target='current') OR (purpose='materialize' AND target='intent'))",&[json!(conversation)])?{
+        let raw=row[1].as_str().ok_or(STORAGE)?;
+        if raw=="null"{continue}
+        match row[0].as_str(){
+            Some("outbox")=>{
+                let p:pair::Plan=serde_json::from_str(raw).map_err(|_|STORAGE)?;
+                need(p.project==project&&p.conversation==conversation,SCOPE)?;
+                state.pending=Some(p);
+            },
+            Some("materialize")=>state.intent=Some(serde_json::from_str(raw).map_err(|_|STORAGE)?),
+            Some("invalid")=>state.invalid=raw=="true",
+            Some("failure")=>state.failed=Some(serde_json::from_str(raw).map_err(|_|STORAGE)?),
+            Some("delivery")=>{
+                let(id,body):(Uuid,Value)=serde_json::from_str(raw).map_err(|_|STORAGE)?;
+                state.last=Some(reply::parse(&body.to_string(),&[])?);
+                state.last_id=Some(id);
+            }
+            _=>return Err(STORAGE.into()),
+        }
+    }
+    if let Some(id) = state.last_id
+        && state.has_questions()
+    {
+        let replies = db.query(
+            "SELECT text FROM entry WHERE conversation=? AND purpose='answer' AND target=?",
+            &[json!(conversation), json!(id)],
+        )?;
+        if let [r] = replies.as_slice() {
+            state.answers =
+                serde_json::from_str(r[0].as_str().ok_or(STORAGE)?).map_err(|_| STORAGE)?;
+        }
+    }
+    Ok(state)
 }

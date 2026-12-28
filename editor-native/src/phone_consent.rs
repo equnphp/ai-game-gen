@@ -69,7 +69,16 @@ impl Editor {
                 }
             })
             .trim();
-        let route = self.consent_route(message);
+        let is_pair = self.phone.pair.target.is_some();
+        let route = if is_pair {
+            if self.phone.pair.grant.is_some() {
+                Route::Desktop
+            } else {
+                Route::Unconfirmed
+            }
+        } else {
+            self.consent_route(message)
+        };
         let desktop = route == Route::Desktop;
         if confirm {
             ui.ctx()
@@ -94,13 +103,52 @@ impl Editor {
             Stroke::new(1., LINE),
             egui::StrokeKind::Middle,
         );
-        let pairs = [
-            (s(1), s(if desktop { 5 } else { 13 })),
-            (s(2), s(6)),
-            (t(c, 31), s(7)),
-            (s(3), if desktop { s(8) } else { s(14) }),
-            (s(4), if desktop { "Coding Plan" } else { s(14) }),
-        ];
+        let pairs =
+            [
+                (s(1), s(if desktop { 5 } else { 13 })),
+                (
+                    s(2),
+                    if is_pair && self.phone.pair.grant.as_ref().is_some_and(|p| !p.first) {
+                        pc(c, 68)
+                    } else {
+                        s(6)
+                    },
+                ),
+                (
+                    t(c, 31),
+                    if is_pair
+                        && self.phone.pair.grant.as_ref().is_some_and(|p| {
+                            p.wire["items"].as_array().is_some_and(|a| !a.is_empty())
+                        })
+                    {
+                        pc(
+                            c,
+                            if self.phone.pair.grant.as_ref().is_some_and(|p| p.earlier) {
+                                74
+                            } else {
+                                55
+                            },
+                        )
+                    } else {
+                        s(7)
+                    },
+                ),
+                (
+                    s(3),
+                    if is_pair
+                        && self.phone.pair.grant.as_ref().is_some_and(|p| {
+                            p.wire["items"].as_array().is_some_and(|a| !a.is_empty())
+                        })
+                    {
+                        pc(c, 34)
+                    } else if desktop {
+                        s(8)
+                    } else {
+                        s(14)
+                    },
+                ),
+                (s(4), if desktop { "Coding Plan" } else { s(14) }),
+            ];
         for (i, (k, v)) in pairs.into_iter().enumerate() {
             let top = r.top() + if i == 4 { 194. } else { 2. + 45. * i as f32 };
             let key_width = if matches!(c.locale(), 1 | 2) {
@@ -157,6 +205,11 @@ impl Editor {
             Route::Invalid => s(20),
             Route::Unconfirmed => s(15),
         };
+        let warning = if is_pair && let Some(k) = self.phone.pair.error {
+            pc(c, k)
+        } else {
+            warning
+        };
         for (i, line) in [
             warning,
             t(c, 35),
@@ -190,6 +243,58 @@ impl Editor {
         if hit(ui, more, "expand-scope", caption, true) {
             self.phone.expanded = !self.phone.expanded;
         }
+        if is_pair {
+            let mut reset = None;
+            if let Some(p) = &self.phone.pair.grant {
+                if self
+                    .pair_item(p.project)
+                    .is_some_and(|i| i.recent.iter().any(|r| r.session == i.conversation))
+                {
+                    if button_row(
+                        ui,
+                        "toggle-history",
+                        pc(c, if p.included { 49 } else { 55 }),
+                        false,
+                        true,
+                    ) {
+                        reset = Some((p.project, p.first, !p.included, false));
+                    }
+                    if p.included
+                        && let Some(item) = self.pair_item(p.project)
+                    {
+                        let previous = crate::project_dialogue::pair::earlier_inputs(item);
+                        if !previous.is_empty() {
+                            paragraph(ui, pc(c, 75), 13., MUTED);
+                            for text in previous {
+                                paragraph(ui, text, 14., INK);
+                            }
+                            if button_row(
+                                ui,
+                                "earlier-inputs",
+                                pc(c, if p.earlier { 73 } else { 72 }),
+                                false,
+                                true,
+                            ) {
+                                reset = Some((p.project, p.first, true, !p.earlier));
+                            }
+                        }
+                    }
+                }
+                if self.phone.expanded {
+                    paragraph(ui, pc(c, 33), 13., INK);
+                    paragraph(ui, "OpenCode · GLM-5.3-Flash · 512 tokens", 13., MUTED);
+                    paragraph(ui, p.input(), 14., INK);
+                    for item in p.wire["items"].as_array().into_iter().flatten() {
+                        ui.separator();
+                        paragraph(ui, item["text"].as_str().unwrap_or_default(), 13., MUTED);
+                    }
+                }
+            }
+            if let Some((id, first, include, earlier)) = reset {
+                self.prepare_pair_scope(id, first, include, earlier);
+            }
+            return;
+        }
         if self.phone.expanded {
             paragraph(ui, if desktop { s(21) } else { s(15) }, 13., MUTED);
             if desktop {
@@ -211,7 +316,16 @@ impl Editor {
             .as_deref()
             .unwrap_or_default()
             .trim();
-        let route = self.consent_route(message);
+        let is_pair = self.phone.pair.target.is_some();
+        let route = if is_pair {
+            if self.phone.pair.grant.is_some() {
+                Route::Desktop
+            } else {
+                Route::Unconfirmed
+            }
+        } else {
+            self.consent_route(message)
+        };
         let desktop = route == Route::Desktop;
         let (actions, _) = ui.allocate_exact_size(vec2(w, 62.), Sense::hover());
         rule(ui, rect(actions.left() - 20., actions.top(), w + 40., 0.));
@@ -227,6 +341,23 @@ impl Editor {
             w - defer.width() - 6.,
             48.,
         );
+        if is_pair {
+            if button(ui, defer, "pair-defer", t(c, 32), false, true) {
+                ui.close();
+            }
+            if button(
+                ui,
+                send,
+                "pair-send",
+                t(c, if desktop { 33 } else { 58 }),
+                true,
+                self.phone.storage.as_ref().is_some_and(Client::idle) && !self.busy,
+            ) && self.authorize_pair()
+            {
+                ui.close();
+            }
+            return;
+        }
         let enabled = desktop
             && !self.view.read_only
             && self.phone.storage.as_ref().is_none_or(|s| s.idle())

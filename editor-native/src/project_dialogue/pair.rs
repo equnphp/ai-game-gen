@@ -1,0 +1,619 @@
+//! 配对调试通道。只在本机私有目录交换数据，凭据由配对电脑上的官方客户端保管。
+use super::{Item, reply};
+use crate::job_store::{Result, digest, need, now, uuid_text};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const PROTO: &str = "gg-project-dialogue-pair/1";
+const TASK: &str = include_str!("task.txt");
+pub(crate) const MODEL: &str = "zhipuai-coding-plan/glm-5.3-flash";
+const BAD: &str = "DIALOGUE_RECEIPT";
+const EXPIRED: &str = "DIALOGUE_EXPIRED";
+const OFF: &str = "DIALOGUE_UNAVAILABLE";
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Offer {
+    schema: String,
+    pub offer_id: Uuid,
+    challenge: Uuid,
+    peer_id: Uuid,
+    model: String,
+    task_hash: String,
+    reply_schema_hash: String,
+    expires_at_unix_ms: i64,
+}
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Plan {
+    pub project: Uuid,
+    pub conversation: Uuid,
+    pub version: i64,
+    pub offer: Offer,
+    pub request: Uuid,
+    pub call: Uuid,
+    pub previous: Option<Uuid>,
+    pub first: bool,
+    pub answering: bool,
+    pub included: bool,
+    #[serde(default)]
+    pub earlier: bool,
+    pub wire: Value,
+    pub basis: Value,
+    pub plan: Value,
+    pub grant: Uuid,
+}
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Receipt {
+    schema: String,
+    offer_id: Uuid,
+    challenge: Uuid,
+    peer_id: Uuid,
+    start_request_id: Uuid,
+    model_call_id: Uuid,
+    plan_hash: String,
+    payload_hash: String,
+    task_id: Uuid,
+    pub status: String,
+    provider_id: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    reply: Option<String>,
+    result_hash: Option<String>,
+}
+/// 建档意图独立于模型授权。只有用户确认维度后才分配，且只派发一次。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Intent {
+    pub origin: Uuid,
+    pub request: Uuid,
+    pub settings: Uuid,
+    pub scene: Uuid,
+    pub mode: String,
+}
+#[derive(Debug, Clone, Default)]
+pub(crate) struct State {
+    pub intent: Option<Intent>,
+    pub answers: Vec<String>,
+    pub pending: Option<Plan>,
+    pub last: Option<Value>,
+    pub last_id: Option<Uuid>,
+    pub failed: Option<String>,
+    pub invalid: bool,
+}
+fn read_private<T: serde::de::DeserializeOwned>(path: &Path, cap: u64) -> Result<T> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| OFF)?;
+    let meta = file.metadata().map_err(|_| OFF)?;
+    need(
+        meta.is_file() && meta.nlink() == 1 && meta.len() <= cap,
+        BAD,
+    )?;
+    let mut buf = Vec::new();
+    file.take(cap + 1).read_to_end(&mut buf).map_err(|_| OFF)?;
+    need(buf.len() <= cap as usize, BAD)?;
+    serde_json::from_slice(&buf).map_err(|_| BAD.to_owned())
+}
+pub(crate) fn hash(v: &Value) -> String {
+    // 项目 serde_json 可能开启 preserve_order，统一按 UTF-8 键序重排。
+    let mut v = v.clone();
+    v.sort_all_objects();
+    // 传输规范要求控制字符统一使用六字节转义；普通反斜杠对必须保持字面值。
+    let mut out = String::new();
+    let data = v.to_string();
+    let mut chars = data.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let esc = chars.next().expect("JSON 转义");
+        match esc {
+            'n' => out.push_str(r"\u000a"),
+            'r' => out.push_str(r"\u000d"),
+            't' => out.push_str(r"\u0009"),
+            'b' => out.push_str(r"\u0008"),
+            'f' => out.push_str(r"\u000c"),
+            _ => {
+                out.push(ch);
+                out.push(esc);
+            }
+        }
+    }
+    digest(out.as_bytes())
+}
+fn limit() -> Value {
+    json!({"maxCalls":1,"maxInputTokens":32768,"maxOutputTokens":512,"timeoutMs":95000,"billingMode":"coding_plan","maxExtraChargeMinor":0,"currency":null})
+}
+fn files(projects: &Path) -> Result<&Path> {
+    projects.parent().ok_or_else(|| OFF.into())
+}
+pub(crate) fn offer(projects: &Path) -> Result<Offer> {
+    let item: Offer = read_private(&files(projects)?.join("dialogue.offer"), 4096)?;
+    item.check(now())?;
+    Ok(item)
+}
+impl Offer {
+    fn check(&self, time: i64) -> Result<()> {
+        need(
+            self.schema == PROTO
+                && self.model == MODEL
+                && self.reply_schema_hash == reply::SCHEMA_HASH
+                && self.task_hash == digest(TASK.as_bytes())
+                && [self.offer_id, self.peer_id, self.challenge]
+                    .iter()
+                    .all(|id| uuid_text(&id.to_string())),
+            OFF,
+        )?;
+        need(
+            self.expires_at_unix_ms > time + 95000 && self.expires_at_unix_ms <= time + 600000,
+            EXPIRED,
+        )
+    }
+}
+fn safe(text: &str) -> Result<()> {
+    let lower = text.to_ascii_lowercase();
+    need(
+        !text.trim().is_empty()
+            && !text
+                .chars()
+                .any(|x| x.is_control() && !matches!(x, '\n' | '\r' | '\t'))
+            && ![
+                "://",
+                "{file:",
+                "{env:",
+                "api_key",
+                "api-key",
+                "apikey",
+                "authorization:",
+                "access_token",
+                "bearer ",
+                "sk-",
+                "ghp_",
+                "密钥",
+                "密码",
+                "@",
+                "/data/",
+                "/home/",
+                "/users/",
+                "/storage/",
+                "/sdcard/",
+                "/mnt/",
+                "localhost",
+                "127.0.",
+                "192.168.",
+                "10.0.",
+                "::1",
+                "\\",
+                ":/",
+            ]
+            .iter()
+            .any(|s| lower.contains(s))
+            && !text
+                .split(|c: char| !c.is_ascii_digit() && c != '.')
+                .any(|part| part.parse::<std::net::Ipv4Addr>().is_ok()),
+        "DIALOGUE_PRIVATE",
+    )
+}
+// 仅经本轮明确勾选引用已核实的首句和回答，不纳入当时模型的未采用建议。
+pub fn earlier_inputs(item: &Item) -> Vec<&str> {
+    let mut inputs: Vec<_> = item
+        .recent
+        .iter()
+        .rev()
+        .filter(|r| r.session == item.conversation)
+        .skip(4)
+        .filter(|r| r.decision)
+        .map(|r| r.user.as_str())
+        .collect();
+    inputs.reverse();
+    inputs
+}
+fn wire(item: &Item, input: &str, include: bool, earlier: bool) -> Result<Value> {
+    safe(input)?;
+    let mut items = Vec::new();
+    // 旧服务会话只读展示。仅使用本项目、本配对协议已经核实的最近四轮。
+    let history: Vec<_> = item
+        .recent
+        .iter()
+        .rev()
+        .filter(|r| r.session == item.conversation)
+        .take(4)
+        .collect();
+    if earlier {
+        need(include, "SCOPE_CHANGED")?;
+        for text in earlier_inputs(item) {
+            safe(text)?;
+            items.push(json!({"ref":format!("r{}",items.len()+1),"category":"text","kind":"user","text":text,"contentHash":digest(text.as_bytes())}));
+        }
+    }
+    if include {
+        for r in history.into_iter().rev() {
+            for (kind, text) in [("user", &r.user), ("assistant", &r.answer)] {
+                safe(text)?;
+                items.push(json!({"ref":format!("r{}",items.len()+1),"category":"text","kind":kind,"text":text,"contentHash":digest(text.as_bytes())}));
+            }
+        }
+    }
+    let mut w = json!({"schema":"gg-project-dialogue-input/1","purpose":"authoring","taskVersion":"dialogue/1","input":input,"items":items,"replyKind":"dialogue","replySchemaHash":reply::SCHEMA_HASH});
+    w.sort_all_objects();
+    need(
+        w.to_string().len() + TASK.len() + w.to_string().matches('\\').count() * 4 <= 28000,
+        "DIALOGUE_SIZE",
+    )?;
+    Ok(w)
+}
+impl State {
+    pub fn has_questions(&self) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|v| v["kind"] == "clarification")
+    }
+    pub fn response(&self) -> Result<String> {
+        let questions = self
+            .last
+            .as_ref()
+            .and_then(|v| v["questions"].as_array())
+            .ok_or(BAD)?;
+        need(questions.len() == self.answers.len(), BAD)?;
+        let mut lines = Vec::new();
+        for (q, a) in questions.iter().zip(&self.answers) {
+            if a.trim().is_empty() {
+                need(q["required"] == false, BAD)?;
+                continue;
+            }
+            need(
+                q["allowFree"] == true
+                    || q["choices"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|x| x["label"] == *a)),
+                BAD,
+            )?;
+            lines.push(if questions.len() == 1 {
+                a.clone()
+            } else {
+                format!("{} {}", q["prompt"].as_str().ok_or(BAD)?, a)
+            });
+        }
+        need(!lines.is_empty(), BAD)?;
+        Ok(lines.join("\n"))
+    }
+}
+impl Plan {
+    pub fn prepare(
+        item: &Item,
+        basis: Value,
+        offer: Offer,
+        first: bool,
+        include: bool,
+        earlier: bool,
+    ) -> Result<Self> {
+        let time = now();
+        offer.check(time)?;
+        need(
+            item.pair.pending.is_none() && (!first || item.shell && item.recent.is_empty()),
+            "DIALOGUE_BUSY",
+        )?;
+        let answering = !first && item.pair.has_questions();
+        let response = if answering {
+            item.pair.response()?
+        } else {
+            String::new()
+        };
+        let input = if first {
+            &item.first
+        } else if answering {
+            &response
+        } else {
+            &item.draft
+        };
+        let wire = wire(item, input, include, earlier)?;
+        let request = Uuid::new_v4();
+        let call = Uuid::new_v4();
+        let scope = json!({"purpose":"authoring","model":MODEL,"outbound":wire,"channel":"pairedDesktop","excludes":["assets","attachments","screenshots","structure"]});
+        let plan = json!({"schema":"gg-project-dialogue-plan/1","planId":Uuid::new_v4(),"projectId":item.project,"conversationId":item.conversation,
+            "turnId":Uuid::new_v4(),"stageId":Uuid::new_v4(),"startRequestId":request,"modelCallId":call,
+            "contextHash":hash(&json!([item.conversation,item.version,item.pair.last_id,&basis,&wire])),"baseHash":hash(&basis),
+            "sourceHash":hash(&json!(&offer)),"scopeHash":hash(&scope),"payloadHash":hash(&wire),"taskHash":offer.task_hash,
+            "replySchemaHash":reply::SCHEMA_HASH,"limit":limit(),"expiresAtUnixMs":offer.expires_at_unix_ms});
+        Ok(Self {
+            project: item.project,
+            conversation: item.conversation,
+            version: item.version,
+            offer,
+            request,
+            call,
+            previous: item.pair.last_id,
+            first,
+            answering,
+            included: include,
+            earlier,
+            wire,
+            basis,
+            plan,
+            grant: Uuid::new_v4(),
+        })
+    }
+    pub fn input(&self) -> &str {
+        self.wire["input"].as_str().unwrap_or_default()
+    }
+    pub fn check(&self, item: &Item, basis: &Value, projects: &Path) -> Result<()> {
+        need(
+            self.project == item.project
+                && self.conversation == item.conversation
+                && self.version == item.version
+                && self.basis == *basis
+                && self.previous == item.pair.last_id
+                && item.pair.pending.is_none(),
+            "SCOPE_CHANGED",
+        )?;
+        need(
+            self.offer == offer(projects)?
+                && now() + 85000 < self.plan["expiresAtUnixMs"].as_i64().unwrap_or_default(),
+            EXPIRED,
+        )?;
+        let response = if self.answering {
+            item.pair.response()?
+        } else {
+            String::new()
+        };
+        let text = if self.first {
+            &item.first
+        } else if self.answering {
+            &response
+        } else {
+            &item.draft
+        };
+        need(
+            wire(item, text, self.included, self.earlier)? == self.wire,
+            "SCOPE_CHANGED",
+        )
+    }
+    fn dir(&self, projects: &Path) -> Result<PathBuf> {
+        Ok(files(projects)?.join(format!("dialogue-{}", self.offer.offer_id)))
+    }
+    pub fn publish(&self, projects: &Path) -> Result<()> {
+        // 只在本机授权和原号事务落盘后执行一次。新建独占目录，绝不覆盖已有启动号。
+        need(
+            self.offer == offer(projects)?
+                && now() + 85000 < self.plan["expiresAtUnixMs"].as_i64().unwrap_or_default(),
+            EXPIRED,
+        )?;
+        let path = self.dir(projects)?;
+        let request = json!({"schema":PROTO,"offerId":self.offer.offer_id,"challenge":self.offer.challenge,
+          "startRequestId":self.request,"modelCallId":self.call,"planHash":hash(&self.plan),"payloadHash":hash(&self.wire),
+          "taskHash":self.offer.task_hash,"replySchemaHash":reply::SCHEMA_HASH,"limit":limit(),"expiresAtUnixMs":self.plan["expiresAtUnixMs"],"wire":self.wire});
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|_| OFF)?;
+        let tmp = path.join("start.pending");
+        let mut f = fs::OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|_| OFF)?;
+        f.write_all(request.to_string().as_bytes())
+            .and_then(|_| f.sync_all())
+            .and_then(|_| fs::rename(tmp, path.join("start.json")))
+            .map_err(|_| OFF.to_owned())
+    }
+    pub fn read(&self, projects: &Path) -> Result<Receipt> {
+        let dir = self.dir(projects)?;
+        need(fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()), OFF)?;
+        let r: Receipt = read_private(&dir.join("receipt.json"), 262144)?;
+        r.check(self)?;
+        Ok(r)
+    }
+}
+impl Receipt {
+    pub fn check(&self, p: &Plan) -> Result<()> {
+        need(
+            self.schema == PROTO
+                && self.offer_id == p.offer.offer_id
+                && self.peer_id == p.offer.peer_id
+                && self.challenge == p.offer.challenge
+                && self.start_request_id == p.request
+                && self.model_call_id == p.call
+                && self.payload_hash == hash(&p.wire)
+                && self.plan_hash == hash(&p.plan)
+                && uuid_text(&self.task_id.to_string())
+                && matches!(
+                    self.status.as_str(),
+                    "accepted" | "succeeded" | "failed" | "unknown"
+                ),
+            BAD,
+        )?;
+        if self.status == "succeeded" {
+            let raw = self.reply.as_deref().ok_or(BAD)?;
+            need(
+                self.result_hash.as_ref() == Some(&digest(raw.as_bytes()))
+                    && self.input_tokens.is_some_and(|n| (1..=32768).contains(&n))
+                    && self.output_tokens.is_some_and(|n| (1..=512).contains(&n))
+                    && self
+                        .provider_id
+                        .as_ref()
+                        .is_some_and(|id| id.starts_with("msg_") && id.len() <= 256),
+                BAD,
+            )?;
+            self.body()?;
+        } else {
+            need(self.reply.is_none() && self.result_hash.is_none(), BAD)?;
+        }
+        Ok(())
+    }
+    pub(super) fn archived(&self, request: Uuid, text: &str) -> Result<Value> {
+        need(
+            self.status == "succeeded" && self.start_request_id == request && self.schema == PROTO,
+            BAD,
+        )?;
+        let body = self.body()?;
+        need(
+            self.result_hash()? == digest(self.reply.as_deref().ok_or(BAD)?.as_bytes())
+                && visible(&body) == text,
+            BAD,
+        )?;
+        Ok(body)
+    }
+    pub fn body(&self) -> Result<Value> {
+        reply::parse(self.reply.as_deref().ok_or(BAD)?, &[])
+    }
+    pub fn result_hash(&self) -> Result<String> {
+        self.result_hash.clone().ok_or_else(|| BAD.into())
+    }
+}
+pub fn visible(body: &Value) -> String {
+    let mut text = body["text"].as_str().unwrap_or_default().to_owned();
+    for q in body["questions"].as_array().into_iter().flatten() {
+        text.push_str(&format!("\n{}", q["prompt"].as_str().unwrap_or_default()));
+        for c in q["choices"].as_array().into_iter().flatten() {
+            text.push_str(&format!(" · {}", c["label"].as_str().unwrap_or_default()));
+        }
+    }
+    for s in body["stages"].as_array().into_iter().flatten() {
+        text.push_str(&format!(
+            "\n{} · {}",
+            s["title"].as_str().unwrap_or_default(),
+            s["summary"].as_str().unwrap_or_default()
+        ));
+    }
+    text
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+    use crate::project_dialogue::Record;
+    fn item() -> Item {
+        Item {
+            project: Uuid::new_v4(),
+            conversation: Uuid::new_v4(),
+            name: "项目".into(),
+            shell: true,
+            version: 1,
+            modified: 0,
+            draft: "新问题".into(),
+            first: "第一句".into(),
+            queue: vec![],
+            recent: vec![],
+            pair: State::default(),
+        }
+    }
+    fn offer() -> Offer {
+        Offer {
+            schema: PROTO.into(),
+            offer_id: Uuid::new_v4(),
+            challenge: Uuid::new_v4(),
+            peer_id: Uuid::new_v4(),
+            model: MODEL.into(),
+            task_hash: digest(TASK.as_bytes()),
+            reply_schema_hash: reply::SCHEMA_HASH.into(),
+            expires_at_unix_ms: now() + 480000,
+        }
+    }
+    #[test]
+    fn history_is_scoped_ordered_and_optional() {
+        let mut i = item();
+        for n in 0..7 {
+            i.recent.push(Record {
+                request: Uuid::new_v4(),
+                session: if n == 5 {
+                    Uuid::new_v4()
+                } else {
+                    i.conversation
+                },
+                hash: digest(b"a"),
+                user: format!("问题{n}"),
+                answer: format!("答复{n}"),
+                delivery: None,
+                context: vec![],
+                decision: false,
+            });
+        }
+        let fields = wire(&i, "接下来", true, false).unwrap();
+        let a = fields["items"].as_array().unwrap();
+        assert_eq!(a.len(), 8);
+        i.recent[0].decision = true;
+        let extended = wire(&i, "接下来", true, true).unwrap();
+        assert_eq!(extended["items"][0]["text"], "问题0");
+        assert_eq!(extended["items"].as_array().unwrap().len(), 9);
+        assert!(wire(&i, "接下来", false, true).is_err());
+        assert_eq!(a[0]["text"], "问题2");
+        assert_eq!(a[7]["text"], "答复6");
+        assert!(a.iter().all(|v| !v["text"].as_str().unwrap().contains('5')));
+        assert_eq!(
+            wire(&i, "接下来", false, false).unwrap()["items"],
+            json!([])
+        );
+    }
+    #[test]
+    fn archive_requires_original_receipt_and_matching_message() {
+        let i = item();
+        let plan = Plan::prepare(
+            &i,
+            json!({"projectId":i.project}),
+            offer(),
+            true,
+            true,
+            false,
+        )
+        .unwrap();
+        let raw = json!({"schema":"gg-project-dialogue-reply/1","kind":"discussion","text":"答复"})
+            .to_string();
+        let mut receipt:Receipt=serde_json::from_value(json!({
+            "schema":PROTO,"offerId":plan.offer.offer_id,"peerId":plan.offer.peer_id,"challenge":plan.offer.challenge,
+            "startRequestId":plan.request,"modelCallId":plan.call,"taskId":Uuid::new_v4(),"planHash":hash(&plan.plan),
+            "payloadHash":hash(&plan.wire),"status":"succeeded","providerId":"msg_reply","inputTokens":217,
+            "outputTokens":104,"reply":raw,"resultHash":digest(raw.as_bytes())
+        })).unwrap();
+        receipt.check(&plan).unwrap();
+        receipt.archived(plan.request, "答复").unwrap();
+        assert!(receipt.archived(Uuid::new_v4(), "答复").is_err());
+        assert!(receipt.archived(plan.request, "另一句").is_err());
+        receipt.output_tokens = Some(513);
+        assert!(receipt.check(&plan).is_err());
+        receipt.output_tokens = Some(512);
+        receipt.result_hash = Some(digest(b"bad"));
+        assert!(receipt.check(&plan).is_err());
+    }
+    #[test]
+    fn questions_require_all_required_answers_and_respect_free_text() {
+        let mut i = item();
+        i.pair.last = Some(json!({"kind":"clarification","questions":[
+            {"prompt":"哪个方向","required":true,"allowFree":false,"choices":[{"label":"左"}]},
+            {"prompt":"还有呢","required":false,"allowFree":true}]}));
+        for bad in ["右", ""] {
+            i.pair.answers = vec![bad.into(), "补充".into()];
+            assert!(i.pair.response().is_err());
+        }
+        i.pair.answers = vec!["左".into(), "补充".into()];
+        assert_eq!(i.pair.response().unwrap(), "哪个方向 左\n还有呢 补充");
+        assert!(wire(&i, "/data/private", true, false).is_err());
+    }
+    #[test]
+    fn offer_expiry_and_scope_change_prevent_publication() {
+        let mut i = item();
+        let mut expired = offer();
+        expired.expires_at_unix_ms = now() + 2000;
+        assert!(Plan::prepare(&i, json!({}), expired, true, true, false).is_err());
+        let plan = Plan::prepare(&i, json!({}), offer(), true, true, false).unwrap();
+        i.version += 1;
+        assert_eq!(
+            plan.check(&i, &json!({}), Path::new("unused")).unwrap_err(),
+            "SCOPE_CHANGED"
+        );
+        assert_eq!(hash(&json!("一\n二")), digest("\"一\\u000a二\"".as_bytes()));
+    }
+}

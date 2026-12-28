@@ -1,5 +1,7 @@
 //! Android 项目对话的单写入口。界面只能看到提交后的索引，不能直接取得数据库句柄。
 pub(crate) mod history;
+pub(crate) mod pair;
+pub(crate) mod reply;
 mod store;
 use crate::{core_host::CoreHost, job_store::Result};
 use history::{Page, Query, Reading};
@@ -26,6 +28,13 @@ pub(crate) struct Record {
     pub hash: String,
     pub user: String,
     pub answer: String,
+    // 只读投影从当时的原请求回执恢复，不参与旧命令指纹，也不恢复采用权限。
+    #[serde(skip)]
+    pub delivery: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub context: Vec<String>,
+    #[serde(skip)]
+    pub decision: bool,
 }
 pub(crate) struct Item {
     pub project: Uuid,
@@ -38,16 +47,38 @@ pub(crate) struct Item {
     pub first: String,
     pub queue: Vec<(Uuid, String)>,
     pub recent: Vec<Record>,
+    pub pair: pair::State,
 }
 #[derive(Serialize, Clone, Debug)]
 pub(crate) enum Change {
-    First { id: Uuid, text: String },
-    Create { draft: Uuid, title: String },
-    Bind { name: String },
+    First {
+        id: Uuid,
+        text: String,
+    },
+    Create {
+        draft: Uuid,
+        title: String,
+    },
+    Bind {
+        name: String,
+    },
+    Reserve(pair::Intent),
+    Joined {
+        request: Uuid,
+        branch: Uuid,
+        settings: Uuid,
+        scene: Uuid,
+    },
     Next(String),
     Record(Record),
+    Answers(Uuid, Vec<String>),
+    Grant(pair::Plan),
+    Finish(pair::Receipt),
     Enqueue(String),
-    Remove { item: Uuid, edit: bool },
+    Remove {
+        item: Uuid,
+        edit: bool,
+    },
 }
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct Command {
@@ -110,6 +141,23 @@ pub(crate) struct Client {
     pub loaded: bool,
 }
 impl Client {
+    #[cfg(test)]
+    pub(crate) fn for_render(item: Item) -> Self {
+        let mut index = Index::default();
+        index.items.insert(item.project, item);
+        Self {
+            index,
+            input: None,
+            reading: None,
+            page: None,
+            page_error: false,
+            updates: mpsc::channel().1,
+            worker: None,
+            active: None,
+            error: None,
+            loaded: true,
+        }
+    }
     pub fn start(ctx: egui::Context, projects: PathBuf) -> Self {
         // getNoBackupFilesDir 只取应用 Context 路径，不连接模型或启动 Binder 服务。
         let root = crate::android_entry::opencode_host().and_then(|host| host.scope_root());
@@ -159,6 +207,13 @@ impl Client {
                     }
                     let db = store.as_ref().ok_or(STORAGE)?;
                     db.apply(&cmd)?;
+                    // 落库后才交出这一单。进程重启仅按原号读回，不从已保存的授权重新派发。
+                    if let Change::Grant(p) = &cmd.change {
+                        if p.publish(&projects).is_err() {
+                            // 目录创建与原子改名失败可能有同号的既有请求，不能补发第二份。
+                            eprintln!("DIALOGUE_CHECK_ORIGINAL");
+                        }
+                    }
                     db.load()
                 })();
                 if results.send(result).is_err() {

@@ -14,6 +14,13 @@ mod context;
 mod flow_copy;
 #[path = "phone_local.rs"]
 mod local;
+#[path = "phone_pair_copy.rs"]
+mod pair_copy;
+#[path = "phone_pair.rs"]
+mod pair_ui;
+fn pc(c: CopyBook, key: usize) -> &'static str {
+    pair_copy::PAIR[key][c.locale()]
+}
 fn flow(c: CopyBook, k: usize) -> &'static str {
     flow_copy::FLOW[k][c.locale()]
 }
@@ -55,6 +62,8 @@ enum Sheet {
     Confirm,
     Detail,
     History,
+    Answer,
+    Plan,
 }
 
 #[derive(Default)]
@@ -67,6 +76,7 @@ pub(super) struct Phone {
     creating: bool,
     start_error: bool,
     storage: Option<Client>,
+    pair: pair_ui::UiState,
     pub(super) local_project: Option<Uuid>,
     // 未获提交回执前的输入必须保留，与已经确认的投影分开。
     creating_local: bool,
@@ -93,6 +103,9 @@ impl Phone {
         {
             self.input = msg;
         }
+        self.pair.target = None;
+        self.pair.grant = None;
+        self.pair.error = None;
         self.sheet = Sheet::None;
         self.expanded = false;
     }
@@ -105,6 +118,7 @@ impl Phone {
             if self.can_leave() {
                 self.edited = None;
                 self.local_project = None;
+                self.pair = Default::default();
                 self.input.clear();
             }
             return true;
@@ -196,6 +210,7 @@ impl Phone {
             }
             // 前一个工程尚未保存的标记不能给后一个工程排写入。
             self.edited = None;
+            self.pair = Default::default();
             self.current = id.map(str::to_owned);
             self.input = id
                 .and_then(|key| self.drafts.remove(key))

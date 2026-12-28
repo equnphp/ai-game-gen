@@ -100,8 +100,12 @@ fn render_dialogue() {
         .insert("1".into(), "把第二关的入口挪到左侧".into());
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = egui_wgpu::Renderer::new(&device, format, Default::default());
-    for number in 1..=8 {
-        let (width, height) = if number < 7 { (780, 1584) } else { (1584, 780) };
+    for number in 1..=10 {
+        let (width, height) = if matches!(number, 7 | 8) {
+            (1584, 780)
+        } else {
+            (780, 1584)
+        };
         let size = wgpu::Extent3d {
             width,
             height,
@@ -146,6 +150,52 @@ fn render_dialogue() {
                 },
             ];
         }
+        if number >= 9 {
+            use crate::project_dialogue::{Item, Record, pair};
+            use serde_json::json;
+            let project = Uuid::new_v4();
+            let conversation = Uuid::new_v4();
+            let request = Uuid::new_v4();
+            let q = json!({"schema":"gg-project-dialogue-reply/1","kind":"clarification",
+                "text":"训练关的基本设置已经定好。敌人什么时候开始追击，需要你来定。",
+                "questions":[{"key":"q","prompt":"敌人发现玩家后，该怎么行动？","reason":"确认警戒行为",
+                    "impact":"影响追击时机","required":true,"allowFree":true,
+                    "choices":[{"key":"a","label":"立即追击"},{"key":"b","label":"先警戒，再追击"}],
+                    "suggestedChoice":"b","blockedStages":[]} ]});
+            let record = Record {
+                request,
+                session: conversation,
+                hash: pair::hash(&q),
+                user: app.phone.first.clone(),
+                answer: pair::visible(&q),
+                delivery: Some(q.clone()),
+                context: vec![],
+                decision: false,
+            };
+            let mut pair = pair::State::default();
+            pair.last = Some(q);
+            pair.last_id = Some(request);
+            pair.answers = vec!["先举枪警告，继续开火才追击。".into()];
+            app.phone.storage = Some(Client::for_render(Item {
+                project,
+                conversation,
+                name: "砂城暗影".into(),
+                shell: true,
+                version: 4,
+                modified: 0,
+                draft: String::new(),
+                first: record.user.clone(),
+                queue: vec![],
+                recent: vec![record],
+                pair,
+            }));
+            app.phone.select_local(project);
+            app.phone.pair.answers = vec!["先举枪警告，继续开火才追击。".into()];
+            app.phone.pair.answer_id = Some(request);
+            if number == 9 {
+                app.phone.sheet = Sheet::Answer;
+            }
+        }
         for frame in 0..4 {
             let mut raw = egui::RawInput {
                 screen_rect: Some(rect(0., 0., width as f32 / 2., height as f32 / 2.)),
@@ -158,7 +208,9 @@ fn render_dialogue() {
                 .native_pixels_per_point = Some(2.);
             let out = ctx.run_pass(raw, |ctx| {
                 ctx.root_ui(|ui| {
-                    if number < 5 {
+                    if number >= 9 {
+                        app.phone_local(ui)
+                    } else if number < 5 {
                         app.phone_projects(ui)
                     } else {
                         app.phone_conversation(ui)
@@ -324,6 +376,7 @@ fn history_cursor_keeps_its_project_and_ceiling() {
         first: String::new(),
         queue: vec![],
         recent: vec![],
+        pair: Default::default(),
     };
     let mut page = Page {
         key: Query::latest(&item),

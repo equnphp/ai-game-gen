@@ -85,6 +85,8 @@ pub enum Action {
     },
     Refresh,
     Create(String, AuthoringMode),
+    #[cfg(target_os="android")]
+    CreateReserved(String, AuthoringMode, [Uuid; 4]),
     Open(String, bool),
     Close,
     Select(String),
@@ -189,6 +191,8 @@ pub struct Snapshot {
     pub more_projects: bool,
     pub project_id: Option<String>,
     pub isometric: bool,
+    #[cfg(target_os="android")]
+    pub root_identity: Option<(Uuid, Uuid)>,
     pub branch_id: Option<String>,
     pub name: String,
     pub head: String,
@@ -262,6 +266,12 @@ impl Snapshot {
         let info = request(host, "project.read", Some(id), None, json!({}))?;
         self.name = string(&info, "name")?;
         self.isometric = info["authoringMode"] == "2.5d";
+        #[cfg(target_os="android")]
+        {
+            let roots = &info["rootDocuments"];
+            let id = |k: &str| roots[k].as_str().and_then(|s| Uuid::parse_str(s).ok());
+            self.root_identity = id("settingsId").zip(id("defaultSceneId"));
+        }
         let next_head = string(&info, "headRevision")?;
         if self.head!=next_head {self.assets=None;}
         self.head=next_head;
@@ -392,6 +402,35 @@ impl Snapshot {
             });
         }
         self.more_projects = self.projects.len() < self.folders.len();
+    }
+    fn create(&mut self, host: &mut CoreHost, name: String, mode: AuthoringMode,
+              [project_id, settings, scene, request_id]: [Uuid; 4]) -> Result<(), String> {
+        // 用户确认空白场景后才建档；能力未确认的空间不提交创建请求。
+        match &self.create_modes {
+            Some(modes) if !modes[mode.index()].available => {
+                return Err("当前版本无法新建此类型的工程".into());
+            }
+            None if mode != AuthoringMode::Flat => {
+                return Err("当前版本无法新建此类型的工程".into());
+            }
+            _ => {}
+        }
+        let project = project_id.to_string();
+        let directory = format!("{project}.ggproject");
+        let mut params = json!({"projectId":project,"name":name,
+            "directory":directory,"settingsId":settings.to_string(),"defaultSceneId":scene.to_string()});
+        // 2D 沿用旧请求字节；其他空间才带 authoringMode，交给支持该字段的 Core 处理。
+        if mode != AuthoringMode::Flat {
+            params["authoringMode"] = json!(mode.key());
+        }
+        let reply = gamegen_editor_native::request_with_id(host, request_id, "project.create", None, None, params)?;
+        if reply["projectId"]!=project || reply["settingsId"]!=settings.to_string() || reply["defaultSceneId"]!=scene.to_string() {
+            return Err("CORE_CONTRACT_VIOLATION".into());
+        }
+        self.directory = directory;
+        self.project_id = Some(string(&reply, "projectId")?);
+        self.branch_id = Some(string(&reply, "branchId")?);
+        Ok(())
     }
     fn apply(
         &mut self,
@@ -754,29 +793,14 @@ impl Snapshot {
                 let revision = crate::map_adoption::adopt(host, &scope, &draft)?;
                 return Ok(format!("独立逻辑地图已采用到修订 {revision}"));
             }
-            Action::Create(name, mode) => {
-                // 用户确认空白场景后才建档；能力未确认的空间不提交创建请求。
-                match &self.create_modes {
-                    Some(modes) if !modes[mode.index()].available => {
-                        return Err("当前版本无法新建此类型的工程".into());
-                    }
-                    None if mode != AuthoringMode::Flat => {
-                        return Err("当前版本无法新建此类型的工程".into());
-                    }
-                    _ => {}
+            Action::Create(name, mode) => self.create(host, name, mode, std::array::from_fn(|_| Uuid::new_v4()))?,
+            #[cfg(target_os="android")]
+            Action::CreateReserved(name, mode, ids) => {
+                // 启动号和三个对象身份已由主对话事务锁定，恢复时不另建目录。
+                if self.project_id.is_some() || root.join(format!("{}.ggproject",ids[0])).try_exists().unwrap_or(true) {
+                    return Err("DIALOGUE_SCOPE".into());
                 }
-                let project = Uuid::new_v4().to_string();
-                let directory = format!("{project}.ggproject");
-                let mut params = json!({"projectId":project,"name":name,
-                    "directory":directory,"settingsId":Uuid::new_v4().to_string(),"defaultSceneId":Uuid::new_v4().to_string()});
-                // 2D 沿用旧请求字节；其他空间才带 authoringMode，交给支持该字段的 Core 处理。
-                if mode != AuthoringMode::Flat {
-                    params["authoringMode"] = json!(mode.key());
-                }
-                let reply = request(host, "project.create", None, None, params)?;
-                self.directory = directory;
-                self.project_id = Some(string(&reply, "projectId")?);
-                self.branch_id = Some(string(&reply, "branchId")?);
+                self.create(host, name, mode, ids)?;
             }
             Action::Open(directory, readonly) => {
                 let reply = request(

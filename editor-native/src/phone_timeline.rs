@@ -18,19 +18,32 @@ pub(super) fn block(ui: &mut Ui, r: Rect, id: &str) -> Ui {
 pub(super) fn bubble(ui: &mut Ui, s: &str) {
     let w = ui.available_width();
     let avail = (w - 48.).max(64.);
-    let mut job = egui::text::LayoutJob::simple(s.to_string(), font(15., false), INK, avail - 32.);
+    // 气泡与实际消息分开布局。中文长句在可读宽度内折行，绝不把换行写回消息。
+    let limit = (avail - 32.).max(32.);
+    let chinese = s.chars().take(40).any(|x| matches!(x, '一'..='鿿'));
+    let wrap = if chinese {
+        (limit - 36.).max(limit * 0.86)
+    } else {
+        limit
+    };
+    let mut job = egui::text::LayoutJob::simple(s.to_string(), font(15., false), INK, wrap);
     if let Some(run) = job.sections.first_mut() {
         run.format.line_height = Some(25.);
     }
     let g = ui.painter().layout_job(job);
     let (line, _) = ui.allocate_exact_size(vec2(w, g.size().y + 24.), Sense::hover());
-    let bubble = Rect::from_min_max(pos2(line.right() - g.size().x - 32., line.top()), line.max);
+    let width = if g.rows.len() > 1 {
+        avail
+    } else {
+        g.size().x + 32.
+    };
+    let bubble = Rect::from_min_max(pos2(line.right() - width, line.top()), line.max);
     fill(ui, bubble, 15, Color32::from_rgb(223, 235, 255));
-    ui.painter().galley(bubble.min + vec2(16., 12.), g, INK);
+    ui.painter().galley(bubble.min + vec2(16., 10.5), g, INK);
 }
-fn assistant(ui: &mut Ui, c: CopyBook, msg: &str, details: bool) -> bool {
+pub(super) fn assistant(ui: &mut Ui, c: CopyBook, msg: &str, details: bool) -> bool {
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
-    logo(ui, rect(line.left(), line.top() + 9., 25., 25.));
+    logo(ui, rect(line.left(), line.top() + 12., 25., 25.));
     text(
         ui,
         rect(line.left() + 35., line.top(), 100., 44.),
@@ -44,7 +57,18 @@ fn assistant(ui: &mut Ui, c: CopyBook, msg: &str, details: bool) -> bool {
         label(ui, r, t(c, 49), 13., false, LINK, Align2::RIGHT_CENTER);
     }
     if !msg.is_empty() {
-        paragraph(ui, msg, 15., INK);
+        let mut job = egui::text::LayoutJob::simple(
+            msg.into(),
+            font(15., false),
+            INK,
+            ui.available_width().min(280.),
+        );
+        if let Some(run) = job.sections.first_mut() {
+            run.format.line_height = Some(25.);
+        }
+        let g = ui.painter().layout_job(job);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+        ui.painter().galley(r.min - vec2(0., 6.), g, INK);
     }
     details && hit(ui, r, "detail", t(c, 49), true)
 }
@@ -157,6 +181,9 @@ impl Editor {
                         hash: hash.clone(),
                         user: u.text.clone(),
                         answer: a.text.clone(),
+                        delivery: None,
+                        context: vec![],
+                        decision: false,
                     }),
                 ) {
                     self.phone.record_pending = false;
@@ -165,6 +192,10 @@ impl Editor {
                 self.phone.record_pending = false;
             }
         }
+        let queued = self
+            .active_pair_id()
+            .and_then(|id| self.pair_item(id))
+            .is_some_and(|i| i.pair.pending.is_some() || i.pair.has_questions());
         let running = self.opencode_pending.is_some();
         if running {
             ui.ctx()
@@ -195,7 +226,21 @@ impl Editor {
                     true,
                     INK,
                 );
-                let saved = if self.view.read_only {
+                let pending = self
+                    .active_pair_id()
+                    .and_then(|id| self.pair_item(id))
+                    .and_then(|item| item.pair.pending.as_ref());
+                let saved = if let Some(p) = pending {
+                    pc(
+                        c,
+                        self.phone
+                            .pair
+                            .last_status
+                            .filter(|v| v.0 == p.request)
+                            .map_or(8, |v| v.1),
+                    )
+                    .into()
+                } else if self.view.read_only {
                     c.t("pProtected").into()
                 } else {
                     format!("{} v{}", t(c, 6), self.view.head)
@@ -231,7 +276,13 @@ impl Editor {
                 }
                 rule(ui, rect(x, y + 68., w, 0.));
                 let mid = if wide { x + w * 0.5 } else { r.right() };
-                let bh = if r.height() < 460. { 114. } else { 123. };
+                let bh = if r.height() < 460. {
+                    114.
+                } else if !self.phone.input.is_empty() {
+                    166.
+                } else {
+                    123.
+                };
                 let form = rect(
                     x + 12.,
                     (r.bottom() - bh - 9.).max(y + 69.),
@@ -251,38 +302,34 @@ impl Editor {
                             .show(ui, |ui| {
                                 ui.set_width((history.width() - 32.).max(1.));
                                 ui.spacing_mut().item_spacing.y = 13.;
-                                if let Some(item) = self
-                                    .view
-                                    .project_id
-                                    .as_deref()
-                                    .and_then(|s| Uuid::parse_str(s).ok())
-                                    .and_then(|id| {
-                                        self.phone.storage.as_ref()?.index.items.get(&id)
-                                    })
-                                {
-                                    for r in &item.recent {
-                                        if self
+                                let item = self.active_pair_id().and_then(|id| self.pair_item(id));
+                                let persisted = item.is_some_and(|item| !item.recent.is_empty());
+                                let mut shown_latest = false;
+                                if let Some(item) = item {
+                                    for row in &item.recent {
+                                        shown_latest |= self
                                             .phone
                                             .latest
                                             .as_ref()
-                                            .is_some_and(|v| v.1 == r.request)
-                                        {
-                                            continue;
-                                        }
-                                        bubble(ui, &r.user);
-                                        assistant(ui, c, &r.answer, false);
-                                        rule(
-                                            ui,
-                                            rect(
-                                                ui.next_widget_position().x,
-                                                ui.next_widget_position().y,
-                                                ui.available_width(),
-                                                0.,
-                                            ),
-                                        );
+                                            .is_some_and(|v| v.1 == row.request);
+                                        Self::dialogue_row(ui, c, row, item.pair.last_id);
                                     }
                                 }
-                                if self.chat_messages.is_empty()
+                                // 旧会话的已落库答复按原提交顺序显示一次，避免在新一轮后追加旧回复。
+                                if !shown_latest {
+                                    for ChatMessage { speaker, text: msg } in &self.chat_messages {
+                                        match speaker {
+                                            Speaker::User => bubble(ui, msg),
+                                            Speaker::Assistant => {
+                                                if assistant(ui, c, msg, true) {
+                                                    self.phone.sheet = Sheet::Detail;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !persisted
+                                    && self.chat_messages.is_empty()
                                     && self.phone.pending_text.is_none()
                                     && !running
                                     && !unknown
@@ -290,16 +337,6 @@ impl Editor {
                                     assistant(ui, c, t(c, 46), false);
                                     if button_row(ui, "scene", t(c, 41), false, !self.busy) {
                                         self.go(Place::Scene, ui.ctx());
-                                    }
-                                }
-                                for ChatMessage { speaker, text: msg } in &self.chat_messages {
-                                    match speaker {
-                                        Speaker::User => bubble(ui, msg),
-                                        Speaker::Assistant => {
-                                            if assistant(ui, c, msg, true) {
-                                                self.phone.sheet = Sheet::Detail;
-                                            }
-                                        }
                                     }
                                 }
                                 if let Some(draft) = self.phone.pending_text.as_deref() {
@@ -355,6 +392,7 @@ impl Editor {
                                     .as_deref()
                                     .and_then(|s| Uuid::parse_str(s).ok())
                                 {
+                                    self.pair_cards(ui, id);
                                     self.queue_rows(ui, id);
                                 }
                                 if self
@@ -430,12 +468,12 @@ impl Editor {
                                 && id
                                     .and_then(|key| s.index.items.get(&key))
                                     .is_some_and(|item| {
-                                        !(running || unknown) || item.queue.len() < 64
+                                        !(running || unknown || queued) || item.queue.len() < 64
                                     })
                         })
                         && self.phone.edited.is_none()
                         && !self.phone.record_pending,
-                    running || unknown,
+                    running || unknown || queued,
                     !self.view.read_only && self.phone.storage.as_ref().is_none_or(|s| s.loaded),
                 );
                 if before != self.phone.input
@@ -448,11 +486,23 @@ impl Editor {
                     self.phone.sheet = Sheet::Privacy;
                 }
                 if send
-                    && (running || unknown)
+                    && (running || unknown || queued)
                     && let Some(id) = id
                 {
                     self.phone
                         .queue(id, Change::Enqueue(self.phone.input.clone()));
+                } else if send
+                    && let Some(id) = id
+                    && !matches!(
+                        crate::opencode_agent::android::desktop_offer(
+                            &self.projects_root,
+                            id,
+                            self.phone.input.trim()
+                        ),
+                        Ok(true)
+                    )
+                {
+                    self.prepare_pair(id, false, true);
                 } else if send {
                     self.phone.pending_text = Some(self.phone.input.trim().to_owned());
                     self.phone.sheet = Sheet::Confirm;
@@ -513,14 +563,38 @@ impl Editor {
             });
         let response = egui::Modal::new(id)
             .area(area)
-            .frame(frame)
-            .backdrop_color(Color32::from_rgba_unmultiplied(28, 65, 122, 76))
+            .frame(if sheet == Sheet::Answer {
+                frame
+                    .stroke(Stroke::new(1., Color32::from_rgb(205, 219, 239)))
+                    .inner_margin(egui::Margin {
+                        left: 19,
+                        right: 19,
+                        top: 19,
+                        bottom: 0,
+                    })
+            } else {
+                frame
+            })
+            .backdrop_color(if sheet == Sheet::Answer {
+                Color32::TRANSPARENT
+            } else {
+                Color32::from_rgba_unmultiplied(28, 65, 122, 76)
+            })
             .show(&ctx, |u| {
                 u.set_width((panel_width - 40.).max(190.));
                 u.set_max_height((space.height() - 40.).max(100.));
                 u.spacing_mut().item_spacing.y = 0.;
                 let (head, _) = u.allocate_exact_size(
-                    vec2(u.available_width(), if consent { 54. } else { 62. }),
+                    vec2(
+                        u.available_width(),
+                        if consent {
+                            54.
+                        } else if sheet == Sheet::Answer {
+                            51.
+                        } else {
+                            62.
+                        },
+                    ),
                     Sense::hover(),
                 );
                 fill(
@@ -533,6 +607,8 @@ impl Editor {
                     Sheet::Confirm => sheet_text(c, 0),
                     Sheet::Privacy => t(c, 17),
                     Sheet::Question => t(c, 42),
+                    Sheet::Answer => t(c, 42),
+                    Sheet::Plan => pc(c, 19),
                     Sheet::Deliverables => t(c, 19),
                     Sheet::Detail => t(c, 49),
                     Sheet::History => flow(c, 31),
@@ -554,15 +630,33 @@ impl Editor {
                     title,
                     if consent {
                         19.
-                    } else if sheet == Sheet::Question {
+                    } else if matches!(sheet, Sheet::Question | Sheet::Answer) {
                         13.
                     } else {
                         16.
                     },
                     true,
-                    if sheet == Sheet::Question { LINK } else { INK },
+                    if matches!(sheet, Sheet::Question | Sheet::Answer) {
+                        LINK
+                    } else {
+                        INK
+                    },
                 );
-                let dismiss = rect(head.right() - 84., head.top() + 5., 80., 44.);
+                let dismiss = rect(
+                    head.right() - if sheet == Sheet::Answer { 106. } else { 84. },
+                    head.top() + 5.,
+                    80.,
+                    44.,
+                );
+                if sheet == Sheet::Answer {
+                    path(
+                        u,
+                        pos2(head.right() - 12., head.top() + 25.),
+                        &[[-6., -3.], [0., 3.], [6., -3.]],
+                        1.6,
+                        MUTED,
+                    );
+                }
                 label(u, dismiss, t(c, 38), 14., false, LINK, Align2::RIGHT_CENTER);
                 if hit(u, dismiss, "less", t(c, 38), true) {
                     u.close();
@@ -599,14 +693,31 @@ impl Editor {
             self.phone.dismiss_sheet();
         }
     }
+    pub(super) fn dialogue_row(
+        ui: &mut Ui,
+        c: CopyBook,
+        row: &crate::project_dialogue::Record,
+        current: Option<Uuid>,
+    ) {
+        ui.push_id(row.request, |u| {
+            u.set_width(u.available_width());
+            bubble(u, &row.user);
+            if let Some(body) = row.delivery.as_ref() {
+                // 完整选项和阶段仍保留在原文和详情，避免对话中重复整张底板。
+                assistant(u, c, body["text"].as_str().unwrap_or(&row.answer), false);
+                if body["kind"] == "clarification" && current != Some(row.request) {
+                    for q in body["questions"].as_array().into_iter().flatten() {
+                        paragraph(u, q["prompt"].as_str().unwrap_or_default(), 14., MUTED);
+                    }
+                }
+            } else {
+                assistant(u, c, &row.answer, false);
+            }
+        });
+    }
     fn history_link(&mut self, ui: &mut Ui) {
         use crate::project_dialogue::history::Query;
-        let Some(id) = self
-            .view
-            .project_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
+        let Some(id) = self.active_pair_id() else {
             return;
         };
         let Some(client) = self.phone.storage.as_mut() else {
@@ -629,12 +740,7 @@ impl Editor {
     }
     fn phone_history(&mut self, ui: &mut Ui) {
         let c = self.map_copy;
-        let Some(id) = self
-            .view
-            .project_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
+        let Some(id) = self.active_pair_id() else {
             return;
         };
         let Some(client) = self.phone.storage.as_mut() else {
@@ -807,6 +913,27 @@ impl Editor {
             }
             Sheet::Privacy | Sheet::Confirm => self.consent_body(ui, sheet == Sheet::Confirm),
             Sheet::Deliverables | Sheet::Detail => {
+                let mut picked = None;
+                let mut plans = 0;
+                if let Some(item) = self.active_pair_id().and_then(|id| self.pair_item(id)) {
+                    for row in item.recent.iter().rev() {
+                        if let Some(plan) = row.delivery.as_ref().filter(|d| d["kind"] == "plan") {
+                            plans += 1;
+                            ui.push_id(row.request, |u| {
+                                u.set_width(u.available_width());
+                                paragraph(u, plan["text"].as_str().unwrap_or_default(), 14., INK);
+                                if button_row(u, "inspect-delivery", pc(c, 18), false, true) {
+                                    picked = Some(row.request);
+                                }
+                            });
+                        }
+                    }
+                }
+                if let Some(request) = picked {
+                    self.phone.pair.review = Some(request);
+                    self.phone.sheet = Sheet::Plan;
+                    return;
+                }
                 if let Some(id) = self.phone.local_project {
                     if let Some(item) = self
                         .phone
@@ -815,8 +942,11 @@ impl Editor {
                         .and_then(|s| s.index.items.get(&id))
                     {
                         text_row(ui, &item.name, 16., true);
-                        paragraph(ui, t(c, 36), 14., MUTED);
+                        if plans == 0 {
+                            paragraph(ui, t(c, 36), 14., MUTED);
+                        }
                     }
+                    self.history_link(ui);
                     return;
                 }
                 text_row(ui, &self.view.name, 16., true);
@@ -828,7 +958,21 @@ impl Editor {
                 );
                 if sheet == Sheet::Detail {
                     text_row(ui, flow(c, 10), 15., true);
-                    paragraph(ui, flow(c, 11), 13., MUTED);
+                    if let Some(last) = self
+                        .active_pair_id()
+                        .and_then(|id| self.pair_item(id))
+                        .and_then(|i| i.recent.last())
+                    {
+                        if last.context.is_empty() {
+                            paragraph(ui, flow(c, 11), 13., MUTED);
+                        } else {
+                            paragraph(ui, pc(c, 4), 13., MUTED);
+                            for source in &last.context {
+                                paragraph(ui, source, 14., INK);
+                                ui.separator();
+                            }
+                        }
+                    }
                     self.history_link(ui);
                     if let Some(changes) = &self.phone.changes {
                         text_row(
@@ -883,8 +1027,19 @@ impl Editor {
                         self.phone_review(ui);
                         ui.close();
                     }
-                } else {
+                } else if plans == 0 {
                     paragraph(ui, t(c, 36), 14., MUTED);
+                }
+                if sheet != Sheet::Detail {
+                    if self
+                        .active_pair_id()
+                        .and_then(|id| self.pair_item(id))
+                        .is_some_and(|i| !i.recent.is_empty())
+                        && button_row(ui, "context", pc(c, 40), false, true)
+                    {
+                        self.phone.sheet = Sheet::Detail;
+                    }
+                    self.history_link(ui);
                 }
                 if button_row(ui, "history", c.t("hTitle"), false, !self.busy) {
                     self.open_versions();
@@ -892,6 +1047,8 @@ impl Editor {
                 }
             }
             Sheet::History => self.phone_history(ui),
+            Sheet::Answer => self.answer_or_plan(ui, true),
+            Sheet::Plan => self.answer_or_plan(ui, false),
             Sheet::None => {}
         }
     }
@@ -899,7 +1056,7 @@ impl Editor {
 #[path = "phone_consent.rs"]
 mod consent;
 use consent::consent_lock;
-fn button_row(ui: &mut Ui, id: &str, s: &str, primary: bool, enabled: bool) -> bool {
+pub(super) fn button_row(ui: &mut Ui, id: &str, s: &str, primary: bool, enabled: bool) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
     button(ui, r, id, s, primary, enabled)
 }

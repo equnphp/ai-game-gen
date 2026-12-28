@@ -926,6 +926,8 @@ self.receive();
         #[cfg(target_os="android")]
         self.poll_dialogue(ui.ctx());
         #[cfg(target_os="android")]
+        self.check_pair(ui.ctx());
+        #[cfg(target_os="android")]
         if let Some(panel)=&mut self.adventure{
             use crate::adventure_editor::Action;
             let action=panel.show(ui,&self.view,self.map_copy.locale(),self.busy);

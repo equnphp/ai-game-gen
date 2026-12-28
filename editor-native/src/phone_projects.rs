@@ -99,11 +99,11 @@ pub(super) fn project_name(prompt: &str, default: &str) -> String {
         name.trim().to_string()
     }
 }
-fn initial_mode(prompt: &str) -> Option<AuthoringMode> {
+pub(super) fn initial_mode(prompt: &str) -> Option<AuthoringMode> {
     let p = prompt.to_ascii_lowercase();
     if p.contains("2.5d") || p.contains("等距") {
         Some(AuthoringMode::Isometric)
-    } else if p.contains("3d") || p.contains("三维") || p.contains("fps") {
+    } else if p.contains("三维") || p.contains("3d") || p.contains("fps") {
         Some(AuthoringMode::ThreeDimensional)
     } else if p.contains("2d") || p.contains("二维") {
         Some(AuthoringMode::Flat)
@@ -210,10 +210,17 @@ impl Editor {
                     .iter_mut()
                     .find(|v| v.project_id.as_deref() == Some(&id))
                 {
-                    if item.shell {
+                    if item.shell
+                        && (item.pair.intent.is_none()
+                            || row.directory != format!("{id}.ggproject"))
+                    {
                         row.issue = Some("DIALOGUE_SCOPE".into());
                     }
-                    if !item.draft.is_empty() {
+                    if !item.draft.is_empty()
+                        || !item.recent.is_empty()
+                        || item.pair.pending.is_some()
+                        || !item.queue.is_empty()
+                    {
                         row.modified = row.modified.max(modified);
                     }
                 } else if item.shell {
@@ -270,7 +277,11 @@ impl Editor {
                     let id = row.project_id.as_deref();
                     let draft = id.and_then(|id| self.phone.drafts.get(id));
                     let summary = id.and_then(|id| self.phone.summaries.get(id));
-                    let h = if i == 0 && draft.is_some() {
+                    let question = id
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                        .and_then(|key| self.pair_item(key))
+                        .is_some_and(|v| v.pair.has_questions() && v.pair.pending.is_none());
+                    let h = if i == 0 && (draft.is_some() || question) {
                         120.
                     } else if i < 2 {
                         96.
@@ -415,8 +426,8 @@ impl Editor {
                         );
                         text(
                             ui,
-                            rect(a + 25., tag.top(), 57., 29.),
-                            t(c, 63),
+                            rect(a + 23., tag.top(), 63., 29.),
+                            if question { t(c, 42) } else { t(c, 63) },
                             12.,
                             false,
                             AMBER,
@@ -424,7 +435,7 @@ impl Editor {
                         text(
                             ui,
                             rect(a + 99., tag.top(), w - 228., 29.),
-                            t(c, 62),
+                            if question { pc(c, 65) } else { t(c, 62) },
                             12.,
                             false,
                             MUTED,
