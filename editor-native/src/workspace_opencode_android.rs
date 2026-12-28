@@ -18,7 +18,7 @@ impl Editor {
         });
     }
 
-    pub(super) fn check_original(&mut self) {
+    pub(in crate::window) fn check_original(&mut self) {
         if self.opencode_pending.is_some() {
             return;
         }
@@ -213,11 +213,13 @@ impl Editor {
             return
         }
         self.chat_messages = page;
-        if data["proposalSchema"]
-            == "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd"
+        let ops = data["proposalSchema"] == crate::opencode_session::OPS_SCHEMA;
+        if (ops || data["proposalSchema"]
+            == "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd")
             && let Some(message) = self.chat_messages.last()
             && message.speaker == Speaker::Assistant
             && let Ok(proposal) = crate::opencode_session::android_fps::validate(&message.text)
+            && ops == (proposal["goal"] == "defuse")
             && let (Some(snapshot), Some(branch)) = (
                 data["sourceSnapshot"].as_str(),
                 data["sourceBranch"].as_str(),
@@ -282,7 +284,8 @@ impl Editor {
             "Coberturas",
             "Abris",
         ][i];
-        let targets = [
+        let ops = p["goal"] == "defuse";
+        let targets = if ops { ["Raiders","匪徒","匪徒","襲撃者","공격자","Asaltantes","Assaillants"][i] } else { [
             "Targets",
             "靶位",
             "靶位",
@@ -290,7 +293,7 @@ impl Editor {
             "표적",
             "Objetivos",
             "Cibles",
-        ][i];
+        ][i] };
         let hint = if c.present(&self.view) {
             [
                 "Saved",
@@ -301,6 +304,8 @@ impl Editor {
                 "Guardado",
                 "Enregistré",
             ][i]
+        } else if c.current(&self.view) && ops {
+            ["Defend A / B · Defuse","防守 A / B · 拆弹","防守 A / B · 拆彈","A / B 防衛・解除","A / B 방어 · 해체","Defiende A / B · Desactiva","Défendre A / B · Désamorcer"][i]
         } else if c.current(&self.view) {
             [
                 "Hit all targets",
@@ -334,7 +339,7 @@ impl Editor {
         )
     }
 
-    pub(super) fn model_stages(&mut self,ui:&mut eframe::egui::Ui)->Vec<super::chat_panel::Stage>{
+    pub(in crate::window) fn model_stages(&mut self,ui:&mut eframe::egui::Ui)->Vec<super::chat_panel::Stage>{
         let Some(c)=self.model_candidate.as_mut() else{return vec![]};
         let saved=c.saved(&self.view);
         let detail=c.summary(self.map_copy.locale(),saved);
@@ -354,7 +359,7 @@ impl Editor {
         vec![stage]
     }
 
-    pub(super) fn range_stages(
+    pub(in crate::window) fn range_stages(
         &mut self,
         ui: &mut eframe::egui::Ui,
     ) -> Vec<super::chat_panel::Stage> {
@@ -373,7 +378,7 @@ impl Editor {
             if c.present(&self.view) {
                 return vec![super::chat_panel::Stage {
                     title: c.data["name"].as_str().unwrap_or_default().into(),
-                    detail: self.map_copy.t("shell.nav.scene").into(),
+                    detail: crate::shell::text(self.map_copy, "shell.nav.scene").into(),
                     status: format!("r{}", self.view.head),
                     tone: Tone::Ok,
                 }];
@@ -455,6 +460,16 @@ impl Editor {
                             1.,
                             design::MUTED,
                         );
+                    }
+                    // 只投影已校验的模型坐标，复核和试玩共用 A/B 顺序。
+                    if let Some(sites)=p["objective"]["sites"].as_array(){
+                        for (j,site) in sites.iter().enumerate() {
+                            let mark=box_rect.center()+egui::vec2(site[0].as_f64().unwrap() as f32,
+                                site[1].as_f64().unwrap() as f32)*scale;
+                            painter.circle_filled(mark,8.,egui::Color32::from_rgb(21,79,173));
+                            painter.text(mark,egui::Align2::CENTER_CENTER,["A","B"][j],
+                                egui::FontId::proportional(12.),egui::Color32::WHITE);
+                        }
                     }
                     for v in p["targets"].as_array().unwrap() {
                         painter.circle_filled(

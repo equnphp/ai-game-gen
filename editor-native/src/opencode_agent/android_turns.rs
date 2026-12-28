@@ -322,9 +322,12 @@ impl AndroidAgentHost {
             return Err(wire::INVALID_REQUEST.into());
         }
         // 由预先登记的题目选择校验器。绝不根据外部回复猜测类型或回退到较宽的结构。
-        if text == crate::opencode_session::RANGE_TASK {
+        if text == crate::opencode_session::RANGE_TASK || text == crate::opencode_session::OPS_TASK {
             let raw = data["proposalJson"].as_str().ok_or(wire::INVALID_REQUEST)?;
-            crate::opencode_session::android_fps::validate(raw)?;
+            let value=crate::opencode_session::android_fps::validate(raw)?;
+            if (text == crate::opencode_session::OPS_TASK) != (value["goal"]=="defuse"){
+                return Err(wire::INVALID_REQUEST.into())
+            }
             return Ok(data);
         }
         // 单靶题仍只接受原有四字段。

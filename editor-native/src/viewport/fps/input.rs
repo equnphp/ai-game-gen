@@ -8,6 +8,7 @@ pub(in crate::viewport) enum Role {
     Look,
     Fire,
     Gun,
+    Defuse,
 }
 
 struct Look {
@@ -23,6 +24,7 @@ pub(in crate::viewport) struct Input {
     look: Option<Look>,
     gun: Option<Pointer>,
     held: Option<Pointer>,
+    disarm: Option<Pointer>,
     press: bool,
     tap_fire: bool,
     pub motion: Vec2,
@@ -36,6 +38,10 @@ impl Input {
         let pressed = std::mem::take(&mut self.tap_fire);
         self.press = false;
         self.held.is_some() || pressed
+    }
+
+    pub fn defusing(&self) -> bool {
+        self.disarm.is_some()
     }
 
     pub fn touch(
@@ -52,12 +58,14 @@ impl Input {
             Start => {
                 if self.stick == own
                     || self.gun == own
+                    || self.disarm == own
                     || self.held == own
                     || self.look.as_ref().is_some_and(|l| l.id == id)
                 {
                     return false;
                 }
                 match role {
+                    Role::Defuse if self.disarm.is_none() => self.disarm = own,
                     Role::Gun if self.gun.is_none() => {
                         self.gun = own;
                         return true;
@@ -90,6 +98,9 @@ impl Input {
                         self.held = None;
                         self.tap_fire |= phase == End && self.press;
                         self.press = false;
+                    }
+                    if self.disarm == own {
+                        self.disarm = None;
                     }
                     if self.gun == own {
                         self.gun = None;

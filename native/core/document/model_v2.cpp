@@ -136,6 +136,7 @@ const std::string& registry_hash(ModelRegistry registry) {
     }
     if(registry==ModelRegistry::fps_rules)return fps_rules::identity();
     if(registry==ModelRegistry::fps_rules_v2)return fps_rules::identity_v2();
+    if(registry==ModelRegistry::fps_rules_v3)return fps_rules::identity_v3();
     if(registry==ModelRegistry::scene3d) {
         const auto& scene3d=scene3d_model::bound_registry_hash();
         require(scene3d.has_value(),"UNSUPPORTED_SCHEMA");
@@ -160,6 +161,7 @@ std::optional<ModelRegistry> registry_from_hash(std::string_view digest) {
     // 三条 scene3d 注册（现行与两条历史行）都识别为 scene3d；写入恒取现行哈希（registry_hash）。
     if(scene3d_model::available() && digest==fps_rules::identity())return ModelRegistry::fps_rules;
     if(scene3d_model::available() && digest==fps_rules::identity_v2())return ModelRegistry::fps_rules_v2;
+    if(scene3d_model::available() && digest==fps_rules::identity_v3())return ModelRegistry::fps_rules_v3;
     if(scene3d_model::known_registry_hash(std::string(digest)))return ModelRegistry::scene3d;
     if(digest==registry_hash(ModelRegistry::legacy))return ModelRegistry::legacy;
     if(digest==registry_hash(ModelRegistry::graph2))return ModelRegistry::graph2;
@@ -185,13 +187,18 @@ bool component_container(const Document& doc) {
 ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
     const bool publish=generation==ModelRegistry::public_offline || generation==ModelRegistry::scene3d || includes_animation(generation);
     // 组件即使停用也选动画注册；未登记的 3D 混合状态不能写入。
-    bool animation=false, tint=false, scene3d=false, fps=false, fps2=false, motion=false;
+    bool animation=false, tint=false, scene3d=false, motion=false;
+    std::optional<ModelRegistry> fps;
     for(const auto& [id,doc]:state.documents) {
         motion |= motion_model::supports(doc);
         animation |= animation_model::supports(doc);
         tint |= animation_model::has_tint_track(doc);
-        fps |= fps_rules::supports(doc) && doc.schema==1;
-        fps2 |= fps_rules::supports(doc) && doc.schema==2;
+        if(fps_rules::supports(doc)) {
+            // 每个规则文档先核对代次，不能按遍历顺序选择最后一个。
+            const auto row=fps_registry(doc.schema);
+            require(!fps || *fps==row,"UNSUPPORTED_SCHEMA");
+            fps=row;
+        }
         scene3d |= scene3d_model::supports(doc);
         if(doc.kind!="scene" || doc.schema!=2)continue;
         // 选表可收到未校验候选；完整结构仍由作者 Schema 提供错误定位。
@@ -214,14 +221,12 @@ ModelRegistry minimum_registry(const State& state, ModelRegistry generation) {
     require(!((animation || tint) && scene3d),"UNSUPPORTED_SCHEMA");
     // 以完整候选选最小行。首建和末删只影响新快照，不改变原提案锁住的基版。
     if(motion) {
-        require(state.format==2 && !scene3d && !fps && !fps2,"UNSUPPORTED_SCHEMA");
+        require(state.format==2 && !scene3d && !fps,"UNSUPPORTED_SCHEMA");
         return ModelRegistry::motion;
     }
-    // 两个规则文档代次的身份不能混写在同一个快照里。
-    require(!(fps && fps2),"UNSUPPORTED_SCHEMA");
-    if(fps || fps2) {
+    if(fps) {
         require(scene3d && state.format==2,"INVALID_REFERENCE");
-        return fps2?ModelRegistry::fps_rules_v2:ModelRegistry::fps_rules;
+        return *fps;
     }
     if(tint)return ModelRegistry::animation_2;
     if(animation)return ModelRegistry::animation_1;
@@ -463,11 +468,11 @@ void validate_model(const Document& doc,ModelRegistry registry) {
         return;
     }
     if(fps_rules::supports(doc)) {
-        require(registry==(doc.schema==2?ModelRegistry::fps_rules_v2:ModelRegistry::fps_rules) && scene3d_model::available(),"UNSUPPORTED_SCHEMA");
+        require(registry==fps_registry(doc.schema) && scene3d_model::available(),"UNSUPPORTED_SCHEMA");
         fps_rules::validate(doc); return;
     }
     if(scene3d_model::supports(doc)) {
-        require(registry==ModelRegistry::scene3d || registry==ModelRegistry::fps_rules || registry==ModelRegistry::fps_rules_v2 || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
+        require(registry==ModelRegistry::scene3d || is_fps_registry(registry) || registry==ModelRegistry::public_offline,"UNSUPPORTED_SCHEMA");
         scene3d_model::validate(doc);
         return;
     }
@@ -648,6 +653,7 @@ Json describe_model(const std::string& kind,int version) {
     if(kind=="motion.space" && version==1)return motion_registry::describe();
     if(kind=="scene3d.fps_rules" && version==1 && scene3d_model::available())return fps_rules::describe();
     if(kind=="scene3d.fps_rules" && version==2 && scene3d_model::available())return fps_rules::describe_v2();
+    if(kind=="scene3d.fps_rules" && version==3 && scene3d_model::available())return fps_rules::describe_v3();
     if(kind=="scene3d" && version==1)return scene3d_model::describe();
     if(kind=="asset.metadata" && version==1)return {{"kind",kind},{"schemaVersion",1},{"namespace","asset_metadata"},
         {"schemaJson",asset_metadata_schema()},{"schemaHash",hash(asset_metadata_schema().dump())},
@@ -738,7 +744,7 @@ Json list_models(const Json& params) {
     if(scene3d_model::available()) {
         auto scene3d=describe_model("scene3d",1);scene3d.erase("schemaJson");
         entries.emplace("scene3d@1",std::move(scene3d));
-        // 主目录仍保持原身份；两条 3D 子表各自声明父注册与自身摘要。
+        // 主目录仍保持原身份；各代 3D 子表各自声明父注册与自身摘要。
         auto rules1=fps_rules::describe(); rules1.erase("schemaJson");
         rules1["registryHash"]=fps_rules::identity();
         rules1["baseRegistryHash"]=*scene3d_model::bound_registry_hash();
@@ -747,6 +753,10 @@ Json list_models(const Json& params) {
         rules2["registryHash"]=fps_rules::identity_v2();
         rules2["baseRegistryHash"]=*scene3d_model::bound_registry_hash();
         entries.emplace("scene3d.fps_rules@2",std::move(rules2));
+        auto rules3=fps_rules::describe_v3(); rules3.erase("schemaJson");
+        rules3["registryHash"]=fps_rules::identity_v3();
+        rules3["baseRegistryHash"]=*scene3d_model::bound_registry_hash();
+        entries.emplace("scene3d.fps_rules@3",std::move(rules3));
     }
     if(includes_animation(registry)) {
         auto clip=describe_model("animation.clip",1);clip.erase("schemaJson");

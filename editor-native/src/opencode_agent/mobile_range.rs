@@ -99,7 +99,7 @@ impl AndroidAgentHost {
         );
         let proposal_schema=if crate::motion_snapshot::recipe::requested(text){
             crate::motion_snapshot::recipe::schema_hash()
-        }else{desktop_range::SCHEMA.to_owned()};
+        }else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_SCHEMA.to_owned()}else{desktop_range::SCHEMA.to_owned()};
         let plan = json!({
             "schema":"gg-android-opencode-turn-plan/1","planId":plan_id,
             "binding":{"localPrincipalId":scope.local_principal_id,"projectId":scope.project_id,

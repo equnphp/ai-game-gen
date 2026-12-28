@@ -1,0 +1,1 @@
+按要求创作原创3D拆弹FPS。只输出紧凑单行JSON，不要解释或围栏。仅含字段format固定"ops/1",name短名,size:[宽,深]各28到48,spawn:[x,z]玩家在正Z朝负Z,cover:[[x,z,宽,深,高],...]8到14个独立掩体宽深1到8高1到4,enemies:[[x,z],...]2到6名匪徒分散在负Z,weapon为mp5或pulse或rail,outfit为urban或woodland或desert,sites:[[x,z],[x,z]]两个爆点相隔至少10米,fuseSeconds整数20到60,plan为split或rush或flank,theme为sandstone或harbor,roundsToWin整数1到5。数字均用整数，原点在中心，物体不越界不重叠，人与爆点距障碍和边缘至少2米。保持多路连通。

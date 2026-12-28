@@ -75,7 +75,14 @@ pub(crate) mod android_fps;
 #[cfg(any(target_os = "android", test))]
 // 手机和开发机配对共用同一份约束；按实发字节绑定，更新后不能复用旧授权。
 pub(crate) fn system_task(text:&str)->&'static str{
-    if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::TASK}else{RANGE_TASK}
+    if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::TASK}else if ops_requested(text){OPS_TASK}else{RANGE_TASK}
+}
+// 单独绑定拆弹规则，只有明确请求此玩法才允许接收对应的模型结果。
+pub(crate) const OPS_TASK: &str = include_str!("opencode_session/ops_task.txt");
+pub(crate) const OPS_SCHEMA: &str = "sha256:27e2a6d2816f2fe34469c9c24babbd7f43152efa14382175a6973de1bf7bbba9";
+pub(crate) fn ops_requested(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("ops:") || lower.contains("defuse") || ["拆弹","拆炸弹","拆彈","拆炸彈"].iter().any(|tag| lower.contains(tag))
 }
 pub(crate) const RANGE_TASK: &str = include_str!("opencode_session/range_task.txt");
 #[cfg(target_os = "android")]
@@ -496,4 +503,18 @@ fn check_upstream_id(id: &str, prefix: &str) -> Result<()> {
         return Err("OPENCODE_UPSTREAM_ID_INVALID".into());
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod ops_task_tests {
+    use super::*;
+    #[test]
+    fn paired_ops_identity_and_budget() {
+        assert_eq!(OPS_SCHEMA,crate::job_store::digest(format!("ops/1\n{OPS_TASK}").as_bytes()));
+        assert!(OPS_TASK.len()+350+3<=1024 && RANGE_TASK.len()+220+3<=1024);
+        assert!(ops_requested("制作一个拆弹关卡"));
+        assert!(ops_requested("Defuse mission"));
+        assert!(!ops_requested("训练靶场"));
+    }
 }

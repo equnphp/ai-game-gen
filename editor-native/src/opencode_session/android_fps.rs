@@ -1,6 +1,6 @@
-//! Android 整关测试只接收靶场数据。校验通过仅说明候选可复核，不能据此提交工程或启动试玩。
+//! Android 射击关卡只接收结构化数据。校验通过仅说明候选可复核，不能据此提交工程或启动试玩。
 use crate::core_host::wire;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const INVALID: &str = "FPS_SCHEMA_INVALID";
@@ -71,52 +71,230 @@ fn position(v: &Value, y: f64) -> Result<Point, String> {
     ])
 }
 
-// 提案版本只由格式与战斗参数决定：旧版不带 combat，新版必须带完整闭合的六项。
-// 该函数是版本与枚举的唯一判定处，安卓采用流程与对话校验共用。
-pub(crate) fn rules_version(proposal: &Value) -> Result<u32, String> {
-    let invalid = || INVALID.to_string();
-    match proposal.get("format").and_then(Value::as_str) {
-        Some("gg-scene3d-target-range-proposal/1") if proposal.get("combat").is_none() => Ok(1),
-        Some("gg-scene3d-target-range-proposal/2") => {
-            let combat = proposal.get("combat").and_then(Value::as_object).ok_or_else(invalid)?;
-            let enemy = combat.get("enemy").and_then(Value::as_object).ok_or_else(invalid)?;
-            let allowed = |obj: &serde_json::Map<String, Value>, key: &str, choices: &[&str]| {
-                obj.get(key).and_then(Value::as_str).is_some_and(|s| choices.contains(&s))
-            };
-            if combat.len() != 6
-                || enemy.len() != 3
-                || !allowed(combat, "mode", &["combat", "range"])
-                || !allowed(combat, "weapon", &["mp5", "pulse", "rail"])
-                || !allowed(combat, "recoil", &["standard", "strong", "light"])
-                || !allowed(combat, "ballistics", &["projectile"])
-                || !allowed(combat, "hitReaction", &["regional"])
-                || !allowed(enemy, "outfit", &["woodland", "desert", "urban"])
-                || !allowed(enemy, "goggles", &["amber", "smoke"])
-                || !allowed(enemy, "armor", &["olive", "sand", "black"])
-            {
-                return Err(invalid());
-            }
-            Ok(2)
-        }
-        _ => Err(invalid()),
+const DEFUSE: &str = "gg-scene3d-target-range-proposal/3";
+
+fn tuple(v: &Value, len: usize) -> Result<&[Value], String> {
+    v.as_array()
+        .filter(|items| items.len() == len)
+        .map(Vec::as_slice)
+        .ok_or_else(|| INVALID.into())
+}
+
+// 只接收闭合的紧凑数据。展开时不补任何布局、敌人数或爆点选择，
+// 展开后的对象与直接收到的第三版提案共用同一套数值、枚举和通行性校验。
+fn expand_ops(v: &Value) -> Result<Value, String> {
+    shape(
+        v,
+        &[
+            "format",
+            "name",
+            "size",
+            "spawn",
+            "cover",
+            "enemies",
+            "weapon",
+            "outfit",
+            "sites",
+            "fuseSeconds",
+            "plan",
+            "theme",
+            "roundsToWin",
+        ],
+    )?;
+    let size = tuple(&v["size"], 2)?;
+    let spawn = tuple(&v["spawn"], 2)?;
+    let mut cover = Vec::new();
+    for row in v["cover"]
+        .as_array()
+        .filter(|a| a.len() <= 16)
+        .ok_or(INVALID)?
+    {
+        let r = tuple(row, 5)?;
+        cover.push(json!({"xM":r[0],"zM":r[1],"widthM":r[2],"depthM":r[3],"heightM":r[4]}));
     }
+    let mut targets = Vec::new();
+    for row in v["enemies"]
+        .as_array()
+        .filter(|a| (2..=6).contains(&a.len()))
+        .ok_or(INVALID)?
+    {
+        let r = tuple(row, 2)?;
+        targets.push(json!({"xM":r[0],"zM":r[1],"centerYM":1.2,"halfExtentM":0.35}));
+    }
+    Ok(json!({
+        "format":DEFUSE, "name":v["name"], "goal":"defuse",
+        "arena":{"widthM":size[0],"depthM":size[1],"cover":cover},
+        "spawn":{"xM":spawn[0],"zM":spawn[1],"yawCdeg":0}, "targets":targets,
+        "combat":{"mode":"combat","weapon":v["weapon"],"recoil":"standard",
+            "ballistics":"projectile","hitReaction":"regional",
+            "enemy":{"outfit":v["outfit"],"goggles":"smoke","armor":"black"}},
+        "objective":{"sites":v["sites"],"fuseSeconds":v["fuseSeconds"],"plan":v["plan"],
+            "theme":v["theme"],"roundsToWin":v["roundsToWin"]}
+    }))
+}
+
+fn sites(objective: &Value) -> Result<[Point; 2], String> {
+    let rows = tuple(&objective["sites"], 2)?;
+    let point = |row: &Value| -> Result<Point, String> {
+        let p = tuple(row, 2)?;
+        Ok([number(&p[0], -23., 23.)?, 0., number(&p[1], -23., 23.)?])
+    };
+    let a = point(&rows[0])?;
+    let b = point(&rows[1])?;
+    if (a[0] - b[0]).hypot(a[2] - b[2]) < 6. {
+        return Err("FPS_SITE_SPACING".into());
+    }
+    Ok([a, b])
+}
+
+// 采用流程也调用该函数；缺少任务配置时不得把拆弹降级为普通靶场。
+pub(crate) fn rules_version(proposal: &Value) -> Result<u32, String> {
+    let version = match proposal["format"].as_str() {
+        Some("gg-scene3d-target-range-proposal/1")
+            if proposal.get("combat").is_none() && proposal.get("objective").is_none() =>
+        {
+            return Ok(1);
+        }
+        Some("gg-scene3d-target-range-proposal/2") if proposal.get("objective").is_none() => 2,
+        Some(DEFUSE) => 3,
+        _ => return Err(INVALID.into()),
+    };
+    let combat = &proposal["combat"];
+    let enemy = &combat["enemy"];
+    shape(
+        combat,
+        &[
+            "mode",
+            "weapon",
+            "recoil",
+            "ballistics",
+            "hitReaction",
+            "enemy",
+        ],
+    )?;
+    shape(enemy, &["outfit", "goggles", "armor"])?;
+    if !matches!(combat["mode"].as_str(), Some("combat" | "range"))
+        || !matches!(combat["weapon"].as_str(), Some("mp5" | "pulse" | "rail"))
+        || !matches!(
+            combat["recoil"].as_str(),
+            Some("standard" | "strong" | "light")
+        )
+        || combat["ballistics"] != "projectile"
+        || combat["hitReaction"] != "regional"
+        || !matches!(
+            enemy["outfit"].as_str(),
+            Some("woodland" | "desert" | "urban")
+        )
+        || !matches!(enemy["goggles"].as_str(), Some("amber" | "smoke"))
+        || !matches!(enemy["armor"].as_str(), Some("olive" | "sand" | "black"))
+    {
+        return Err(INVALID.into());
+    }
+    if version == 3 {
+        let o = &proposal["objective"];
+        shape(o, &["sites", "fuseSeconds", "plan", "theme", "roundsToWin"])?;
+        if proposal["goal"] != "defuse"
+            || combat["mode"] != "combat"
+            || !proposal["targets"]
+                .as_array()
+                .is_some_and(|a| (2..=6).contains(&a.len()))
+            || !matches!(o["fuseSeconds"].as_u64(), Some(20..=60))
+            || !matches!(o["roundsToWin"].as_u64(), Some(1..=5))
+            || !matches!(o["plan"].as_str(), Some("split" | "rush" | "flank"))
+            || !matches!(o["theme"].as_str(), Some("sandstone" | "harbor"))
+        {
+            return Err(INVALID.into());
+        }
+        sites(o)?;
+    }
+    Ok(version)
+}
+
+// 与 Battle::open 对齐半米格、格心、周界和角色包络。敌人开局后是动态角色，
+// 不把其出生点当作静态墙；无效坐标也不能由 nearest 悄悄吸附到墙的另一侧。
+fn check_routes(
+    hw: f64,
+    hd: f64,
+    start: Point,
+    cover: &[Block],
+    enemies: &[Block],
+    sites: [Point; 2],
+) -> Result<(), String> {
+    use crate::navigation::grid::route;
+    const BOT: f64 = 0.46;
+    let w = (hw * 2. / STEP).floor() as usize;
+    let h = (hd * 2. / STEP).floor() as usize;
+    let center = |(x, z): (usize, usize)| {
+        [
+            (x as f64 + 0.5) * STEP - hw,
+            0.,
+            (z as f64 + 0.5) * STEP - hd,
+        ]
+    };
+    let clear = |p: Point| {
+        p[0].abs() + BOT < hw
+            && p[2].abs() + BOT < hd
+            && !cover.iter().any(|b| {
+                [0, 2]
+                    .into_iter()
+                    .all(|k| (p[k] - b.center[k]).abs() <= b.half[k] + BOT)
+            })
+    };
+    let mut costs = vec![0u8; w * h];
+    for z in 1..h - 1 {
+        for x in 1..w - 1 {
+            costs[z * w + x] = u8::from(clear(center((x, z))));
+        }
+    }
+    let cell = |p: Point| -> Result<(usize, usize), String> {
+        let x = ((p[0] + hw) / STEP).floor() as usize;
+        let z = ((p[2] + hd) / STEP).floor() as usize;
+        if p[0].abs() > 23.
+            || p[2].abs() > 23.
+            || !clear(p)
+            || x >= w
+            || z >= h
+            || costs[z * w + x] == 0
+        {
+            return Err("FPS_SPAWN_COLLISION".into());
+        }
+        Ok((x, z))
+    };
+    let origin = cell(start)?;
+    let mut occupied: Vec<Point> = Vec::new();
+    for p in enemies.iter().map(|b| b.center).chain(sites) {
+        let goal = cell(p)?;
+        let at = center(goal);
+        if (at[0] - start[0]).hypot(at[2] - start[2]) < 1.
+            || occupied
+                .iter()
+                .any(|q| (at[0] - q[0]).hypot(at[2] - q[2]) < 2. * BOT)
+        {
+            return Err("FPS_SPAWN_COLLISION".into());
+        }
+        if route(w, h, &costs, origin, goal, true).is_none() {
+            return Err("FPS_UNREACHABLE".into());
+        }
+        occupied.push(at);
+    }
+    Ok(())
 }
 
 pub(crate) fn validate(raw: &str) -> Result<Value, String> {
-    let v = wire::parse(raw.as_bytes(), 65536).map_err(|_| "FPS_JSON_INVALID")?;
+    let mut v = wire::parse(raw.as_bytes(), 65536).map_err(|_| "FPS_JSON_INVALID")?;
+    if v["format"] == "ops/1" {
+        v = expand_ops(&v)?;
+    }
     let version = rules_version(&v)?;
     let mut root = vec!["format", "name", "arena", "spawn", "targets", "goal"];
-    if version == 2 {
+    if version >= 2 {
         root.push("combat");
     }
+    if version == 3 {
+        root.push("objective");
+    }
     shape(&v, &root)?;
-    let format = if version == 2 {
-        "gg-scene3d-target-range-proposal/2"
-    } else {
-        "gg-scene3d-target-range-proposal/1"
-    };
-    if v["format"] != format
-        || v["goal"] != "hit_all_targets"
+    if (version < 3 && v["goal"] != "hit_all_targets")
         || !v["name"].as_str().is_some_and(|n| {
             !n.trim().is_empty() && n.chars().count() <= 80 && !n.chars().any(char::is_control)
         })
@@ -167,7 +345,8 @@ pub(crate) fn validate(raw: &str) -> Result<Value, String> {
         });
     }
     for (i, b) in blocks.iter().enumerate() {
-        if b.center[1] < b.half[1]
+        if (version == 3 && (b.center[0].abs() > 23. || b.center[2].abs() > 23.))
+            || b.center[1] < b.half[1]
             || b.center[0].abs() + b.half[0] > hw
             || b.center[2].abs() + b.half[2] > hd
             || blocks[..i].iter().any(|o| b.overlaps(o))
@@ -177,6 +356,12 @@ pub(crate) fn validate(raw: &str) -> Result<Value, String> {
         if b.blocks_player(start) {
             return Err("FPS_SPAWN_COLLISION".into());
         }
+    }
+
+    if version == 3 {
+        let (walls, bots) = blocks.split_at(cover.len());
+        check_routes(hw, hd, start, walls, bots, sites(&v["objective"])?)?;
+        return Ok(v);
     }
 
     // 以真实出生点为网格原点。四向步长小于任何膨胀障碍的最小厚度，单步不能跨墙。
@@ -226,6 +411,93 @@ mod tests {
             ],
             "goal": "hit_all_targets"
         })
+    }
+
+    // 纯内存边界样本，校验不读工程，也不替模型生成任何候选。
+    fn compact() -> Value {
+        json!({"format":"ops/1","name":"test","size":[8,12],"spawn":[0,4],
+            "cover":[],"enemies":[[-2,-3],[2,-3]],"weapon":"mp5","outfit":"urban",
+            "sites":[[-3,1],[3,1]],"fuseSeconds":20,"plan":"split","theme":"harbor","roundsToWin":5})
+    }
+
+    #[test]
+    fn ops_is_closed_normalized_and_reentrant() {
+        let input = compact();
+        let v = validate(&input.to_string()).unwrap();
+        assert_eq!(super::rules_version(&v).unwrap(), 3);
+        assert_eq!(v["format"], super::DEFUSE);
+        assert_eq!(v["goal"], "defuse");
+        assert_eq!(v["objective"]["sites"], input["sites"]);
+        assert_eq!(
+            v["targets"][0],
+            json!({"xM":-2,"zM":-3,"centerYM":1.2,"halfExtentM":0.35})
+        );
+        assert_eq!(v["spawn"]["yawCdeg"], 0);
+        assert_eq!(v["combat"]["recoil"], "standard");
+        assert_eq!(v["combat"]["enemy"]["outfit"], "urban");
+        assert_eq!(validate(&v.to_string()).unwrap(), v);
+        for key in input.as_object().unwrap().keys() {
+            let mut bad = input.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(validate(&bad.to_string()).is_err(), "{key}");
+        }
+        for (key, bad) in [
+            ("other", json!(true)),
+            ("size", json!([8, 12, 10])),
+            ("spawn", json!(["0", 4])),
+            ("cover", json!([[0, 0, 1, 1]])),
+            ("enemies", json!([[0, 0]])),
+            ("weapon", json!("other")),
+            ("outfit", json!(null)),
+            ("plan", json!("sprint")),
+            ("theme", json!("other")),
+            ("fuseSeconds", json!(19)),
+            ("fuseSeconds", json!(60.5)),
+            ("roundsToWin", json!(0)),
+            ("roundsToWin", json!(6)),
+            ("sites", json!([[-2, 1], [3, 1]])),
+            ("sites", json!([[-3, 1], [3, 1, 0]])),
+        ] {
+            let mut altered = input.clone();
+            altered[key] = bad;
+            assert!(validate(&altered.to_string()).is_err(), "{key}");
+        }
+        for (key, bad) in [
+            ("format", json!("gg-scene3d-target-range-proposal/2")),
+            ("goal", json!("hit_all_targets")),
+            ("objective", json!({})),
+        ] {
+            let mut altered = v.clone();
+            altered[key] = bad;
+            assert!(validate(&altered.to_string()).is_err(), "{key}");
+        }
+        let mut bad = v.clone();
+        bad["objective"]["extra"] = json!(1);
+        assert!(validate(&bad.to_string()).is_err());
+        let mut bad = v;
+        bad["combat"]["mode"] = json!("range");
+        assert!(validate(&bad.to_string()).is_err());
+    }
+
+    #[test]
+    fn ops_requires_walkable_sites_and_enemies_not_just_line_of_sight() {
+        let mut input = compact();
+        // 矮墙仍然可见，但阻断走路；互换敌人与站点所在侧，分别确认两者都要可达。
+        input["cover"] = json!([[0, 0, 8, 1, 0.5]]);
+        assert_eq!(validate(&input.to_string()).unwrap_err(), "FPS_UNREACHABLE");
+        input["enemies"] = json!([[-2, 3], [2, 3]]);
+        // -1 对齐到 -0.75 时仍在矮墙的半径扩张区域内，退到 -2 只测不可达。
+        input["sites"] = json!([[-3, -2], [3, -2]]);
+        assert_eq!(validate(&input.to_string()).unwrap_err(), "FPS_UNREACHABLE");
+        input["cover"][0][2] = json!(4);
+        assert!(validate(&input.to_string()).is_ok());
+        input["cover"] = json!([[-3, -2, 1, 1, 0.5]]);
+        assert!(validate(&input.to_string()).is_err());
+        input["cover"] = json!([]);
+        input["enemies"] = json!([[0, 4], [2, 3]]);
+        assert!(validate(&input.to_string()).is_err());
+        input["enemies"] = json!([[0.01, -2], [0.74, -2]]);
+        assert!(validate(&input.to_string()).is_err());
     }
 
     #[test]

@@ -41,7 +41,11 @@ impl Run {
 
     pub(super) fn advance_shots(&mut self) -> Result<(), String> {
         let (eye, dir) = self.camera();
-        let fire = self.controls.take_fire() && self.cadence.ready(self.tick);
+        let defusing = self.controls.defusing();
+        if let Some(m) = self.battle.as_mut().and_then(|b| b.mission.as_mut()) {
+            m.holding = defusing;
+        }
+        let fire = self.controls.take_fire() && !defusing && self.cadence.ready(self.tick);
         if fire {
             self.aim(eye, dir)?;
         }
@@ -76,6 +80,7 @@ impl Run {
             if completed {
                 b.animate(&mut self.scene, eye, self.tick);
             } else {
+                let planted = b.mission.as_ref().is_some_and(|m| m.deadline.is_some());
                 let landed = b.step_with_bounds(
                     &mut self.scene,
                     eye,
@@ -84,6 +89,24 @@ impl Run {
                     &mut self.impacts,
                 )?;
                 let dead = b.hp == 0;
+                let armed = b.mission.as_ref().is_some_and(|m| m.deadline.is_some());
+                let outcome = b.mission.as_ref().and_then(|m| m.outcome);
+                if !planted && armed {
+                    self.event("objective.planted", None)
+                }
+                if let Some(result) = outcome {
+                    use super::combat::mission::ResultKind::*;
+                    self.event(
+                        match result {
+                            Defused => "objective.defused",
+                            Detonated => "objective.detonated",
+                            Fallen => "round.lost",
+                            Held => "objective.held",
+                            Cleared => "squad.cleared",
+                        },
+                        None,
+                    );
+                }
                 for _ in 0..landed {
                     self.event("player.hit", None);
                 }

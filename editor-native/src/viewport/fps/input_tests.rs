@@ -106,3 +106,16 @@ fn four_fingers_control_independent_roles_by_device_and_id() {
     assert!(!input.touch((2, 1), End, look, Role::Fire, stick));
     assert!(input.tap.is_none());
 }
+
+#[test]
+fn disarm_owns_only_its_finger_and_stops_on_cancel(){
+    use eframe::egui::{TouchPhase,Pos2};
+    let mut controls=super::Input::default();
+    let pos=Pos2::ZERO;
+    controls.touch((7,1),TouchPhase::Start,pos,super::Role::Defuse,pos);
+    controls.touch((7,2),TouchPhase::Start,pos,super::Role::Look,pos);
+    controls.touch((7,2),TouchPhase::End,pos,super::Role::Look,pos);
+    assert!(controls.defusing());
+    controls.touch((7,1),TouchPhase::Cancel,pos,super::Role::Fire,pos);
+    assert!(!controls.defusing() && !controls.take_fire());
+}

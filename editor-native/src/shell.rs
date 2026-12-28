@@ -105,7 +105,7 @@ pub(crate) struct ShellState<'a> {
     pub copy: map_copy::Copy,
 }
 
-fn text(copy: map_copy::Copy, key: &str) -> &'static str {
+pub(crate) fn text(copy: map_copy::Copy, key: &str) -> &'static str {
     static TABLE: OnceLock<BTreeMap<String, [String; 7]>> = OnceLock::new();
     TABLE
         .get_or_init(|| {

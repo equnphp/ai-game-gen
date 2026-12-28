@@ -21,8 +21,10 @@ use recoil::Gun;
 pub(super) mod clock;
 mod combat;
 mod decal;
+mod district;
 mod feedback;
 mod impacts;
+mod objective_hud;
 pub(super) mod package;
 mod sentinel;
 mod sparks;
@@ -79,7 +81,9 @@ pub(crate) fn capture(host: &mut CoreHost, view: &Snapshot) -> Result<Level, Str
             )?;
             // 场景固定为第一版；规则文档可为旧版或带战斗参数的第二版，版本须与工程文档列表一致。
             let version = if doc["kind"] == "scene3d.fps_rules" {
-                doc["schemaVersion"].as_i64().filter(|v| matches!(v, 1 | 2))
+                doc["schemaVersion"]
+                    .as_i64()
+                    .filter(|v| matches!(v, 1 | 2 | 3))
             } else {
                 doc["schemaVersion"].as_i64().filter(|v| *v == 1)
             };
@@ -93,8 +97,14 @@ pub(crate) fn capture(host: &mut CoreHost, view: &Snapshot) -> Result<Level, Str
             Ok(body)
         };
         let scene = read(scene)?;
-        let rules = read(rules)?["body"].clone();
-        if rules["sceneDocumentId"] != scene["documentId"] || rules["goal"] != "hit_all_targets" {
+        let rules_doc = read(rules)?;
+        let rules = rules_doc["body"].clone();
+        let goal = if rules_doc["schemaVersion"] == 3 {
+            "defuse"
+        } else {
+            "hit_all_targets"
+        };
+        if rules["sceneDocumentId"] != scene["documentId"] || rules["goal"] != goal {
             return Err(INVALID.into());
         }
         Ok(Level {
@@ -270,7 +280,13 @@ impl Player {
         )? {
             Command::Exit => self.close(),
             Command::Restart => {
-                self.run = Some(Run::open(level, self.combat)?);
+                // 新回合重建全部物理、弹道和敌方状态，只带入已结算的双方比分。
+                let score = run
+                    .objective()
+                    .filter(|m| !m.finished())
+                    .map(|m| m.score)
+                    .unwrap_or_default();
+                self.run = Some(Run::open_round(level, self.combat, score)?);
                 ui.ctx().request_repaint();
             }
             Command::Switch => {
@@ -362,6 +378,17 @@ struct Run {
 
 impl Run {
     fn open(level: &Level, combat: bool) -> Result<Self, String> {
+        Self::open_round(level, combat, Default::default())
+    }
+    fn open_round(
+        level: &Level,
+        combat: bool,
+        score: combat::mission::Score,
+    ) -> Result<Self, String> {
+        let ops = level.rules["goal"] == "defuse";
+        if ops && !combat {
+            return Err(INVALID.into());
+        }
         let body = &level.scene["body"];
         let objects = body["objects"].as_array().ok_or(INVALID)?;
         let mut player_size = None;
@@ -430,6 +457,12 @@ impl Run {
                 [0.88, 0.61, 0.22]
             };
         }
+        if ops {
+            district::style(
+                &mut scene,
+                level.rules["objective"]["theme"].as_str().ok_or(INVALID)?,
+            );
+        }
         let key = u64::from_str_radix(level.snapshot.get(7..23).ok_or(INVALID)?, 16)
             .map_err(|_| INVALID)?;
         let mut position = [0.; 3];
@@ -447,7 +480,7 @@ impl Run {
         let physics = Physics(std::ptr::NonNull::new(ptr).ok_or("FPS_PHYSICS_OPEN")?);
         // 对话规则决定开局武器、后坐力档位与敌人外观；旧规则保持原配置。
         let loadout = Loadout::read(&level.rules);
-        let battle = if combat {
+        let mut battle = if combat {
             Some(combat::Battle::open(
                 &mut scene,
                 &targets,
@@ -462,6 +495,13 @@ impl Run {
         let key = (key ^ if combat { u64::MAX } else { 0 })
             ^ (loadout.gun as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ u64::from(loadout.kick.to_bits() & 0xFFFF);
+        if ops {
+            battle.as_mut().ok_or(INVALID)?.configure(
+                &mut scene,
+                &level.rules["objective"],
+                score,
+            )?;
+        }
         let weapon = weapon::Weapon::spawn(&mut scene);
         let mut reserve = mp5::model();
         if loadout.gun == Gun::Mp5 {
@@ -531,10 +571,11 @@ impl Run {
         self.battle.as_ref().is_some_and(|b| b.hp == 0)
     }
     fn completed(&self) -> bool {
-        self.hits.len() == self.targets.len()
+        self.objective()
+            .map_or_else(|| self.hits.len() == self.targets.len(), |m| m.won())
     }
     fn step(&mut self, rect: Rect) -> Result<(), String> {
-        if self.completed() || self.dead() {
+        if self.terminal() {
             return Ok(());
         }
         self.kick.advance();
@@ -662,7 +703,9 @@ impl Run {
             rect.right_top() + Vec2::new(-200., 14.),
             Vec2::new(180., 44.),
         );
-        let terminal = self.completed() || self.dead() || self.tick >= 3600;
+        let ops = self.objective().is_some();
+        let interact = Rect::from_center_size(fire - Vec2::new(140., 0.), Vec2::new(142., 50.));
+        let terminal = self.terminal();
         let (focus, events) = ui.input(|s| (s.focused, s.raw.events.clone()));
         let epoch = crate::android_entry::pause_epoch();
         let interrupted = epoch != self.pause_epoch;
@@ -694,12 +737,12 @@ impl Run {
             if playing && pressed(score) {
                 self.clock.pause();
                 self.controls = Input::default();
-            } else if !paused && editor && pressed(export) {
+            } else if !ops && !paused && editor && pressed(export) {
                 self.controls = Input::default();
                 self.clock.pause();
                 self.ambience.stop();
                 return Ok(Command::Export);
-            } else if !paused && pressed(mode) {
+            } else if !ops && !paused && pressed(mode) {
                 return Ok(Command::Switch);
             } else if terminal && pressed(restart) {
                 return Ok(Command::Restart);
@@ -719,7 +762,11 @@ impl Run {
                         if phase == Start && !rect.contains(pos) {
                             continue;
                         }
-                        let role = if gun.contains(pos) {
+                        let role = if self.objective().is_some_and(|m| m.in_reach)
+                            && interact.contains(pos)
+                        {
+                            Role::Defuse
+                        } else if gun.contains(pos) {
                             Role::Gun
                         } else if pos.distance(fire) < 47. {
                             Role::Fire
@@ -746,12 +793,12 @@ impl Run {
                 self.clock.pause();
                 break;
             }
-            if self.tick >= 3600 || self.completed() || self.dead() {
+            if self.terminal() {
                 break;
             }
             self.step(rect)?;
         }
-        let frozen = self.completed() || self.dead() || self.tick >= 3600;
+        let frozen = self.terminal();
         let paused = !frozen && self.clock.paused();
         let (eye, dir) = self.camera();
         // 只给倒地和已发射的粒子 22 步收尾，失焦和挂起时间不计入。
@@ -903,8 +950,17 @@ impl Run {
             painter.rect_filled(r, 10., panel);
             label(r.center(), Align2::CENTER_CENTER, t, 14., c);
         };
-        button(mode, mode_text, glow);
-        if editor {
+        if let Some(m) = self.objective() {
+            button(
+                mode,
+                &format!("{}    :    {}", m.score.us, m.score.them),
+                glow,
+            );
+            self.objective_map(painter, rect, i, interact);
+        } else {
+            button(mode, mode_text, glow);
+        }
+        if editor && !ops {
             button(export, "APK", white);
         }
         let weapon = if self.gun == Gun::Mp5 {
@@ -990,7 +1046,13 @@ impl Run {
         label(
             score.right_center() - Vec2::new(39., 0.),
             Align2::RIGHT_CENTER,
-            &format!("{:02} s", 60 - self.tick / 60),
+            &format!(
+                "{:02} s",
+                self.objective().map_or_else(
+                    || 60u64.saturating_sub(self.tick / 60),
+                    |m| m.remaining(self.tick)
+                )
+            ),
             15.,
             white,
         );
@@ -1040,7 +1102,20 @@ impl Run {
             "Touchez pour viser  ·  Glissez pour tourner  ·  Tirez à droite",
         ][i];
         let tip = rect.center_bottom() - Vec2::new(0., 28.);
-        let caption = if self.shots == 0 {
+        let caption = if let Some(m) = self.objective() {
+            if m.deadline.is_some() {
+                if matches!(i, 1 | 2) {
+                    "靠近爆点，长按拆弹 3.5 秒"
+                } else {
+                    "Get close and hold DEFUSE for 3.5 s"
+                }
+            } else if matches!(i, 1 | 2) {
+                "阻止匪徒安包  ·  点武器换枪"
+            } else {
+                "Stop the plant   ·   Tap weapon to switch"
+            }
+            .to_owned()
+        } else if self.shots == 0 {
             guide.to_owned()
         } else {
             format!(
@@ -1066,6 +1141,8 @@ impl Run {
             );
             let status = if paused {
                 crate::map_copy::Copy::for_player(i).t("evidence.paused.banner.1")
+            } else if let Some(m) = self.objective() {
+                m.result_text(i)
             } else if self.dead() {
                 [
                     "Defeated",
@@ -1107,6 +1184,16 @@ impl Run {
                     "Temps écoulé",
                 ][i]
             };
+            let status = if !paused && self.objective().is_some_and(|m| m.finished()) {
+                match (self.completed(), matches!(i, 1 | 2)) {
+                    (true, true) => "比赛胜利",
+                    (false, true) => "比赛失败",
+                    (true, false) => "Match won",
+                    _ => "Match lost",
+                }
+            } else {
+                status
+            };
             label(
                 center - Vec2::new(0., 43.),
                 Align2::CENTER_CENTER,
@@ -1117,13 +1204,26 @@ impl Run {
             label(
                 center - Vec2::new(0., 10.),
                 Align2::CENTER_CENTER,
-                &format!(
-                    "{} / {}      ·      × {}      ·      {:.1} s",
-                    self.hits.len(),
-                    self.targets.len(),
-                    self.shots,
-                    self.tick as f64 / 60.
-                ),
+                &if let Some(m) = self.objective() {
+                    format!(
+                        "{}   :   {}     ·     {}",
+                        m.score.us,
+                        m.score.them,
+                        if paused {
+                            self.name.as_str()
+                        } else {
+                            m.result_text(i)
+                        }
+                    )
+                } else {
+                    format!(
+                        "{} / {}      ·      × {}      ·      {:.1} s",
+                        self.hits.len(),
+                        self.targets.len(),
+                        self.shots,
+                        self.tick as f64 / 60.
+                    )
+                },
                 15.,
                 white,
             );
@@ -1133,6 +1233,12 @@ impl Run {
                 Align2::CENTER_CENTER,
                 if paused {
                     crate::map_copy::Copy::for_player(i).t("evidence.paused.action.1")
+                } else if self.objective().is_some_and(|m| !m.finished()) {
+                    if matches!(i, 1 | 2) {
+                        "下一回合"
+                    } else {
+                        "Next round"
+                    }
                 } else {
                     [
                         "Restart",

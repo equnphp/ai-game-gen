@@ -41,7 +41,7 @@ fn read(path: &Path, fields: &[&str]) -> Result<Value, String> {
 // 任务在配对前由用户明确指定。不能根据模型返回的内容切换校验器。
 fn instructions(text:&str)->&'static str {
     if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::TASK}
-    else if crate::asset3d::requested(text){crate::asset3d::TASK}else{RANGE_TASK}
+    else if crate::asset3d::requested(text){crate::asset3d::TASK}else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_TASK}else{RANGE_TASK}
 }
 
 fn prompt(text: &str) -> String {
@@ -56,6 +56,8 @@ fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> 
         crate::motion_snapshot::recipe::grant_hash(&actual)
     }else if crate::asset3d::requested(text) {
         crate::asset3d::grant_hash(&actual)
+    }else if crate::opencode_session::ops_requested(text) {
+        digest(format!("{}\n{}",crate::opencode_session::OPS_SCHEMA,digest(actual.as_bytes())).as_bytes())
     }else{digest(actual.as_bytes())};
     let value = read(
         &root.join(format!("range-{project}.offer")),
@@ -74,6 +76,13 @@ fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> 
         return Err(DENIED.into());
     }
     Ok((id, expires))
+}
+
+// 只读预览不创建任务目录。没有电脑请求和请求已失效必须分开显示。
+pub(crate) fn desktop_offer(projects:&Path,project:Uuid,text:&str)->Result<bool,String>{
+    let root=projects.parent().ok_or(UNAVAILABLE)?;
+    if super::mobile_range::needs_mobile(root,&project.to_string())? {return Ok(false);}
+    grant(root,&project.to_string(),text).map(|_|true)
 }
 
 // 仅显式发送时检查。打开面板、刷新能力和查询旧任务都不占用本次配对。
@@ -193,7 +202,7 @@ impl AndroidAgentHost {
             .map_err(denied)?;
         let binding = &installation.installed.binding;
         let schema=if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::schema_hash()}
-        else if crate::asset3d::requested(text){crate::asset3d::schema_hash()}else{SCHEMA.to_owned()};
+        else if crate::asset3d::requested(text){crate::asset3d::schema_hash()}else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_SCHEMA.to_owned()}else{SCHEMA.to_owned()};
         let input = encode(
             &json!({"messages":[{"role":"user","content":text}],"instructions":instructions(text),
             "model":PROFILE,"stream":false,"max_tokens":512}),

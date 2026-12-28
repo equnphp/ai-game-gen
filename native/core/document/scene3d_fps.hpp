@@ -5,7 +5,7 @@
 // 规则单独注册。没有规则的场景继续使用历史 scene3d 注册和原有快照摘要。
 namespace gg::fps_rules {
 inline bool supports(const Document& d) {
-    return d.kind=="scene3d.fps_rules" && (d.schema==1 || d.schema==2) && d.body.is_object();
+    return d.kind=="scene3d.fps_rules" && (d.schema==1 || d.schema==2 || d.schema==3) && d.body.is_object();
 }
 inline const Json& schema() {
     static const Json value=parse(R"json({
@@ -56,6 +56,41 @@ inline Json describe_v2() {
     result["semanticRuleIds"]=Json::array({"core-model.scene3d.fps_rules.2"});
     return result;
 }
+// 双爆点局使用独立的规则代次。坐标是地面上的 [x,z] 米值；列表顺序区分 A、B。
+inline const Json& schema_v3() {
+    static const Json value=[] {
+        Json result=schema_v2();
+        result["properties"]["schemaVersion"]["const"]=3;
+        auto& body=result["properties"]["body"];
+        body["required"].push_back("objective");
+        auto& fields=body["properties"];
+        fields["goal"]["const"]="defuse";
+        fields["combat"]["properties"]["mode"]=Json{{"const","combat"}};
+        fields["targetObjectIds"]["maxItems"]=6;
+        fields["objective"]=parse(R"json({"type":"object","additionalProperties":false,
+          "required":["sites","fuseSeconds","plan","theme","roundsToWin"],
+          "properties":{
+            "sites":{"type":"array","minItems":2,"maxItems":2,"items":{
+              "type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-23,"maximum":23}}},
+            "fuseSeconds":{"type":"integer","minimum":20,"maximum":60},
+            "plan":{"enum":["split","rush","flank"]},"theme":{"enum":["sandstone","harbor"]},
+            "roundsToWin":{"type":"integer","minimum":1,"maximum":5}}})json");
+        return result;
+    }();
+    return value;
+}
+inline Json describe_v3() {
+    auto result=describe_v2();
+    result["schemaVersion"]=3;
+    result["schemaJson"]=schema_v3();
+    result["schemaHash"]=hash(schema_v3().dump());
+    result["semanticRuleIds"]=Json::array({"core-model.scene3d.fps_rules.3"});
+    result["fieldUnits"]["/objective/sites/*/*"]="meter";
+    result["fieldUnits"]["/objective/fuseSeconds"]="second";
+    result["limits"]["targets"]=6;
+    result["limits"]["minSiteDistanceM"]=6;
+    return result;
+}
 inline const std::string& identity() {
     const auto& base=scene3d_model::bound_registry_hash();
     require(base.has_value(),"UNSUPPORTED_SCHEMA");
@@ -68,10 +103,25 @@ inline const std::string& identity_v2() {
     static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe_v2()}}.dump());
     return value;
 }
+inline const std::string& identity_v3() {
+    const auto& base=scene3d_model::bound_registry_hash();
+    require(base.has_value(),"UNSUPPORTED_SCHEMA");
+    static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe_v3()}}.dump());
+    return value;
+}
 inline void validate(const Document& d) {
     require(supports(d) && uuid(d.id) && d.body.dump().size()<=4096,"UNSUPPORTED_SCHEMA");
-    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},d.schema==2?schema_v2():schema());
+    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},d.schema==3?schema_v3():d.schema==2?schema_v2():schema());
     require(d.body.at("yawCdeg").is_number_integer(),"TYPE_MISMATCH");
+    if(d.schema==3) {
+        const auto& objective=d.body.at("objective");
+        require(objective.at("fuseSeconds").is_number_integer() && objective.at("roundsToWin").is_number_integer(),"TYPE_MISMATCH");
+        // JSON Schema 约束单轴，点间距离另行校验，恰好 6 米合法。
+        const auto& sites=objective.at("sites");
+        const double dx=sites[0][0].get<double>()-sites[1][0].get<double>();
+        const double dz=sites[0][1].get<double>()-sites[1][1].get<double>();
+        require(dx*dx+dz*dz>=36.0,"INVALID_MESSAGE");
+    }
 }
 inline std::vector<Reference> references(const Document& d) {
     validate(d);

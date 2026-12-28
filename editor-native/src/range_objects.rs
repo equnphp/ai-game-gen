@@ -184,7 +184,7 @@ pub(crate) fn convert(
         "objects": objects,
     });
 
-    // 旧规则体保持原样；新版只透传已校验的战斗配置。
+    // 规则与场景分开存储；旧版保持原字节语义，第三版必须完整保存双点任务。
     let mut rules = json!({
         "sceneDocumentId": scene_id,
         "playerObjectId": player_id.to_string(),
@@ -192,8 +192,12 @@ pub(crate) fn convert(
         "goal": "hit_all_targets",
         "yawCdeg": yaw,
     });
-    if version == 2 {
+    if version >= 2 {
         rules["combat"] = proposal["combat"].clone();
+    }
+    if version == 3 {
+        rules["goal"] = proposal["goal"].clone();
+        rules["objective"] = proposal["objective"].clone();
     }
     Ok((scene, rules))
 }
@@ -383,6 +387,29 @@ mod tests {
         assert_eq!(rules2.as_object().unwrap().len(), 6);
         rules2.as_object_mut().unwrap().remove("combat");
         assert_eq!(rules1, rules2);
+    }
+
+    #[test]
+    fn v3_keeps_both_defuse_and_combat_settings() {
+        let mut p = proposal();
+        p["format"] = json!("gg-scene3d-target-range-proposal/3");
+        p["goal"] = json!("defuse");
+        p["combat"] = json!({
+            "mode":"combat", "weapon":"pulse", "recoil":"standard",
+            "enemy":{"outfit":"desert", "goggles":"smoke", "armor":"black"},
+            "ballistics":"projectile", "hitReaction":"regional"
+        });
+        p["objective"] = json!({"sites":[[-3,2],[3,2]],"plan":"flank","theme":"sandstone",
+            "fuseSeconds":60,"roundsToWin":1});
+        let (scene, rules) = convert(&p, "doc", Uuid::nil()).unwrap();
+        assert_eq!(rules_version(&p).unwrap(), 3);
+        assert_eq!(rules.as_object().unwrap().len(), 7);
+        for key in ["objective", "combat", "goal"] {
+            assert_eq!(rules[key], p[key]);
+            assert!(scene.get(key).is_none());
+        }
+        p.as_object_mut().unwrap().remove("objective");
+        assert!(convert(&p, "doc", Uuid::nil()).is_err());
     }
 
     #[test]

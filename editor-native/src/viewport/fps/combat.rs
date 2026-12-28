@@ -6,6 +6,8 @@ use super::{
 use crate::navigation::grid::{Cell, route};
 use std::collections::BTreeSet;
 type V = [f32; 3];
+#[path = "mission.rs"]
+pub(super) mod mission;
 
 const SENTINEL_RADIUS: f32 = 0.46;
 const SENTINEL_HEIGHT: f32 = 1.95;
@@ -123,6 +125,7 @@ struct Bot {
     next_plan: u64,
 }
 pub(super) struct Battle {
+    pub(super) mission: Option<mission::Mission>,
     arena: Arena,
     bots: Vec<Bot>,
     outfit: sentinel::Outfit,
@@ -185,6 +188,7 @@ impl Battle {
             });
         }
         let result = Self {
+            mission: None,
             arena,
             outfit,
             player_size,
@@ -328,15 +332,32 @@ impl Battle {
     }
 
     fn pursue(&mut self, i: usize, goal: Cell, tick: u64) -> Option<V> {
-        let bot = &mut self.bots[i];
+        let bot = &self.bots[i];
         if tick >= bot.next_plan && (bot.goal != Some(goal) || bot.waypoints.is_empty()) {
+            let start = self.arena.nearest(bot.at)?;
+            // 对队友占据的格子加代价而非彻底封死窄路，移动时仍做实体防穿透。
+            let traffic = self.mission.as_ref().map(|_|{
+                let mut costs=self.arena.cost.clone();
+                for (j,other) in self.bots.iter().enumerate() {
+                    if i==j || other.hp==0 {continue}
+                    if let Some((x,y))=self.arena.nearest(other.at){
+                        for z in y.saturating_sub(2)..=(y+2).min(self.arena.h-1) {
+                            for a in x.saturating_sub(2)..=(x+2).min(self.arena.w-1) {
+                                let c=&mut costs[z*self.arena.w+a];
+                                if *c>0 { *c=if a.abs_diff(x).max(z.abs_diff(y))<2 {12} else {3}; }
+                            }
+                        }
+                    }
+                }
+                costs
+            });
+            let bot=&mut self.bots[i];
             bot.next_plan = tick + 24;
             bot.goal = Some(goal);
-            let start = self.arena.nearest(bot.at)?;
             bot.waypoints = route(
                 self.arena.w,
                 self.arena.h,
-                &self.arena.cost,
+                traffic.as_deref().unwrap_or(&self.arena.cost),
                 start,
                 goal,
                 true,
@@ -345,13 +366,15 @@ impl Battle {
             bot.waypoints.reverse();
             bot.waypoints.pop();
         }
+        let bot=&self.bots[i];
         let next = self.arena.center(*bot.waypoints.last()?);
+        let speed = if self.mission.is_some() { 2.70 } else { 1.95 };
         let delta = math::sub(next, bot.at);
         let len = math::length(delta);
-        if len <= 1.95 / 60. {
+        if len <= speed / 60. {
             return Some(next);
         }
-        Some(math::add(bot.at, math::scale(delta, (1.95 / 60.) / len)))
+        Some(math::add(bot.at, math::scale(delta, (speed / 60.) / len)))
     }
 
     fn move_agent(&mut self, i: usize, eye: V, goal: Cell, motion: Motion, tick: u64) {
@@ -388,7 +411,8 @@ impl Battle {
             _ if i % 2 == 0 => -1.,
             _ => 1.,
         };
-        let next = direct.or_else(|| Some(shift(side, direction * 1.20)).filter(viable));
+        let next = direct.or_else(|| Some(shift(side, direction * 1.20)).filter(viable))
+            .or_else(|| self.mission.as_ref().map(|_|shift(side,-direction*1.20)).filter(viable));
         let bot = &mut self.bots[i];
         if direct.is_none() || motion != Motion::Advance {
             bot.goal = None;
@@ -429,6 +453,9 @@ impl Battle {
             return Err(INVALID.into());
         };
         let feet = math::sub(eye, [0., self.player_size[1] * EYE_RATIO, 0.]);
+        if let Some(m) = &mut self.mission {
+            m.recover(&self.bots, &self.arena)
+        }
         for i in 0..self.bots.len() {
             let b = &mut self.bots[i];
             if b.hp == 0 {
@@ -437,14 +464,28 @@ impl Battle {
             let chest = math::add(b.at, [0., 1.20, 0.]);
             let dist = math::length(math::sub(eye, chest));
             // 视线决定是否瞄准。已经飞出的子弹仍按当前遮挡和玩家位移独立结算。
-            let visible=tick>=b.disarm_until && dist<15. && Ray::between(eye,chest).is_some_and(|r|
+            let visible=tick>=b.disarm_until && dist<(if self.mission.is_some(){24.}else{15.}) && Ray::between(eye,chest).is_some_and(|r|
                 matches!(bounds.pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==b.id));
-            let d = b.brain.step(tick, dist, visible, tick < b.hurt);
-            b.aiming = d.aiming || d.fire;
+            let (goal, decision, aiming, fire) = if let Some(m) = &mut self.mission {
+                m.decide(i, b, &self.arena, eye, tick, visible)
+            } else {
+                let d = b.brain.step(tick, dist, visible, tick < b.hurt);
+                (goal, d.movement, d.aiming, d.fire)
+            };
+            b.aiming = aiming || fire;
             b.motion = (b.motion - 0.14).max(0.);
-            if d.fire {
+            if fire {
                 let muzzle = sentinel::muzzle(scene, b.slot).ok_or(INVALID)?;
-                let center = math::add(feet, [0., self.player_size[1] * 0.62, 0.]);
+                let mut center = math::add(feet, [0., self.player_size[1] * 0.62, 0.]);
+                if self.mission.is_some() {
+                    // 根据可见的上一步位移有限预判，按实际飞行时间补偿抛物线，保留侧移闪避窗口。
+                    let dt = (math::length(math::sub(center, muzzle)) / 27.).min(0.90);
+                    center = math::add(
+                        center,
+                        math::scale(math::sub(feet, self.previous_feet), dt * 30.),
+                    );
+                    center[1] += 4.905 * dt * dt;
+                }
                 self.incoming
                     .launch(chest, muzzle, center, Gun::Pulse, Some(b.slot))?;
                 b.flash = tick + 8;
@@ -453,7 +494,7 @@ impl Battle {
                 if tick < b.hurt && b.reaction.is_some_and(|r| r.zone == sentinel::Zone::Head) {
                     Motion::Hold
                 } else {
-                    d.movement
+                    decision
                 };
             self.move_agent(i, eye, goal, motion, tick);
         }
@@ -485,18 +526,26 @@ impl Battle {
                 _ => {}
             }
         }
+        if let Some(m) = &mut self.mission {
+            m.update(&self.bots, &self.arena, feet, self.hp, tick);
+            m.draw(scene, &self.bots, tick);
+        }
         self.animate(scene, eye, tick);
         Ok(landed)
     }
 
     pub fn animate(&self, scene: &mut scene::Scene, player: V, tick: u64) {
-        for b in &self.bots {
+        for (i, b) in self.bots.iter().enumerate() {
             sentinel::pose(
                 scene,
                 b.slot,
                 sentinel::Pose {
                     at: b.at,
-                    player,
+                    player: self
+                        .mission
+                        .as_ref()
+                        .and_then(|m| m.face(i))
+                        .unwrap_or(player),
                     phase: b.phase,
                     motion: b.motion,
                     tick,

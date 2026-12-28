@@ -22,6 +22,7 @@ fn pixel_width(p:vec3f)->f32 {
     return clamp(max(length(dpdx(p)),length(dpdy(p)))*0.68,0.001,0.13);
 }
 fn arena_paint(p:vec3f,n:vec3f,tint:vec4f,aa:f32)->Paint {
+    if district_enabled(tint) { return district_paint(p,n,tint,aa); }
     let key=tint.a;
     var albedo = tint.rgb;
     var glow = vec3f(0.);

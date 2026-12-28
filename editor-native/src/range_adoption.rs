@@ -1,4 +1,4 @@
-//! 靶场仅允许显式采用到发送时的空白 3D 场景；模型没有路径和操作选择权。
+//! 射击关卡仅允许显式采用到发送时的空白 3D 场景；模型没有路径和操作选择权。
 use crate::{
     author_transaction, core_host::CoreHost, project::Snapshot, range_objects, request,
     request_with_id,
@@ -199,6 +199,24 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 第三版只要任务参数或战斗配置被省略或替换，原号提交也不算回读成功。
+    #[test]
+    fn defuse_readback_keeps_both_rule_sections() {
+        let body = json!({"goal":"defuse", "combat":{"mode":"combat"},
+            "objective":{"fuseSeconds":30,"plan":"split","roundsToWin":2}});
+        let read = json!({"kind":"scene3d.fps_rules","schemaVersion":3,"body":body});
+        assert!(rules_readback_matches(&read, 3, &body));
+        assert!(!rules_readback_matches(&read, 2, &body));
+        for key in ["combat", "objective"] {
+            let mut bad = read.clone();
+            bad["body"].as_object_mut().unwrap().remove(key);
+            assert!(!rules_readback_matches(&bad, 3, &body));
+        }
+        let mut bad = read;
+        bad["body"]["objective"]["roundsToWin"] = json!(1);
+        assert!(!rules_readback_matches(&bad, 3, &body));
+    }
 
     #[test]
     fn rules_readback_requires_exact_version_kind_and_body() {

@@ -110,6 +110,7 @@ impl Resources {
                     include_str!("ray_layout.wgsl"),
                     "\n",
                     include_str!("arena_paint.wgsl"),
+                    "\n", include_str!("district.wgsl"),
                     "\n",
                     include_str!("roof.wgsl"),
                     "\n",

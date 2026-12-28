@@ -130,6 +130,7 @@ impl Shelter {
             source: ShaderSource::Wgsl(
                 concat!(
                     include_str!("arena_paint.wgsl"),
+                    "\n", include_str!("district.wgsl"),
                     "\n",
                     include_str!("shelter.wgsl")
                 )

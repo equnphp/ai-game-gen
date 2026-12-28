@@ -280,7 +280,7 @@ def paired_range():
     parser.add_argument("--config",type=Path,required=True)
     parser.add_argument("--project",type=uuid.UUID,required=True)
     parser.add_argument("--prompt",required=True)
-    parser.add_argument("--task", choices=["range", "model3d", "rpg"], default="range")
+    parser.add_argument("--task", choices=["range", "model3d", "rpg", "ops"], default="range")
     args=parser.parse_args()
     require(os.name=="nt" and CLI.is_file() and args.adb.is_absolute() and args.adb.is_file(), "TOOLS_MISSING")
     with CLI.open("rb") as binary:
@@ -317,6 +317,12 @@ def paired_range():
     require(rpg == (args.task == "rpg"), "TASK_MISMATCH")
     if rpg:
         instructions=(Path(__file__).resolve().parents[1]/"src"/"motion"/"adventure_task.txt").read_bytes().decode("utf-8")
+    # 玩法合同与手机内置的逐字节一致，普通靶场不能消费拆弹请求。
+    ops=not model and not rpg and (args.prompt.lower().startswith("ops:") or "defuse" in args.prompt.lower()
+            or any(t in args.prompt for t in ("拆弹","拆炸弹","拆彈","拆炸彈")))
+    require(ops == (args.task == "ops"), "TASK_MISMATCH")
+    if ops:
+        instructions=(Path(__file__).resolve().parents[1]/"src"/"opencode_session"/"ops_task.txt").read_bytes().decode("utf-8")
     expected=args.prompt+"。"+instructions
     require(args.prompt.strip()==args.prompt and args.prompt and len(expected.encode())<=1024
             and expected.isprintable() and expected[0] not in "/!-" and "@" not in expected
@@ -326,6 +332,9 @@ def paired_range():
     hash_of=lambda b:"sha256:"+hashlib.sha256(b).hexdigest()
     expires=int(call("shell","date","+%s"))*1000+480000
     binding=hash_of(expected.encode())
+    if ops:
+        schema_hash=hash_of(("ops/1\n"+instructions).encode())
+        binding=hash_of((schema_hash+"\n"+binding).encode())
     if rpg:
         schema_hash=hash_of(("gg-adventure-recipe/1\n"+instructions).encode())
         binding=hash_of((schema_hash+"\n"+binding).encode())

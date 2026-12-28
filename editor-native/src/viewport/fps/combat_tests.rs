@@ -38,9 +38,14 @@ fn arena_with_player_size(
         scene.objects.push(box_object(id, at, [0.3; 3]));
     }
     let ids = anchors.iter().map(|(id, _)| (*id).to_owned()).collect();
-    let battle =
-        Battle::open(&mut scene, &ids, player, player_size, sentinel::Outfit::default())
-        .expect("合成场地与出生点应有效");
+    let battle = Battle::open(
+        &mut scene,
+        &ids,
+        player,
+        player_size,
+        sentinel::Outfit::default(),
+    )
+    .expect("合成场地与出生点应有效");
     (scene, battle)
 }
 
@@ -268,4 +273,63 @@ fn larger_player_collision_uses_radius_and_vertical_overlap() {
         );
         assert_eq!(battle.player_motion(player, away, step), away);
     }
+}
+
+// 同一真实寻路、火线遮挡与固定步入口。测试几何只存在于内存，不写工程或生成关卡。
+fn operation() -> (scene::Scene, Battle) {
+    let (mut scene, mut b) = arena(
+        &[("one", [-4., 1., -5.]), ("two", [4., 1., -6.])],
+        vec![box_object("screen", [0., 1.5, 4.], [16., 3., 0.5])],
+        [0., 0., 7.],
+    );
+    b.configure(&mut scene,&serde_json::json!({"sites":[[-4,0],[4,0]],"roundsToWin":2,"plan":"split","fuseSeconds":20}),Default::default()).unwrap();
+    (scene, b)
+}
+#[test]
+fn attackers_plant_and_deadline_is_terminal_once() {
+    let (mut scene, mut b) = operation();
+    for t in 1..=450 {
+        b.step(&mut scene, [0., 1.6, 7.], t);
+    }
+    assert_eq!(b.hp, 100);
+    let end = b.mission.as_ref().unwrap().deadline.expect("未安放");
+    for t in 451..=end + 2 {
+        b.step(&mut scene, [0., 1.6, 7.], t);
+    }
+    let m = b.mission.unwrap();
+    assert_eq!(m.outcome, Some(mission::ResultKind::Detonated));
+    assert_eq!(m.score.them, 1);
+}
+#[test]
+fn all_down_after_plant_still_requires_continuous_disarm() {
+    let (mut scene, mut b) = operation();
+    for t in 1..=430 {
+        b.step(&mut scene, [0., 1.6, 7.], t);
+    }
+    for bot in &mut b.bots {
+        bot.hp = 0;
+    }
+    let at = [-4., 1.6, 0.];
+    b.mission.as_mut().unwrap().holding = true;
+    for t in 431..=500 {
+        b.step(&mut scene, at, t);
+    }
+    assert_eq!(b.mission.as_ref().unwrap().progress, 70);
+    b.step(&mut scene, [0., 1.6, 7.], 501);
+    assert_eq!(b.mission.as_ref().unwrap().progress, 0);
+    for t in 502..712 {
+        b.step(&mut scene, at, t);
+    }
+    let m = b.mission.unwrap();
+    assert_eq!(m.outcome, Some(mission::ResultKind::Defused));
+    assert_eq!(m.score.us, 1);
+}
+#[test]
+fn dropped_objective_is_retrieved_before_planting() {
+    let (mut scene, mut b) = operation();
+    b.bots[0].hp = 0;
+    for t in 1..=800 {
+        b.step(&mut scene, [0., 1.6, 7.], t);
+    }
+    assert!(b.mission.unwrap().deadline.is_some());
 }
