@@ -4,11 +4,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import queue
 import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -171,7 +173,7 @@ class Ledger:
         return parse(row[1], 262144)
 
     def finish(self, receipt):
-        require(receipt["status"] in ("succeeded", "failed", "unknown"), "INVALID_RECEIPT")
+        require(receipt["status"] in ("succeeded", "failed", "unknown", "cancelled"), "INVALID_RECEIPT")
         self.db.execute("BEGIN IMMEDIATE")
         try:
             row = self.db.execute("SELECT receipt FROM calls WHERE request=?", (receipt["startRequestId"],)).fetchone()
@@ -306,9 +308,9 @@ class Adb:
         self.base = [str(adb), "-s", serial]
         self.serial = serial
 
-    def call(self, *args, data=None, optional=False):
+    def call(self, *args, data=None, optional=False, timeout=12):
         result = subprocess.run(self.base + list(args), input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=12, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode and optional: return None
         require(result.returncode == 0, "ADB_FAILED")
         return result.stdout
@@ -316,17 +318,17 @@ class Adb:
     def private(self, *args, **kwargs):
         return self.call("shell", "-T", "run-as", "com.aimeta.gamegen", *args, **kwargs)
 
-    def read(self, path, cap):
-        data = self.private("head", "-c", str(cap + 1), path, optional=True)
+    def read(self, path, cap, timeout=12):
+        data = self.private("head", "-c", str(cap + 1), path, optional=True, timeout=timeout)
         if data is None or data == b"": return None
         require(len(data) <= cap, "INPUT_SIZE")
         return data
 
-    def publish(self, path, value):
+    def publish(self, path, value, timeout=12):
         temp = path + "." + uuid.uuid4().hex + ".tmp"
-        self.private("tee", temp, data=canonical(value))
-        self.private("chmod", "600", temp)
-        self.private("mv", temp, path)
+        self.private("tee", temp, data=canonical(value), timeout=timeout)
+        self.private("chmod", "600", temp, timeout=timeout)
+        self.private("mv", temp, path, timeout=timeout)
 
     def time_ms(self):
         result = self.call("shell", "date", "+%s").decode("ascii").strip()
@@ -349,7 +351,250 @@ def reconcile(ledger, adb):
         adb.publish(path + "/receipt.json", receipt)
 
 
-def execute(ledger, adb, offer, task, start, raw, api, key):
+class Cancelled(Exception):
+    """本机 CLI 已停止；不表示供应商请求撤销或费用已结算。"""
+
+
+class Progress:
+    def __init__(self, adb, receipt):
+        self.adb = adb
+        self.receipt = receipt
+        self.path = "files/dialogue-" + receipt["offerId"]
+        self.seq = 0
+
+    def send(self, phase, text=""):
+        require(phase in ("running", "streaming", "stopping"), "INVALID_PROGRESS")
+        fields = ("offerId", "challenge", "peerId", "startRequestId", "modelCallId", "planHash", "payloadHash", "taskId")
+        row = {k: self.receipt[k] for k in fields}
+        row.update(schema="gg-project-dialogue-progress/1", seq=self.seq + 1, phase=phase, text=text)
+        self.adb.publish(self.path + "/progress.json", row, timeout=2)
+        self.seq += 1
+
+    def stop_requested(self):
+        try:
+            raw = self.adb.read(self.path + "/stop.json", 4096, timeout=1)
+            if not raw: return False
+            item = parse(raw, 4096)
+            keys = {"schema", "offerId", "challenge", "peerId", "startRequestId", "modelCallId", "planHash", "payloadHash", "stopId"}
+            return (type(item) is dict and set(item) == keys and item["schema"] == "gg-project-dialogue-stop/1"
+                    and ident(item["stopId"]) and all(item[k] == self.receipt[k] for k in keys - {"schema", "stopId"}))
+        except (Refusal, OSError, subprocess.SubprocessError, KeyError, TypeError):
+            # 损坏、错号或暂时不可读都不是停止授权。
+            return False
+
+
+def run_dialogue_cli(work, key, prompt, api, progress):
+    """复用官方 CLI 既有事件校验；只终止本函数创建的进程。"""
+    events = api.Events()
+    flags = ["--pure", "--print-logs", "--log-level", "INFO", "run", "--format", "json",
+             "--model", api.MODEL_ID, "--agent", "build", "--title", api.TITLE]
+    env = api.isolated_environment(work, key)
+    cwd = work / "work"
+    cwd.mkdir(mode=0o700)
+    pending = queue.Queue()
+    gate = threading.Lock()
+    failures = []
+    deadline = time.monotonic() + api.RUN_TIMEOUT
+    if progress.stop_requested():
+        progress.send("stopping")
+        raise Cancelled()
+    with subprocess.Popen([str(api.CLI), *flags], cwd=cwd, env=env, shell=False, close_fds=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+        env.pop(api.AUTH_ENV, None)
+        def abort(code):
+            failures.append(code)
+            if process.poll() is None: process.kill()
+
+        def feed():
+            try:
+                process.stdin.write(prompt.encode("utf-8"))
+                process.stdin.close()
+            except (OSError, ValueError):
+                if process.poll() is None: abort("CLI_INPUT_ERROR")
+
+        def drain(pipe, stdout):
+            consumed = streams = 0
+            try:
+                while line := pipe.readline(65537):
+                    consumed += len(line)
+                    require(len(line) <= 65536 and consumed <= (131072 if stdout else 4194304), "CLI_STREAM_LIMIT")
+                    if stdout:
+                        with gate:
+                            events.accept(line)
+                            if events.text is not None and len(events.parts) == 2:
+                                pending.put(events.text)
+                        continue
+                    lower = line.lower()
+                    if b"llm runtime selected" in lower: streams += 1
+                    require(streams <= 1 and not any(marker in lower for marker in
+                            (b"stream error", b"type=retry", b'"type":"retry"', b"retrying")), "CLI_RETRY_OR_ERROR")
+            except Exception:
+                abort("CLI_STREAM_ERROR")
+
+        threads = [threading.Thread(target=feed, daemon=True),
+                   threading.Thread(target=drain, args=(process.stdout, True), daemon=True),
+                   threading.Thread(target=drain, args=(process.stderr, False), daemon=True)]
+        for thread in threads: thread.start()
+        cancelled = False
+        try:
+            while process.poll() is None:
+                require(time.monotonic() < deadline, "CLI_TIMEOUT")
+                try:
+                    raw = pending.get_nowait()
+                except queue.Empty:
+                    raw = None
+                if raw is not None:
+                    try:
+                        # JSON 外壳和内部字段永不直接投影到用户可见进度。
+                        public = parse(reply_text(raw).encode("utf-8"), 262144)["text"]
+                        require(key not in public, "PRIVATE_OUTPUT")
+                        progress.send("streaming", public)
+                    except Refusal:
+                        pass
+                if progress.stop_requested():
+                    with gate:
+                        # 终态先到则保留终态；停止信号先到则立即终止本进程。
+                        if events.finish is None and process.poll() is None:
+                            process.kill()
+                            cancelled = True
+                    if cancelled:
+                        try: progress.send("stopping")
+                        except (Refusal, OSError, subprocess.SubprocessError): pass
+                        break
+                time.sleep(0.1)
+            status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+            for thread in threads:
+                thread.join(timeout=max(0.1, deadline - time.monotonic()))
+                require(not thread.is_alive(), "CLI_TIMEOUT")
+            if cancelled and status != 0:
+                # 终态可能已写入管道但尚未被读取；读完后以已验证的原终态为准。
+                if events.finish is not None and not failures:
+                    return events
+                raise Cancelled()
+            require(not failures, "CLI_STREAM_ERROR")
+            require(status == 0, "CLI_REFUSED")
+            return events
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
+def live_body(raw, key):
+    """只从稳定的 JSON 前缀读取正文。绝不展示其他字段、推理及尚未解码完的转义字符。"""
+    match = re.match(r'\s*(?:'+"```"+r'json\s*)?\{\s*"schema"\s*:\s*"gg-project-dialogue-reply/1"\s*,\s*'
+                     r'"kind"\s*:\s*"(?:discussion|plan|clarification)"\s*,\s*"text"\s*:\s*"',raw)
+    if not match: return ""
+    rest = raw[match.end():]
+    end = re.match(r'(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*', rest).end()
+    if not end: return ""
+    try:
+        value = json.loads('"'+rest[:end]+'"')
+        if not value.strip() or len(value)>2048 or not value.isprintable(): return ""
+        value.encode("utf-8")
+        safe_text(value)
+    except (UnicodeError, ValueError, Refusal):
+        return ""
+    # 流末尾若是凭据开头，任何重合部分也不得发给手机。
+    if key in value or any(value.endswith(key[:n]) for n in range(1, min(len(key),len(value)+1))): return ""
+    return value
+
+
+class LiveReply:
+    """同一 session 的用户消息、助手父链、步骤、text 部件以及用量全部相符才提交。"""
+    def __init__(self, api, session):
+        self.session=session
+        self.events=api.Events()
+        self.user=self.assistant=self.part_id=None
+        self.text=""
+        self.closed=False
+        self.pieces=0
+
+    def accept(self, event):
+        kind=event.get("type")
+        data=event.get("properties",{})
+        info=data.get("info",{})
+        part=data.get("part",{})
+        if not isinstance(info,dict) or not isinstance(part,dict): return
+        if kind in ("permission.asked","question.asked","session.error","session.compacted"):
+            raise Refusal("UNEXPECTED_OPERATION")
+        if kind=="session.status" and data.get("status",{}).get("type")=="retry":
+            raise Refusal("NO_RETRY")
+        if kind=="message.updated" and info.get("sessionID")==self.session:
+            if info.get("role")=="user":
+                require(self.user in (None,info["id"]),"WRONG_USER")
+                self.user=info["id"]
+            elif info.get("role")=="assistant":
+                require(self.user and info.get("parentID")==self.user and self.assistant in (None,info["id"])
+                        and not info.get("error") and info.get("providerID")==MODEL.split("/")[0]
+                        and info.get("modelID")==MODEL.split("/")[1], "WRONG_ASSISTANT")
+                self.assistant=info["id"]
+        if kind=="message.part.delta" and self.part_id and data.get("partID")==self.part_id:
+            require(data.get("sessionID")==self.session and data.get("messageID")==self.assistant
+                    and data.get("field")=="text" and type(data.get("delta")) is str and not self.closed, "BAD_DELTA")
+            self.text+=data["delta"]
+            self.pieces+=1
+            require(len(self.text.encode())<=16384,"CLI_STREAM_LIMIT")
+        if kind!="message.part.updated" or part.get("sessionID")!=self.session or part.get("messageID")!=self.assistant or not self.assistant:
+            return
+        ty=part.get("type")
+        if ty in ("reasoning","snapshot","patch"): return
+        require(ty in ("step-start","text","step-finish"),"UNEXPECTED_STEP")
+        if ty=="text":
+            require(self.part_id in (None,part["id"]) and not part.get("synthetic") and not part.get("ignored")
+                    and len(self.events.parts)==1 and not self.closed, "UNEXPECTED_TEXT")
+            self.part_id=part["id"]
+            if not part.get("time",{}).get("end"): return
+            require(part.get("text","").strip()==self.text.strip() or not self.pieces, "TEXT_MISMATCH")
+            self.text=part["text"]
+            self.closed=True
+        if ty=="step-finish": require(self.closed,"MISSING_TEXT")
+        self.events.accept(json.dumps({"type":ty.replace("-","_"),"sessionID":self.session,"part":part},
+                            ensure_ascii=False).encode())
+
+
+def run_streamed(work,key,prompt,api,progress):
+    spec=importlib.util.spec_from_file_location("gg_stream",ROOT/"paired_stream.py")
+    bridge=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    deadline=time.monotonic()+api.RUN_TIMEOUT
+    with bridge.Server(api,work,key) as server:
+        live=LiveReply(api,server.session())
+        if progress.stop_requested(): raise Cancelled()
+        server.submit(live.session,prompt)
+        next_check=next_ui=0
+        sent=""
+        updates=0
+        while time.monotonic()<deadline:
+            event=server.next_event(timeout=0.08)
+            # ADB 的一次发布可能长于多个增量之间的间隔。依序校验所有积压事件，
+            # 只向界面发布最新正文，不能为每个字符单独阻塞进程或延迟已到达的终态。
+            for _ in range(128):
+                if event is None: break
+                live.accept(event)
+                if live.events.finish: break
+                event=server.next_event(timeout=0) if _<127 else None
+            if live.events.finish:
+                print("DIALOGUE_STREAM",live.pieces,updates,flush=True)
+                return live.events
+            now=time.monotonic()
+            if now>=next_check:
+                if progress.stop_requested():
+                    progress.send("stopping")
+                    raise Cancelled()
+                next_check=now+0.35
+            if now>=next_ui and live.pieces and not live.closed:
+                body=live_body(live.text,key)
+                if body and body!=sent and body.startswith(sent):
+                    progress.send("streaming",body)
+                    sent=body
+                    updates+=1
+                next_ui=now+0.18
+        raise Refusal("CLI_TIMEOUT")
+
+
+def execute(ledger, adb, offer, task, start, raw, api, key, runner=run_dialogue_cli):
     prompt = validate_start(start, offer, task, adb.time_ms())
     require(start["expiresAtUnixMs"] - adb.time_ms() >= 82000, "EXPIRED")
     job = "files/dialogue-" + offer["offerId"]
@@ -372,8 +617,10 @@ def execute(ledger, adb, offer, task, start, raw, api, key):
         return receipt
     step = "client"
     try:
+        progress = Progress(adb, receipt)
+        progress.send("running")
         with tempfile.TemporaryDirectory(prefix="gg-dialogue-cli-") as tmp:
-            events = api.run_once(Path(tmp), key, prompt)
+            events = runner(Path(tmp), key, prompt, api, progress)
             step = "usage"
             result = events.result(receipt["taskId"], key)
             step = "cleanup"
@@ -396,9 +643,12 @@ def execute(ledger, adb, offer, task, start, raw, api, key):
             print("DIALOGUE_INVALID", str(exc), trace.tb_lineno, len(raw_text), flags, flush=True)
         else:
             receipt.update(status="succeeded", reply=reply, resultHash=digest(reply.encode("utf-8")))
+    except Cancelled:
+        # 只证明本机进程被停止，不推断模型端是否处理或产生费用。
+        receipt["status"] = "cancelled"
     except Exception as exc:
         # 不输出提示词、异常原文、路径、密钥或未核验正文。CLI 可能已被受理，不能自动重试。
-        code = str(exc) if isinstance(exc, (Refusal, getattr(api, "Refusal", Refusal))) else type(exc).__name__
+        code = str(exc) if isinstance(exc, (Refusal, getattr(api, "Refusal", Refusal))) or type(exc).__name__=="StreamError" else type(exc).__name__
         if not re.fullmatch(r"[A-Za-z_]{1,64}", code): code = "REJECTED"
         print("DIALOGUE_DIAGNOSTIC", step, code, flush=True)
         receipt["status"] = "unknown"
@@ -407,7 +657,97 @@ def execute(ledger, adb, offer, task, start, raw, api, key):
     return receipt
 
 
-def wait_start(adb, job, expires, deadline, stop):
+class Playable:
+    """在原配对邀请里准备一个游戏任务。预检仅接收散列，不能代替手机授权。"""
+    def __init__(self, adb, offer, api):
+        self.adb, self.offer, self.api = adb, offer, api
+        self.name = "files/dialogue-" + offer["offerId"] + ".game"
+        self.raw = self.grant = self.path = None
+
+    def close(self):
+        if self.grant and self.adb.read(self.path, 4096) == canonical(self.grant):
+            self.adb.private("unlink", self.path, optional=True)
+        self.grant = None
+
+    def poll(self, now):
+        if self.grant:
+            task_dir = "files/range-" + self.grant["id"]
+            request = self.adb.read(task_dir + "/request.json", 16384)
+            if request: return request
+            # 已有宿主启动号时不再替换配对，不把后续修改拼入这一单。
+            if self.adb.private("test", "-d", task_dir, optional=True) is not None:
+                return None
+        raw = self.adb.read(self.name, 4096)
+        if not raw or raw == self.raw or now >= self.offer["expiresAtUnixMs"] - 105000: return None
+        intent = parse(raw, 4096)
+        require(type(intent) is dict and set(intent) == {"schema","offer","project","task","promptHash"}
+                and intent["schema"] == "gg-dialogue-playable/1" and intent["offer"] == self.offer
+                and ident(intent["project"]) and intent["task"] in ("range","ops")
+                and hash_string(intent["promptHash"]), "INVALID_GAME_SCOPE")
+        project = intent["project"]
+        require(self.adb.private("test","-d","files/projects/" + project + ".ggproject",optional=True) is not None,
+                "WRONG_PROJECT")
+        self.close()
+        self.path = "files/range-" + project + ".offer"
+        old = self.adb.read(self.path,4096)
+        require(not old or parse(old,4096)["expires"] <= now,"GAME_OFFER_BUSY")
+        self.raw, self.kind = raw, intent["task"]
+        self.grant = {"id":str(uuid.uuid4()),"project":project,"expires":self.offer["expiresAtUnixMs"],
+                      "promptHash":intent["promptHash"],"model":MODEL}
+        self.adb.publish(self.path,self.grant)
+        print("PLAYABLE_READY",self.grant["id"],flush=True)
+        return None
+
+    def verify(self, request):
+        g = self.grant
+        require(type(request) is dict and set(request)=={"taskId","project","start","planHash","userText"}
+                and request["taskId"]==g["id"] and request["project"]==g["project"]
+                and ident(request["start"]) and hash_string(request["planHash"]), "GAME_SCOPE_CHANGED")
+        text = request["userText"]
+        safe_text(text)
+        ops = self.kind == "ops"
+        spec = (ROOT.parent / "src/opencode_session/ops_task.txt").read_bytes().decode("utf-8") if ops else (ROOT.parent/"src/project_dialogue/playable.txt").read_bytes().decode("utf-8")
+        require(text.startswith("按对话制作3D射击试玩：") and text.endswith("。"+spec) and text.isprintable()
+                and not any(c in text for c in ("@","\\","://")) and len(text.encode())<=4096, "GAME_INPUT")
+        payload_hash = digest(text.encode())
+        version="ops/1" if ops else "fps/1"
+        payload_hash = digest((digest((version+"\n"+spec).encode())+"\n"+payload_hash).encode())
+        require(payload_hash==g["promptHash"], "GAME_INPUT_CHANGED")
+        return text
+
+    def run(self, raw, ledger, key):
+        task = self.grant["id"]
+        job = "files/range-"+task
+        try:
+            request = parse(raw,16384)
+            text = self.verify(request)
+            require(self.adb.read(self.name,4096)==self.raw
+                    and self.adb.read("files/dialogue.offer",4096)==canonical(self.offer)
+                    and self.adb.read(self.path,4096)==canonical(self.grant)
+                    and self.adb.read(job+"/request.json",16384)==raw
+                    and self.adb.time_ms()<self.grant["expires"]-82000, "GAME_SCOPE_CHANGED")
+            # 只存原号和散列，不在电脑账本复制游戏对话。唯一键让崩溃恢复不能二次外发。
+            ledger.db.execute("CREATE TABLE IF NOT EXISTS playable (offer TEXT PRIMARY KEY, request TEXT UNIQUE, task TEXT UNIQUE, input_hash TEXT, output_hash TEXT)")
+            ledger.db.execute("INSERT INTO playable VALUES(?,?,?,?,NULL)",(self.offer["offerId"],request["start"],task,digest(raw)))
+            self.close()
+            print("PLAYABLE_STARTED",task,flush=True)
+            with tempfile.TemporaryDirectory(prefix="gg-game-") as tmp:
+                events=self.api.run_once(Path(tmp),key,text)
+                result=events.result(task,key)
+            result["requestHash"]=digest(raw)
+            require(len(result["proposalJson"].encode())<=12288 and len(canonical(result))<=16384,"GAME_OUTPUT_SIZE")
+            source=digest(result["proposalJson"].encode())
+            ledger.db.execute("UPDATE playable SET output_hash=? WHERE task=?",(source,task))
+            self.adb.publish(job+"/reply.json",result)
+            print("PLAYABLE_REPLY",task,events.usage,source,flush=True)
+        except Exception as exc:
+            self.adb.publish(job+"/abort",{})
+            if isinstance(exc,self.api.Refusal) and re.fullmatch(r"[A-Z_]{1,64}",str(exc)):
+                raise Refusal(str(exc)) from None
+            raise
+
+
+def wait_start(adb, job, expires, deadline, stop, game=None):
     # 端上进入最后 95 秒后已拒绝生成新授权，85 秒后不能再发布。
     # 留出发布窗口，先读旧号再更换空闲邀请。换代不占用模型次数。
     while True:
@@ -415,6 +755,9 @@ def wait_start(adb, job, expires, deadline, stop):
         raw = adb.read(job + "/start.json", 65536)
         if raw:
             return raw
+        if game:
+            request = game.poll(now)
+            if request: return (game,request)
         if now >= expires - 85000 or time.monotonic() >= deadline or stop.exists():
             return None
         time.sleep(0.5)
@@ -426,6 +769,9 @@ def main():
     p.add_argument("--serial", required=True)
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--ledger", type=Path, required=True)
+    p.add_argument("--events", action=argparse.BooleanOptionalAction, default=True,
+                   help="通过隔离的官方 OpenCode 服务监听正文增量，关闭后仅取完整文本事件")
+    p.add_argument("--playable",action=argparse.BooleanOptionalAction, default=True,help="允许同一配对在手机确认后执行一轮游戏制作，计入总轮数")
     p.add_argument("--turns", type=int, required=True)
     p.add_argument("--confirm-512", action="store_true",
                    help="明确允许原 128 配置在本次配对时使用每轮最多 512 个输出 token")
@@ -474,18 +820,24 @@ def main():
                     adb.publish("files/dialogue.offer", offer)
                     print("DIALOGUE_OFFER", offer["offerId"], flush=True)
                     job = "files/dialogue-" + offer["offerId"]
+                    game=Playable(adb,offer,api) if args.playable else None
                     try:
-                        raw = wait_start(adb, job, offer["expiresAtUnixMs"], deadline, args.ledger / "stop.waiting")
+                        raw = wait_start(adb, job, offer["expiresAtUnixMs"], deadline, args.ledger / "stop.waiting",game)
                         if raw is None and (args.ledger / "stop.waiting").exists():
                             return
                         if raw:
                             # 等待期间组件和套餐配置可能改变；重新核对后才认领原号。
                             verify_cli(api)
                             require(digest(canonical(api.read(args.config, 32768))) == source_hash, "SOURCE_CHANGED")
-                            result = execute(ledger, adb, offer, task, parse(raw), raw, api, key)
+                            if isinstance(raw,tuple):
+                                game.run(raw[1],ledger,key)
+                                completed=True
+                                continue
+                            result = execute(ledger, adb, offer, task, parse(raw), raw, api, key, run_streamed if args.events else run_dialogue_cli)
                             print("DIALOGUE_RECEIPT", result["startRequestId"], result["status"], flush=True)
                             completed = True
                     finally:
+                        if game: game.close()
                         if adb.read("files/dialogue.offer", 4096) == canonical(offer):
                             adb.private("unlink", "files/dialogue.offer", optional=True)
                 require(completed, "DEVICE_TIMEOUT")

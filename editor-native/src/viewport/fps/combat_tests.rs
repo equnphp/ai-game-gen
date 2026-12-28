@@ -333,3 +333,21 @@ fn dropped_objective_is_retrieved_before_planting() {
     }
     assert!(b.mission.unwrap().deadline.is_some());
 }
+
+// 三维开阔场：实际固定步由侦测、警戒到呼叫，至少一名队友侧移。
+#[test]
+fn nearby_squad_flanks_and_decoy_is_rate_limited(){
+    let eye=[0.,1.6,0.];
+    let (mut scene,mut b)=arena(&[("one",[-2.,0.,7.]),("two",[2.,0.,7.])],vec![],eye);
+    let origin=b.bots[1].at;
+    for t in 1..=44{b.step(&mut scene,eye,t);}
+    assert_eq!(b.cue("two",1),Some("包抄"));
+    for t in 45..=100{b.step(&mut scene,eye,t);}
+    assert!(math::length(math::sub(b.bots[1].at,origin))>0.3);
+    b.noisy_action(eye,[0.,0.,1.],101,true,false);
+    let first=b.decoy;
+    assert!(first.is_some());
+    b.noisy_action(eye,[1.,0.,0.],102,true,false);
+    assert_eq!(b.decoy,first);
+    assert!(!b.ready_to_throw(370)&&b.ready_to_throw(371));
+}

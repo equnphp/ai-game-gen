@@ -40,7 +40,8 @@ fn read(path: &Path, fields: &[&str]) -> Result<Value, String> {
 
 // 任务在配对前由用户明确指定。不能根据模型返回的内容切换校验器。
 fn instructions(text:&str)->&'static str {
-    if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::TASK}
+    if crate::project_dialogue::production::requested(text){crate::project_dialogue::production::instructions(text)}
+    else if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::TASK}
     else if crate::asset3d::requested(text){crate::asset3d::TASK}else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_TASK}else{RANGE_TASK}
 }
 
@@ -51,13 +52,17 @@ fn prompt(text: &str) -> String {
 fn grant(root: &Path, project: &str, text: &str) -> Result<(Uuid, i64), String> {
     // 模型与靶场分域。换指令、换 Schema 或更换外发文字都需要重新配对。
     let actual=prompt(text);
-    if actual.len()>1024{return Err(DENIED.into())}
+    // 连续对话的制作要求可包含已确认的多轮决定，旧任务保留原预算。
+    let limit=if crate::project_dialogue::production::requested(text){4096}else{1024};
+    if actual.len()>limit{return Err(DENIED.into())}
     let prompt_hash=if crate::motion_snapshot::recipe::requested(text) {
         crate::motion_snapshot::recipe::grant_hash(&actual)
     }else if crate::asset3d::requested(text) {
         crate::asset3d::grant_hash(&actual)
     }else if crate::opencode_session::ops_requested(text) {
         digest(format!("{}\n{}",crate::opencode_session::OPS_SCHEMA,digest(actual.as_bytes())).as_bytes())
+    }else if crate::project_dialogue::production::requested(text){
+        digest(format!("{}\n{}",crate::project_dialogue::production::schema(),digest(actual.as_bytes())).as_bytes())
     }else{digest(actual.as_bytes())};
     let value = read(
         &root.join(format!("range-{project}.offer")),
@@ -202,7 +207,7 @@ impl AndroidAgentHost {
             .map_err(denied)?;
         let binding = &installation.installed.binding;
         let schema=if crate::motion_snapshot::recipe::requested(text){crate::motion_snapshot::recipe::schema_hash()}
-        else if crate::asset3d::requested(text){crate::asset3d::schema_hash()}else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_SCHEMA.to_owned()}else{SCHEMA.to_owned()};
+        else if crate::asset3d::requested(text){crate::asset3d::schema_hash()}else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_SCHEMA.to_owned()}else if crate::project_dialogue::production::requested(text){crate::project_dialogue::production::schema()}else{SCHEMA.to_owned()};
         let input = encode(
             &json!({"messages":[{"role":"user","content":text}],"instructions":instructions(text),
             "model":PROFILE,"stream":false,"max_tokens":512}),

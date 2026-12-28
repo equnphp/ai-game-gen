@@ -39,6 +39,8 @@ CREATE TABLE receipt(op TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, project TEX
 pub(super) struct Store {
     db: Sqlite,
     owner: String,
+    // 只在已有轮次发生变化时重建，输入框每次落盘不应重新扫描历史。
+    memory: std::cell::RefCell<BTreeMap<Uuid, (Uuid, Vec<String>)>>,
     _lease: fs::File,
     _lock: fs::File,
 }
@@ -168,6 +170,7 @@ impl Store {
         Ok(Some(Self {
             db,
             owner,
+            memory: Default::default(),
             _lease: lease,
             _lock: lock,
         }))
@@ -250,14 +253,49 @@ impl Store {
             let project = uid(&r[0])?;
             let conversation = uid(&r[1])?;
             let version = integer(&r[4])?;
-            let recent = self
-                .history(Query {
-                    project,
-                    conversation,
-                    ceiling: version,
-                    offset: 0,
-                })?
-                .records;
+            let page = self.history(Query {
+                project,
+                conversation,
+                ceiling: version,
+                offset: 0,
+            })?;
+            let mut pair = pair_state(&self.db, conversation, project)?;
+            if page.older {
+                let tail = page.records.last().ok_or(STORAGE)?.request;
+                let mut cache = self.memory.borrow_mut();
+                if cache
+                    .get(&conversation)
+                    .is_none_or(|(stamp, _)| *stamp != tail)
+                {
+                    // 逐页核对原授权、回执与用户原文，内存只保留首句和较新的不同决定。
+                    let mut window = memory::Window::default();
+                    let mut skip = 4usize;
+                    let mut consume = |part: &Page| {
+                        for row in part
+                            .records
+                            .iter()
+                            .rev()
+                            .filter(|r| r.session == conversation)
+                        {
+                            if skip > 0 {
+                                skip -= 1;
+                            } else {
+                                window.push(conversation, row);
+                            }
+                        }
+                    };
+                    consume(&page);
+                    let mut next = page.adjacent(true);
+                    while let Some(query) = next {
+                        let part = self.history(query)?;
+                        consume(&part);
+                        next = part.adjacent(true);
+                    }
+                    cache.insert(conversation, (tail, window.finish()));
+                }
+                pair.earlier = cache.get(&conversation).map(|(_, v)| v.clone());
+            }
+            let recent = page.records;
             index.items.insert(
                 project,
                 Item {
@@ -271,7 +309,7 @@ impl Store {
                     first: string(&r[7])?,
                     queue: Vec::new(),
                     recent,
-                    pair: pair_state(&self.db, conversation, project)?,
+                    pair,
                 },
             );
         }
@@ -381,12 +419,13 @@ impl Store {
                             save_data(db,&conv,"authorization",&plan.request.to_string(),&json!(plan),&version)?;
                             save_data(db,&conv,"outbox","active",&json!(plan),&version)?;
                             save_data(db,&conv,"failure","active",&Value::Null,&version)?;
+                            save_data(db,&conv,"cancelled","active",&Value::Null,&version)?;
+                            save_data(db,&conv,"closed_unknown","active",&Value::Null,&version)?;
                         }
-                        Change::Finish(receipt)=>{
+                        Change::Finish(receipt)|Change::CloseUnknown(receipt)=>{
                             let state=pair_state(db,uid(&conv)?,uid(&project)?)?;
                             let p=state.pending.ok_or(SCOPE)?;
-                            receipt.check(&p)?;
-                            need(matches!(receipt.status.as_str(),"succeeded"|"failed"),SCOPE)?;
+                            receipt.check_finish(&p,matches!(change,Change::CloseUnknown(_)))?;
                             save_data(db,&conv,"pair_receipt",&p.request.to_string(),&json!(receipt),&version)?;
                             if receipt.status=="succeeded" {
                                 let body=receipt.body()?;
@@ -407,6 +446,8 @@ impl Store {
                             }else{
                                 // 失败后只恢复原文，绝不覆盖在途的新输入，不因联网自动重发。
                                 save_data(db,&conv,"failure","active",&json!(p.input()),&version)?;
+                                save_data(db,&conv,"cancelled","active",&json!(receipt.status=="cancelled"),&version)?;
+                                save_data(db,&conv,"closed_unknown","active",&json!(receipt.status=="unknown"),&version)?;
                                 save_data(db,&conv,"invalid","active",&json!(receipt.output_tokens.is_some()),&version)?;
                                 if !p.first && !p.answering && only(db,"SELECT count(*) FROM entry WHERE conversation=? AND purpose='next' AND target='root' AND text<>''",&[conv.clone()])?==0{
                                     save_next(db,&conv,p.input(),&version)?;
@@ -466,7 +507,7 @@ fn save_data(
 }
 fn pair_state(db: &Sqlite, conversation: Uuid, project: Uuid) -> Result<pair::State> {
     let mut state = pair::State::default();
-    for row in db.query("SELECT purpose,text FROM entry WHERE conversation=? AND ((purpose IN ('outbox','failure','invalid') AND target='active') OR (purpose='delivery' AND target='current') OR (purpose='materialize' AND target='intent'))",&[json!(conversation)])?{
+    for row in db.query("SELECT purpose,text FROM entry WHERE conversation=? AND ((purpose IN ('outbox','failure','invalid','cancelled','closed_unknown') AND target='active') OR (purpose='delivery' AND target='current') OR (purpose='materialize' AND target='intent'))",&[json!(conversation)])?{
         let raw=row[1].as_str().ok_or(STORAGE)?;
         if raw=="null"{continue}
         match row[0].as_str(){
@@ -476,6 +517,8 @@ fn pair_state(db: &Sqlite, conversation: Uuid, project: Uuid) -> Result<pair::St
                 state.pending=Some(p);
             },
             Some("materialize")=>state.intent=Some(serde_json::from_str(raw).map_err(|_|STORAGE)?),
+            Some("cancelled")=>state.cancelled=raw=="true",
+            Some("closed_unknown")=>state.closed_unknown=raw=="true",
             Some("invalid")=>state.invalid=raw=="true",
             Some("failure")=>state.failed=Some(serde_json::from_str(raw).map_err(|_|STORAGE)?),
             Some("delivery")=>{

@@ -103,12 +103,15 @@ impl Editor {
             Stroke::new(1., LINE),
             egui::StrokeKind::Middle,
         );
+        let producing = crate::project_dialogue::production::requested(message);
         let pairs =
             [
                 (s(1), s(if desktop { 5 } else { 13 })),
                 (
                     s(2),
-                    if is_pair && self.phone.pair.grant.as_ref().is_some_and(|p| !p.first) {
+                    if producing {
+                        rt(c, 5)
+                    } else if is_pair && self.phone.pair.grant.as_ref().is_some_and(|p| !p.first) {
                         pc(c, 68)
                     } else {
                         s(6)
@@ -116,7 +119,9 @@ impl Editor {
                 ),
                 (
                     t(c, 31),
-                    if is_pair
+                    if producing {
+                        rt(c, 14)
+                    } else if is_pair
                         && self.phone.pair.grant.as_ref().is_some_and(|p| {
                             p.wire["items"].as_array().is_some_and(|a| !a.is_empty())
                         })
@@ -135,7 +140,9 @@ impl Editor {
                 ),
                 (
                     s(3),
-                    if is_pair
+                    if producing {
+                        pc(c, 34)
+                    } else if is_pair
                         && self.phone.pair.grant.as_ref().is_some_and(|p| {
                             p.wire["items"].as_array().is_some_and(|a| !a.is_empty())
                         })
@@ -205,7 +212,9 @@ impl Editor {
             Route::Invalid => s(20),
             Route::Unconfirmed => s(15),
         };
-        let warning = if is_pair && let Some(k) = self.phone.pair.error {
+        let warning = if (is_pair || crate::project_dialogue::production::requested(message))
+            && let Some(k) = self.phone.pair.error
+        {
             pc(c, k)
         } else {
             warning
@@ -264,9 +273,10 @@ impl Editor {
                     {
                         let previous = crate::project_dialogue::pair::earlier_inputs(item);
                         if !previous.is_empty() {
-                            paragraph(ui, pc(c, 75), 13., MUTED);
+                            paragraph(ui, rt(c, 7), 15., INK);
+                            paragraph(ui, rt(c, 8), 13., MUTED);
                             for text in previous {
-                                paragraph(ui, text, 14., INK);
+                                paragraph(ui, &text, 14., INK);
                             }
                             if button_row(
                                 ui,
@@ -358,7 +368,12 @@ impl Editor {
             }
             return;
         }
+        let production = crate::project_dialogue::production::requested(message);
         let enabled = desktop
+            && (!production
+                || (self.phone.pair.error.is_none()
+                    && self.view.head == "0"
+                    && self.view.range_context.is_some()))
             && !self.view.read_only
             && self.phone.storage.as_ref().is_none_or(|s| s.idle())
             && self.view.project_id.is_some()
@@ -366,7 +381,14 @@ impl Editor {
             && !message.is_empty()
             && self.opencode_pending.is_none()
             && self.opencode_unconfirmed.is_none();
-        if button(ui, defer, "defer", t(c, 32), false, true) {
+        if button(
+            ui,
+            defer,
+            "defer",
+            if production { rt(c, 11) } else { t(c, 32) },
+            false,
+            true,
+        ) {
             ui.close();
         }
         // 未核实配对时不得借确认按钮改走按量直连。

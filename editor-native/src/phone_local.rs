@@ -152,6 +152,7 @@ impl Editor {
                     }
                     Change::Grant(_)
                     | Change::Finish(_)
+                    | Change::CloseUnknown(_)
                     | Change::Enqueue(_)
                     | Change::Remove { edit: true, .. } => {
                         if phone.edited.is_none()

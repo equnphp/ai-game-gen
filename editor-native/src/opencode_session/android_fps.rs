@@ -280,7 +280,49 @@ fn check_routes(
     Ok(())
 }
 
+/// 对话制作的短格式不增加猜测或补全。位置、掩体、武器均来自实际模型，先展开再按原规则校验。
+#[cfg(target_os = "android")]
+pub(crate) fn playable(raw: &str) -> Result<Value, String> {
+    let v = wire::parse(raw.as_bytes(),12288).map_err(|_|"FPS_JSON_INVALID")?;
+    shape(&v, &["format","name","size","spawn","cover","enemies","weapon","outfit","recoil"])?;
+    if v["format"] != "fps/1" { return Err(INVALID.into()) }
+    // 紧凑格式只允许整数米。先校验独有的尺寸和站位，再复用通用场景规则。
+    let ints = |row: &Value, n| -> Result<Vec<i64>,String> {
+        tuple(row,n)?.iter().map(|x| x.as_i64().filter(|n| (-40..=40).contains(n)).ok_or_else(|| INVALID.into())).collect()
+    };
+    let size = ints(&v["size"],2)?;
+    let spawn = ints(&v["spawn"],2)?;
+    let inside = |p: &[i64], w: i64, d: i64| {
+        p[0].abs()*2 + w + 4 <= size[0] && p[1].abs()*2 + d + 4 <= size[1]
+    };
+    if !size.iter().all(|n| (24..=40).contains(n)) || spawn[1] <= 0 || !inside(&spawn,0,0) {
+        return Err(INVALID.into());
+    }
+    let mut cover = Vec::new();
+    for item in v["cover"].as_array().filter(|a|(4..=6).contains(&a.len())).ok_or(INVALID)? {
+        let x = ints(item,5)?;
+        if !(2..=4).contains(&x[2]) || !(2..=4).contains(&x[3]) || !(1..=3).contains(&x[4])
+            || !inside(&x,x[2],x[3]) {
+            return Err(INVALID.into());
+        }
+        cover.push(json!({"xM":x[0],"zM":x[1],"widthM":x[2],"depthM":x[3],"heightM":x[4]}))
+    }
+    let mut targets = Vec::new();
+    for item in v["enemies"].as_array().filter(|a|(3..=4).contains(&a.len())).ok_or(INVALID)? {
+        let x = ints(item,2)?;
+        if x[1] >= 0 || !inside(&x,0,0) { return Err(INVALID.into()); }
+        targets.push(json!({"xM":x[0],"zM":x[1],"centerYM":1.2,"halfExtentM":0.35}));
+    }
+    let expanded = json!({"format":"gg-scene3d-target-range-proposal/2","name":v["name"],"goal":"hit_all_targets",
+        "arena":{"widthM":size[0],"depthM":size[1],"cover":cover},"spawn":{"xM":spawn[0],"zM":spawn[1],"yawCdeg":0},
+        "targets":targets,"combat":{"mode":"combat","weapon":v["weapon"],"recoil":v["recoil"],"ballistics":"projectile",
+        "hitReaction":"regional","enemy":{"outfit":v["outfit"],"goggles":"smoke","armor":"black"}}});
+    validate_layout(&expanded.to_string(), true)
+}
 pub(crate) fn validate(raw: &str) -> Result<Value, String> {
+    validate_layout(raw, false)
+}
+fn validate_layout(raw: &str, from_conversation: bool) -> Result<Value, String> {
     let mut v = wire::parse(raw.as_bytes(), 65536).map_err(|_| "FPS_JSON_INVALID")?;
     if v["format"] == "ops/1" {
         v = expand_ops(&v)?;
@@ -364,6 +406,19 @@ pub(crate) fn validate(raw: &str) -> Result<Value, String> {
         return Ok(v);
     }
 
+    if from_conversation {
+        let (walls, bots) = blocks.split_at(cover.len());
+        // 人物中心到最近矩形边界至少两米。两侧中线都必须能从出生点走到，
+        // 同时确认每个敌人的实际寻路格可到达，不能只靠看得见靶心判定可玩。
+        for p in std::iter::once(start).chain(bots.iter().map(|b| b.center)) {
+            for wall in walls {
+                let gap = |i:usize| ((p[i] - wall.center[i]).abs() - wall.half[i]).max(0.);
+                if gap(0).hypot(gap(2)) < 2. { return Err("FPS_SPAWN_COLLISION".into()); }
+            }
+        }
+        check_routes(hw, hd, start, walls, bots, [[1.-hw,0.,0.],[hw-1.,0.,0.]])?;
+    }
+
     // 以真实出生点为网格原点。四向步长小于任何膨胀障碍的最小厚度，单步不能跨墙。
     // 只接受能给每个靶找到可达观察点的场地，窄于采样步长的通道可能被保守拒绝。
     let mut pending: Vec<_> = (cover.len()..blocks.len()).collect();
@@ -414,6 +469,24 @@ mod tests {
     }
 
     // 纯内存边界样本，校验不读工程，也不替模型生成任何候选。
+    #[cfg(target_os = "android")]
+    #[test]
+    fn conversation_geometry_is_checked_before_review() {
+        let v = json!({"format":"fps/1","name":"测试","size":[32,32],"spawn":[0,13],
+            "cover":[[-7,4,3,2,2],[7,2,3,3,3],[0,-6,4,2,2],[-10,-10,3,2,2]],
+            "enemies":[[-6,-2],[5,-5],[0,-12]],"weapon":"mp5","outfit":"urban","recoil":"standard"});
+        let result = super::playable(&v.to_string()).unwrap();
+        assert_eq!(result["targets"].as_array().unwrap().len(),3);
+        assert_eq!(validate(&result.to_string()).unwrap(),result);
+        for (path, value) in [("/size/1",json!(23)),("/size/0",json!(41)),("/cover/0/2",json!(5)),
+            ("/cover/0/3",json!(2.5)),("/cover/0/4",json!(4)),("/enemies/0",json!([0,-4])),
+            ("/enemies/0/1",json!(2)),("/spawn/1",json!(15)),("/spawn/1",json!(-1))] {
+            let mut bad = v.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(super::playable(&bad.to_string()).is_err(),"{path}");
+        }
+    }
+
     fn compact() -> Value {
         json!({"format":"ops/1","name":"test","size":[8,12],"spawn":[0,4],
             "cover":[],"enemies":[[-2,-3],[2,-3]],"weapon":"mp5","outfit":"urban",

@@ -88,6 +88,10 @@ pub(crate) struct State {
     pub last_id: Option<Uuid>,
     pub failed: Option<String>,
     pub invalid: bool,
+    pub cancelled: bool,
+    pub closed_unknown: bool,
+    // 从本机原回执重建，摘要绝不反向替代历史正文。
+    pub earlier: Option<Vec<String>>,
 }
 fn read_private<T: serde::de::DeserializeOwned>(path: &Path, cap: u64) -> Result<T> {
     let file = fs::OpenOptions::new()
@@ -162,7 +166,7 @@ impl Offer {
         )
     }
 }
-fn safe(text: &str) -> Result<()> {
+pub(super) fn safe(text: &str) -> Result<()> {
     let lower = text.to_ascii_lowercase();
     need(
         !text.trim().is_empty()
@@ -207,18 +211,19 @@ fn safe(text: &str) -> Result<()> {
     )
 }
 // 仅经本轮明确勾选引用已核实的首句和回答，不纳入当时模型的未采用建议。
-pub fn earlier_inputs(item: &Item) -> Vec<&str> {
-    let mut inputs: Vec<_> = item
+pub fn earlier_inputs(item: &Item) -> Vec<String> {
+    if let Some(stored) = &item.pair.earlier {
+        return stored.clone();
+    }
+    let before = item
         .recent
         .iter()
+        .enumerate()
         .rev()
-        .filter(|r| r.session == item.conversation)
-        .skip(4)
-        .filter(|r| r.decision)
-        .map(|r| r.user.as_str())
-        .collect();
-    inputs.reverse();
-    inputs
+        .filter(|(_, r)| r.session == item.conversation)
+        .nth(3)
+        .map_or(0, |(n, _)| n);
+    super::memory::compact(item.conversation, &item.recent[..before])
 }
 fn wire(item: &Item, input: &str, include: bool, earlier: bool) -> Result<Value> {
     safe(input)?;
@@ -234,7 +239,7 @@ fn wire(item: &Item, input: &str, include: bool, earlier: bool) -> Result<Value>
     if earlier {
         need(include, "SCOPE_CHANGED")?;
         for text in earlier_inputs(item) {
-            safe(text)?;
+            safe(&text)?;
             items.push(json!({"ref":format!("r{}",items.len()+1),"category":"text","kind":"user","text":text,"contentHash":digest(text.as_bytes())}));
         }
     }
@@ -410,15 +415,118 @@ impl Plan {
             .and_then(|_| fs::rename(tmp, path.join("start.json")))
             .map_err(|_| OFF.to_owned())
     }
+    // 只允许读取原任务的正文投影。进度不写历史，不参与方案采用。
+    pub fn progress(&self, projects: &Path, receipt: &Receipt) -> Result<Progress> {
+        let dir = self.dir(projects)?;
+        need(fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()), OFF)?;
+        let value: Progress = read_private(&dir.join("progress.json"), 32768)?;
+        value.check(self, receipt)?;
+        Ok(value)
+    }
+    fn stop_value(&self, stop: Uuid) -> Value {
+        json!({"schema":"gg-project-dialogue-stop/1","offerId":self.offer.offer_id,"challenge":self.offer.challenge,"peerId":self.offer.peer_id,
+            "startRequestId":self.request,"modelCallId":self.call,"planHash":hash(&self.plan),"payloadHash":hash(&self.wire),"stopId":stop})
+    }
+    pub fn stopping(&self, projects: &Path) -> bool {
+        let Ok(dir) = self.dir(projects) else {
+            return false;
+        };
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+        let Ok(raw) = read_private::<Value>(&dir.join("stop.json"), 4096) else {
+            return false;
+        };
+        raw["stopId"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .is_some_and(|id| uuid_text(&id.to_string()) && raw == self.stop_value(id))
+    }
+    pub fn stop(&self, projects: &Path) -> Result<()> {
+        let dir = self.dir(projects)?;
+        need(fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()), OFF)?;
+        if self.stopping(projects) {
+            return Ok(());
+        }
+        if dir.join("receipt.json").exists() {
+            need(self.read(projects)?.status == "accepted", BAD)?;
+        }
+        // 临时文件必须独占。重复点击只检查原号，不能重新启动或改写回执。
+        let tmp = dir.join("stop.pending");
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|_| OFF)?;
+        file.write_all(self.stop_value(Uuid::new_v4()).to_string().as_bytes())
+            .and_then(|_| file.sync_all())
+            .and_then(|_| fs::rename(&tmp, dir.join("stop.json")))
+            .map_err(|_| OFF.to_owned())
+    }
     pub fn read(&self, projects: &Path) -> Result<Receipt> {
         let dir = self.dir(projects)?;
         need(fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()), OFF)?;
         let r: Receipt = read_private(&dir.join("receipt.json"), 262144)?;
         r.check(self)?;
+        need(r.status != "cancelled" || self.stopping(projects), BAD)?;
         Ok(r)
     }
 }
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Progress {
+    schema: String,
+    offer_id: Uuid,
+    challenge: Uuid,
+    peer_id: Uuid,
+    pub start_request_id: Uuid,
+    model_call_id: Uuid,
+    plan_hash: String,
+    payload_hash: String,
+    task_id: Uuid,
+    pub seq: u64,
+    pub phase: String,
+    pub text: String,
+}
+impl Progress {
+    fn check(&self, p: &Plan, r: &Receipt) -> Result<()> {
+        r.check(p)?;
+        need(
+            r.status == "accepted"
+                && self.schema == "gg-project-dialogue-progress/1"
+                && self.seq > 0
+                && self.offer_id == r.offer_id
+                && self.challenge == r.challenge
+                && self.peer_id == r.peer_id
+                && self.start_request_id == r.start_request_id
+                && self.model_call_id == r.model_call_id
+                && self.plan_hash == r.plan_hash
+                && self.payload_hash == r.payload_hash
+                && self.task_id == r.task_id
+                && self.text.len() <= 12288,
+            BAD,
+        )?;
+        match self.phase.as_str() {
+            "running" | "stopping" => need(self.text.is_empty(), BAD),
+            "streaming" => safe(&self.text),
+            _ => Err(BAD.into()),
+        }
+    }
+}
 impl Receipt {
+    // 已受理和无法核对的回执不在这个入口清理。未知结果只有用户明确选择结束才能归档。
+    pub(super) fn check_finish(&self, p: &Plan, close_unknown: bool) -> Result<()> {
+        self.check(p)?;
+        need(
+            if close_unknown {
+                self.status == "unknown"
+            } else {
+                matches!(self.status.as_str(), "succeeded" | "failed" | "cancelled")
+            },
+            BAD,
+        )
+    }
     pub fn check(&self, p: &Plan) -> Result<()> {
         need(
             self.schema == PROTO
@@ -432,7 +540,7 @@ impl Receipt {
                 && uuid_text(&self.task_id.to_string())
                 && matches!(
                     self.status.as_str(),
-                    "accepted" | "succeeded" | "failed" | "unknown"
+                    "accepted" | "succeeded" | "failed" | "unknown" | "cancelled"
                 ),
             BAD,
         )?;
@@ -557,6 +665,70 @@ mod pair_tests {
             wire(&i, "接下来", false, false).unwrap()["items"],
             json!([])
         );
+    }
+    #[test]
+    fn draft_progress_cannot_impersonate_a_different_call_or_delivery() {
+        let i = item();
+        let p = Plan::prepare(
+            &i,
+            json!({"projectId":i.project}),
+            offer(),
+            true,
+            true,
+            false,
+        )
+        .unwrap();
+        let mut row = p.stop_value(Uuid::new_v4());
+        row.as_object_mut().unwrap().remove("stopId");
+        row["taskId"] = json!(Uuid::new_v4());
+        row["schema"] = json!(PROTO);
+        row["status"] = json!("accepted");
+        let receipt: Receipt = serde_json::from_value(row.clone()).unwrap();
+        row.as_object_mut().unwrap().remove("status");
+        row["schema"] = json!("gg-project-dialogue-progress/1");
+        row["phase"] = json!("streaming");
+        row["seq"] = json!(1);
+        row["text"] = json!("接下来");
+        let mut valid: Progress = serde_json::from_value(row).unwrap();
+        valid.check(&p, &receipt).unwrap();
+        assert!(receipt.body().is_err());
+        let mut terminal = receipt.clone();
+        assert!(terminal.check_finish(&p, true).is_err());
+        terminal.status = "unknown".into();
+        assert!(terminal.check_finish(&p, false).is_err());
+        terminal.check_finish(&p, true).unwrap();
+        terminal.start_request_id = Uuid::new_v4();
+        assert!(terminal.check_finish(&p, true).is_err());
+        valid.text = "密钥".into();
+        assert!(valid.check(&p, &receipt).is_err());
+        valid.text = "下一轮".into();
+        valid.task_id = Uuid::new_v4();
+        assert!(valid.check(&p, &receipt).is_err());
+    }
+    #[test]
+    fn gameplay_requires_bound_project_and_uses_only_its_confirmed_plan() {
+        let mut i = item();
+        i.first = "制作三维射击游戏".into();
+        i.recent = vec![Record {
+            request: Uuid::new_v4(),
+            session: i.conversation,
+            hash: digest(b"body"),
+            user: "选巡逻".into(),
+            answer: "巡逻方案".into(),
+            delivery: Some(json!({"kind":"plan"})),
+            context: vec![],
+            decision: true,
+        }];
+        assert!(super::super::production::prompt(&i).is_none());
+        i.shell = false;
+        let mut foreign = i.recent[0].clone();
+        foreign.session = Uuid::new_v4();
+        foreign.answer = "其他项目".into();
+        i.recent.push(foreign);
+        let text = super::super::production::prompt(&i).unwrap();
+        assert!(text.contains("选巡逻") && text.contains("巡逻方案") && !text.contains("其他项目"));
+        i.pair.last = Some(json!({"kind":"clarification"}));
+        assert!(super::super::production::prompt(&i).is_none());
     }
     #[test]
     fn archive_requires_original_receipt_and_matching_message() {

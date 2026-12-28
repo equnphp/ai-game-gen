@@ -1,0 +1,1 @@
+按上述对话设计原创可通关3D枪战。只输出一行紧凑JSON，不要代码、解释或围栏，限300 token。仅含字段format固定"fps/1"，name游戏短名，size:[宽,深]各24至40，spawn:[x,z]玩家正Z朝负Z，cover:[[x,z,宽,深,高],...]共4至6个掩体宽深2至4高1至3，enemies:[[x,z],...]共3至4名敌人散布在负Z，weapon选mp5或pulse或rail，outfit选urban或desert或woodland，recoil选light或standard或strong。数字均为整数，原点在中心，边缘留2米，人物与掩体错开至少2米，左右包抄路线连通。

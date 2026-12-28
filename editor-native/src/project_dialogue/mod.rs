@@ -1,6 +1,8 @@
 //! Android 项目对话的单写入口。界面只能看到提交后的索引，不能直接取得数据库句柄。
 pub(crate) mod history;
+mod memory;
 pub(crate) mod pair;
+pub(crate) mod production;
 pub(crate) mod reply;
 mod store;
 use crate::{core_host::CoreHost, job_store::Result};
@@ -74,6 +76,8 @@ pub(crate) enum Change {
     Answers(Uuid, Vec<String>),
     Grant(pair::Plan),
     Finish(pair::Receipt),
+    // 只允许手动关闭已对账、但模型结局不明的原号。不得将此操作当成取消或失败回执。
+    CloseUnknown(pair::Receipt),
     Enqueue(String),
     Remove {
         item: Uuid,

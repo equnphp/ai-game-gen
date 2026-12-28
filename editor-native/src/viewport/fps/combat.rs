@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 type V = [f32; 3];
 #[path = "mission.rs"]
 pub(super) mod mission;
+#[path = "perception.rs"]
+mod perception;
 
 const SENTINEL_RADIUS: f32 = 0.46;
 const SENTINEL_HEIGHT: f32 = 1.95;
@@ -112,6 +114,7 @@ struct Bot {
     slot: usize,
     phase: f32,
     brain: Brain,
+    sense:perception::Sense,
     aiming: bool,
     motion: f32,
     flash: u64,
@@ -134,6 +137,10 @@ pub(super) struct Battle {
     pub(super) incoming: flight::Volley,
     pub hp: u8,
     pub damage_until: u64,
+    stride:f32,
+    shot:Option<V>,
+    decoy:Option<(u64,V)>,
+    next_decoy:u64,
 }
 impl Battle {
     pub fn open(
@@ -174,6 +181,7 @@ impl Battle {
                 hp: 100,
                 phase: 0.,
                 brain: Brain::new(i),
+                sense:perception::Sense::new(at,&arena,player,i),
                 motion: 0.,
                 aiming: false,
                 flash: 0,
@@ -197,6 +205,7 @@ impl Battle {
             bots,
             hp: 100,
             damage_until: 0,
+            stride:0.,shot:None,decoy:None,next_decoy:0,
         };
         result.animate(scene, player, 0);
         Ok(result)
@@ -449,13 +458,14 @@ impl Battle {
         bounds: &pick::BoundsCache,
         impacts: &mut impacts::Impacts,
     ) -> Result<u8, String> {
-        let Some(goal) = self.arena.nearest(eye) else {
+        let Some(_) = self.arena.nearest(eye) else {
             return Err(INVALID.into());
         };
         let feet = math::sub(eye, [0., self.player_size[1] * EYE_RATIO, 0.]);
         if let Some(m) = &mut self.mission {
             m.recover(&self.bots, &self.arena)
         }
+        let noise=self.stimuli(eye,feet,tick);
         for i in 0..self.bots.len() {
             let b = &mut self.bots[i];
             if b.hp == 0 {
@@ -466,11 +476,11 @@ impl Battle {
             // 视线决定是否瞄准。已经飞出的子弹仍按当前遮挡和玩家位移独立结算。
             let visible=tick>=b.disarm_until && dist<(if self.mission.is_some(){24.}else{15.}) && Ray::between(eye,chest).is_some_and(|r|
                 matches!(bounds.pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==b.id));
-            let (goal, decision, aiming, fire) = if let Some(m) = &mut self.mission {
-                m.decide(i, b, &self.arena, eye, tick, visible)
+            let (goal, decision, aiming, fire, call) = if let Some(m) = &mut self.mission {
+                let (cell,movement,aiming,fire)=m.decide(i, b, &self.arena, eye, tick, visible);
+                (cell,movement,aiming,fire,false)
             } else {
-                let d = b.brain.step(tick, dist, visible, tick < b.hurt);
-                (goal, d.movement, d.aiming, d.fire)
+                b.perceive(&self.arena,eye,tick,visible,noise)
             };
             b.aiming = aiming || fire;
             b.motion = (b.motion - 0.14).max(0.);
@@ -496,6 +506,7 @@ impl Battle {
                 } else {
                     decision
                 };
+            if call {self.alert_nearby(i,eye,tick);}
             self.move_agent(i, eye, goal, motion, tick);
         }
         let player = flight::Player {
@@ -545,7 +556,7 @@ impl Battle {
                         .mission
                         .as_ref()
                         .and_then(|m| m.face(i))
-                        .unwrap_or(player),
+                        .unwrap_or_else(||if self.mission.is_none(){b.sense.gaze()}else{player}),
                     phase: b.phase,
                     motion: b.motion,
                     tick,

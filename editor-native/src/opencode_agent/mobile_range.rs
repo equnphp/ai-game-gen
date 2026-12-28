@@ -39,7 +39,7 @@ impl AndroidAgentHost {
             return self.desktop_range(request, local, text, branch, revision, snapshot, catalog);
         }
         // 独立模型任务尚未有手机直连的授权界面，配对过期不得回退为靶场请求。
-        if crate::asset3d::requested(text){return Err(fail(DENIED.into()))}
+        if crate::asset3d::requested(text)||crate::project_dialogue::production::requested(text){return Err(fail(DENIED.into()))}
         let scope = self.scope().map_err(fail)?;
         let installation = self.host.read_installation().map_err(fail)?;
         self.host

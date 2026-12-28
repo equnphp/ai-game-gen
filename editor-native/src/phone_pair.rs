@@ -21,6 +21,8 @@ pub(super) struct UiState {
     pub question: usize,
     pub details: bool,
     pub review: Option<Uuid>,
+    pub progress: Option<pair::Progress>,
+    pub stop: Option<(Uuid, bool)>,
 }
 fn why(code: &str) -> usize {
     match code {
@@ -50,6 +52,20 @@ impl Editor {
                 .as_deref()
                 .and_then(|s| Uuid::parse_str(s).ok())
         })
+    }
+    pub(super) fn prepare_playable(&mut self, id: Uuid, text: String) {
+        if self.active_pair_id() != Some(id) || self.view.read_only || self.view.head != "0" {
+            return;
+        }
+        self.phone.pair.target = None;
+        self.phone.pair.grant = None;
+        self.phone.pair.error =
+            crate::project_dialogue::production::preflight(&self.projects_root, id, &text)
+                .err()
+                .map(|e| why(&e));
+        self.phone.pending_text = Some(text);
+        self.phone.expanded = true;
+        self.phone.sheet = Sheet::Confirm;
     }
     pub(super) fn prepare_pair(&mut self, id: Uuid, first: bool, include: bool) {
         self.prepare_pair_scope(id, first, include, false)
@@ -134,28 +150,48 @@ impl Editor {
         let Some(p) = item.pair.pending.as_ref() else {
             return;
         };
+        if state
+            .progress
+            .as_ref()
+            .is_some_and(|g| g.start_request_id != p.request)
+        {
+            state.progress = None;
+            state.due = None;
+        }
         let expired = crate::job_store::now() > p.plan["expiresAtUnixMs"].as_i64().unwrap_or(0);
         if let Some(due) = state.due
             && due > Instant::now()
         {
             if !expired {
-                ctx.request_repaint_after(Duration::from_millis(500));
+                ctx.request_repaint_after(Duration::from_millis(165));
             }
             return;
         }
         // 唯一的自动行为是读本机同一启动号回执。超时只允许显式核对。
         state.due =
-            Some(Instant::now() + Duration::from_millis(if expired { 86400000 } else { 700 }));
+            Some(Instant::now() + Duration::from_millis(if expired { 86400000 } else { 160 }));
         if !expired {
-            ctx.request_repaint_after(Duration::from_millis(720));
+            ctx.request_repaint_after(Duration::from_millis(165));
         }
         let status = match p.read(&self.projects_root) {
-            Ok(r) if matches!(r.status.as_str(), "succeeded" | "failed") => {
+            Ok(r) if matches!(r.status.as_str(), "succeeded" | "failed" | "cancelled") => {
+                state.progress = None;
+                state.stop = None;
                 store.submit(Some(id), Change::Finish(r));
                 state.due = None;
                 return;
             }
-            Ok(r) if r.status == "accepted" && !expired => 23,
+            Ok(r) if r.status == "accepted" && !expired => {
+                if let Ok(g) = p.progress(&self.projects_root, &r)
+                    && state.progress.as_ref().is_none_or(|old| g.seq > old.seq)
+                {
+                    state.progress = Some(g);
+                }
+                if p.stopping(&self.projects_root) {
+                    state.stop = Some((p.request, true));
+                }
+                23
+            }
             Ok(_) => 24,
             Err(e) if e == "DIALOGUE_RECEIPT" => 44,
             Err(_) if expired => 24,
@@ -173,11 +209,26 @@ impl Editor {
         };
         let first = item.shell && item.recent.is_empty();
         let invalid = item.pair.invalid;
+        let cancelled = item.pair.cancelled;
+        let closed_unknown = item.pair.closed_unknown;
         let failed = item.pair.failed.clone();
         let last = item.pair.last.clone();
         let idle =
             self.phone.storage.as_ref().is_some_and(Client::idle) && self.phone.edited.is_none();
-        if let Some(p) = &item.pair.pending {
+        if let Some(p) = item.pair.pending.clone() {
+            let g = self
+                .phone
+                .pair
+                .progress
+                .as_ref()
+                .filter(|g| g.start_request_id == p.request)
+                .cloned();
+            let stopping = self
+                .phone
+                .pair
+                .stop
+                .filter(|stop| stop.0 == p.request)
+                .map(|s| s.1);
             if !p.first {
                 bubble(ui, p.input());
             }
@@ -199,13 +250,37 @@ impl Editor {
                         if k != 24 && k != 44 {
                             u.spinner();
                         }
-                        paragraph(u, pc(c, k), 15., if k == 23 { BLUE } else { AMBER });
+                        let title = if matches!(k, 24 | 44) {
+                            pc(c, k)
+                        } else if stopping == Some(true) {
+                            rt(c, 2)
+                        } else if g.is_some() {
+                            rt(c, 0)
+                        } else {
+                            pc(c, k)
+                        };
+                        paragraph(u, title, 15., if k == 23 { BLUE } else { AMBER });
                     });
                     if matches!(k, 24 | 44) {
                         paragraph(u, t(c, 55), 14., INK);
                         paragraph(u, sheet_text(c, 5), 13., MUTED);
                     } else {
-                        paragraph(u, pc(c, 60), 13., MUTED);
+                        if let Some(progress) = g.as_ref().filter(|g| !g.text.is_empty()) {
+                            paragraph(u, &progress.text, 15., INK);
+                            paragraph(u, rt(c, 4), 12., MUTED);
+                        } else {
+                            paragraph(u, pc(c, 60), 13., MUTED);
+                        }
+                        if stopping == Some(false) {
+                            paragraph(u, rt(c, 9), 13., AMBER);
+                        }
+                        if stopping != Some(true)
+                            && button_row(u, "stop-generation", rt(c, 1), false, true)
+                        {
+                            self.phone.pair.stop =
+                                Some((p.request, p.stop(&self.projects_root).is_ok()));
+                            self.phone.pair.due = None;
+                        }
                     }
                     if matches!(k, 24 | 44) && button_row(u, "check-offer", pc(c, 25), true, idle) {
                         self.phone.pair.due = None;
@@ -214,11 +289,34 @@ impl Editor {
                     if matches!(k, 24 | 44) {
                         paragraph(u, t(c, 26), 12., MUTED);
                     }
+                    // 过期、缺失、损坏或仍在执行的回执均不能当作已停止。
+                    if k == 24
+                        && let Ok(r) = p.read(&self.projects_root)
+                        && r.status == "unknown"
+                    {
+                        paragraph(u, rt(c, 13), 13., AMBER);
+                        if button_row(u, "close-unknown-pair", rt(c, 12), false, idle)
+                            && let Some(store) = self.phone.storage.as_mut()
+                        {
+                            store.submit(Some(id), Change::CloseUnknown(r));
+                        }
+                    }
                 });
             return;
         }
         if let Some(msg) = failed {
-            paragraph(ui, pc(c, if invalid { 64 } else { 26 }), 14., AMBER);
+            paragraph(
+                ui,
+                if closed_unknown {
+                    rt(c, 13)
+                } else if cancelled {
+                    rt(c, 3)
+                } else {
+                    pc(c, if invalid { 64 } else { 26 })
+                },
+                14.,
+                AMBER,
+            );
             if !first && self.phone.input != msg {
                 paragraph(ui, &msg, 14., MUTED);
             }
@@ -229,6 +327,22 @@ impl Editor {
             if button_row(ui, "send-first", pc(c, 59), true, idle) {
                 self.prepare_pair(id, true, true);
             }
+            return;
+        }
+        // 已建档 3D 项目可在最近一轮讨论后直接制作，不需要复制旧方案或向电脑手填命令。
+        if !item.shell
+            && self.view.head == "0"
+            && !self.view.read_only
+            && self.view.range_context.is_some()
+            && self.view.documents.iter().any(|d| d["kind"] == "scene3d")
+            && self.range_candidate.is_none()
+            && self.opencode_pending.is_none()
+            && self.opencode_unconfirmed.is_none()
+            && let Some(text) = crate::project_dialogue::production::prompt(item)
+            && self.phone.input.is_empty()
+            && button_row(ui, "make-playable", rt(c, 5), true, idle && !self.busy)
+        {
+            self.prepare_playable(id, text);
             return;
         }
         let Some(last) = last else { return };

@@ -217,6 +217,8 @@ impl AgentHost for AndroidAgentHost {
                     }),
                 }
             }
+            Method::CloseOriginal{local_session_id,original_request_id} =>
+                self.close_unknown(request,&local_session_id.to_string(),&original_request_id.to_string()).map_err(Failure::not_submitted),
             Method::CheckOriginal { local_session_id, original_request_id, creating } => {
                 let original = original_request_id.to_string();
                 let local = local_session_id.to_string();

@@ -381,6 +381,23 @@ impl Editor {
                                                     self.check_original();
                                                 }
                                                 paragraph(ui, t(c, 26), 12., MUTED);
+                                                if !running
+                                                    && self
+                                                        .opencode_unconfirmed
+                                                        .as_ref()
+                                                        .is_some_and(|p| !p.creating)
+                                                {
+                                                    paragraph(ui, rt(c, 13), 13., AMBER);
+                                                    if button_row(
+                                                        ui,
+                                                        "close-original",
+                                                        rt(c, 12),
+                                                        false,
+                                                        true,
+                                                    ) {
+                                                        self.query_original(true);
+                                                    }
+                                                }
                                             } else {
                                                 paragraph(ui, t(c, 54), 13., MUTED);
                                             }
@@ -491,6 +508,11 @@ impl Editor {
                 {
                     self.phone
                         .queue(id, Change::Enqueue(self.phone.input.clone()));
+                } else if send
+                    && let Some(id) = id
+                    && crate::project_dialogue::production::requested(self.phone.input.trim())
+                {
+                    self.prepare_playable(id, self.phone.input.trim().to_owned());
                 } else if send
                     && let Some(id) = id
                     && !matches!(
@@ -690,7 +712,15 @@ impl Editor {
                 }
             });
         if response.should_close() {
+            let deferred = self
+                .phone
+                .pending_text
+                .as_deref()
+                .is_some_and(crate::project_dialogue::production::requested);
             self.phone.dismiss_sheet();
+            if deferred && let Some(id) = self.active_pair_id() {
+                self.phone.edited(id, &ctx);
+            }
         }
     }
     pub(super) fn dialogue_row(

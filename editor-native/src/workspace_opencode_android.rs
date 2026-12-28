@@ -19,6 +19,9 @@ impl Editor {
     }
 
     pub(in crate::window) fn check_original(&mut self) {
+        self.query_original(false);
+    }
+    pub(in crate::window) fn query_original(&mut self,close:bool) {
         if self.opencode_pending.is_some() {
             return;
         }
@@ -34,11 +37,13 @@ impl Editor {
         let request = Request {
             project_id,
             request_id: query.request_id,
-            method: Method::CheckOriginal {
+            method: if close && !query.creating {
+                Method::CloseOriginal{local_session_id:query.local_session_id,original_request_id:original}
+            }else{Method::CheckOriginal {
                 local_session_id: query.local_session_id,
                 original_request_id: original,
                 creating: query.creating,
-            },
+            }},
         };
         match self
             .opencode
@@ -131,6 +136,14 @@ impl Editor {
         if data["startRequestId"] != original.to_string() {
             return self.keep_original(pending, "OPENCODE_REPLY_INVALID".into());
         }
+        if pending.original_request_id.is_some() && data["phase"]=="needs_confirmation" && data["closedLocally"]==true{
+            self.opencode_unconfirmed=None;
+            self.opencode_local_session=None;
+            self.chat_messages.clear();
+            self.opencode_notice=None;
+            self.chat.set_phase(ChatPhase::Consult);
+            return;
+        }
         match data["phase"].as_str() {
             Some("succeeded")
                 if data["assistantMessageId"]
@@ -214,11 +227,12 @@ impl Editor {
         }
         self.chat_messages = page;
         let ops = data["proposalSchema"] == crate::opencode_session::OPS_SCHEMA;
-        if (ops || data["proposalSchema"]
+        let playable=data["proposalSchema"]==crate::project_dialogue::production::schema();
+        if (playable || ops || data["proposalSchema"]
             == "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd")
             && let Some(message) = self.chat_messages.last()
             && message.speaker == Speaker::Assistant
-            && let Ok(proposal) = crate::opencode_session::android_fps::validate(&message.text)
+            && let Ok(proposal) = (if playable {crate::opencode_session::android_fps::playable(&message.text)}else{crate::opencode_session::android_fps::validate(&message.text)})
             && ops == (proposal["goal"] == "defuse")
             && let (Some(snapshot), Some(branch)) = (
                 data["sourceSnapshot"].as_str(),
@@ -235,6 +249,11 @@ impl Editor {
         }
         self.opencode_unconfirmed = None;
         self.opencode_notice = None;
+        if playable && self.range_candidate.is_none(){
+            // 无效交付物不得将原始协议文本显示成助手回复，原号仍可回查。
+            self.chat_messages.truncate(1);
+            self.opencode_notice=Some(("FPS_SCHEMA_INVALID".into(),self.map_copy.t("chat.error.model").into()));
+        }
         self.chat.set_phase(
             if self
                 .range_candidate
@@ -285,7 +304,8 @@ impl Editor {
             "Abris",
         ][i];
         let ops = p["goal"] == "defuse";
-        let targets = if ops { ["Raiders","匪徒","匪徒","襲撃者","공격자","Asaltantes","Assaillants"][i] } else { [
+        let battle=p["combat"]["mode"]=="combat";
+        let targets = if battle&&!ops {["Enemies","敌人","敵人","敵","적","Enemigos","Ennemis"][i]} else if ops { ["Raiders","匪徒","匪徒","襲撃者","공격자","Asaltantes","Assaillants"][i] } else { [
             "Targets",
             "靶位",
             "靶位",
@@ -306,6 +326,8 @@ impl Editor {
             ][i]
         } else if c.current(&self.view) && ops {
             ["Defend A / B · Defuse","防守 A / B · 拆弹","防守 A / B · 拆彈","A / B 防衛・解除","A / B 방어 · 해체","Defiende A / B · Desactiva","Défendre A / B · Désamorcer"][i]
+        } else if c.current(&self.view)&&battle{
+            ["Defeat all enemies","消灭全部敌人","消滅全部敵人","敵を全滅させる","적 모두 처치","Derrota a los enemigos","Éliminez tous les ennemis"][i]
         } else if c.current(&self.view) {
             [
                 "Hit all targets",

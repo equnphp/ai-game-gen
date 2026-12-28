@@ -16,6 +16,11 @@ mod flow_copy;
 mod local;
 #[path = "phone_pair_copy.rs"]
 mod pair_copy;
+#[path = "phone_runtime_copy.rs"]
+mod runtime_copy;
+fn rt(c: CopyBook, key: usize) -> &'static str {
+    runtime_copy::RUNTIME[key][c.locale()]
+}
 #[path = "phone_pair.rs"]
 mod pair_ui;
 fn pc(c: CopyBook, key: usize) -> &'static str {

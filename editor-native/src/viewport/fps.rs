@@ -766,6 +766,8 @@ impl Run {
                             && interact.contains(pos)
                         {
                             Role::Defuse
+                        } else if !ops && self.battle.is_some() && interact.contains(pos){
+                            Role::Decoy
                         } else if gun.contains(pos) {
                             Role::Gun
                         } else if pos.distance(fire) < 47. {
@@ -903,6 +905,9 @@ impl Run {
                     ),
                     Vec2::new(34., 4.),
                 );
+                if let Some(cue)=self.battle.as_ref().and_then(|b|b.cue(&o.id,i)){
+                    label(hp_bar.center()-Vec2::new(0.,12.),Align2::CENTER_CENTER,cue,13.,orange);
+                }
                 painter.rect_filled(hp_bar, 2., panel);
                 painter.rect_filled(
                     Rect::from_min_size(
@@ -1010,6 +1015,11 @@ impl Run {
                 3.,
                 if b.hp <= 30 { orange } else { glow },
             );
+            if !ops && !frozen && !paused {
+                let ready=b.ready_to_throw(self.tick);
+                let wording=if ready{["Throw decoy","投掷诱饵","投擲誘餌","おとり投擲","미끼 투척","Lanzar señuelo","Lancer un leurre"]}else{["Recharging","冷却中","冷卻中","準備中","준비 중","Recargando","Recharge"]};
+                button(interact,wording[i],if ready{glow}else{white});
+            }
             if b.damage_until > self.tick && !self.dead() {
                 painter.rect_stroke(rect, 0., Stroke::new(5., orange), egui::StrokeKind::Inside);
             }

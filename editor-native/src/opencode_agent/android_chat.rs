@@ -232,6 +232,21 @@ impl AndroidAgentHost {
         Ok(response(request, local, &turn))
     }
 
+    /// 显式结束待核实任务仅释放本机槽位，保留实际模型状态、用量和历史摘要。
+    pub(super) fn close_unknown(&self,request:&Request,local:&str,original:&str)->Result<Value,String>{
+        let _lock=self.sender_lock()?;
+        let (mut journal,_,plan)=self.saved_turn(local,Some(original))?;
+        let key=plan.key();
+        if plan.start_request_id!=original || journal.verify_existing(&plan)?.phase!="needs_confirmation"
+            || journal.read_model(&key)?.0.phase!=ModelPhase::NeedsConfirmation || journal.result_published(&key)? {
+            return Err(wire::CONFLICT.into())
+        }
+        journal.stop_turn(&key)?;
+        let mut result=response(request,local,&journal.verify_existing(&plan)?);
+        result["data"]["closedLocally"]=json!(journal.is_stopped(&key)?);
+        Ok(result)
+    }
+
     /// 查询和首轮发送持有同一把锁。只能补写已入账的结果，不能抢占正在外发的调用。
     pub(super) fn check_turn(
         &self, request: &Request, local: &str, original: &str,
@@ -243,6 +258,9 @@ impl AndroidAgentHost {
         }
         let turn = self.reconcile_turn(local, &mut journal, &stored, &plan)?;
         let mut value = response(request, local, &turn);
+        if turn.phase=="needs_confirmation" && !journal.result_published(&plan.key())?{
+            value["data"]["closedLocally"]=json!(journal.is_stopped(&plan.key())?);
+        }
         if turn.phase == "succeeded" {
             let mut session = self.open_session().map_err(|e| e.code)?;
             let messages = session.read_published_turn(

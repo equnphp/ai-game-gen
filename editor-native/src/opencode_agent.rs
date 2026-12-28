@@ -108,6 +108,9 @@ pub enum Method {
         original_request_id: Uuid,
         creating: bool,
     },
+    /// 仅关闭已按原号查证仍无结果的本机任务，不重发也不判断供应商计费。
+    #[cfg(target_os="android")]
+    CloseOriginal { local_session_id:Uuid, original_request_id:Uuid },
     ReadSession {
         local_session_id: Uuid,
         limit: u16,

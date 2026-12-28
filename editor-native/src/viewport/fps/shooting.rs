@@ -46,6 +46,9 @@ impl Run {
             m.holding = defusing;
         }
         let fire = self.controls.take_fire() && !defusing && self.cadence.ready(self.tick);
+        if let Some(b)=&mut self.battle{
+            b.noisy_action(eye,dir,self.tick,std::mem::take(&mut self.controls.throw),fire);
+        }
         if fire {
             self.aim(eye, dir)?;
         }
