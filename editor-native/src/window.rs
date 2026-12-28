@@ -40,86 +40,9 @@ pub(crate) fn open(
             let projects_root = projects.clone();
             let (commands, updates, worker) =
                 project::connect(bundle, projects, cc.egui_ctx.clone());
-            let mut app = Editor {
-                commands: Some(commands),
-                worker: Some(worker),
-                updates,
-                view: Snapshot::default(),
-                available: false,
-                busy: false,
-                map_inspecting: false,
-                map_adopting: false,
-                project_create: Default::default(),
-                illustrations: Default::default(),
-                show_project_create: false,
-                place: shell::Place::Scene,
-                chat: Default::default(),
-                chat_messages: Vec::new(),
-                opencode: None,
-                opencode_project: None,
-                opencode_capabilities: None,
-                opencode_local_session: None,
-                opencode_pending: None,
-                #[cfg(target_os = "android")]
-                opencode_unconfirmed: None,
-                #[cfg(target_os="android")]
-                range_candidate: None,
-                #[cfg(target_os="android")]
-                model_candidate: None,
-                #[cfg(target_os="android")]
-                adventure: None,
-                #[cfg(gg_android_fps)]
-                play_menu:false,
-                #[cfg(target_os="android")]
-                reviewing_range: false,
-                opencode_notice: None,
-                scene: Default::default(),
-                workflow: Default::default(),
-                capture: Default::default(),
-                publish: Default::default(),
-                apk: Default::default(),
-                #[cfg(target_os = "android")]
-                apk_open: None,
-                clip: Default::default(),
-                tuning: Default::default(),
-                imports: Default::default(),
-                evidence: Default::default(),
-                templates: Default::default(),
-                assets_requested: false,
-                scene_requested: None,
-                scene_notice: None,
-                queued_create: None,
-                created_pending: false,
-                pending_open: None,
-                read_only: false,
-                draft: String::new(),
-                notice: String::new(),
-                map_notice: None,
-                projects_root,
-                map_copy,
-                map: None,
-                assets: None,
-                graph: None,
-                exports: None,
-                versions: None,
-                title_glyphs: window_chrome::load_glyphs(&cc.egui_ctx),
-                home_icons: Vec::new(),
-                #[cfg(target_os = "android")]
-                phone_icons: None,
-                home_target: None,
-                components: None,
-                search_projects: String::new(),
-                sort_by_name: false,
-                home_details: false,
-                project_choice: String::new(),
-                render_state: cc.wgpu_render_state.clone(),
-                viewport: crate::viewport::Viewport::new(),
-                #[cfg(gg_android_fps)]
-                fps: Default::default(),
-                #[cfg(gg_android_fps)]
-                world: Default::default(),
-                board_heading: None,
-            };
+            let mut app=Editor::unconnected(&cc.egui_ctx,cc.wgpu_render_state.clone(),map_copy,projects_root,updates);
+            app.commands=Some(commands);
+            app.worker=Some(worker);
             app.send(Action::Refresh);
             Ok(Box::new(app))
         }),
@@ -127,6 +50,9 @@ pub(crate) fn open(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os="android")]
+#[path = "phone_dialogue.rs"]
+mod phone_dialogue;
 #[path = "project_home.rs"]
 mod project_home;
 #[path = "project_create.rs"]
@@ -141,6 +67,8 @@ struct Editor {
     home_icons: Vec<egui::TextureHandle>,
     #[cfg(target_os = "android")]
     phone_icons: Option<egui::TextureHandle>,
+    #[cfg(target_os="android")]
+    phone: phone_dialogue::Phone,
     home_target: Option<project_home::Target>,
     components: Option<crate::component_panel::Panel>,
     search_projects: String,
@@ -248,6 +176,91 @@ struct OpenCodePending {
 }
 
 impl Editor {
+    // 构造控件不启动后台服务；离屏布局测试不访问工程、设备账户或模型。
+    fn unconnected(ctx:&egui::Context,render_state:Option<eframe::egui_wgpu::RenderState>,map_copy:map_copy::Copy,projects_root:PathBuf,updates:mpsc::Receiver<Update>)->Self{
+            Editor {
+                commands: None,
+                worker: None,
+                updates,
+                view: Snapshot::default(),
+                available: false,
+                busy: false,
+                map_inspecting: false,
+                map_adopting: false,
+                project_create: Default::default(),
+                illustrations: Default::default(),
+                show_project_create: false,
+                place: shell::Place::Scene,
+                chat: Default::default(),
+                chat_messages: Vec::new(),
+                opencode: None,
+                opencode_project: None,
+                opencode_capabilities: None,
+                opencode_local_session: None,
+                opencode_pending: None,
+                #[cfg(target_os = "android")]
+                opencode_unconfirmed: None,
+                #[cfg(target_os="android")]
+                range_candidate: None,
+                #[cfg(target_os="android")]
+                model_candidate: None,
+                #[cfg(target_os="android")]
+                adventure: None,
+                #[cfg(gg_android_fps)]
+                play_menu:false,
+                #[cfg(target_os="android")]
+                reviewing_range: false,
+                opencode_notice: None,
+                scene: Default::default(),
+                workflow: Default::default(),
+                capture: Default::default(),
+                publish: Default::default(),
+                apk: Default::default(),
+                #[cfg(target_os = "android")]
+                apk_open: None,
+                clip: Default::default(),
+                tuning: Default::default(),
+                imports: Default::default(),
+                evidence: Default::default(),
+                templates: Default::default(),
+                assets_requested: false,
+                scene_requested: None,
+                scene_notice: None,
+                queued_create: None,
+                created_pending: false,
+                pending_open: None,
+                read_only: false,
+                draft: String::new(),
+                notice: String::new(),
+                map_notice: None,
+                projects_root,
+                map_copy,
+                map: None,
+                assets: None,
+                graph: None,
+                exports: None,
+                versions: None,
+                title_glyphs: window_chrome::load_glyphs(ctx),
+                home_icons: Vec::new(),
+                #[cfg(target_os = "android")]
+                phone_icons: None,
+                #[cfg(target_os="android")]
+                phone: Default::default(),
+                home_target: None,
+                components: None,
+                search_projects: String::new(),
+                sort_by_name: false,
+                home_details: false,
+                project_choice: String::new(),
+                render_state: render_state,
+                viewport: crate::viewport::Viewport::new(),
+                #[cfg(gg_android_fps)]
+                fps: Default::default(),
+                #[cfg(gg_android_fps)]
+                world: Default::default(),
+                board_heading: None,
+            }
+    }
     fn send(&mut self, action: Action) {
         if self.busy {
             return;
@@ -357,6 +370,8 @@ impl Editor {
                && let Some(object)=plan.object && &update.view.head==rev && self.view.head!=*rev {
                 self.scene.select(&object.to_string());
             }
+            #[cfg(target_os="android")]
+            self.phone.received(update.result.is_ok(),update.view.project_id.as_deref());
             self.view = update.view;
             if self.show_project_create && update.result.is_ok() && self.view.project_id.is_some() {
                 self.show_project_create = false;
@@ -963,7 +978,9 @@ self.receive();
         if crate::android_entry::take_back()
             || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack))
         {
-            if self.apk.dismiss_overlay() {
+            if self.phone.back() {
+                ui.ctx().request_repaint();
+            } else if self.apk.dismiss_overlay() {
                 ui.ctx().request_repaint();
             } else if self
                 .exports
@@ -996,8 +1013,13 @@ self.receive();
             {
                 let _ = self.apk.dismiss_overlay();
                 self.go(shell::Place::Scene, ui.ctx());
+            } else if self.view.project_id.is_some() && self.phone.from_conversation && self.place!=shell::Place::Chat {
+                // 对话打开的编辑器退出后回到原对话，先经过上面的未保存检查。
+                self.go(shell::Place::Chat,ui.ctx());
             } else if self.view.project_id.is_some() {
-                self.send(Action::Close);
+                if self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none() {
+                    self.send(Action::Close);
+                }
             } else if self.show_project_create {
                 self.show_project_create = false;
                 ui.ctx().request_repaint();
@@ -1163,6 +1185,22 @@ self.receive();
             return;
         }
         let open = self.view.project_id.is_some();
+        #[cfg(target_os="android")]
+        {
+            if open && std::mem::take(&mut self.phone.opening) {
+                self.place=shell::Place::Chat;
+                self.home_target=None;
+            }
+            // 竖屏设计的宽度为 390 逻辑点，系统安全区和输入法占用高度由宿主扣除。
+            let ctx=ui.ctx();
+            let width=ui.available_width()*ctx.zoom_factor();
+            let zoom=if width<540. && ((!open&&!self.home_details&&!self.show_project_create)||
+                      (open&&self.place==shell::Place::Chat)) {(width/390.).clamp(0.9,1.20)}else{1.};
+            if (zoom-ctx.zoom_factor()).abs()>0.005{ctx.set_zoom_factor(zoom);}
+            if !open&&!self.home_details&&!self.show_project_create{
+                self.phone_projects(ui);return;
+            }
+        }
         if !open {
             self.show_home(ui);
             return;

@@ -337,6 +337,8 @@ fn tone_name(tone: Tone) -> &'static str {
 }
 
 impl ChatPanel {
+    #[cfg(target_os="android")]
+    pub(crate) fn take_input(&mut self) -> String { std::mem::take(&mut self.input) }
     pub(crate) fn phase(&self) -> ChatPhase {
         self.phase
     }

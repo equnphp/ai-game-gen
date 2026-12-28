@@ -1,0 +1,638 @@
+//! 手机编辑器时间线。任务进行中、原号待查、已经采用和候选待审来自不同回执。
+use super::*;
+use crate::chat_panel::{ChatMessage, Speaker, Stage};
+use crate::design::Tone;
+fn paragraph(ui: &mut Ui, s: &str, sz: f32, c: Color32) {
+    ui.add(egui::Label::new(egui::RichText::new(s).font(font(sz, false)).color(c)).wrap());
+}
+fn block(ui: &mut Ui, r: Rect, id: &str) -> Ui {
+    let mut u = ui.new_child(
+        UiBuilder::new()
+            .id_salt(id)
+            .max_rect(r)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    u.shrink_clip_rect(r);
+    u
+}
+fn bubble(ui: &mut Ui, s: &str) {
+    let w = ui.available_width();
+    let avail = (w - 48.).max(64.);
+    let mut job = egui::text::LayoutJob::simple(s.to_string(), font(15., false), INK, avail - 32.);
+    if let Some(run) = job.sections.first_mut() {
+        run.format.line_height = Some(25.);
+    }
+    let g = ui.painter().layout_job(job);
+    let (line, _) = ui.allocate_exact_size(vec2(w, g.size().y + 24.), Sense::hover());
+    let bubble = Rect::from_min_max(pos2(line.right() - g.size().x - 32., line.top()), line.max);
+    fill(ui, bubble, 15, Color32::from_rgb(223, 235, 255));
+    ui.painter().galley(bubble.min + vec2(16., 12.), g, INK);
+}
+fn assistant(ui: &mut Ui, c: CopyBook, msg: &str, details: bool) -> bool {
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+    logo(ui, rect(line.left(), line.top() + 9., 25., 25.));
+    text(
+        ui,
+        rect(line.left() + 35., line.top(), 100., 44.),
+        "GameGen",
+        14.,
+        true,
+        INK,
+    );
+    let r = rect(line.right() - 119., line.top(), 119., 44.);
+    if details {
+        label(ui, r, t(c, 49), 13., false, LINK, Align2::RIGHT_CENTER);
+    }
+    if !msg.is_empty() {
+        paragraph(ui, msg, 15., INK);
+    }
+    details && hit(ui, r, "detail", t(c, 49), true)
+}
+fn stage(ui: &mut Ui, c: CopyBook, item: &Stage, busy: bool) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 113.), Sense::hover());
+    card(ui, r, 12, BORDER);
+    let ok = matches!(item.tone, Tone::Ok);
+    text(
+        ui,
+        rect(r.left() + 16., r.top() + 9., r.width() - 143., 26.),
+        &item.title,
+        16.,
+        true,
+        INK,
+    );
+    label(
+        ui,
+        rect(r.right() - 116., r.top() + 9., 100., 26.),
+        if ok { t(c, 6) } else { t(c, 37) },
+        13.,
+        false,
+        if ok { GREEN } else { AMBER },
+        Align2::RIGHT_CENTER,
+    );
+    text(
+        ui,
+        rect(r.left() + 16., r.top() + 36., r.width() - 32., 24.),
+        &[item.status.as_str(), item.detail.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ·  "),
+        13.,
+        false,
+        MUTED,
+    );
+    rule(ui, rect(r.left() + 16., r.top() + 64., r.width() - 32., 0.));
+    let action = rect(r.left() + 8., r.top() + 66., r.width() - 16., 44.);
+    let s = t(c, if ok { 41 } else { 51 });
+    center(ui, action, s, 14., true, LINK);
+    hit(ui, action, ("stage", &item.title), s, !busy)
+}
+impl Editor {
+    pub(in crate::window) fn phone_conversation(&mut self, ui: &mut Ui) {
+        self.poll_opencode();
+        let c = self.map_copy;
+        let recovered = self.chat.take_input();
+        if !recovered.is_empty() {
+            if self.phone.input.is_empty() {
+                self.phone.input = recovered
+            } else if self.phone.input != recovered {
+                self.phone.input = format!("{}\n{}", recovered, self.phone.input);
+            }
+        }
+        let stages = if self.model_candidate.is_some() {
+            self.model_stages(ui)
+        } else {
+            self.range_stages(ui)
+        };
+        if let Some(id) = self.view.project_id.as_ref()
+            && let Some(last) = self
+                .chat_messages
+                .last()
+                .filter(|m| m.speaker == Speaker::Assistant)
+            && let Some(line) = last.text.lines().find(|s| !s.trim().is_empty())
+        {
+            self.phone
+                .summaries
+                .insert(id.clone(), line.chars().take(150).collect());
+        }
+        let running = self.opencode_pending.is_some();
+        if running {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(BG))
+            .show(ui, |ui| {
+                let r = ui.max_rect();
+                let x = r.left();
+                let y = r.top();
+                let w = r.width();
+                let wide = w >= 640.;
+                fill(ui, rect(x, y, w, 68.), 0, WHITE);
+                if back(ui, rect(x + 2., y + 10., 44., 48.), c)
+                    && !self.busy
+                    && !running
+                    && self.opencode_unconfirmed.is_none()
+                {
+                    self.send(Action::Close);
+                }
+                text(
+                    ui,
+                    rect(x + 48., y + 4., w - 206., 29.),
+                    &self.view.name,
+                    18.,
+                    true,
+                    INK,
+                );
+                let saved = if self.view.read_only {
+                    c.t("pProtected").into()
+                } else {
+                    format!("{} v{}", t(c, 6), self.view.head)
+                };
+                text(
+                    ui,
+                    rect(x + 48., y + 29., w - 206., 28.),
+                    &saved,
+                    12.,
+                    false,
+                    GREEN,
+                );
+                let d = rect(r.right() - 157., y + 9., 104., 48.);
+                layers(ui, pos2(d.left() + 20., d.center().y - 2.), 10., LINK);
+                text(
+                    ui,
+                    rect(d.left() + 39., d.top(), 65., 48.),
+                    t(c, 19),
+                    14.,
+                    false,
+                    LINK,
+                );
+                if hit(ui, d, "artifacts", t(c, 19), true) {
+                    self.phone.sheet = Sheet::Deliverables
+                }
+                let more = rect(r.right() - 53., y + 9., 48., 48.);
+                for dx in [-7., 0., 7.] {
+                    ui.painter()
+                        .circle_filled(more.center() + vec2(dx, 0.), 2., INK);
+                }
+                if hit(ui, more, "menu", c.t("mMore"), true) {
+                    self.phone.sheet = Sheet::Menu
+                }
+                rule(ui, rect(x, y + 68., w, 0.));
+                let mid = if wide { x + w * 0.5 } else { r.right() };
+                let bh = if r.height() < 460. { 114. } else { 123. };
+                let form = rect(
+                    x + 12.,
+                    (r.bottom() - bh - 9.).max(y + 69.),
+                    mid - x - 24.,
+                    bh,
+                );
+                let unknown = self.opencode_unconfirmed.is_some();
+                let history = rect(x, y + 69., mid - x, (form.top() - y - 76.).max(1.));
+                let mut scroll = block(ui, history, "timeline");
+                let mut review = false;
+                egui::ScrollArea::vertical()
+                    .id_salt(("messages", &self.view.project_id))
+                    .stick_to_bottom(true)
+                    .show(&mut scroll, |ui| {
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::symmetric(16, 19))
+                            .show(ui, |ui| {
+                                ui.set_width((history.width() - 32.).max(1.));
+                                ui.spacing_mut().item_spacing.y = 13.;
+                                if self.chat_messages.is_empty()
+                                    && self.phone.pending_text.is_none()
+                                    && !running
+                                    && !unknown
+                                {
+                                    assistant(ui, c, t(c, 46), false);
+                                    if button_row(ui, "scene", t(c, 41), false, !self.busy) {
+                                        self.go(Place::Scene, ui.ctx());
+                                    }
+                                }
+                                for ChatMessage { speaker, text: msg } in &self.chat_messages {
+                                    match speaker {
+                                        Speaker::User => bubble(ui, msg),
+                                        Speaker::Assistant => {
+                                            if assistant(ui, c, msg, true) {
+                                                self.phone.sheet = Sheet::Detail;
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(draft) = self.phone.pending_text.as_deref() {
+                                    bubble(ui, draft);
+                                }
+                                if running || unknown {
+                                    egui::Frame::NONE
+                                        .fill(WHITE)
+                                        .corner_radius(12)
+                                        .inner_margin(16)
+                                        .stroke(Stroke::new(
+                                            1.,
+                                            if unknown {
+                                                Color32::from_rgb(236, 202, 145)
+                                            } else {
+                                                BORDER
+                                            },
+                                        ))
+                                        .show(ui, |ui| {
+                                            ui.set_width((history.width() - 64.).max(50.));
+                                            ui.horizontal(|ui| {
+                                                if running {
+                                                    ui.spinner();
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(t(
+                                                        c,
+                                                        if unknown {
+                                                            if running { 52 } else { 24 }
+                                                        } else {
+                                                            29
+                                                        },
+                                                    ))
+                                                    .font(font(16., true))
+                                                    .color(if unknown { AMBER } else { INK }),
+                                                );
+                                            });
+                                            if unknown {
+                                                paragraph(ui, t(c, 55), 14., INK);
+                                                if button_row(ui, "query", t(c, 25), true, !running)
+                                                {
+                                                    self.check_original();
+                                                }
+                                                paragraph(ui, t(c, 26), 12., MUTED);
+                                            } else {
+                                                paragraph(ui, t(c, 54), 13., MUTED);
+                                            }
+                                        });
+                                }
+                                if !wide {
+                                    for item in &stages {
+                                        review |= stage(ui, c, item, self.busy);
+                                    }
+                                }
+                                if let Some((code, msg)) = &self.opencode_notice {
+                                    paragraph(ui, &format!("{msg} · {code}"), 13., AMBER);
+                                }
+                                if self.notice.contains(c.t("pError")) && !self.notice.is_empty() {
+                                    paragraph(ui, &self.notice, 13., AMBER);
+                                }
+                            });
+                    });
+                if wide {
+                    let mut side = block(
+                        ui,
+                        rect(
+                            mid + 12.,
+                            y + 82.,
+                            r.right() - mid - 26.,
+                            (r.height() - 90.).max(1.),
+                        ),
+                        "side",
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("desktop-summary")
+                        .show(&mut side, |ui| {
+                            ui.label(
+                                egui::RichText::new(t(c, 19))
+                                    .font(font(16., true))
+                                    .color(INK),
+                            );
+                            for item in &stages {
+                                review |= stage(ui, c, item, self.busy);
+                            }
+                            if stages.is_empty() {
+                                paragraph(ui, t(c, 36), 14., MUTED);
+                            }
+                            if button_row(ui, "open", t(c, 41), false, !self.busy) {
+                                self.go(Place::Scene, ui.ctx())
+                            }
+                        });
+                }
+                if review {
+                    self.phone_review(ui);
+                }
+                let (privacy, send) = composer(
+                    ui,
+                    form,
+                    c,
+                    &mut self.phone.input,
+                    false,
+                    !self.busy && !running && !unknown,
+                );
+                if privacy {
+                    self.phone.sheet = Sheet::Privacy;
+                }
+                if send {
+                    self.phone.pending_text = Some(self.phone.input.trim().to_owned());
+                    self.phone.sheet = Sheet::Confirm;
+                }
+                self.phone_sheet(ui);
+            });
+    }
+    fn phone_review(&mut self, ui: &Ui) {
+        if let Some(m) = self.model_candidate.as_mut() {
+            if m.saved(&self.view) {
+                self.go(Place::Scene, ui.ctx());
+            } else {
+                m.open();
+            }
+        } else if let Some(p) = self.range_candidate.clone() {
+            if p.present(&self.view) {
+                self.go(Place::Scene, ui.ctx());
+            } else if p.current(&self.view) {
+                self.reviewing_range = true;
+                self.send(Action::InspectRange(p));
+            }
+        }
+    }
+    pub(super) fn phone_sheet(&mut self, ui: &mut Ui) {
+        let sheet = self.phone.sheet;
+        if sheet == Sheet::None {
+            return;
+        }
+        let c = self.map_copy;
+        let has_project = self.view.project_id.is_some();
+        let ctx = ui.ctx().clone();
+        let space = ctx.content_rect();
+        // 不同底板不能共享 Area 的上一帧尺寸，否则短面板会裁掉授权按钮。
+        let id =
+            egui::Id::unique("phone-dialogue-sheet").with((sheet as u8, space.width() >= 640.));
+        let consent = matches!(sheet, Sheet::Privacy | Sheet::Confirm);
+        let anchor = if space.width() >= 640. && consent {
+            Align2::RIGHT_BOTTOM
+        } else {
+            Align2::CENTER_BOTTOM
+        };
+        let panel_width = if space.width() >= 640. && consent {
+            (space.width() * 0.5).min(476.)
+        } else {
+            space.width().min(476.)
+        };
+        let area = egui::Modal::default_area(id)
+            .default_size(vec2(panel_width, space.height()))
+            .anchor(anchor, vec2(0., 0.));
+        let frame = egui::Frame::NONE
+            .fill(WHITE)
+            .inner_margin(20)
+            .corner_radius(egui::CornerRadius {
+                nw: 22,
+                ne: 22,
+                sw: 0,
+                se: 0,
+            });
+        let response = egui::Modal::new(id)
+            .area(area)
+            .frame(frame)
+            .backdrop_color(Color32::from_rgba_unmultiplied(28, 65, 122, 76))
+            .show(&ctx, |u| {
+                u.set_width((panel_width - 40.).max(190.));
+                u.set_max_height((space.height() - 40.).max(100.));
+                u.spacing_mut().item_spacing.y = 0.;
+                let (head, _) = u.allocate_exact_size(
+                    vec2(u.available_width(), if consent { 54. } else { 62. }),
+                    Sense::hover(),
+                );
+                fill(
+                    u,
+                    rect(head.center().x - 20., head.top() - 9., 40., 4.),
+                    2,
+                    BORDER,
+                );
+                let title = match sheet {
+                    Sheet::Confirm => sheet_text(c, 0),
+                    Sheet::Privacy => t(c, 17),
+                    Sheet::Question => t(c, 42),
+                    Sheet::Deliverables => t(c, 19),
+                    Sheet::Detail => t(c, 49),
+                    Sheet::Templates => t(c, 14),
+                    _ => t(c, if has_project { 22 } else { 13 }),
+                };
+                if consent {
+                    consent_lock(u, pos2(head.left() + 9., head.top() + 25.));
+                }
+                let offset = if consent { 30. } else { 0. };
+                text(
+                    u,
+                    rect(
+                        head.left() + offset,
+                        head.top() + 5.,
+                        head.width() - offset - 90.,
+                        44.,
+                    ),
+                    title,
+                    if consent {
+                        19.
+                    } else if sheet == Sheet::Question {
+                        13.
+                    } else {
+                        16.
+                    },
+                    true,
+                    if sheet == Sheet::Question { LINK } else { INK },
+                );
+                let dismiss = rect(head.right() - 84., head.top() + 5., 80., 44.);
+                label(u, dismiss, t(c, 38), 14., false, LINK, Align2::RIGHT_CENTER);
+                if hit(u, dismiss, "less", t(c, 38), true) {
+                    u.close();
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("sheet-body", sheet as u8))
+                    .max_height(
+                        (space.height() - if sheet == Sheet::Confirm { 168. } else { 115. })
+                            .max(62.),
+                    )
+                    .show(u, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = if consent { 0. } else { 10. };
+                        self.sheet_content(ui, sheet, has_project)
+                    });
+                if sheet == Sheet::Confirm {
+                    self.consent_actions(u);
+                }
+            });
+        if response.should_close() {
+            self.phone.dismiss_sheet();
+        }
+    }
+    fn sheet_content(&mut self, ui: &mut Ui, sheet: Sheet, has_project: bool) {
+        let c = self.map_copy;
+        let ctx = ui.ctx().clone();
+        match sheet {
+            Sheet::Templates => {
+                paragraph(ui, c.t("project.mode.templates.unavailable"), 15., MUTED);
+                if button_row(ui, "blank", t(c, 15), true, !self.busy) {
+                    self.phone.composing = false;
+                    self.show_project_create = true;
+                    ui.close();
+                }
+            }
+            Sheet::Menu => {
+                if has_project {
+                    for (k, p) in [
+                        (t(c, 41), Place::Scene),
+                        (crate::shell::text(c, "shell.nav.workflow"), Place::Workflow),
+                        (crate::shell::text(c, "shell.nav.imports"), Place::Imports),
+                        (
+                            crate::shell::text(c, "shell.nav.templates"),
+                            Place::Templates,
+                        ),
+                        (crate::shell::text(c, "shell.nav.publish"), Place::Publish),
+                    ] {
+                        if !k.is_empty() && button_row(ui, k, k, false, !self.busy) {
+                            self.go(p, &ctx);
+                            ui.close();
+                        }
+                    }
+                    let rpg = crate::adventure_copy::tr(c.locale(), "title");
+                    if button_row(
+                        ui,
+                        "rpg",
+                        rpg,
+                        false,
+                        !self.busy
+                            && self.opencode_pending.is_none()
+                            && self.opencode_unconfirmed.is_none(),
+                    ) {
+                        self.open_adventure(None);
+                        ui.close();
+                    }
+                    if button_row(ui, "history", c.t("hTitle"), false, !self.busy) {
+                        self.open_versions();
+                        ui.close();
+                    }
+                } else if self.phone.composing
+                    && button_row(ui, "blank", t(c, 15), false, !self.busy)
+                {
+                    self.phone.composing = false;
+                    self.show_project_create = true;
+                    ui.close();
+                }
+                if button_row(ui, "settings", c.t("pPreferences"), false, !self.busy) {
+                    self.components = Some(Default::default());
+                    ui.close();
+                }
+                for (i, name) in crate::map_copy::LANGUAGES.iter().enumerate() {
+                    if button_row(ui, name, name, i == c.locale(), !self.busy) {
+                        if let Err(e) = self.map_copy.select(i, &self.projects_root) {
+                            self.notice = e;
+                        }
+                        ui.close();
+                    }
+                }
+            }
+            Sheet::Question => {
+                text_row(ui, t(c, 59), 18., true);
+                paragraph(ui, sheet_text(c, 18), 13., MUTED);
+                for m in AuthoringMode::ALL {
+                    let s = m.key().to_ascii_uppercase();
+                    let on = self.phone.mode == m;
+                    let available = self.phone_can_create(m);
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+                    ui.painter().rect(
+                        r,
+                        9,
+                        if on {
+                            PALE
+                        } else {
+                            Color32::from_rgb(248, 250, 254)
+                        },
+                        Stroke::new(1., if on { BLUE } else { BORDER }),
+                        egui::StrokeKind::Middle,
+                    );
+                    let p = pos2(r.left() + 23., r.center().y);
+                    ui.painter().circle(
+                        p,
+                        8.,
+                        WHITE,
+                        Stroke::new(
+                            1.5,
+                            if on {
+                                BLUE
+                            } else {
+                                Color32::from_rgb(132, 153, 182)
+                            },
+                        ),
+                    );
+                    if on {
+                        ui.painter().circle_filled(p, 4.5, BLUE);
+                    }
+                    text(
+                        ui,
+                        rect(r.left() + 44., r.top(), r.width() - 54., 46.),
+                        &s,
+                        14.,
+                        false,
+                        if available { INK } else { MUTED },
+                    );
+                    if hit(ui, r, ("mode", &s), &s, available) {
+                        self.phone.mode = m;
+                    }
+                }
+                if button_row(
+                    ui,
+                    "choose",
+                    t(c, 60),
+                    true,
+                    self.phone_can_create(self.phone.mode),
+                ) {
+                    self.create_from_message();
+                    ui.close();
+                }
+            }
+            Sheet::Privacy | Sheet::Confirm => self.consent_body(ui, sheet == Sheet::Confirm),
+            Sheet::Deliverables | Sheet::Detail => {
+                text_row(ui, &self.view.name, 16., true);
+                paragraph(
+                    ui,
+                    &format!("{}  ·  v{}", self.project_dimension(), self.view.head),
+                    13.,
+                    MUTED,
+                );
+                if let Some(last) = self
+                    .chat_messages
+                    .last()
+                    .filter(|a| a.speaker == Speaker::Assistant)
+                {
+                    paragraph(ui, &last.text, 14., INK);
+                }
+                if self.range_candidate.is_some() || self.model_candidate.is_some() {
+                    let present = self
+                        .range_candidate
+                        .as_ref()
+                        .is_some_and(|s| s.present(&self.view));
+                    if button_row(
+                        ui,
+                        "see",
+                        t(c, if present { 41 } else { 51 }),
+                        true,
+                        !self.busy,
+                    ) {
+                        self.phone_review(ui);
+                        ui.close();
+                    }
+                } else {
+                    paragraph(ui, t(c, 36), 14., MUTED);
+                }
+                if button_row(ui, "history", c.t("hTitle"), false, !self.busy) {
+                    self.open_versions();
+                    ui.close();
+                }
+            }
+            Sheet::None => {}
+        }
+    }
+}
+#[path = "phone_consent.rs"]
+mod consent;
+use consent::consent_lock;
+fn button_row(ui: &mut Ui, id: &str, s: &str, primary: bool, enabled: bool) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    button(ui, r, id, s, primary, enabled)
+}
+fn text_row(ui: &mut Ui, s: &str, sz: f32, strong: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+    text(ui, r, s, sz, strong, INK);
+}

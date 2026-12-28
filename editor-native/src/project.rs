@@ -152,6 +152,9 @@ pub struct ModeCapability {
 
 #[derive(Clone)]
 pub struct ProjectCard {
+    // Android 列表只按 Core 返回的真实项目 ID 匹配草稿，同名目录不能串用消息。
+    #[cfg(target_os = "android")]
+    pub project_id: Option<String>,
     pub directory: String,
     pub title: String,
     pub revision: Option<String>,
@@ -354,7 +357,7 @@ impl Snapshot {
     fn more(&mut self, host: &CoreHost, root: &Path) {
         // 只读会话按批释放，坏工程保留可定位的目录名，其余工程仍可浏览。
         for directory in self.folders.iter().skip(self.projects.len()).take(24) {
-            let metadata = (|| -> Result<(String, String), String> {
+            let metadata = (|| -> Result<(String, String, String), String> {
                 let mut reader = host.sibling(root)?;
                 let opened = request(
                     &mut reader,
@@ -366,13 +369,15 @@ impl Snapshot {
                 let id = string(&opened, "projectId")?;
                 let info = request(&mut reader, "project.read", Some(&id), None, json!({}))?;
                 reader.shutdown()?;
-                Ok((string(&info, "name")?, string(&info, "headRevision")?))
+                Ok((id, string(&info, "name")?, string(&info, "headRevision")?))
             })();
-            let (title, revision, issue) = match metadata {
-                Ok((title, rev)) => (title, Some(rev), None),
-                Err(e) => (directory.clone(), None, Some(e)),
+            let (_project, title, revision, issue) = match metadata {
+                Ok((id, title, rev)) => (Some(id), title, Some(rev), None),
+                Err(e) => (None, directory.clone(), None, Some(e)),
             };
             self.projects.push(ProjectCard {
+                #[cfg(target_os = "android")]
+                project_id: _project,
                 directory: directory.clone(),
                 title,
                 revision,

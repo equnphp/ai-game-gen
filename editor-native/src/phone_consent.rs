@@ -1,0 +1,244 @@
+//! 发送前只读核对范围，不认领任务，不触发外发。真正发送仍走原宿主的授权检查。
+use super::*;
+
+pub(super) fn consent_lock(ui: &Ui, p: Pos2) {
+    let points = (0..=16)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::PI / 16.;
+            p + vec2(-7. * a.cos(), -7. * a.sin() - 6.)
+        })
+        .collect();
+    let stroke = Stroke::new(1.9, LINK);
+    ui.painter().add(Shape::line(points, stroke));
+    for x in [-7., 7.] {
+        path(ui, p, &[[x, -6.], [x, 0.]], 1.9, LINK);
+    }
+    ui.painter().rect_stroke(
+        rect(p.x - 9., p.y, 18., 14.),
+        0,
+        stroke,
+        egui::StrokeKind::Middle,
+    );
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Route {
+    Desktop,
+    Invalid,
+    Unconfirmed,
+}
+
+impl Editor {
+    fn consent_route(&self, message: &str) -> Route {
+        if message.trim().is_empty() {
+            return Route::Unconfirmed;
+        }
+        let Some(project) = self
+            .view
+            .project_id
+            .as_deref()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+            return Route::Unconfirmed;
+        };
+        // 与 start_opencode_turn 保持同一分流条件。手机直连不能显示为电脑套餐。
+        if !crate::motion_snapshot::recipe::requested(message)
+            && matches!(&self.opencode_capabilities,Some(Ok(v)) if v.runtime_ready&&v.model_ready)
+        {
+            return Route::Unconfirmed;
+        }
+        match crate::opencode_agent::android::desktop_offer(&self.projects_root, project, message) {
+            Ok(true) => Route::Desktop,
+            Ok(false) => Route::Unconfirmed,
+            Err(_) => Route::Invalid,
+        }
+    }
+
+    pub(super) fn consent_body(&mut self, ui: &mut Ui, confirm: bool) {
+        let c = self.map_copy;
+        let s = |i| sheet_text(c, i);
+        let message = self
+            .phone
+            .pending_text
+            .as_deref()
+            .unwrap_or_else(|| {
+                if self.phone.composing {
+                    &self.phone.first
+                } else {
+                    &self.phone.input
+                }
+            })
+            .trim();
+        let route = self.consent_route(message);
+        let desktop = route == Route::Desktop;
+        if confirm {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        let w = ui.available_width();
+        let (intro, _) = ui.allocate_exact_size(vec2(w, 40.), Sense::hover());
+        text(
+            ui,
+            rect(intro.left(), intro.top(), w, 22.),
+            s(12),
+            14.,
+            false,
+            INK,
+        );
+        let (panel, _) = ui.allocate_exact_size(vec2(w, 250.), Sense::hover());
+        let r = panel.expand2(vec2(2., 0.));
+        ui.painter().rect(
+            r,
+            12,
+            Color32::from_rgb(245, 248, 253),
+            Stroke::new(1., LINE),
+            egui::StrokeKind::Middle,
+        );
+        let pairs = [
+            (s(1), s(if desktop { 5 } else { 13 })),
+            (s(2), s(6)),
+            (t(c, 31), s(7)),
+            (s(3), if desktop { s(8) } else { s(14) }),
+            (s(4), if desktop { "Coding Plan" } else { s(14) }),
+        ];
+        for (i, (k, v)) in pairs.into_iter().enumerate() {
+            let top = r.top() + if i == 4 { 194. } else { 2. + 45. * i as f32 };
+            let key_width = if matches!(c.locale(), 1 | 2) {
+                75.
+            } else {
+                102.
+            };
+            text(
+                ui,
+                rect(r.left() + 16., top, key_width, 45.),
+                k,
+                13.,
+                false,
+                MUTED,
+            );
+            let cell = rect(
+                r.left() + key_width + 22.,
+                top,
+                r.width() - key_width - 40.,
+                45.,
+            );
+            let sz = match i {
+                3 => 13.,
+                4 => 16.,
+                _ => 14.,
+            };
+            let ink = if i == 2 { LINK } else { INK };
+            let value = if i == 2 {
+                format!("{v}  ›")
+            } else {
+                v.to_owned()
+            };
+            let mut job =
+                egui::text::LayoutJob::simple(value, font(sz, i == 0 || i == 4), ink, cell.width());
+            job.halign = egui::Align::Max;
+            job.wrap.max_rows = 2;
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(
+                pos2(cell.right(), cell.center().y - g.size().y / 2.),
+                g,
+                ink,
+            );
+            if i == 2 && hit(ui, cell, "scope-text", v, true) {
+                self.phone.expanded = !self.phone.expanded;
+            }
+        }
+        rule(
+            ui,
+            rect(r.left() + 16., r.top() + 188., r.width() - 32., 0.),
+        );
+        ui.add_space(12.);
+        let warning = match route {
+            Route::Desktop => s(9),
+            Route::Invalid => s(20),
+            Route::Unconfirmed => s(15),
+        };
+        for (i, line) in [warning, t(c, 35), s(22)].into_iter().enumerate() {
+            let ink = if i > 0 {
+                MUTED
+            } else if desktop {
+                INK
+            } else {
+                AMBER
+            };
+            let g = ui
+                .painter()
+                .layout(line.to_owned(), font(13., false), ink, w);
+            let (row, _) =
+                ui.allocate_exact_size(vec2(w, (g.size().y + 5.).max(25.)), Sense::hover());
+            ui.painter()
+                .galley(pos2(row.left(), row.center().y - g.size().y / 2.), g, ink);
+        }
+        let (more, _) = ui.allocate_exact_size(vec2(w, 49.), Sense::hover());
+        let caption = if self.phone.expanded { t(c, 38) } else { s(11) };
+        text(ui, more, &format!("{caption}  ›"), 13., false, LINK);
+        if hit(ui, more, "expand-scope", caption, true) {
+            self.phone.expanded = !self.phone.expanded;
+        }
+        if self.phone.expanded {
+            paragraph(ui, if desktop { s(21) } else { s(15) }, 13., MUTED);
+            if desktop {
+                paragraph(ui, "OpenCode · GLM-5.3-Flash · 512 tokens", 13., INK);
+            }
+            if !message.is_empty() {
+                ui.add_space(8.);
+                bubble(ui, message);
+            }
+            ui.add_space(12.);
+        }
+    }
+    pub(super) fn consent_actions(&mut self, ui: &mut Ui) {
+        let c = self.map_copy;
+        let w = ui.available_width();
+        let message = self
+            .phone
+            .pending_text
+            .as_deref()
+            .unwrap_or_default()
+            .trim();
+        let route = self.consent_route(message);
+        let desktop = route == Route::Desktop;
+        let (actions, _) = ui.allocate_exact_size(vec2(w, 62.), Sense::hover());
+        rule(ui, rect(actions.left() - 20., actions.top(), w + 40., 0.));
+        let defer = rect(
+            actions.left() - 2.,
+            actions.top() + 16.,
+            (w + 4.) * 136. / 354.,
+            48.,
+        );
+        let send = rect(
+            defer.right() + 10.,
+            defer.top(),
+            w - defer.width() - 6.,
+            48.,
+        );
+        let enabled = route != Route::Invalid
+            && self.view.project_id.is_some()
+            && !self.busy
+            && !message.is_empty()
+            && self.opencode_pending.is_none()
+            && self.opencode_unconfirmed.is_none();
+        if button(ui, defer, "defer", t(c, 32), false, true) {
+            ui.close();
+        }
+        // 未核实的连接只能进入下一步授权，不显示“已获套餐授权”。
+        if button(
+            ui,
+            send,
+            "consent",
+            t(c, if desktop { 33 } else { 58 }),
+            true,
+            enabled,
+        ) {
+            if let Some(msg) = self.phone.pending_text.take() {
+                self.phone.input.clear();
+                self.start_opencode_turn(msg);
+            }
+            ui.close();
+        }
+    }
+}

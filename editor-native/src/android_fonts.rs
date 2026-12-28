@@ -103,5 +103,20 @@ pub(super) fn apply(ctx: &Context, locale: usize) {
     let existing = defs.families.entry(FontFamily::Proportional).or_default();
     preferred.append(existing);
     *existing = preferred;
+    // 手机对话稿只使用本机提供的字库；无微软雅黑的设备依照系统字族回退，不打包字体。
+    let fallback=existing.clone();
+    for (family,weight) in [("phone-body","Regular"),("phone-bold","Bold")] {
+        let mut keys=fallback.clone();
+        if matches!(locale,0|1) {
+            static NORMAL: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+            static BOLD: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
+            let cache=if weight=="Bold" { &BOLD } else { &NORMAL };
+            if let Some(data)=cache.get_or_init(||fs::read(format!("/system/fonts/AimetaYaHei-{weight}.ttc")).ok().map(|bytes|Arc::new(FontData::from_blob(Arc::new(bytes),0)))){
+                defs.font_data.insert(family.into(),data.clone());
+                keys.insert(0,family.into());
+            }
+        }
+        defs.families.insert(FontFamily::Name(family.into()),keys);
+    }
     ctx.set_fonts(defs);
 }

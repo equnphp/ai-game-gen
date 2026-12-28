@@ -22,7 +22,7 @@ mod turns;
 mod desktop_range;
 #[path = "mobile_range.rs"]
 mod mobile_range;
-pub(crate) use desktop_range::{paired,last_range};
+pub(crate) use desktop_range::{desktop_offer,paired,last_range};
 #[path = "android_chat.rs"]
 mod chat;
 pub use chat::approved_limit;

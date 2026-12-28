@@ -39,7 +39,7 @@ enum ApkOpenState {
 
 impl Editor {
     #[cfg(target_os="android")]
-    fn open_adventure(&mut self,proposal:Option<(Uuid,crate::motion_snapshot::recipe::Recipe)>){
+    pub(super) fn open_adventure(&mut self,proposal:Option<(Uuid,crate::motion_snapshot::recipe::Recipe)>){
         match crate::adventure_editor::Editor::open(&self.projects_root,&self.view,proposal){
             Ok(editor)=>self.adventure=Some(editor),
             Err(e)=>self.notice=format!("{} · {e}",crate::adventure_copy::tr(self.map_copy.locale(),"failed"))
@@ -68,6 +68,11 @@ impl Editor {
         if self.place == Place::Scene && self.dirty() && place != Place::Scene {
             self.notice = self.map_copy.t("pDirty").into();
             return;
+        }
+        #[cfg(target_os="android")]
+        {
+            if self.place==Place::Chat{self.phone.from_conversation=true;}
+            if place==Place::Chat{self.phone.from_conversation=false;}
         }
         self.place = place;
         let _=shell::take_board_page();
@@ -135,6 +140,11 @@ impl Editor {
     }
 
     pub(super) fn show_workspace(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "android")]
+        if self.place == Place::Chat {
+            self.phone_conversation(ui);
+            return;
+        }
         #[cfg(target_os = "android")]
         if self.place == Place::Publish && self.apk.showing_result() {
             self.apk_phone_result(ui);
@@ -873,7 +883,7 @@ impl Editor {
         }
     }
 
-    fn start_opencode_turn(&mut self, text: String) {
+    pub(super) fn start_opencode_turn(&mut self, text: String) {
         self.opencode_notice = None;
         let Some(_project) = self.view.project_id.as_deref().and_then(|value| Uuid::parse_str(value).ok()) else {
             self.opencode_notice = Some(("PROJECT_REQUIRED".into(), self.map_copy.t("chat.error.component").into()));
