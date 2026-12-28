@@ -33,6 +33,14 @@ pub mod motion;
 pub mod motion_snapshot;
 mod sky_cycle;
 mod weather;
+#[cfg(target_os="android")]
+mod weather_output;
+#[cfg(target_os="android")]
+mod weather_synth;
+#[cfg(target_os="android")]
+mod weather_acoustics;
+#[cfg(target_os="android")]
+mod weather_sound;
 #[cfg(any(target_os="android",test))]
 mod weather_profile;
 #[cfg(target_os="android")]

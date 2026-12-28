@@ -9,10 +9,21 @@ fn cloud_field(s:vec2f)->f32 {
 
 fn weather_sky(source:vec3f,d:vec3f)->vec3f {
     if sun.climate.w<=0. {return source;}
-    let amount=cloud_field(d.xz*1.9/max(0.12,d.y+0.21));
+    // 分高度合成有各自厚度和漂移的云层，远端自然回落到地平线雾色。
+    let plane=d.xz/max(0.18,d.y+0.32);
+    var amount=0.;
+    var scatter=0.;
+    for(var layer=0u;layer<4u;layer++){
+        let h=f32(layer);
+        let thickness=cloud_field(plane*(0.89+0.19*h)+vec2f(0.39*h,-0.17*h));
+        let density=smoothstep(0.1,0.89,thickness+sun.climate.w*0.18)*0.46;
+        scatter+=(1.-amount)*density*(0.27+0.18*h);
+        amount+=(1.-amount)*density;
+    }
     let cover=sun.climate.w*(0.47+0.52*amount);
     let horizon=select(vec3f(0.65,0.71,0.78),sun.fog.xyz,sun.ambient.w>0.);
-    let overcast=horizon*(0.95-0.42*amount);
+    let glow=pow(max(0.,dot(d,sun.direction.xyz)),10.);
+    let overcast=horizon*(0.94-0.37*amount+0.49*glow*scatter);
     let sky=mix(mix(source,overcast,cover),horizon,sun.climate.z*0.77);
     return sky+sun.ground.z*vec3f(0.48,0.56,0.63);
 }
@@ -25,7 +36,7 @@ fn cloud_shade(p:vec3f)->f32 {
 // 朝天的表面才积雪。湿润压暗漫反射、增强掠射反光，旧积雪随天气采样逐渐消退。
 fn ground_tint(base:vec3f,p:vec3f,n:vec3f,v:vec3f)->vec3f {
     if sun.ground.x+sun.ground.y<=0. {return base;}
-    let exposure=smoothstep(0.14,0.93,n.y);
+    let exposure=smoothstep(0.14,0.93,n.y)*exposure_at(p);
     let variation=0.83+0.17*sin(dot(p.xz,vec2f(3.1,0.6)))*cos(dot(p.xz,vec2f(-1.5,2.7)));
     let wet=sun.ground.x*exposure*variation;
     let fresnel=pow(1.-clamp(dot(n,v),0.,1.),4.);
@@ -68,7 +79,7 @@ fn hash_drop(n:u32)->f32 {
     let up=normalize(vec3f(frame.vp[0].y,frame.vp[1].y,frame.vp[2].y));
     let streak=select(vec3f(-wind*0.027,0.115,0.),up*width,snow);
     let clip=frame.vp*vec4f(p+right*(width*corner.x)+streak*corner.y,1.);
-    let alpha=fade*select(0.47,0.86,snow)*smoothstep(0.45,1.75,length(p-frame.eye.xyz));
+    let alpha=exposure_at(p)*fade*select(0.47,0.86,snow)*smoothstep(0.45,1.75,length(p-frame.eye.xyz));
     let rgb=select(vec3f(0.65,0.82,0.95),vec3f(0.96,0.98,1.),snow);
     return Drop(clip,corner,vec4f(rgb,alpha));
 }

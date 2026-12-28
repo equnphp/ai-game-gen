@@ -238,6 +238,7 @@ impl Player {
                 run.last = Instant::now();
                 run.controls = Input::default();
                 run.clock.pause();
+                run.ambience.stop();
             }
             return Ok(());
         }
@@ -297,6 +298,7 @@ struct Run {
     eye_height: f32,
     tick: u64,
     last: Instant,
+    ambience: crate::weather_sound::Ambience,
     clock: clock::Clock,
     pause_epoch: u64,
     input_rect: Option<Rect>,
@@ -427,6 +429,7 @@ impl Run {
             yaw: level.rules["yawCdeg"].as_i64().ok_or(INVALID)? as i32,
             pitch: 0,
             last: Instant::now(),
+            ambience: Default::default(),
             clock: clock::Clock::default(),
             pause_epoch: crate::android_entry::pause_epoch(),
             input_rect: None,
@@ -646,6 +649,7 @@ impl Run {
             } else if !paused && editor && pressed(export) {
                 self.controls = Input::default();
                 self.clock.pause();
+                self.ambience.stop();
                 return Ok(Command::Export);
             } else if !paused && pressed(mode) {
                 return Ok(Command::Switch);
@@ -728,6 +732,9 @@ impl Run {
         let climate = crate::weather::Settings { period: 20, ..Default::default() };
         self.scene.presentation.weather = climate.sample(self.tick, self.key as u32);
         self.scene.presentation.weather_tick = self.tick;
+        let active = focus && !frozen && !paused;
+        let indoor = active && super::canopy::sheltered(&self.scene, eye);
+        self.ambience.update(climate, self.tick, self.key as u32, 0, indoor, active);
         self.impacts
             .draw(&self.scene, eye, visual_tick, &mut self.effects);
         // 冷却随上一发实际武器，换枪不能带走上一把枪的枪口火光。

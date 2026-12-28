@@ -12,6 +12,7 @@ pub(super) struct Run {
     recipe: Recipe,
     lighting: light_preview::Preview,
     weather: crate::weather_profile::Profile,
+    ambience: crate::weather_sound::Ambience,
     seed: u32,
     preview: bool,
     version: u64,
@@ -35,6 +36,7 @@ impl Run {
         Self {
             game,
             weather,
+            ambience: Default::default(),
             seed: crate::weather_profile::seed(&recipe.title),
             recipe,
             lighting,
@@ -49,6 +51,7 @@ impl Run {
         }
     }
     fn stop(&mut self, p: bool) {
+        if p { self.ambience.stop(); }
         self.paused = p;
         self.game.pause(p);
         self.clock = Instant::now();
@@ -503,6 +506,11 @@ impl Run {
             self.notice.clear()
         }
         self.advance(order, i);
+        // 过区后重读已提交区域；预览和正式游玩共享天气时钟，不向存档写入音频游标。
+        let zone = self.game.active();
+        let frame = self.game.frame();
+        let active = !close && !self.exit && !self.paused && frame.fighters[&id(1)].hp > 0 && ui.input(|i| i.focused);
+        self.ambience.update(self.weather.settings(zone), frame.movement.tick, self.seed, zone, false, active);
         if !self.paused {
             ui.ctx().request_repaint_after(Duration::from_millis(15))
         }

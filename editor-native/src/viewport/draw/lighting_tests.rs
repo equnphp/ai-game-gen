@@ -195,6 +195,80 @@ fn device_lighting_changes_surface_and_releases_flash() {
     assert!(flash > quiet + 3);
     assert_eq!(quiet, after);
     assert_eq!(studio, studio_after);
+
+    // 从屋内看地面，镜头上沿低于水平线。只改变降水，不改变天色和日照。
+    let eye = [0., 1., 2.];
+    let low = Mat4::perspective(0.72, 4. / 3., 0.05, 50.).unwrap()
+        * Mat4::look_at(eye, [0.; 3], [0., 1., 0.]).unwrap();
+    scene.objects[0].kind = "range-floor".into();
+    scene.objects[0].world = Mat4::translation([0., -0.5, 0.]) * Mat4::scaling([4., 1., 4.]);
+    let mut cover = scene.objects[0].clone();
+    cover.kind = "roof".into();
+    cover.world = Mat4::translation([0., 2., 0.]) * Mat4::scaling([6., 0.15, 6.]);
+    let mut pillar = scene.objects[0].clone();
+    pillar.kind = "range-cover".into();
+    pillar.color = [1., 0.06, 0.02];
+    pillar.world = Mat4::translation([0., 0.55, -1.]) * Mat4::scaling([0.28, 1.1, 0.16]);
+    scene.objects.extend([cover, pillar]);
+    scene.presentation.weather_tick = 160;
+    let mut ground = |s: &scene::Scene| capture(s, true, eye, &low, 53);
+    assert!(crate::viewport::canopy::sheltered(&scene, eye));
+    ground(&scene);
+    let sheltered = image_hash.get();
+    let rain = crate::weather::Weather {
+        wet: 1.,
+        rain: 1.,
+        ..Default::default()
+    };
+    let snow = crate::weather::Weather {
+        frost: 1.,
+        snow: 1.,
+        ..Default::default()
+    };
+    for w in [rain, snow] {
+        scene.presentation.weather = w;
+        ground(&scene);
+        assert_eq!(sheltered, image_hash.get(), "遮挡区域不应有雨雪或积水");
+    }
+    // 移走雨棚后沿用同一套几何缓存，必须重新计算遮挡与镜像。
+    scene.objects[1].world = Mat4::translation([24., 2., 0.]);
+    assert!(!crate::viewport::canopy::sheltered(&scene, eye));
+    scene.presentation.weather = Default::default();
+    export.set(Some(21));
+    let dry = ground(&scene);
+    let clear = image_hash.get();
+    scene.presentation.weather = rain;
+    export.set(Some(22));
+    ground(&scene);
+    assert_ne!(clear, image_hash.get());
+    scene.presentation.weather.rain = 0.;
+    let painted = ground(&scene);
+    scene.objects[2].color = [0.02, 0.06, 1.];
+    // 掩体使用程序涂装，修改被涂装覆盖的原色不能单独改变倒影。
+    assert_eq!(painted, ground(&scene));
+    scene.objects[2].kind = "static".into();
+    scene.objects[2].color = [1., 0.06, 0.02];
+    let red_mirror = ground(&scene);
+    scene.objects[2].color = [0.02, 0.06, 1.];
+    let blue_mirror = ground(&scene);
+    eprintln!("GG_RAIN dry={dry} red={red_mirror} blue={blue_mirror} indoor={sheltered:x}");
+    assert!(
+        red_mirror > blue_mirror,
+        "只换前方立柱颜色，脚下积水应反映红色变化"
+    );
+    scene.objects[2].color = [1., 0.06, 0.02];
+    scene.objects[2].kind = "range-cover".into();
+    scene.presentation.weather = snow;
+    export.set(Some(24));
+    assert!(ground(&scene) > dry);
+    scene.presentation.weather = Default::default();
+    ground(&scene);
+    assert_eq!(clear, image_hash.get());
+    scene.objects[1].world = Mat4::translation([0., 2., 0.]) * Mat4::scaling([6., 0.15, 6.]);
+    scene.presentation.weather = rain;
+    export.set(Some(23));
+    ground(&scene);
+    assert_eq!(sheltered, image_hash.get());
     #[cfg(gg_android_fps)]
     for iso in [true, false] {
         let (mut terrain, eye, world_vp) = crate::viewport::world::lighting_view(iso);

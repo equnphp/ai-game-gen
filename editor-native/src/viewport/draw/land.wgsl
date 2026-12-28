@@ -33,6 +33,7 @@
             color+=point_visibility(i,v.world,n,diff)*(base+vec3f(0.045))*bulb.tint.xyz*bulb.origin.w*facing*scale*scale/(0.64+d2);
         }
     }
+    if key==3. {color=wet_reflection(color,v.world,n,normalize(delta));}
     // 等距镜头按角色到地块的平面距离算雾，避免把相机高度当成地表能见距离。
     let travel=select(length(v.world.xz-actor),length(delta),frame.eye.w<0.);
     let fog=max(select(0.,smoothstep(12.,30.,travel),frame.eye.w<0.),1.-exp(-0.009*sun.climate.z*travel*travel));

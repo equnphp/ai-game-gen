@@ -18,6 +18,7 @@ pub(super) struct Game {
     sim: Sim,
     slot: Slot,
     land: Landscape,
+    ambience: crate::weather_sound::Ambience,
     clock: Clock,
     last: Instant,
     epoch: u64,
@@ -49,6 +50,7 @@ impl Game {
             sim,
             slot,
             land: Default::default(),
+            ambience: Default::default(),
             clock,
             last: Instant::now(),
             epoch: crate::android_entry::pause_epoch(),
@@ -285,6 +287,12 @@ impl Game {
         let label = |p: Pos2, t: &str, size: f32, c: C| {
             painter.text(p, Align2::CENTER_CENTER, t, FontId::proportional(size), c);
         };
+        let active = focused && !self.clock.paused() && !s.state.completed;
+        // 取角色耳位而非追踪相机。俯视地图没有屋顶几何，按露天处理。
+        let indoor = active && s.spec.view != View::Flat && self.land.scene.objects.first().is_some_and(|actor| {
+            super::super::canopy::sheltered(&self.land.scene, actor.world.transform_point([0., 1.45, 0.]))
+        });
+        self.ambience.update(s.spec.weather.unwrap_or_default(), s.state.tick, s.spec.seed, 0, indoor, active);
         if !self.clock.paused() && !s.state.completed {
             let width = r.width().min(410.) - 144.;
             let hud =

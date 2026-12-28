@@ -48,14 +48,17 @@ impl Profile {
         }
         next
     }
-    pub fn sample(&self, region: usize, tick: u64, seed: u32) -> Weather {
-        let climate = self
+    pub fn settings(&self, region: usize) -> Settings {
+        self
             .zones
             .get(region)
             .copied()
             .flatten()
-            .unwrap_or(self.global);
-        climate.sample(tick, seed)
+            .unwrap_or(self.global)
+    }
+
+    pub fn sample(&self, region: usize, tick: u64, seed: u32) -> Weather {
+        self.settings(region).sample(tick, seed)
     }
 }
 

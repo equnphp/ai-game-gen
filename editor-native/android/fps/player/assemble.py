@@ -193,8 +193,11 @@ def stage(args, root):
     elf = llvm / "bin/llvm-readelf.exe"
     dyn = run(elf, "-d", native / RUST_NAME)
     deps = set(re.findall(r"Shared library: \[([^\]]+)\]", dyn))
+    # AAudio 自 API 26 起由系统提供；NDK 中只核对对应平台链接桩，不打入 APK。
+    if "libaaudio.so" in deps:
+        require((llvm / "sysroot/usr/lib/aarch64-linux-android/26/libaaudio.so").is_file(), "NDK 缺少 API 26 AAudio")
     require(deps and deps <= {"libdl.so", LIBCXX_NAME, "liblog.so", "libandroid.so", "libm.so",
-                              "libc.so", "libvulkan.so", "libEGL.so", "libGLESv3.so"}, "游戏库依赖未随包提供")
+                              "libc.so", "libvulkan.so", "libEGL.so", "libGLESv3.so", "libaaudio.so"}, "游戏库依赖未随包提供")
     symbols = run(elf, "--wide", "--dyn-syms", native / RUST_NAME)
     for symbol in ("android_main", "(JNI_OnLoad|Java_com_google_androidgamesdk_GameActivity_initializeNativeCode)"):
         require(re.search(r" FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+" + symbol + r"$", symbols, re.M),

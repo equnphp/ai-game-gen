@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt;
 
 mod arena;
 mod local_shadow;
+mod shelter;
 mod bursts;
 
 /// 每个绘制对象一段：模型矩阵、法线矩阵、颜色。
@@ -806,7 +807,7 @@ impl Gpu {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.frame") });
         if let Some(geo) = self.geometry.as_ref().filter(|g| !g.meshes.is_empty()) {
             let flashes = self.lighting.as_ref().map(|light| light.project(
-                &mut encoder, queue, scene, view_proj, eye, geo, &self.object_bind_group,
+                &mut encoder, queue, scene, view_proj, eye, geo, &self.object_bind_group, drawn,
                 self.stride, effects, scene.presentation.muzzle));
             self.points.project(&mut encoder, queue, scene, geo, &self.object_bind_group,
                 self.stride, drawn, flashes.filter(|_| fps));

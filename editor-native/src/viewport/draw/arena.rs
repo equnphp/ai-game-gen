@@ -5,11 +5,12 @@ use wgpu::*;
 #[path = "fps_lights.rs"]
 mod fps_lights;
 const MAP_SIZE: u32 = 1024;
-// 两个矩阵、光方向、四个临时点光，再附加环境光、日光、雾色和三行天气参数。
-const SUN_BYTES: u64 = 144 + fps_lights::LIGHT_BYTES as u64 + 96;
+// 太阳矩阵和方向、四盏灯、六行环境参数，最后为遮雨矩阵、镜像矩阵及平面参数。
+const SUN_BYTES: u64 = 144 + fps_lights::LIGHT_BYTES as u64 + 96 + 144;
 
 pub(super) struct Lighting {
     depth_view: TextureView,
+    shelter: super::shelter::Shelter,
     sun: Buffer,
     caster: BindGroup,
     receiver: BindGroup,
@@ -77,10 +78,43 @@ impl Lighting {
                 resource: sun.as_entire_binding(),
             }],
         });
+        let shelter = super::shelter::Shelter::new(device, frame, object);
+        let mirror_filter = device.create_sampler(&SamplerDescriptor {
+            label: Some("weather.mirror.linear"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
         let extra = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("fps.sun.layout"),
             entries: &[
                 uniform_entry(0, false, SUN_BYTES),
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
                 BindGroupLayoutEntry {
                     binding: 1,
                     visibility: ShaderStages::FRAGMENT,
@@ -103,6 +137,18 @@ impl Lighting {
             label: Some("fps.receivers"),
             layout: &extra,
             entries: &[
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&shelter.roof),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&shelter.reflection),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(&mirror_filter),
+                },
                 BindGroupEntry {
                     binding: 0,
                     resource: sun.as_entire_binding(),
@@ -131,13 +177,17 @@ impl Lighting {
             label: Some("fps.battle"),
             source: ShaderSource::Wgsl(
                 concat!(
+                    include_str!("arena_paint.wgsl"),
+                    "\n",
                     include_str!("arena.wgsl"),
                     "\n",
                     include_str!("land.wgsl"),
                     "\n",
                     include_str!("point.wgsl"),
                     "\n",
-                    include_str!("weather.wgsl")
+                    include_str!("weather.wgsl"),
+                    "\n",
+                    include_str!("rain.wgsl")
                 )
                 .into(),
             ),
@@ -208,6 +258,7 @@ impl Lighting {
         };
         Self {
             depth_view,
+            shelter,
             sun,
             caster,
             receiver,
@@ -229,6 +280,7 @@ impl Lighting {
         eye: [f32; 3],
         geo: &Geometry,
         objects: &BindGroup,
+        drawn: usize,
         stride: u64,
         effects: Option<&crate::viewport::effects::Batch>,
         muzzle: Option<([f32; 3], f32)>,
@@ -280,6 +332,17 @@ impl Lighting {
             &mut bytes,
             (scene.presentation.weather_tick % (128 * 60)) as f32 / 60.,
         );
+        self.shelter.prepare(
+            queue,
+            scene,
+            if explore { center } else { eye },
+            camera,
+            sun,
+            sky,
+            &mut bytes,
+        );
+        self.shelter
+            .render(encoder, scene, geo, objects, stride, drawn);
         debug_assert_eq!(bytes.len(), SUN_BYTES as usize);
         queue.write_buffer(&self.sun, 0, &bytes);
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -306,7 +369,7 @@ impl Lighting {
             return points;
         }
         for draw in &geo.meshes {
-            if draw.slot >= super::MAX_SLOTS.saturating_sub(3) {
+            if draw.slot >= drawn as u64 {
                 continue;
             }
             if explore && scene.objects[draw.slot as usize].kind == "soil" {

@@ -22,7 +22,7 @@ LIB_DIR = "lib/arm64-v8a/"
 LIBS = {LIB_DIR + "libgamegen_editor_native.so", LIB_DIR + "libc++_shared.so"}
 ASSETS = {LEVEL, "assets/licenses/Jolt.txt", "assets/licenses/LLVM.txt", "assets/licenses/json.txt"}
 SYSTEM_LIBS = {"libdl.so", "libc++_shared.so", "liblog.so", "libandroid.so", "libm.so",
-               "libc.so", "libvulkan.so", "libEGL.so", "libGLESv3.so"}
+               "libc.so", "libvulkan.so", "libEGL.so", "libGLESv3.so", "libaaudio.so"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 HASH = re.compile(r"sha256:[0-9a-f]{64}\Z")
 PATH = re.compile(r"[A-Za-z0-9_$+.-]+(?:/[A-Za-z0-9_$+.-]+)*\Z")

@@ -7,6 +7,7 @@
 //! 场景树和属性编辑不受影响。
 
 mod camera;
+mod canopy;
 #[cfg(gg_android_fps)]
 pub(crate) mod fps;
 #[cfg(gg_android_fps)]
