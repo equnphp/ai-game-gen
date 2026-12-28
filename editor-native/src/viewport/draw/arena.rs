@@ -6,11 +6,12 @@ use wgpu::*;
 mod fps_lights;
 const MAP_SIZE: u32 = 1024;
 // 太阳矩阵和方向、四盏灯、六行环境参数，最后为遮雨矩阵、镜像矩阵及平面参数。
-const SUN_BYTES: u64 = 144 + fps_lights::LIGHT_BYTES as u64 + 96 + 144;
+pub(super) const SUN_BYTES: u64 = 144 + fps_lights::LIGHT_BYTES as u64 + 96 + 144 + 16;
 
 pub(super) struct Lighting {
     depth_view: TextureView,
-    shelter: super::shelter::Shelter,
+    pub(super) shelter: super::shelter::Shelter,
+    pub(super) rays: super::rays::Rays,
     sun: Buffer,
     caster: BindGroup,
     receiver: BindGroup,
@@ -40,6 +41,7 @@ impl Lighting {
         frame: &BindGroupLayout,
         object: &BindGroupLayout,
         points: &BindGroupLayout,
+        size: [u32; 2],
     ) -> Self {
         let shadow_map = device.create_texture(&TextureDescriptor {
             label: Some("fps.sun.depth"),
@@ -79,6 +81,7 @@ impl Lighting {
             }],
         });
         let shelter = super::shelter::Shelter::new(device, frame, object);
+        let rays = super::rays::Rays::new(device, frame, object, &sun, &shelter.roof, size);
         let mirror_filter = device.create_sampler(&SamplerDescriptor {
             label: Some("weather.mirror.linear"),
             mag_filter: FilterMode::Linear,
@@ -89,6 +92,16 @@ impl Lighting {
             label: Some("fps.sun.layout"),
             entries: &[
                 uniform_entry(0, false, SUN_BYTES),
+                BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 BindGroupLayoutEntry {
                     binding: 3,
                     visibility: ShaderStages::VERTEX_FRAGMENT,
@@ -142,6 +155,10 @@ impl Lighting {
                     resource: BindingResource::TextureView(&shelter.roof),
                 },
                 BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&rays.view),
+                },
+                BindGroupEntry {
                     binding: 4,
                     resource: BindingResource::TextureView(&shelter.reflection),
                 },
@@ -177,6 +194,8 @@ impl Lighting {
             label: Some("fps.battle"),
             source: ShaderSource::Wgsl(
                 concat!(
+                    include_str!("ray_layout.wgsl"),
+                    "\n",
                     include_str!("arena_paint.wgsl"),
                     "\n",
                     include_str!("arena.wgsl"),
@@ -186,6 +205,8 @@ impl Lighting {
                     include_str!("point.wgsl"),
                     "\n",
                     include_str!("weather.wgsl"),
+                    "\n",
+                    include_str!("roof.wgsl"),
                     "\n",
                     include_str!("rain.wgsl")
                 )
@@ -259,6 +280,7 @@ impl Lighting {
         Self {
             depth_view,
             shelter,
+            rays,
             sun,
             caster,
             receiver,
@@ -272,13 +294,14 @@ impl Lighting {
     }
 
     pub(super) fn project(
-        &self,
+        &mut self,
         encoder: &mut CommandEncoder,
         queue: &Queue,
         scene: &Scene,
         camera: &Mat4,
         eye: [f32; 3],
         geo: &Geometry,
+        frame: &BindGroup,
         objects: &BindGroup,
         drawn: usize,
         stride: u64,
@@ -343,6 +366,20 @@ impl Lighting {
         );
         self.shelter
             .render(encoder, scene, geo, objects, stride, drawn);
+        let trees = self.rays.render(
+            encoder,
+            queue,
+            scene,
+            geo,
+            frame,
+            objects,
+            drawn,
+            stride,
+            if explore { center } else { eye },
+        );
+        for value in trees {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
         debug_assert_eq!(bytes.len(), SUN_BYTES as usize);
         queue.write_buffer(&self.sun, 0, &bytes);
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {

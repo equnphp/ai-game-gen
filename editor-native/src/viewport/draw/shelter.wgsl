@@ -13,7 +13,7 @@ struct Surface {@builtin(position) clip:vec4f,@location(0) world:vec3f,@location
 }
 @fragment fn mirror_color(s:Surface)->@location(0) vec4f{
     let n=normalize(s.normal);
-    let coat=arena_paint(s.world,n,item.tint);
+    let coat=arena_paint(s.world,n,item.tint,pixel_width(s.world));
     if s.world.y<view.plane.w+0.012 { discard; }
     let direct=max(0.,dot(n,view.plane.xyz));
     let explore=view.ambient.w>0.;

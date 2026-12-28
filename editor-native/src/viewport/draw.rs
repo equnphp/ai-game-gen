@@ -14,6 +14,12 @@ use eframe::egui::mutex::RwLock;
 use wgpu::util::DeviceExt;
 
 mod arena;
+mod ray_bvh;
+mod ray_extent;
+mod ray_scene;
+mod rays;
+#[cfg(test)]
+mod ray_verify;
 mod local_shadow;
 mod shelter;
 mod bursts;
@@ -593,6 +599,10 @@ impl Gpu {
         self.view = view;
         self.depth = depth;
         self.depth_view = depth_view;
+        // 旋转手机后必须按新宽高比重建低分辨率射线目标。
+        if ray_extent::extent(size) != ray_extent::extent(self.size) {
+            self.lighting = None;
+        }
         self.size = size;
         Ok(())
     }
@@ -708,7 +718,7 @@ impl Gpu {
         let fps = effects.is_some();
         // 探索与竞技共用一张深度图，使用各自的接收材质。普通作者视口不分配此通道。
         if (fps || explore) && self.lighting.is_none() {
-            self.lighting = Some(arena::Lighting::new(device, &self.frame_layout, &self.object_layout, &self.points.layout));
+            self.lighting = Some(arena::Lighting::new(device, &self.frame_layout, &self.object_layout, &self.points.layout, self.size));
         } else if !fps && !explore {
             self.lighting = None;
         }
@@ -806,8 +816,8 @@ impl Gpu {
         queue.write_buffer(&self.frame_buffer, 0, &frame_bytes(line_width_px * 2.));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.frame") });
         if let Some(geo) = self.geometry.as_ref().filter(|g| !g.meshes.is_empty()) {
-            let flashes = self.lighting.as_ref().map(|light| light.project(
-                &mut encoder, queue, scene, view_proj, eye, geo, &self.object_bind_group, drawn,
+            let flashes = self.lighting.as_mut().map(|light| light.project(
+                &mut encoder, queue, scene, view_proj, eye, geo, &self.frame_bind_group, &self.object_bind_group, drawn,
                 self.stride, effects, scene.presentation.muzzle));
             self.points.project(&mut encoder, queue, scene, geo, &self.object_bind_group,
                 self.stride, drawn, flashes.filter(|_| fps));
@@ -1038,6 +1048,7 @@ impl VertexMeshes {
 mod tests {
     use super::*;
 
+    include!("draw/ray_probe.rs");
     include!("draw/lighting_tests.rs");
 
     #[test]

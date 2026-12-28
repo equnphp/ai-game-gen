@@ -9,7 +9,18 @@ const HEIGHT: u32 = 384;
 const SPAN: f32 = 48.;
 const REACH: f32 = 128.;
 
+#[derive(PartialEq)]
+struct RoofKey {
+    geometry: u64,
+    projection: Mat4,
+    casters: Vec<(u64, Mat4)>,
+}
+
 pub(super) struct Shelter {
+    last_roof: Option<RoofKey>,
+    projection: Mat4,
+    #[cfg(test)]
+    pub(super) roof_passes: u32,
     pub roof: TextureView,
     pub reflection: TextureView,
     mirror_depth: TextureView,
@@ -126,6 +137,10 @@ impl Shelter {
             ),
         });
         Self {
+            projection: Mat4::IDENTITY,
+            last_roof: None,
+            #[cfg(test)]
+            roof_passes: 0,
             roof: view(
                 device,
                 "weather.roof",
@@ -154,7 +169,7 @@ impl Shelter {
         }
     }
     pub fn prepare(
-        &self,
+        &mut self,
         queue: &Queue,
         scene: &Scene,
         center: V,
@@ -163,9 +178,10 @@ impl Shelter {
         sky: crate::sky_cycle::Sky,
         bytes: &mut Vec<u8>,
     ) {
-        // 雨棚中心按纹素对齐，保证缓慢移动时屋檐边界稳定。
-        let snap = |x: f32| (x * ROOF as f32 / SPAN).round() * SPAN / ROOF as f32;
-        let origin = [snap(center[0]), center[1], snap(center[2])];
+        // 每 32 个纹素重定位一次，镜头转动和短距离移动可复用顶视深度。
+        // 最大水平偏差 1.5 米，仍覆盖围绕角色的降水和近场反射。
+        let step = SPAN * 32. / ROOF as f32;
+        let origin = center.map(|v| (v / step).round() * step);
         let roof = Mat4::orthographic(SPAN, SPAN, 0.01, 2. * REACH).unwrap()
             * Mat4::look_at(math::add(origin, [0., REACH, 0.]), origin, [0., 0., -1.]).unwrap();
         // 野外在角色脚下取局部切平面。竞技场只取脚下最高可见地坪，绝不沿相机高度镜像。
@@ -188,6 +204,7 @@ impl Shelter {
         };
         let reflect =
             *camera * Mat4::translation([0., level * 2., 0.]) * Mat4::scaling([1., -1., 1.]);
+        self.projection = roof;
         let mut views = Vec::with_capacity(176);
         put_mat4(&mut views, &roof);
         put_mat4(&mut views, &reflect);
@@ -209,7 +226,7 @@ impl Shelter {
         queue.write_buffer(&self.data, 0, &views);
     }
     pub fn render(
-        &self,
+        &mut self,
         encoder: &mut CommandEncoder,
         scene: &Scene,
         geo: &Geometry,
@@ -221,8 +238,28 @@ impl Shelter {
         if w.wet.max(w.frost).max(w.rain).max(w.snow) <= 0. {
             return;
         }
+        // 只缓存投影深度，绝不复用镜面颜色。门、移动雨棚和跨块几何改变时立即重绘。
+        let key = RoofKey {
+            geometry: geo.key,
+            projection: self.projection,
+            casters: geo
+                .meshes
+                .iter()
+                .filter(|d| d.slot < drawn as u64)
+                .filter_map(|d| {
+                    let o = &scene.objects[d.slot as usize];
+                    super::super::canopy::covers(&o.kind).then_some((d.slot, o.world))
+                })
+                .collect(),
+        };
+        let reuse = self.last_roof.as_ref() == Some(&key);
+        self.last_roof = Some(key);
+        #[cfg(test)]
+        if !reuse {
+            self.roof_passes += 1;
+        }
         for mirror in [false, true] {
-            if mirror && w.wet <= 0. {
+            if (!mirror && reuse) || (mirror && w.wet <= 0.) {
                 continue;
             }
             let attachments = [Some(RenderPassColorAttachment {

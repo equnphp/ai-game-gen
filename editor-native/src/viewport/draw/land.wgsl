@@ -6,7 +6,8 @@
     let actor=vec2f(frame.light.w,frame.screen.w);
     let base=ground_tint(pow(max(obj.tint.rgb,vec3f(0.)),vec3f(2.2)),v.world,n,normalize(delta));
     let sun_dot=max(dot(n,sun.direction.xyz),0.);
-    let direct=sun.direct.xyz*sun_dot*shadow_factor(v.world,n)*cloud_shade(v.world);
+    let ray=traced(v.clip.xy,v.world,length(delta));
+    let direct=sun.direct.xyz*sun_dot*min(shadow_factor(v.world,n),ray.visibility)*cloud_shade(v.world);
     var color=base*(sun.ambient.xyz*(0.84+0.16*n.y)+direct);
     if key==2. {
         // 相机与主角之间仍保留窄视线通道；不改变实际地形或碰撞。
@@ -33,7 +34,7 @@
             color+=point_visibility(i,v.world,n,diff)*(base+vec3f(0.045))*bulb.tint.xyz*bulb.origin.w*facing*scale*scale/(0.64+d2);
         }
     }
-    if key==3. {color=wet_reflection(color,v.world,n,normalize(delta));}
+    if key==3. {color=wet_reflection(color,v.world,n,normalize(delta),ray);}
     // 等距镜头按角色到地块的平面距离算雾，避免把相机高度当成地表能见距离。
     let travel=select(length(v.world.xz-actor),length(delta),frame.eye.w<0.);
     let fog=max(select(0.,smoothstep(12.,30.,travel),frame.eye.w<0.),1.-exp(-0.009*sun.climate.z*travel*travel));

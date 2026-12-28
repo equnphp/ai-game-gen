@@ -18,9 +18,11 @@ fn finish(key:f32) -> vec2f {
 }
 
 struct Paint { albedo:vec3f, glow:vec3f, material:vec2f }
-fn arena_paint(p:vec3f,n:vec3f,tint:vec4f)->Paint {
+fn pixel_width(p:vec3f)->f32 {
+    return clamp(max(length(dpdx(p)),length(dpdy(p)))*0.68,0.001,0.13);
+}
+fn arena_paint(p:vec3f,n:vec3f,tint:vec4f,aa:f32)->Paint {
     let key=tint.a;
-    let aa = clamp(max(length(dpdx(p)),length(dpdy(p)))*0.68,0.001,0.13);
     var albedo = tint.rgb;
     var glow = vec3f(0.);
     var material=finish(key);

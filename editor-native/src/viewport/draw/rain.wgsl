@@ -3,13 +3,31 @@
 @group(3) @binding(4) var mirror_map:texture_2d<f32>;
 @group(3) @binding(5) var wet_filter:sampler;
 
-fn exposure_at(p:vec3f)->f32 {
-    let q=sun.roof*vec4f(p,1.);
-    let uv=q.xy*vec2f(0.5,-0.5)+0.5;
-    if any(uv<vec2f(0.)) || any(uv>=vec2f(1.)) {return 1.;}
-    let z=textureLoad(cover_depth,vec2i(uv*vec2f(textureDimensions(cover_depth))),0);
-    // 给同一曲面约五厘米容差，避免屋顶顶面和斜坡遮住自身。
-    return 1.-smoothstep(0.00018,0.00038,q.z-z);
+@group(3) @binding(6) var ray_light:texture_2d<f32>;
+
+// 只接收本帧、同深度表面的结果。无命中、边缘或越界时使用已有镜像和阴影。
+struct LightingSample { color:vec3f, coverage:f32, visibility:f32 }
+fn traced(pixel:vec2f,p:vec3f,eye_distance:f32)->LightingSample{
+    var out=LightingSample(vec3f(0.),0.,1.);
+    if sun.trees.x+sun.trees.y==0u {return out;}
+    let fade=1.-smoothstep(9.,12.,length(p-sun.weather_origin.xyz));
+    if fade<=0. {return out;}
+    let size=vec2f(textureDimensions(ray_light));
+    let q=pixel*size/frame.screen.yz-0.5;
+    let f=fract(q);
+    let tolerance=clamp(eye_distance*3.5/size.y,0.085,0.42);
+    for(var k=0u;k<4u;k++){
+        let offset=vec2f(f32(k&1u),f32(k>>1u));
+        let xy=clamp(floor(q)+offset,vec2f(0.),size-1.);
+        let sample_ray=textureLoad(ray_light,vec2i(xy),0);
+        if sample_ray.w==0. {continue;}
+        let weight=1.-abs(offset-f);
+        let depth=1.-smoothstep(tolerance*0.25,tolerance,abs(abs(sample_ray.w)-eye_distance));
+        let w=weight.x*weight.y*depth*fade;
+        if sample_ray.w<0. {out.visibility-=0.92*w;}
+        if sample_ray.x>=0. {out.coverage+=w;out.color+=sample_ray.rgb*w;}
+    }
+    return out;
 }
 
 // 雨滴激起的圆环在世界格内固定落点，包络在时间与空间边界上都连续归零。
@@ -24,7 +42,7 @@ fn rain_rings(p:vec2f)->vec2f{
     return d/max(r,0.001)*band*(1.-t)*smoothstep(0.,0.08,t);
 }
 
-fn wet_reflection(color:vec3f,p:vec3f,n:vec3f,v:vec3f)->vec3f {
+fn wet_reflection(color:vec3f,p:vec3f,n:vec3f,v:vec3f,ray:LightingSample)->vec3f {
     if sun.ground.x<=0. || n.y<0.78 {return color;}
     let height=abs(p.y-sun.plane.w);
     let amount=sun.ground.x*(1.-sun.ground.y)*exposure_at(p)*smoothstep(0.78,0.99,n.y);
@@ -47,6 +65,9 @@ fn wet_reflection(color:vec3f,p:vec3f,n:vec3f,v:vec3f)->vec3f {
         let sample_color=textureSampleLevel(mirror_map,wet_filter,uv,0.);
         reflection=mix(reflection,sample_color.rgb,edge*(1.-smoothstep(0.1,0.66,height))*sample_color.a);
     }
+    // 真实三角面命中优先。波纹处混合原有的扰动反射。
+    let still=1.-clamp(length(ripple)*0.65,0.,0.65);
+    reflection=reflection*(1.-ray.coverage*still)+ray.color*still;
     reflection+=highlight*select(vec3f(1.),sun.direct.xyz,outside)*shadow_factor(p,n)*0.55;
     let fresnel=pow(1.-nv,3.);
     let gloss=amount*(0.11+0.43*pool)*(0.23+0.77*fresnel);

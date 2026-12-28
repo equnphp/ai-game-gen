@@ -25,7 +25,14 @@ fn device_lighting_changes_surface_and_releases_flash() {
     let vp = camera.view_projection(128. / 96., true).unwrap();
     let batch = Batch::default();
     let image_hash = std::cell::Cell::new(0u64);
+    let disable_rays = std::cell::Cell::new(false);
+    let roof_passes = std::cell::Cell::new(0);
+    let over_limit = std::cell::Cell::new(false);
+    let probe = std::cell::Cell::new(RayProbe::default());
     let mut capture = |s: &scene::Scene, fps: bool, eye: [f32; 3], camera_vp: &Mat4, key: u64| {
+        if let Some(light) = gpu.lighting.as_mut() {
+            light.rays.disabled = disable_rays.get();
+        }
         assert_eq!(
             gpu.render(
                 &device,
@@ -42,6 +49,15 @@ fn device_lighting_changes_surface_and_releases_flash() {
             ),
             (s.objects.len(), false)
         );
+        if matches!(export.get(), Some(31..=34 | 3 | 13)) {
+            probe.set(read_rays(&device, &queue, &gpu));
+        }
+        if let Some(light) = gpu.lighting.as_ref() {
+            roof_passes.set(light.shelter.roof_passes);
+        }
+        if disable_rays.get() || over_limit.get() {
+            assert_eq!(gpu.lighting.as_ref().unwrap().rays.last, [0; 4]);
+        }
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lighting.readback"),
             size: (width * 4 * height) as u64,
@@ -225,11 +241,17 @@ fn device_lighting_changes_surface_and_releases_flash() {
         snow: 1.,
         ..Default::default()
     };
+    let previous_passes = roof_passes.get();
     for w in [rain, snow] {
         scene.presentation.weather = w;
         ground(&scene);
         assert_eq!(sheltered, image_hash.get(), "遮挡区域不应有雨雪或积水");
     }
+    assert_eq!(
+        roof_passes.get(),
+        previous_passes + 1,
+        "雨雪切换不应重画同一屋顶深度"
+    );
     // 移走雨棚后沿用同一套几何缓存，必须重新计算遮挡与镜像。
     scene.objects[1].world = Mat4::translation([24., 2., 0.]);
     assert!(!crate::viewport::canopy::sheltered(&scene, eye));
@@ -241,6 +263,11 @@ fn device_lighting_changes_surface_and_releases_flash() {
     export.set(Some(22));
     ground(&scene);
     assert_ne!(clear, image_hash.get());
+    assert_eq!(
+        roof_passes.get(),
+        previous_passes + 2,
+        "移动遮挡物立即刷新深度"
+    );
     scene.presentation.weather.rain = 0.;
     let painted = ground(&scene);
     scene.objects[2].color = [0.02, 0.06, 1.];
@@ -269,6 +296,65 @@ fn device_lighting_changes_surface_and_releases_flash() {
     export.set(Some(23));
     ground(&scene);
     assert_eq!(sheltered, image_hash.get());
+    // 镜头只看到干燥金属平面，红、蓝两块靶件均在视锥上方。此时旧水面镜像不工作。
+    scene.presentation.weather = Default::default();
+    scene.objects[0].kind = "static".into();
+    scene.objects[0].color = [0.21, 0.24, 0.26];
+    scene.objects[1].kind = "range-target".into();
+    scene.objects[2].kind = "range-target".into();
+    scene.objects[1].world = Mat4::translation([0., 3.04, -6.]) * Mat4::scaling([0.80, 2.0, 0.09]);
+    scene.objects[1].color = [0.02, 0.25, 1.];
+    let near = Mat4::translation([0., 2.04, -4.]) * Mat4::scaling([0.55, 1.3, 0.08]);
+    scene.objects[2].world = near;
+    for obj in &scene.objects[1..] {
+        let [lo, hi] = scene::world_bounds(&obj.world, scene::local_bounds(&obj.shape));
+        assert!(lo[1] > eye[1] && hi[2] < 0.);
+    }
+    disable_rays.set(true);
+    export.set(Some(30));
+    let fallback = ground(&scene);
+    disable_rays.set(false);
+    export.set(Some(31));
+    let first = ground(&scene);
+    let red = probe.get();
+    assert!(red.hits > 0 && red.rgb[0] > red.rgb[2]);
+    scene.objects[2].world = Mat4::translation([5., 0., 0.]) * near;
+    export.set(Some(32));
+    let second = ground(&scene);
+    let blue = probe.get();
+    assert!(blue.hits > 0 && blue.rgb[2] > blue.rgb[0]);
+    assert!(first > second && first > fallback);
+    disable_rays.set(true);
+    assert_eq!(
+        ground(&scene),
+        fallback,
+        "移开画面外的目标不改变直接可见颜色"
+    );
+    disable_rays.set(false);
+    // 将遮挡板置于朝太阳方向的射线上，随后移走两块靶件，确认旧树和旧纹理都不会泄漏。
+    scene.objects[1].world =
+        Mat4::translation([-0.69, 0.88, 0.43]) * Mat4::scaling([0.20, 0.14, 0.16]);
+    export.set(Some(33));
+    ground(&scene);
+    assert!(probe.get().blocked > 0);
+    scene.objects[1].world = Mat4::translation([32., 0., 0.]);
+    scene.objects[2].world = Mat4::translation([-32., 0., 0.]);
+    export.set(Some(34));
+    ground(&scene);
+    assert_eq!((probe.get().hits, probe.get().blocked), (0, 0));
+    // 真实超限的可见几何仍走光栅路径。卸下超限对象下一帧应自行恢复。
+    let mut heavy = scene.clone();
+    heavy.objects[2].world = near;
+    let mut heavy_mesh = mesh::Mesh::box_mesh([1.; 3]);
+    heavy_mesh.indices = heavy_mesh.indices.repeat(350);
+    heavy.objects[2].shape = Shape::Solid { mesh: heavy_mesh };
+    over_limit.set(true);
+    assert_eq!(capture(&heavy, true, eye, &low, 54), fallback);
+    over_limit.set(false);
+    scene.objects[1].world = Mat4::translation([0., 3.04, -6.]) * Mat4::scaling([0.80, 2., 0.09]);
+    scene.objects[2].world = near;
+    assert_eq!(capture(&scene, true, eye, &low, 53), first);
+    eprintln!("GG_REFLECTION raster={fallback} near={first} far={second} overflow=restored");
     #[cfg(gg_android_fps)]
     for iso in [true, false] {
         let (mut terrain, eye, world_vp) = crate::viewport::world::lighting_view(iso);

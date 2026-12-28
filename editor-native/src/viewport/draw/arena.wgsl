@@ -1,12 +1,5 @@
 // FPS 与探索世界共用深度投影，作者视口保留原有材质和坐标参考线。
 // 第一个通道用光源矩阵替代相机矩阵。两个通道共享同一批模型与同一帧的关节姿态。
-struct Lamp { origin:vec4f, tint:vec4f }
-struct Frame { vp:mat4x4f, eye:vec4f, light:vec4f, screen:vec4f, lamps:array<Lamp,4> }
-struct Model { world: mat4x4<f32>, normal: mat4x4<f32>, tint: vec4<f32> }
-struct PointLight { position_radius: vec4f, color_power: vec4f }
-struct Sun { vp: mat4x4<f32>, inverse: mat4x4<f32>, direction: vec4<f32>, points: array<PointLight, 4>, ambient:vec4f, direct:vec4f, fog:vec4f, climate:vec4f, ground:vec4f, weather_origin:vec4f, roof:mat4x4f, mirror:mat4x4f, plane:vec4f }
-@group(0) @binding(0) var<uniform> frame: Frame;
-@group(1) @binding(0) var<uniform> obj: Model;
 @group(3) @binding(0) var<uniform> sun: Sun;
 @group(3) @binding(1) var depth_map: texture_depth_2d;
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
@@ -107,11 +100,12 @@ fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLigh
     let key = obj.tint.a;
     let hand = key>=6.;
     let emissive = key==5. || key==7.;
-    let coat=arena_paint(p,n,obj.tint);
+    let coat=arena_paint(p,n,obj.tint,pixel_width(p));
     let albedo=coat.albedo;
     let glow=coat.glow;
     let material=coat.material;
-    let vis=select(shadow_factor(p,n),1.,hand);
+    let ray=traced(v.clip.xy,p,distance);
+    let vis=select(min(shadow_factor(p,n),ray.visibility),1.,hand);
     let base=select(albedo/12.92,pow((albedo+0.055)/1.055,vec3f(2.4)),albedo>vec3f(0.04045));
     var surface_base=base;
     var daylight=1.;
@@ -127,7 +121,13 @@ fn point_light(base:vec3f,n:vec3f,v:vec3f,p:vec3f,surface:vec2f,source:PointLigh
     }
     if emissive {linear+=base*1.35;}
     if !hand && !emissive {
-        linear=wet_reflection(linear,p,n,view);
+        // 金属在晴天也可反射离屏物体。按粗糙度压低反射，避免和积水重复计入。
+        if key>=2. && key<=4. {
+            let gloss=(1.-material.y)*(0.22+0.36*fifth(1.-clamp(dot(view,n),0.,1.)));
+            let weight=gloss*(1.-sun.ground.x*smoothstep(0.78,0.99,n.y)*exposure_at(p));
+            linear=linear*(1.-ray.coverage*weight)+ray.color*weight;
+        }
+        linear=wet_reflection(linear,p,n,view,ray);
     }
     // 仅压缩高光，保留低亮区域的线性细节。全程只有最后一步转成 sRGB。
     let peak=max(linear.r,max(linear.g,linear.b));
