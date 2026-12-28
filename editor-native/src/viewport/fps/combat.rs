@@ -192,6 +192,7 @@ struct Bot {
     next_plan: u64,
 }
 pub(super) struct Battle {
+    actor: Option<std::sync::Arc<sentinel::Actor>>,
     pub(super) mission: Option<mission::Mission>,
     arena: Arena,
     bots: Vec<Bot>,
@@ -350,6 +351,7 @@ impl Battle {
             });
         }
         let result = Self {
+            actor:None,
             mission: None,
             arena,
             outfit,
@@ -827,10 +829,17 @@ impl Battle {
         sentinel::throw_palm(scene, bot.slot, self.outfit)
     }
 
+    // 只替换可视几何，敌人的物理体、装备顺序、识别和命中槽不随来源改变。
+    pub(super) fn cast(&mut self,scene:&mut scene::Scene,actor:std::sync::Arc<sentinel::Actor>){
+        if let Some(body)=&actor.body{
+            for bot in &self.bots{body.install(scene,bot.slot)}
+        }
+        self.actor=Some(actor);
+    }
     pub fn animate(&self, scene: &mut scene::Scene, player: V, tick: u64) {
         for (i, b) in self.bots.iter().enumerate() {
-            sentinel::select_detail(scene,b.slot,math::length(math::sub(player,b.at)));
-            sentinel::pose(
+            let distance=math::length(math::sub(player,b.at));
+            sentinel::pose_actor(
                 scene,
                 b.slot,
                 sentinel::Pose {
@@ -862,7 +871,7 @@ impl Battle {
                     down_at: (b.hp == 0).then_some(b.down),
                     aiming: b.aiming && b.hp > 0,
                     outfit: self.outfit,
-                },
+                },distance,self.actor.as_deref()
             );
         }
     }

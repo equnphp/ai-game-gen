@@ -20,6 +20,7 @@ fn level_with(combat: Option<Value>) -> Level {
     )
     .unwrap();
     Level {
+        actor:None,
         consumer: "test".into(),
         snapshot: format!("sha256:{}", "1".repeat(64)),
         rules,

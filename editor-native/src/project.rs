@@ -551,7 +551,7 @@ impl Snapshot {
             #[cfg(target_os="android")]
             Action::InspectRange(c) => {
                 self.range_review=None;
-                self.range_review=Some(c.inspect(host,self)?);
+                self.range_review=Some(c.inspect(host,self,root)?);
             }
             #[cfg(target_os="android")]
             Action::AdoptRange(start) => {

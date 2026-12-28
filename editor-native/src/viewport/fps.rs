@@ -42,7 +42,13 @@ const FOV: f32 = 1.05;
 #[used]
 static JOLT_NOTICE: &str = include_str!("../../android/fps/Jolt.LICENSE");
 
+// 在工作线程上先验证身体、动作与内存预算。预览只能从固定快照重取同一批资源。
+pub(crate) fn validate_actor(host:&mut CoreHost,project:&str,rules:&Value)->Result<(),String>{
+    sentinel::Actor::load(host,project,None,rules)?.ok_or("FPS_ACTOR_INVALID")?;
+    Ok(())
+}
 pub(crate) struct Level {
+    actor: Option<std::sync::Arc<sentinel::Actor>>,
     pub consumer: String,
     snapshot: String,
     scene: Value,
@@ -88,7 +94,7 @@ pub(crate) fn capture(host: &mut CoreHost, view: &Snapshot) -> Result<Level, Str
             let version = if doc["kind"] == "scene3d.fps_rules" {
                 doc["schemaVersion"]
                     .as_i64()
-                    .filter(|v| matches!(v, 1 | 2 | 3 | 4))
+                    .filter(|v| matches!(v, 1 | 2 | 3 | 4 | 5))
             } else {
                 doc["schemaVersion"].as_i64().filter(|v| *v == 1)
             };
@@ -112,7 +118,9 @@ pub(crate) fn capture(host: &mut CoreHost, view: &Snapshot) -> Result<Level, Str
         if rules["sceneDocumentId"] != scene["documentId"] || rules["goal"] != goal {
             return Err(INVALID.into());
         }
+        let actor=sentinel::Actor::load(host,id.ok_or(INVALID)?,Some(lock["snapshotId"].as_str().ok_or(INVALID)?),&rules)?;
         Ok(Level {
+            actor,
             consumer: consumer.clone(),
             snapshot: lock["manifestHash"].as_str().ok_or(INVALID)?.into(),
             scene,
@@ -502,6 +510,9 @@ impl Run {
         } else {
             None
         };
+        if let (Some(b),Some(a))=(&mut battle,&level.actor){
+            b.cast(&mut scene,a.clone());
+        }
         // 运行身份同时区分模式、开局武器和后坐力档位，旧规则的值保持不变。
         let key = (key ^ if combat { u64::MAX } else { 0 })
             ^ (loadout.gun as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)

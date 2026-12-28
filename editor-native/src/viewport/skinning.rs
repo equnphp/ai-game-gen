@@ -32,6 +32,7 @@ pub(super) struct Bone {
 // 模板本身不持有驻留引用，实例释放后弱缓存可回收该档所有绑定。
 #[derive(Debug)]
 pub(super) struct DetailLevel {
+    pub build: usize,
     pub tier: u8,
     pub shapes: Vec<super::scene::Shape>,
 }

@@ -1,7 +1,13 @@
 //! 独立的成年人物网格。仍使用战斗的 24 个分区槽，绘制、拾取、遮挡、枪口和受击共用变换。
 //! 关键截面以厘米定义，沿肢体轴扫掠；在绑定时一次性转成米。角色共享绑定网格，动作和拾取缓存独立。
+#[path = "actor.rs"]
+pub(in crate::viewport) mod actor;
 #[path = "anatomy.rs"]
 mod anatomy;
+#[path = "movement_library.rs"]
+mod movement_library;
+#[path = "physique.rs"]
+mod physique;
 use super::{
     Mesh, Outfit, Pose, Zone, around,
     math::{self, Mat4, Quat, add, scale, sub},
@@ -723,7 +729,15 @@ struct Stride {
     torso: Mat4,
     swing: f32,
 }
-fn stride(s: &Pose, face: Quat, motion: f32, injury: [f32; 2], buckle: f32) -> Stride {
+fn stride(
+    s: &Pose,
+    face: Quat,
+    motion: f32,
+    injury: [f32; 2],
+    buckle: f32,
+    crouch: f32,
+    captured: Option<[[f32; 2]; 2]>,
+) -> Stride {
     let travel = face.conjugate().rotate(s.travel);
     let dir = math::normalize([travel[0], 0., travel[2]]).unwrap_or(Z);
     // 接近正侧移时迈小步，加倍踏频，双脚分开，避免一米大跨步时腿部交叉。
@@ -734,13 +748,19 @@ fn stride(s: &Pose, face: Quat, motion: f32, injury: [f32; 2], buckle: f32) -> S
     });
     let shared = steps[0].lift.min(steps[1].lift);
     let mut legs = [Mat4::IDENTITY; 6];
-    let mut drop = 0.02 * motion + 0.23 * buckle + 0.113 * injury[0].max(injury[1]);
+    let mut drop = crouch + 0.02 * motion + 0.23 * buckle + 0.113 * injury[0].max(injury[1]);
     let mut swing = 0.;
     for i in 0..2 {
         let side = if i == 0 { -1. } else { 1. };
         let [hip, knee, ankle] = leg_bind(i);
         let step = &mut steps[i];
         step.lift -= shared;
+        // 动捕提供步幅与抬脚高度，原两段 IK 继续约束脚底和膝关节，侧移保留原交叉保护。
+        if let Some(feet) = captured {
+            let w = (1. - side_mix) * 0.9;
+            step.offset += (feet[i][0] - step.offset) * w;
+            step.lift += ((feet[i][1] / 0.109).min(1.3) - step.lift) * w;
+        }
         let dz = step.offset * motion;
         let pitch = step.pitch * motion * dir[2];
         // 前进脚掌先离地，退行先抬脚尖；只给摆动脚增加离地净空。
@@ -834,7 +854,7 @@ fn arm_bind(i: usize) -> [V; 3] {
         [[0.21, 1.39, 0.01], [0.27, 1.17, 0.08], PALM]
     }
 }
-fn reach(upper: Mat4, carry: Mat4, s: &Pose, hurt: [f32; 2], active: f32) -> [Mat4; 6] {
+fn reach(upper: Mat4, carry: Mat4, s: &Pose, hurt: [f32; 2], active: f32, flare: f32) -> [Mat4; 6] {
     let mut arms = [Mat4::IDENTITY; 6];
     let toss = s.throwing.clamp(0., 1.);
     let throwing = ease(toss / 0.28) * ease((1. - toss) / 0.28) * active;
@@ -858,7 +878,11 @@ fn reach(upper: Mat4, carry: Mat4, s: &Pose, hurt: [f32; 2], active: f32) -> [Ma
         palm = mix(palm, relaxed, loose);
         let joint = upper.transform_point(shoulder);
         let pole = mix(
-            [side * (0.66 + 0.78 * throw), -1. + 0.7 * throw, -0.47],
+            [
+                side * (0.66 + 0.78 * throw + flare * 4.),
+                -1. + 0.7 * throw,
+                -0.47,
+            ],
             [side, -0.23, 0.15],
             loose,
         );
@@ -873,6 +897,9 @@ fn reach(upper: Mat4, carry: Mat4, s: &Pose, hurt: [f32; 2], active: f32) -> [Ma
 }
 
 pub(super) fn pose(objects: &mut [Object], s: Pose) {
+    posed(objects, s, None)
+}
+pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor>) {
     let to = sub(s.player, s.at);
     let yaw = to[0].atan2(to[2]);
     let face = Quat::from_axis_angle(Y, yaw);
@@ -890,12 +917,17 @@ pub(super) fn pose(objects: &mut [Object], s: Pose) {
         w * w * (if r.heavy { 1. } else { 0.68 }) * active
     };
     let motion = s.motion.clamp(0., 1.) * active;
+    let style = actor
+        .map(|a| movement_library::sample(a.style, s.phase, motion, s.aim_blend, s.tick))
+        .unwrap_or_default();
     let body = stride(
         &s,
         face,
         motion,
         [hit(Zone::LeftLeg), hit(Zone::RightLeg)],
         buckle,
+        style.crouch * active,
+        actor.and_then(|a| a.steps(&s)),
     );
     let root = Mat4::from_trs(
         add(s.at, face.rotate([0., 0.155 * fall, -0.085 * buckle])),
@@ -909,11 +941,17 @@ pub(super) fn pose(objects: &mut [Object], s: Pose) {
     let breath = (s.tick as f32 * 0.032).sin() * 0.012 * (1. - motion) * active;
     let windup = casting * (0.37 - 0.72 * ease((toss - 0.32) / 0.30));
     let upper = body.torso
+        * turn(HIP, Z, style.torso_roll * active)
+        * around(HIP, style.torso_pitch * active)
         * turn(HIP, Y, windup)
         * around(HIP, breath - 0.26 * hit(Zone::Torso) + 0.32 * buckle);
     let look = (s.tick as f32 * 0.042).sin() * 0.185 * (1. - aim) * active * (1. - casting);
     let head = upper
-        * turn([0., 1.50, 0.], Y, look - 0.72 * windup)
+        * turn(
+            [0., 1.50, 0.],
+            Y,
+            look - 0.72 * windup + style.head_yaw * active,
+        )
         * around(
             [0., 1.50, 0.],
             -0.46 * hit(Zone::Head) + 0.088 * aim - 0.041 * motion - 0.12 * casting + 0.17 * buckle,
@@ -935,6 +973,7 @@ pub(super) fn pose(objects: &mut [Object], s: Pose) {
         &s,
         [hit(Zone::LeftArm), hit(Zone::RightArm)],
         active,
+        style.elbow_flare * active,
     );
     // 枪由肩侧滑脱并翻平。它仍用原来的两个槽，既不增加碰撞体，也不产生可拾取物。
     let drop = ease((age - 6.) / 23.);
@@ -962,8 +1001,12 @@ pub(super) fn pose(objects: &mut [Object], s: Pose) {
         _ => upper,
     });
     for (i, o) in objects.iter_mut().enumerate() {
-        deform(o, i, s, root, &joints);
-        o.pickable = s.down_at.is_none();
+        if let Some(model) = actor.and_then(|a| a.body.as_ref()) {
+            model.deform(o, i, root, &joints)
+        } else {
+            deform(o, i, s, root, &joints)
+        }
+        o.pickable = s.down_at.is_none() && !matches!(o.shape, scene::Shape::Wire { .. });
         let base = if i == 12 {
             wood
         } else {

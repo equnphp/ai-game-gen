@@ -3,6 +3,7 @@ pub(crate) mod history;
 mod memory;
 pub(crate) mod pair;
 pub(crate) mod production;
+pub(crate) mod actor;
 pub(crate) mod reply;
 mod store;
 use crate::{core_host::CoreHost, job_store::Result};

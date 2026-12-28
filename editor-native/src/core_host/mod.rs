@@ -377,7 +377,23 @@ impl CoreHost {
     /// 读块仅接收已由工程资源版本核定的哈希与精确长度，不允许用模型回复拼路径。
     #[cfg(target_os = "android")]
     pub(crate) fn model_blob(&mut self, hash: &str, size: usize) -> Result<Vec<u8>, String> {
-        if !(1..=4*UPLOAD_BLOCK_LIMIT).contains(&size) || !hash.strip_prefix("sha256:").is_some_and(|s|
+        let output=self.blob_chunks(hash,size,4*UPLOAD_BLOCK_LIMIT)?;
+        if crate::job_store::digest(&output)!=hash{return Err("HASH_MISMATCH".into())}
+        Ok(output)
+    }
+
+    /// 角色原件有独立的格式预算。调用方在解码前核对完整原件哈希，避免重复摘要大文件。
+    #[cfg(all(target_os = "android", gg_android_fps))]
+    pub(crate) fn actor_blob_chunks(&mut self, hash: &str, size: usize, max: usize) -> Result<Vec<u8>, String> {
+        if max != 16*UPLOAD_BLOCK_LIMIT && max != 32*UPLOAD_BLOCK_LIMIT {
+            return Err("LIMIT_EXCEEDED".into());
+        }
+        self.blob_chunks(hash,size,max)
+    }
+
+    #[cfg(target_os = "android")]
+    fn blob_chunks(&mut self, hash: &str, size: usize, max: usize) -> Result<Vec<u8>, String> {
+        if !(1..=max).contains(&size) || !hash.strip_prefix("sha256:").is_some_and(|s|
             s.len()==64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())) {
             return Err("MODEL_BLOB_IDENTITY".into());
         }
@@ -404,7 +420,6 @@ impl CoreHost {
             if reply["ok"]!=true{return Err(reply["error"]["code"].as_str().unwrap_or("MODEL_READ_FAILED").into())}
             output.extend_from_slice(&block);
         }
-        if crate::job_store::digest(&output)!=hash{return Err("HASH_MISMATCH".into())}
         Ok(output)
     }
 

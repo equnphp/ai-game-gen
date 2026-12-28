@@ -657,6 +657,8 @@ impl Gpu {
                     meshes.push(Draw { slot, range });
                 }
             } else if let Shape::Wire { lines: object_lines } = &object.shape {
+                // 纯挂点保留场景槽位，不能生成零长度绘制或绑定空线缓冲区。
+                if object_lines.is_empty() { continue; }
                 let start = (lines.len() / 3) as u32;
                 lines.extend(flatten(object_lines));
                 wires.push(Draw { slot, range: start..(lines.len() / 3) as u32 });

@@ -106,6 +106,10 @@ pub mod opencode_session;
 mod range_objects;
 #[cfg(target_os="android")]
 mod range_adoption;
+#[cfg(all(target_os="android",gg_android_fps))]
+mod actor_sources;
+#[cfg(all(test,gg_android_fps,target_os="android"))]
+mod actor_adoption_tests;
 
 use core_host::CoreHost;
 use serde_json::{Value, json};

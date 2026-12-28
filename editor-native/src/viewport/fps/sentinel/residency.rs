@@ -3,7 +3,7 @@ use super::*;
 use std::sync::{Arc, Mutex, Weak};
 type Parts = [scene::Shape; 24];
 use crate::viewport::skinning::DetailLevel as Level;
-fn build(tier: u8) -> Level {
+fn build(tier: u8, profile: usize) -> Level {
     let mut meshes: [Mesh; 24] = Default::default();
     uniform(&mut meshes);
     let [skin, dark, eyes] = &mut meshes[3..6] else {
@@ -20,23 +20,26 @@ fn build(tier: u8) -> Level {
             0 => detail::simplify(i, &mut mesh),
             _ => {}
         }
+        // 各精度按同一体型重塑；绑定后不再修改网格，装备仍为实例所有。
+        physique::shape(i, ["balanced", "lean", "heavy"][profile], &mut mesh);
         shape(i, mesh)
     });
     Level {
+        build: profile,
         tier,
         shapes: Vec::from(shapes),
     }
 }
 
-fn acquire(tier: u8) -> Arc<Level> {
-    static POOL: [Mutex<Weak<Level>>; 3] = [const { Mutex::new(Weak::new()) }; 3];
-    let mut pool = POOL[tier as usize]
+fn acquire(tier: u8, profile: usize) -> Arc<Level> {
+    static POOL: [Mutex<Weak<Level>>; 9] = [const { Mutex::new(Weak::new()) }; 9];
+    let mut pool = POOL[tier as usize + 3 * profile]
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if let Some(active) = pool.upgrade() {
         return active;
     }
-    let next = Arc::new(build(tier));
+    let next = Arc::new(build(tier, profile));
     *pool = Arc::downgrade(&next);
     next
 }
@@ -54,7 +57,7 @@ fn choose(current: u8, distance: f32) -> u8 {
     }
 }
 pub(super) fn initial() -> Parts {
-    let level = acquire(1);
+    let level = acquire(1, 0);
     let mut shapes: Parts = std::array::from_fn(|i| level.shapes[i].clone());
     if let scene::Shape::Skinned { skin } = &mut shapes[0] {
         skin.resident = Some(level)
@@ -62,6 +65,14 @@ pub(super) fn initial() -> Parts {
     shapes
 }
 pub(in crate::viewport::fps) fn select(scene: &mut scene::Scene, slot: usize, distance: f32) {
+    select_build(scene, slot, distance, 0)
+}
+pub(in crate::viewport::fps) fn select_build(
+    scene: &mut scene::Scene,
+    slot: usize,
+    distance: f32,
+    profile: usize,
+) {
     let Some(body) = scene.objects.get_mut(slot..slot.saturating_add(24)) else {
         return;
     };
@@ -70,10 +81,10 @@ pub(in crate::viewport::fps) fn select(scene: &mut scene::Scene, slot: usize, di
     };
     let Some(active) = &skin.resident else { return };
     let tier = choose(active.tier, distance);
-    if tier == active.tier {
+    if tier == active.tier && active.build == profile {
         return;
     }
-    let target = acquire(tier);
+    let target = acquire(tier, profile);
     let hem = skin.hem.take();
     for (i, o) in body.iter_mut().enumerate() {
         // 装备、身份、拾取槽和玩法状态不跟随画质档重置。

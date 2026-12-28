@@ -228,12 +228,22 @@ impl Editor {
         self.chat_messages = page;
         let ops = data["proposalSchema"] == crate::opencode_session::OPS_SCHEMA;
         let tuning=data["proposalSchema"]==crate::project_dialogue::production::tune_schema();
-        let playable=tuning || data["proposalSchema"]==crate::project_dialogue::production::schema();
+        let actor=data["proposalSchema"]==crate::project_dialogue::actor::schema();
+        let playable=actor || tuning || data["proposalSchema"]==crate::project_dialogue::production::schema();
         if (playable || ops || data["proposalSchema"]
             == "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd")
             && let Some(message) = self.chat_messages.last()
             && message.speaker == Speaker::Assistant
-            && let Ok(proposal) = (if tuning {crate::opencode_session::android_fps::tune(&message.text)}else if playable {crate::opencode_session::android_fps::playable(&message.text)}else{crate::opencode_session::android_fps::validate(&message.text)})
+            && let Ok(proposal) = (if actor {
+                // 只对本回合一问一答验明文件名；不允许角色协议冒充旧战斗方案。
+                match self.chat_messages.as_slice() {
+                    [user,_] if user.speaker==Speaker::User =>
+                        crate::core_host::wire::parse(message.text.as_bytes(),4096)
+                            .ok().filter(|p|crate::project_dialogue::actor::validate(p,&user.text))
+                            .ok_or_else(||String::from("FPS_ACTOR_INVALID")),
+                    _=>Err("FPS_ACTOR_INVALID".into())
+                }
+            }else if tuning {crate::opencode_session::android_fps::tune(&message.text)}else if playable {crate::opencode_session::android_fps::playable(&message.text)}else{crate::opencode_session::android_fps::validate(&message.text)})
             && ops == (proposal["goal"] == "defuse")
             && let (Some(snapshot), Some(branch)) = (
                 data["sourceSnapshot"].as_str(),
@@ -295,6 +305,9 @@ impl Editor {
     fn range_summary(&self, c: &crate::range_adoption::Candidate) -> String {
         let p = &c.data;
         let i = self.map_copy.locale();
+        if p["format"]=="fps-actor/1" {
+            return crate::project_dialogue::actor::summary(p,i);
+        }
         if c.tuning(){
             let label=|row:[&'static str;7]|row[i];
             let mut parts=vec![label(["Keep map","保留原地图","保留原地圖","マップ維持","지도 유지","Conservar mapa","Conserver la carte"])];

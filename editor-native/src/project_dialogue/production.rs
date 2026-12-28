@@ -12,7 +12,9 @@ pub fn schema() -> String {
     digest(format!("fps/1\n{TASK}").as_bytes())
 }
 pub fn instructions(text: &str) -> &'static str {
-    if tuning(text) {
+    if text.starts_with(super::actor::PREFIX) {
+        super::actor::TASK
+    } else if tuning(text) {
         TUNE
     } else if requested(text) && !ops_requested(text) {
         TASK
@@ -121,7 +123,7 @@ pub fn preflight(projects: &Path, project: Uuid, message: &str) -> Result<()> {
 const UPDATE: &str = "根据对话调整现有射击关卡：";
 const TUNE: &str = "只返回一行紧凑JSON，无解释无围栏。只含以下字段：format固定fps-tune/1，outfit按要求选human_urban、human_desert、human_woodland或keep。enemyWeapons是每名敌人依次持有的武器数组，各项仅mp5、ak47、rail、pulse，按人数给出，超过四人循环，要求不同则不能重复。squad高级战术、shotAudio枪声与爆炸声、ak47玩家额外武器、playerGrenades玩家手雷、enemyGrenades敌方手雷必须各为布尔值。开启手雷后自动带预警和爆炸光效。禁止改变其他配置与地图。";
 pub fn tuning(s: &str) -> bool {
-    s.starts_with(UPDATE)
+    s.starts_with(UPDATE) || s.starts_with(super::actor::PREFIX)
 }
 pub fn tune_schema() -> String {
     digest(format!("fps-tune/1\n{TUNE}").as_bytes())
@@ -138,6 +140,12 @@ pub fn tune_prompt(item: &Item) -> Option<String> {
     let last = iter.next()?;
     if last.delivery.as_ref()?["kind"] != "plan" {
         return None;
+    }
+    // 角色只读最新一条真实用户要求。旧方案和模型补充的文件名没有资产选择权。
+    #[cfg(gg_android_fps)]
+    if super::actor::wants_actor(&last.user) {
+        let text=format!("{}{}",super::actor::PREFIX,clean(&last.user));
+        return (text.len()+3+super::actor::TASK.len()<=4096).then_some(text);
     }
     let mut text = format!(
         "{UPDATE}以最后要求优先。{}。{}",

@@ -61,7 +61,10 @@ fn update_rules(old: &Value, patch: &Value) -> Result<Value, String> {
 }
 impl Candidate {
     pub(crate) fn tuning(&self) -> bool {
-        self.data["format"] == "fps-tune/1"
+        matches!(
+            self.data["format"].as_str(),
+            Some("fps-tune/1" | "fps-actor/1")
+        )
     }
     fn document_id(&self) -> String {
         range_objects::object_id(&self.start, "rules", 0).to_string()
@@ -92,7 +95,7 @@ impl Candidate {
                     == 1
                     && view.documents.iter().any(|d| {
                         d["kind"] == "scene3d.fps_rules"
-                            && matches!(d["schemaVersion"].as_u64(), Some(2 | 4))
+                            && matches!(d["schemaVersion"].as_u64(), Some(2 | 4 | 5))
                     })
             } else {
                 !view
@@ -101,7 +104,12 @@ impl Candidate {
                     .any(|d| d["kind"] == "scene3d.fps_rules")
             }
     }
-    pub fn inspect(&self, host: &mut CoreHost, view: &Snapshot) -> Result<Review, String> {
+    pub fn inspect(
+        &self,
+        host: &mut CoreHost,
+        view: &Snapshot,
+        root: &std::path::Path,
+    ) -> Result<Review, String> {
         if !self.current(view) {
             return Err("REVISION_CONFLICT".into());
         }
@@ -123,6 +131,12 @@ impl Candidate {
         if doc["kind"] != "scene3d" || doc["schemaVersion"] != 1 {
             return Err("FPS_EMPTY_SCENE_REQUIRED".into());
         }
+        // 借一次独立只读会话，模型、动作和校验清单必须来自同一目录代次。
+        #[cfg(gg_android_fps)]
+        let catalog = crate::actor_sources::Catalog::from_rows(
+            crate::asset_library::browse(host, root, &view.directory, project, &self.branch)?,
+            &self.base,
+        )?;
         let mut ops = vec![];
         let (body, rules, version, preserved) = if self.tuning() {
             let rule = view
@@ -143,13 +157,32 @@ impl Candidate {
             {
                 return Err("REVISION_CONFLICT".into());
             }
-            let rules = update_rules(&old["body"], &self.data)?;
+            let rules = if self.data["format"] == "fps-actor/1" {
+                #[cfg(gg_android_fps)]
+                {
+                    let rules = update_actor(&old["body"], &self.data, |name, ext| {
+                        catalog.bind(name, ext)
+                    })?;
+                    // 必须在提交前完成解码、自动蒙皮和战斗部件预检。失败不生成可采用候选。
+                    crate::viewport::fps::validate_actor(host, project, &rules)?;
+                    rules
+                }
+                #[cfg(not(gg_android_fps))]
+                return Err("FPS_PROFILE_UNSUPPORTED".into());
+            } else {
+                update_rules(&old["body"], &self.data)?
+            };
+            let version = if rules["combat"].get("actor").is_some() {
+                5
+            } else {
+                4
+            };
             // 删除旧规则与创建新代以同一笔事务提交，失败不会留下没有规则的中间版本。
             ops.push(json!({"kind":"delete_document","documentId":rule["id"]}));
             (
                 doc["body"].clone(),
                 rules.clone(),
-                4,
+                version,
                 Some((doc["contentHash"].clone(), rules)),
             )
         } else {
@@ -166,6 +199,11 @@ impl Candidate {
         };
         ops.push(json!({"kind":"create_document","documentId":self.document_id(),"documentKind":"scene3d.fps_rules",
             "schemaVersion":version,"body":rules}));
+        // Core 1.1 返回候选工程的全部资产，本提案不得新增或移除其中任一成员。
+        #[cfg(gg_android_fps)]
+        let required = json!(catalog.ids());
+        #[cfg(not(gg_android_fps))]
+        let required = json!([]);
         let proposal = request(
             host,
             "document.propose",
@@ -186,7 +224,7 @@ impl Candidate {
         if verified["baseRevision"] != self.base
             || verified["registryHash"] != info["schemaCatalogHash"]
             || verified["diagnostics"] != json!([])
-            || verified["requiredAssets"] != json!([])
+            || verified["requiredAssets"] != required
         {
             return Err("FPS_VALIDATION_MISMATCH".into());
         }
@@ -250,7 +288,15 @@ impl Review {
         if let Some((digest, expected)) = &self.preserved {
             if scene["kind"] != "scene3d"
                 || scene["contentHash"] != *digest
-                || !rules_readback_matches(&rules, 4, expected)
+                || !rules_readback_matches(
+                    &rules,
+                    if expected["combat"].get("actor").is_some() {
+                        5
+                    } else {
+                        4
+                    },
+                    expected,
+                )
             {
                 return Err("FPS_READBACK".into());
             }
@@ -332,4 +378,87 @@ fn tuning_preserves_ids_and_objective() {
     assert_eq!(result["combat"]["enemyWeapons"], patch["enemyWeapons"]);
     assert_eq!(result["combat"]["weapon"], "mp5");
     assert!(update_rules(&json!({"goal":"defuse"}), &patch).is_err());
+}
+
+// 只调整角色的提案不携带枪械开关。二代没有显式开关，升级时补原运行默认值。
+#[cfg(gg_android_fps)]
+fn update_actor(
+    old: &Value,
+    patch: &Value,
+    mut bind: impl FnMut(&str, &str) -> Result<Value, String>,
+) -> Result<Value, String> {
+    if old["goal"] != "hit_all_targets" || old["combat"]["mode"] != "combat" {
+        return Err("FPS_EMPTY_SCENE_REQUIRED".into());
+    }
+    let n = old["targetObjectIds"].as_array().ok_or("FPS_EMPTY")?.len();
+    let mut result = old.clone();
+    let c = &mut result["combat"];
+    if c.get("enemyWeapons").is_none() {
+        c["enemyWeapons"] = json!(vec!["pulse"; n]);
+        for k in [
+            "squad",
+            "shotAudio",
+            "ak47",
+            "playerGrenades",
+            "enemyGrenades",
+        ] {
+            c[k] = false.into()
+        }
+    }
+    let outfit = if patch["outfit"] == "keep" {
+        match c["enemy"]["outfit"].as_str() {
+            Some("woodland" | "human_woodland") => "human_woodland",
+            Some("desert" | "human_desert") => "human_desert",
+            _ => "human_urban",
+        }
+    } else {
+        patch["outfit"].as_str().ok_or("FPS_ACTOR_INVALID")?
+    };
+    c["enemy"]["outfit"] = outfit.to_owned().into();
+    if c.get("actor").is_none() {
+        c["actor"] = json!({"build":"balanced","motion":"patrol","model":null,"walk":null});
+    }
+    for k in ["build", "motion"] {
+        if patch[k] != "keep" {
+            c["actor"][k] = patch[k].clone()
+        }
+    }
+    for (k, ext) in [("model", "obj"), ("walk", "bvh")] {
+        c["actor"][k] = match patch[k].as_str().ok_or("FPS_ACTOR_INVALID")? {
+            "keep" => continue,
+            "none" => Value::Null,
+            name => bind(name, ext)?,
+        }
+    }
+    if result == *old {
+        return Err("FPS_ACTOR_UNCHANGED".into());
+    }
+    Ok(result)
+}
+#[cfg(all(gg_android_fps, test))]
+#[test]
+fn actor_change_is_local_and_keeps_pinned_sources() {
+    let old = json!({"goal":"hit_all_targets","targetObjectIds":["a","b"],"combat":{"mode":"combat","enemy":{"outfit":"desert"},"weapon":"rail","shotAudio":true,"enemyWeapons":["mp5","ak47"]}});
+    let proposal =
+        json!({"outfit":"keep","build":"lean","motion":"guard","model":"兵.obj","walk":"keep"});
+    let mut v = update_actor(&old, &proposal, |n, e| {
+        assert_eq!((n, e), ("兵.obj", "obj"));
+        Ok(json!({"assetId":"committed"}))
+    })
+    .unwrap();
+    assert_eq!(v["combat"]["enemy"]["outfit"], "human_desert");
+    for k in ["weapon", "shotAudio", "enemyWeapons"] {
+        assert_eq!(v["combat"][k], old["combat"][k])
+    }
+    assert!(update_actor(&old, &proposal, |_, _| Err("NOT_FOUND".into())).is_err());
+    let mut next = proposal.clone();
+    next["model"] = "keep".into();
+    next["motion"] = "assault".into();
+    v = update_actor(&v, &next, |_, _| panic!()).unwrap();
+    assert_eq!(v["combat"]["actor"]["model"]["assetId"], "committed");
+    assert!(update_actor(&v, &next, |_, _| panic!()).is_err());
+    next["model"] = "none".into();
+    assert!(
+        update_actor(&v, &next, |_, _| panic!()).unwrap()["combat"]["actor"]["model"].is_null()
+    );
 }

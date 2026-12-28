@@ -3,6 +3,18 @@ mod blend_weights;
 mod human;
 pub(in crate::viewport) use human::motion_body::{preview_body, preview_motion};
 pub(super) use human::residency::select as select_detail;
+pub(super) use human::actor::Actor;
+pub(super) fn pose_actor(scene:&mut scene::Scene,slot:usize,state:Pose,distance:f32,actor:Option<&Actor>){
+    if let Some(a)=actor {
+        if a.body.is_none(){human::residency::select_build(scene,slot,distance,a.build);}
+        if let Some(parts)=scene.objects.get_mut(slot..slot.saturating_add(24)){
+            human::posed(parts,state,Some(a))
+        }
+    }else{
+        select_detail(scene,slot,distance);
+        pose(scene,slot,state)
+    }
+}
 // 最后一名人物倒地时也必须有完整的表现时间，不延长权威世界的生存期。
 pub(super) const SETTLE_TICKS: u64 = 29;
 use super::super::{

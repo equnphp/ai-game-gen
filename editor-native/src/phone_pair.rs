@@ -56,7 +56,7 @@ impl Editor {
     // 同一入口按已保存的规则代次选择任务。旧双点与训练档没有隐式迁移。
     pub(super) fn can_tune(&self)->bool {
         self.view.head!="0" && self.view.documents.iter().filter(|d|d["kind"]=="scene3d.fps_rules").count()==1
-        && self.view.documents.iter().any(|d| d["kind"]=="scene3d.fps_rules" && matches!(d["schemaVersion"].as_u64(),Some(2|4)))
+        && self.view.documents.iter().any(|d| d["kind"]=="scene3d.fps_rules" && matches!(d["schemaVersion"].as_u64(),Some(2|4|5)))
     }
     pub(super) fn playable_scope(&self,text:&str)->bool{
         if crate::project_dialogue::production::tuning(text){self.can_tune()}else{self.view.head=="0"}

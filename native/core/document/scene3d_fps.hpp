@@ -5,7 +5,7 @@
 // 规则单独注册。没有规则的场景继续使用历史 scene3d 注册和原有快照摘要。
 namespace gg::fps_rules {
 inline bool supports(const Document& d) {
-    return d.kind=="scene3d.fps_rules" && (d.schema==1 || d.schema==2 || d.schema==3 || d.schema==4) && d.body.is_object();
+    return d.kind=="scene3d.fps_rules" && (d.schema==1 || d.schema==2 || d.schema==3 || d.schema==4 || d.schema==5) && d.body.is_object();
 }
 inline const Json& schema() {
     static const Json value=parse(R"json({
@@ -145,11 +145,52 @@ inline const std::string& identity_v4() {
     static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe_v4()}}.dump());
     return value;
 }
+// 人物、动作只能绑定当前候选中的原件版本。空槽使用内置人物或动作，不给模型任意路径入口。
+inline constexpr std::uint64_t model_limit=32u*1024u*1024u;
+inline constexpr std::uint64_t walk_limit=16u*1024u*1024u;
+inline const Json& schema_v5() {
+    static const Json value=[] {
+        Json result=schema_v4();
+        result["properties"]["schemaVersion"]["const"]=5;
+        result["$defs"]["ActorSource"]=parse(R"json({"oneOf":[{"type":"null"},
+            {"type":"object","additionalProperties":false,"required":["assetId","versionId","hash"],
+             "properties":{"assetId":{"$ref":"#/$defs/Uuid"},"versionId":{"$ref":"#/$defs/Uuid"},
+                           "hash":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}}}]})json");
+        auto& combat=result["properties"]["body"]["properties"]["combat"];
+        combat["required"].push_back("actor");
+        auto& props=combat["properties"];
+        props["enemy"]["properties"]["outfit"]["enum"]=Json::array({"human_urban","human_desert","human_woodland"});
+        props["actor"]=parse(R"json({"type":"object","additionalProperties":false,
+            "required":["build","motion","model","walk"],"properties":{
+                "build":{"enum":["balanced","lean","heavy"]},"motion":{"enum":["patrol","assault","guard"]},
+                "model":{"$ref":"#/$defs/ActorSource"},"walk":{"$ref":"#/$defs/ActorSource"}}})json");
+        return result;
+    }();
+    return value;
+}
+inline Json describe_v5() {
+    auto result=describe_v4();
+    result["schemaVersion"]=5;
+    result["schemaJson"]=schema_v5();
+    result["schemaHash"]=hash(schema_v5().dump());
+    result["referenceRules"].push_back("/combat/actor/model/assetId");
+    result["referenceRules"].push_back("/combat/actor/walk/assetId");
+    result["limits"]["actorModelBytes"]=model_limit;
+    result["limits"]["actorWalkBytes"]=walk_limit;
+    result["semanticRuleIds"]=Json::array({"core-model.scene3d.fps_rules.5"});
+    return result;
+}
+inline const std::string& identity_v5() {
+    const auto& base=scene3d_model::bound_registry_hash();
+    require(base.has_value(),"UNSUPPORTED_SCHEMA");
+    static const auto value=hash(Json{{"baseRegistryHash",*base},{"document",describe_v5()}}.dump());
+    return value;
+}
 inline void validate(const Document& d) {
     require(supports(d) && uuid(d.id) && d.body.dump().size()<=4096,"UNSUPPORTED_SCHEMA");
-    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},d.schema==4?schema_v4():d.schema==3?schema_v3():d.schema==2?schema_v2():schema());
+    schema_check(Json{{"kind",d.kind},{"schemaVersion",d.schema},{"body",d.body}},d.schema==5?schema_v5():d.schema==4?schema_v4():d.schema==3?schema_v3():d.schema==2?schema_v2():schema());
     require(d.body.at("yawCdeg").is_number_integer(),"TYPE_MISMATCH");
-    if(d.schema==4) {
+    if(d.schema==4 || d.schema==5) {
         const auto& c=d.body.at("combat");
         require(c.at("enemyWeapons").size()==d.body.at("targetObjectIds").size(),"INVALID_REFERENCE");
         require(c.at("weapon")!="ak47" || c.at("ak47")==true,"INVALID_MESSAGE");
@@ -172,7 +213,35 @@ inline std::vector<Reference> references(const Document& d) {
     unsigned i=0;
     for(const auto& id:d.body.at("targetObjectIds"))
         refs.push_back({"/targetObjectIds/"+std::to_string(i++),"subobject",text(id),"scene3d.object",scene});
+    if(d.schema==5) {
+        const auto& actor=d.body.at("combat").at("actor");
+        for(const auto* key:{"model","walk"}) {
+            const auto& source=actor.at(key);
+            if(!source.is_null())
+                refs.push_back({std::string("/combat/actor/")+key+"/assetId","asset",text(source.at("assetId")),"binary",""});
+        }
+    }
     return refs;
+}
+// 只认原件的来源文件名，不用可改的资料名称或虚拟目录推断后缀。解码和人体适配由运行端负责。
+inline void validate_actor_source(const State& state,const Json& ref,std::string_view suffix,std::uint64_t limit) {
+    if(ref.is_null())return;
+    const auto id=text(ref.at("assetId"));
+    const auto it=state.asset_versions.find(id);
+    require(state.assets.contains(id) && it!=state.asset_versions.end(),"INVALID_REFERENCE");
+    const auto& asset=it->second;
+    require(asset.version==text(ref.at("versionId")) && asset.content_hash==text(ref.at("hash")),"INVALID_REFERENCE");
+    require(asset.bytes>0 && asset.bytes<=limit,"LIMIT_EXCEEDED");
+    require(asset.metadata.is_object() && asset.metadata.value("assetType",Json(nullptr))=="binary" &&
+            asset.source.is_object() && asset.source.value("kind",Json(nullptr))=="local_file" &&
+            asset.source.contains("displayName") && asset.source.at("displayName").is_string(),"INVALID_REFERENCE");
+    const auto name=text(asset.source.at("displayName"));
+    require(name.size()>suffix.size(),"INVALID_REFERENCE");
+    for(std::size_t i=0;i<suffix.size();++i) {
+        const char ch=name[name.size()-suffix.size()+i];
+        const char lower=ch>='A' && ch<='Z'?static_cast<char>(ch-'A'+'a'):ch;
+        require(lower==suffix[i],"INVALID_REFERENCE");
+    }
 }
 // 通用引用检查保证 UUID、文档类型和归属，此处再核对角色和靶体的具体组件。
 inline void validate_links(const State& state) {
@@ -181,6 +250,11 @@ inline void validate_links(const State& state) {
         const auto& body=rules.body;
         const auto scene=text(body.at("sceneDocumentId"));
         require(scenes.insert(scene).second && state.documents.contains(scene),"INVALID_REFERENCE");
+        if(rules.schema==5) {
+            const auto& actor=body.at("combat").at("actor");
+            validate_actor_source(state,actor.at("model"),".obj",model_limit);
+            validate_actor_source(state,actor.at("walk"),".bvh",walk_limit);
+        }
         const auto& source=state.documents.at(scene);
         require(scene3d_model::supports(source),"INVALID_REFERENCE");
         std::set<std::string> targets;

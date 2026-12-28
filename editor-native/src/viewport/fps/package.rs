@@ -104,6 +104,10 @@ impl Export {
         combat: bool,
         i: usize,
     ) -> Result<bool, String> {
+        // 旧独立壳会剥离战斗参数，不能让玩家把缺失角色的包当作本次试玩的成品。
+        if self.status=="confirm" && level.actor.is_some() {
+            self.status="actor_preview_only".into();
+        }
         self.show_named(ui, level.scene["body"]["name"].as_str().unwrap_or(""), i, false, || export(level,combat,i))
     }
     // 签名确认和系统另存操作复用同一套交互，应用身份、装配和私有槽由各档独立约束。
@@ -121,6 +125,15 @@ impl Export {
         ui.painter()
             .rect_filled(ui.max_rect(), 0., Color32::from_rgb(17, 35, 54));
         let msg = match self.status.as_str() {
+            "actor_preview_only" => [
+                "Custom characters are available in preview only",
+                "自定义角色目前仅支持编辑器试玩，暂不能导出",
+                "自訂角色目前僅支援編輯器試玩，暫不能匯出",
+                "カスタムキャラはプレビュー専用です",
+                "맞춤 캐릭터는 미리 보기에서만 지원됩니다",
+                "Personajes propios solo en vista previa",
+                "Personnages personnalisés en aperçu uniquement",
+            ][i],
             "busy" => [
                 "Signing APK…",
                 "正在签名…",
@@ -258,6 +271,7 @@ pub(crate) fn standalone(bytes: Vec<u8>, options: eframe::NativeOptions) -> Resu
     let p = Package::decode(&bytes)?;
     let locale = p.locale;
     let level = Level {
+        actor:None,
         consumer: String::new(),
         snapshot: p.snapshot,
         scene: p.scene,
