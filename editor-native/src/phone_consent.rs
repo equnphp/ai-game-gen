@@ -157,7 +157,18 @@ impl Editor {
             Route::Invalid => s(20),
             Route::Unconfirmed => s(15),
         };
-        for (i, line) in [warning, t(c, 35), s(22)].into_iter().enumerate() {
+        for (i, line) in [
+            warning,
+            t(c, 35),
+            if self.phone.storage.as_ref().is_some_and(|s| s.idle()) {
+                s(10)
+            } else {
+                s(22)
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let ink = if i > 0 {
                 MUTED
             } else if desktop {
@@ -216,7 +227,9 @@ impl Editor {
             w - defer.width() - 6.,
             48.,
         );
-        let enabled = route != Route::Invalid
+        let enabled = desktop
+            && !self.view.read_only
+            && self.phone.storage.as_ref().is_none_or(|s| s.idle())
             && self.view.project_id.is_some()
             && !self.busy
             && !message.is_empty()
@@ -225,7 +238,7 @@ impl Editor {
         if button(ui, defer, "defer", t(c, 32), false, true) {
             ui.close();
         }
-        // 未核实的连接只能进入下一步授权，不显示“已获套餐授权”。
+        // 未核实配对时不得借确认按钮改走按量直连。
         if button(
             ui,
             send,
@@ -237,6 +250,16 @@ impl Editor {
             if let Some(msg) = self.phone.pending_text.take() {
                 self.phone.input.clear();
                 self.start_opencode_turn(msg);
+                // 仅对本次已受理的发送清草稿，查旧回执绝不能清除新写的下一轮文字。
+                if self.opencode_pending.is_some()
+                    && let Some(id) = self
+                        .view
+                        .project_id
+                        .as_deref()
+                        .and_then(|p| Uuid::parse_str(p).ok())
+                {
+                    self.phone.edited(id, ui.ctx());
+                }
             }
             ui.close();
         }

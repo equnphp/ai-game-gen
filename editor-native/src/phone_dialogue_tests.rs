@@ -256,3 +256,53 @@ fn render_dialogue() {
         }
     }
 }
+
+#[test]
+fn first_creation_is_scoped_to_the_saved_draft() {
+    use crate::project_dialogue::{Command, Index, NewDraft};
+    let draft = Uuid::new_v4();
+    let index = Index {
+        first: Some(NewDraft {
+            id: draft,
+            rev: 7,
+            text: "首句".into(),
+        }),
+        ..Default::default()
+    };
+    let create = |id| {
+        Command::new(
+            &index,
+            None,
+            Change::Create {
+                draft: id,
+                title: "测试".into(),
+            },
+        )
+    };
+    assert!(create(Uuid::new_v4()).is_err());
+    let command = create(draft).unwrap();
+    assert_eq!(command.version, 7);
+    assert_ne!(command.project.unwrap(), command.conversation.unwrap());
+    assert!(
+        Command::new(
+            &index,
+            command.project,
+            Change::Next("不得跳过首次提交".into())
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn project_switch_resets_pending_input_origin() {
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let mut phone = Phone::default();
+    phone.received(true, Some(&a.to_string()));
+    phone.input = "下一轮".into();
+    phone.edited = Some(a);
+    phone.received(true, Some(&b.to_string()));
+    assert!(phone.edited.is_none() && phone.input.is_empty());
+    phone.received(true, Some(&a.to_string()));
+    assert_eq!(phone.input, "下一轮");
+}

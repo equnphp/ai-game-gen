@@ -2,10 +2,10 @@
 use super::*;
 use crate::chat_panel::{ChatMessage, Speaker, Stage};
 use crate::design::Tone;
-fn paragraph(ui: &mut Ui, s: &str, sz: f32, c: Color32) {
+pub(super) fn paragraph(ui: &mut Ui, s: &str, sz: f32, c: Color32) {
     ui.add(egui::Label::new(egui::RichText::new(s).font(font(sz, false)).color(c)).wrap());
 }
-fn block(ui: &mut Ui, r: Rect, id: &str) -> Ui {
+pub(super) fn block(ui: &mut Ui, r: Rect, id: &str) -> Ui {
     let mut u = ui.new_child(
         UiBuilder::new()
             .id_salt(id)
@@ -15,7 +15,7 @@ fn block(ui: &mut Ui, r: Rect, id: &str) -> Ui {
     u.shrink_clip_rect(r);
     u
 }
-fn bubble(ui: &mut Ui, s: &str) {
+pub(super) fn bubble(ui: &mut Ui, s: &str) {
     let w = ui.available_width();
     let avail = (w - 48.).max(64.);
     let mut job = egui::text::LayoutJob::simple(s.to_string(), font(15., false), INK, avail - 32.);
@@ -93,6 +93,16 @@ impl Editor {
         let c = self.map_copy;
         let recovered = self.chat.take_input();
         if !recovered.is_empty() {
+            // 未受理时宿主退回的正文也是草稿，不能只恢复到本帧的输入框。
+            if !self.view.read_only
+                && let Some(id) = self
+                    .view
+                    .project_id
+                    .as_deref()
+                    .and_then(|p| Uuid::parse_str(p).ok())
+            {
+                self.phone.edited(id, ui.ctx());
+            }
             if self.phone.input.is_empty() {
                 self.phone.input = recovered
             } else if self.phone.input != recovered {
@@ -115,6 +125,46 @@ impl Editor {
                 .summaries
                 .insert(id.clone(), line.chars().take(150).collect());
         }
+        // 候选转换成公开摘要之后才记入本机。不得保存模型原始提案 JSON 作为可见答复。
+        if self.view.read_only {
+            self.phone.record_pending = false;
+        }
+        if self.phone.record_pending
+            && let Some((project, request, session, ref hash)) = self.phone.latest
+            && self
+                .view
+                .project_id
+                .as_deref()
+                .and_then(|v| Uuid::parse_str(v).ok())
+                == Some(project)
+            && let Some(client) = self.phone.storage.as_mut().filter(|s| s.idle())
+            && let Some(item) = client.index.items.get(&project)
+        {
+            if let Some(old) = item.recent.iter().find(|r| r.request == request) {
+                if old.hash != *hash || old.session != session {
+                    client.error = Some("HISTORY_GAP".into());
+                }
+                self.phone.record_pending = false;
+            } else if let [u, a] = self.chat_messages.as_slice()
+                && u.speaker == Speaker::User
+                && a.speaker == Speaker::Assistant
+            {
+                if client.submit(
+                    Some(project),
+                    Change::Record(crate::project_dialogue::Record {
+                        request,
+                        session,
+                        hash: hash.clone(),
+                        user: u.text.clone(),
+                        answer: a.text.clone(),
+                    }),
+                ) {
+                    self.phone.record_pending = false;
+                }
+            } else {
+                self.phone.record_pending = false;
+            }
+        }
         let running = self.opencode_pending.is_some();
         if running {
             ui.ctx()
@@ -132,6 +182,7 @@ impl Editor {
                 if back(ui, rect(x + 2., y + 10., 44., 48.), c)
                     && !self.busy
                     && !running
+                    && self.phone.can_leave()
                     && self.opencode_unconfirmed.is_none()
                 {
                     self.send(Action::Close);
@@ -200,6 +251,37 @@ impl Editor {
                             .show(ui, |ui| {
                                 ui.set_width((history.width() - 32.).max(1.));
                                 ui.spacing_mut().item_spacing.y = 13.;
+                                if let Some(item) = self
+                                    .view
+                                    .project_id
+                                    .as_deref()
+                                    .and_then(|s| Uuid::parse_str(s).ok())
+                                    .and_then(|id| {
+                                        self.phone.storage.as_ref()?.index.items.get(&id)
+                                    })
+                                {
+                                    for r in &item.recent {
+                                        if self
+                                            .phone
+                                            .latest
+                                            .as_ref()
+                                            .is_some_and(|v| v.1 == r.request)
+                                        {
+                                            continue;
+                                        }
+                                        bubble(ui, &r.user);
+                                        assistant(ui, c, &r.answer, false);
+                                        rule(
+                                            ui,
+                                            rect(
+                                                ui.next_widget_position().x,
+                                                ui.next_widget_position().y,
+                                                ui.available_width(),
+                                                0.,
+                                            ),
+                                        );
+                                    }
+                                }
                                 if self.chat_messages.is_empty()
                                     && self.phone.pending_text.is_none()
                                     && !running
@@ -267,6 +349,22 @@ impl Editor {
                                             }
                                         });
                                 }
+                                if let Some(id) = self
+                                    .view
+                                    .project_id
+                                    .as_deref()
+                                    .and_then(|s| Uuid::parse_str(s).ok())
+                                {
+                                    self.queue_rows(ui, id);
+                                }
+                                if self
+                                    .phone
+                                    .storage
+                                    .as_ref()
+                                    .is_some_and(|s| s.error.is_some())
+                                {
+                                    paragraph(ui, flow(c, 23), 14., AMBER);
+                                }
                                 if !wide {
                                     for item in &stages {
                                         review |= stage(ui, c, item, self.busy);
@@ -313,18 +411,49 @@ impl Editor {
                 if review {
                     self.phone_review(ui);
                 }
+                let before = self.phone.input.clone();
+                let id = self
+                    .view
+                    .project_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok());
                 let (privacy, send) = composer(
                     ui,
                     form,
                     c,
                     &mut self.phone.input,
                     false,
-                    !self.busy && !running && !unknown,
+                    !self.busy
+                        && !self.view.read_only
+                        && self.phone.storage.as_ref().is_none_or(|s| {
+                            s.idle()
+                                && id
+                                    .and_then(|key| s.index.items.get(&key))
+                                    .is_some_and(|item| {
+                                        !(running || unknown) || item.queue.len() < 64
+                                    })
+                        })
+                        && self.phone.edited.is_none()
+                        && !self.phone.record_pending,
+                    running || unknown,
+                    !self.view.read_only && self.phone.storage.as_ref().is_none_or(|s| s.loaded),
                 );
+                if before != self.phone.input
+                    && !self.view.read_only
+                    && let Some(id) = id
+                {
+                    self.phone.edited(id, ui.ctx());
+                }
                 if privacy {
                     self.phone.sheet = Sheet::Privacy;
                 }
-                if send {
+                if send
+                    && (running || unknown)
+                    && let Some(id) = id
+                {
+                    self.phone
+                        .queue(id, Change::Enqueue(self.phone.input.clone()));
+                } else if send {
                     self.phone.pending_text = Some(self.phone.input.trim().to_owned());
                     self.phone.sheet = Sheet::Confirm;
                 }
@@ -584,6 +713,18 @@ impl Editor {
             }
             Sheet::Privacy | Sheet::Confirm => self.consent_body(ui, sheet == Sheet::Confirm),
             Sheet::Deliverables | Sheet::Detail => {
+                if let Some(id) = self.phone.local_project {
+                    if let Some(item) = self
+                        .phone
+                        .storage
+                        .as_ref()
+                        .and_then(|s| s.index.items.get(&id))
+                    {
+                        text_row(ui, &item.name, 16., true);
+                        paragraph(ui, t(c, 36), 14., MUTED);
+                    }
+                    return;
+                }
                 text_row(ui, &self.view.name, 16., true);
                 paragraph(
                     ui,
@@ -591,6 +732,40 @@ impl Editor {
                     13.,
                     MUTED,
                 );
+                if sheet == Sheet::Detail {
+                    text_row(ui, flow(c, 10), 15., true);
+                    paragraph(ui, flow(c, 11), 13., MUTED);
+                    if let Some(changes) = &self.phone.changes {
+                        text_row(
+                            ui,
+                            &format!("{} · {}", flow(c, 13), changes.total),
+                            14.,
+                            true,
+                        );
+                        for item in &changes.entries {
+                            use context::ChangeKind::*;
+                            let key = match item.kind {
+                                Added => 14,
+                                Removed => 15,
+                                Renamed => 16,
+                                Reparented => 17,
+                                Moved => 18,
+                                Rotated => 19,
+                                Scaled => 20,
+                                ComponentsChanged => 21,
+                            };
+                            let name = item
+                                .after_name
+                                .as_ref()
+                                .or(item.before_name.as_ref())
+                                .unwrap_or(&item.id);
+                            text_row(ui, &format!("{} · {}", flow(c, key), name), 13., false);
+                        }
+                        if changes.truncated {
+                            paragraph(ui, "…", 13., MUTED);
+                        }
+                    }
+                }
                 if let Some(last) = self
                     .chat_messages
                     .last()

@@ -41,6 +41,8 @@ pub(crate) fn open(
             let (commands, updates, worker) =
                 project::connect(bundle, projects, cc.egui_ctx.clone());
             let mut app=Editor::unconnected(&cc.egui_ctx,cc.wgpu_render_state.clone(),map_copy,projects_root,updates);
+            #[cfg(target_os="android")]
+            app.phone.start_storage(cc.egui_ctx.clone(),app.projects_root.clone());
             app.commands=Some(commands);
             app.worker=Some(worker);
             app.send(Action::Refresh);
@@ -371,7 +373,10 @@ impl Editor {
                 self.scene.select(&object.to_string());
             }
             #[cfg(target_os="android")]
-            self.phone.received(update.result.is_ok(),update.view.project_id.as_deref());
+            {
+                self.phone.observe(&self.view,&update.view);
+                self.phone.received(update.result.is_ok(),update.view.project_id.as_deref());
+            }
             self.view = update.view;
             if self.show_project_create && update.result.is_ok() && self.view.project_id.is_some() {
                 self.show_project_create = false;
@@ -919,6 +924,8 @@ impl eframe::App for Editor {
 crate::android_entry::run_pending();
 self.receive();
         #[cfg(target_os="android")]
+        self.poll_dialogue(ui.ctx());
+        #[cfg(target_os="android")]
         if let Some(panel)=&mut self.adventure{
             use crate::adventure_editor::Action;
             let action=panel.show(ui,&self.view,self.map_copy.locale(),self.busy);
@@ -1017,7 +1024,7 @@ self.receive();
                 // 对话打开的编辑器退出后回到原对话，先经过上面的未保存检查。
                 self.go(shell::Place::Chat,ui.ctx());
             } else if self.view.project_id.is_some() {
-                if self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none() {
+                if self.phone.can_leave() && self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none() {
                     self.send(Action::Close);
                 }
             } else if self.show_project_create {
@@ -1198,7 +1205,8 @@ self.receive();
                       (open&&self.place==shell::Place::Chat)) {(width/390.).clamp(0.9,1.20)}else{1.};
             if (zoom-ctx.zoom_factor()).abs()>0.005{ctx.set_zoom_factor(zoom);}
             if !open&&!self.home_details&&!self.show_project_create{
-                self.phone_projects(ui);return;
+                if self.phone.local_project.is_some(){self.phone_local(ui);}else{self.phone_projects(ui);}
+                return;
             }
         }
         if !open {

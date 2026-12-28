@@ -923,6 +923,7 @@ impl Editor {
             self.range_candidate=None;
             self.model_candidate=None;
             self.chat.set_phase(chat_panel::ChatPhase::Consult);
+            self.phone.submitting();
             self.chat_messages=vec![ChatMessage{speaker:Speaker::User,text:text.clone()}];
         }
         let local_session_id = self.opencode_local_session.unwrap_or_else(Uuid::new_v4);
@@ -993,6 +994,8 @@ impl Editor {
             self.opencode = None;
             self.opencode_project = project;
             self.chat_messages.clear();
+            #[cfg(target_os="android")]
+            let _=self.chat.take_input();
             self.opencode_capabilities = None;
             self.opencode_local_session = None;
             self.opencode_pending = None;
@@ -1039,7 +1042,18 @@ impl Editor {
                 gamegen_editor_native::opencode_agent::Response::Finished { request_id, result } => {
                     let Some(pending) = self.opencode_pending.take_if(|value| value.request_id == request_id) else { continue };
                     #[cfg(target_os = "android")]
-                    self.finish_android_chat(pending, result);
+                    {
+                        let known=pending.original_request_id.and_then(|original|{
+                            if pending.creating{return None;}
+                            let hash=result.as_ref().ok()?["data"]["resultHash"].as_str()?.to_owned();
+                            Some((original,pending.local_session_id,hash))
+                        });
+                        self.finish_android_chat(pending,result);
+                        if let (Some(project),Some((request,local,hash)))=(project,known)
+                            && self.opencode_unconfirmed.is_none() && self.opencode_notice.is_none(){
+                            self.phone.readback(project,request,local,hash);
+                        }
+                    }
                     #[cfg(not(target_os = "android"))]
                     match result {
                         Err(failure) => {

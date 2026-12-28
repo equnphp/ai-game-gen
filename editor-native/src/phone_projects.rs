@@ -82,7 +82,7 @@ fn intro(ui: &Ui, at: Pos2) {
     p.add(Shape::mesh(mesh));
     path(ui, star, &points, 2., BG);
 }
-fn project_name(prompt: &str, default: &str) -> String {
+pub(super) fn project_name(prompt: &str, default: &str) -> String {
     let raw = prompt
         .split_once('《')
         .and_then(|(_, s)| s.split_once('》'))
@@ -200,14 +200,41 @@ impl Editor {
             self.home_details = true;
         }
         let query = self.search_projects.trim().to_lowercase();
-        let mut rows: Vec<_> = self
-            .view
-            .projects
+        let mut all = self.view.projects.clone();
+        if let Some(client) = &self.phone.storage {
+            for item in client.index.items.values() {
+                let id = item.project.to_string();
+                let modified = std::time::UNIX_EPOCH
+                    .checked_add(std::time::Duration::from_millis(item.modified.max(0) as u64));
+                if let Some(row) = all
+                    .iter_mut()
+                    .find(|v| v.project_id.as_deref() == Some(&id))
+                {
+                    if item.shell {
+                        row.issue = Some("DIALOGUE_SCOPE".into());
+                    }
+                    if !item.draft.is_empty() {
+                        row.modified = row.modified.max(modified);
+                    }
+                } else if item.shell {
+                    all.push(crate::project::ProjectCard {
+                        project_id: Some(id),
+                        title: item.name.clone(),
+                        directory: String::new(),
+                        revision: None,
+                        issue: None,
+                        modified,
+                    });
+                }
+            }
+        }
+        let mut rows: Vec<_> = all
             .iter()
             .filter(|p| query.is_empty() || p.title.to_lowercase().contains(&query))
             .collect();
         rows.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.title.cmp(&b.title)));
         let mut selected = None;
+        let mut local = None;
         let mut more_projects = false;
         let room = r.height() > 340.;
         let panel = rect(
@@ -288,11 +315,14 @@ impl Editor {
                     }
                     let top = area.top();
                     tile(ui, rect(x + 26., top + 17., 42., 42.), i);
-                    let rev = row
-                        .revision
-                        .as_deref()
-                        .map(|n| format!("{} v{n}", t(c, 6)))
-                        .unwrap_or_else(|| t(c, 47).to_owned());
+                    let rev = if row.directory.is_empty() {
+                        t(c, 5).to_owned()
+                    } else {
+                        row.revision
+                            .as_deref()
+                            .map(|n| format!("{} v{n}", t(c, 6)))
+                            .unwrap_or_else(|| t(c, 47).to_owned())
+                    };
                     let a = x + 81.;
                     let title = ui
                         .painter()
@@ -410,11 +440,15 @@ impl Editor {
                     if hit(
                         ui,
                         box_r,
-                        ("project", &row.directory),
+                        ("project", &row.directory, &row.project_id),
                         &row.title,
                         !self.busy && self.available,
                     ) {
-                        selected = Some((row.directory.clone(), row.issue.is_some()));
+                        if row.directory.is_empty() {
+                            local = id.and_then(|s| Uuid::parse_str(s).ok());
+                        } else {
+                            selected = Some((row.directory.clone(), row.issue.is_some()));
+                        }
                     }
                     if i == 0 {
                         ui.add_space(12.);
@@ -433,6 +467,9 @@ impl Editor {
                     );
                 }
             });
+        if let Some(id) = local {
+            self.phone.select_local(id);
+        }
         if more_projects {
             self.send(Action::MoreProjects);
         }
@@ -572,9 +609,15 @@ impl Editor {
             let info = rect(x + 12., form.top() - 47., w - 24., 35.);
             let s = t(
                 c,
-                if self.phone.start_error {
+                if self.phone.start_error
+                    || self
+                        .phone
+                        .storage
+                        .as_ref()
+                        .is_some_and(|s| s.error.is_some())
+                {
                     44
-                } else if self.phone.creating {
+                } else if self.phone.creating || self.phone.creating_local {
                     45
                 } else {
                     16
@@ -602,25 +645,37 @@ impl Editor {
                 if self.phone.start_error { AMBER } else { MUTED },
             );
         }
+        let before = self.phone.first.clone();
         let (privacy, send) = composer(
             ui,
             form,
             c,
             &mut self.phone.first,
             true,
-            !self.busy && self.available,
+            !self.busy
+                && self.available
+                && !self.phone.creating_local
+                && self
+                    .phone
+                    .storage
+                    .as_ref()
+                    .is_none_or(|s| s.loaded && s.error.is_none()),
+            false,
+            !self.phone.creating_local && self.phone.storage.as_ref().is_none_or(|s| s.loaded),
         );
+        if before != self.phone.first {
+            self.phone.first_changed = true;
+            ui.ctx().request_repaint();
+        }
         if privacy {
             self.phone.sheet = Sheet::Privacy;
         }
         if send {
-            let mode = initial_mode(&self.phone.first);
-            self.phone.mode = mode.unwrap_or_default();
-            if mode.is_some() && self.phone_can_create(self.phone.mode) {
-                self.create_from_message();
-            } else {
-                self.phone.sheet = Sheet::Question;
-            }
+            // 先确认首句已落库，再以相同修订创建唯一的本机项目，绝不猜测场景类型。
+            self.phone.creating_local = true;
+            self.phone.start_error = false;
+            self.phone.first_changed = true;
+            ui.ctx().request_repaint();
         }
     }
     pub(super) fn phone_can_create(&self, m: AuthoringMode) -> bool {

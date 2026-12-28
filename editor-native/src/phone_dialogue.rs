@@ -1,11 +1,22 @@
 //! Android 主对话画板。用可交互控件画真实工程，不嵌入整页图或示例会话。
 use super::{Action, Editor};
+use crate::project_dialogue::{Change, Client};
 use crate::{map_copy::Copy as CopyBook, project::AuthoringMode, shell::Place};
 use egui::{
     self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder,
     pos2, vec2,
 };
 use std::collections::HashMap;
+use uuid::Uuid;
+#[path = "phone_context.rs"]
+mod context;
+#[path = "phone_flow_copy.rs"]
+mod flow_copy;
+#[path = "phone_local.rs"]
+mod local;
+fn flow(c: CopyBook, k: usize) -> &'static str {
+    flow_copy::FLOW[k][c.locale()]
+}
 
 #[path = "phone_dialogue_copy.rs"]
 mod copy;
@@ -54,12 +65,21 @@ pub(super) struct Phone {
     first: String,
     creating: bool,
     start_error: bool,
-    // 仅为同一进程内页面切换保留未发内容。远端请求与候选仍由原有宿主管理。
+    storage: Option<Client>,
+    pub(super) local_project: Option<Uuid>,
+    // 未获提交回执前的输入必须保留，与已经确认的投影分开。
+    creating_local: bool,
+    first_changed: bool,
+    edited: Option<Uuid>,
+    // 缓存已提交的列表投影。远端请求与候选仍由原有宿主管理。
     drafts: HashMap<String, String>,
     // 列表只显示本进程实际见过的回复摘要，不从文件名推断项目内容。
     summaries: HashMap<String, String>,
     expanded: bool,
     pub(super) from_conversation: bool,
+    changes: Option<context::Changes>,
+    latest: Option<(Uuid, Uuid, Uuid, String)>,
+    record_pending: bool,
     current: Option<String>,
     input: String,
     pending_text: Option<String>,
@@ -80,11 +100,74 @@ impl Phone {
             self.dismiss_sheet();
             return true;
         }
+        if self.local_project.is_some() {
+            if self.can_leave() {
+                self.edited = None;
+                self.local_project = None;
+                self.input.clear();
+            }
+            return true;
+        }
+        if self.creating_local {
+            return true;
+        }
         if self.composing && !self.creating {
             self.composing = false;
             return true;
         }
         false
+    }
+    pub(super) fn observe(&mut self, a: &crate::project::Snapshot, b: &crate::project::Snapshot) {
+        // 只有同项目、分支和场景的两次 Core 回读可比较，不把版本变化说成用户手改。
+        if a.project_id.is_none()
+            || a.project_id != b.project_id
+            || a.branch_id.is_none()
+            || a.branch_id != b.branch_id
+        {
+            if a.project_id != b.project_id {
+                self.latest = None;
+                self.record_pending = false;
+            }
+            self.changes = None;
+            return;
+        }
+        if a.head == b.head {
+            return;
+        }
+        self.changes = a
+            .selected
+            .as_ref()
+            .zip(b.selected.as_ref())
+            .and_then(|(before, after)| {
+                let key = before["id"]
+                    .as_str()
+                    .or_else(|| before["documentId"].as_str())?;
+                if after["id"]
+                    .as_str()
+                    .or_else(|| after["documentId"].as_str())
+                    != Some(key)
+                {
+                    return None;
+                }
+                context::compare(&before["body"], &after["body"])
+                    .ok()
+                    .filter(|v| v.total > 0)
+            });
+    }
+    // 原号查询已核验后才允许展示和保存。查询号本身不能作为一个新轮次。
+    pub(in crate::window) fn readback(
+        &mut self,
+        project: Uuid,
+        request: Uuid,
+        local: Uuid,
+        hash: String,
+    ) {
+        self.latest = Some((project, request, local, hash));
+        self.record_pending = true;
+    }
+    pub(in crate::window) fn submitting(&mut self) {
+        self.latest = None;
+        self.record_pending = false;
     }
     pub(super) fn received(&mut self, ok: bool, id: Option<&str>) {
         if self.creating {
@@ -110,6 +193,8 @@ impl Phone {
                 self.pending_text = None;
                 self.sheet = Sheet::None;
             }
+            // 前一个工程尚未保存的标记不能给后一个工程排写入。
+            self.edited = None;
             self.current = id.map(str::to_owned);
             self.input = id
                 .and_then(|key| self.drafts.remove(key))
@@ -365,7 +450,9 @@ fn input(
     } else {
         egui::TextEdit::singleline(value)
     };
+    // 即使全部输入四字节字符也不超出对话库单条 64 KiB 上限。
     let ed = ed
+        .char_limit(16_384)
         .desired_width(r.width())
         .font(font(if multi { 15. } else { 13. }, false))
         .desired_rows(1)
@@ -393,6 +480,8 @@ fn composer(
     draft: &mut String,
     new: bool,
     enabled: bool,
+    queue: bool,
+    editable: bool,
 ) -> (bool, bool) {
     card(ui, r, 16, BORDER);
     let line = r.bottom() - 71.;
@@ -402,14 +491,18 @@ fn composer(
         r.width() - 32.,
         (line - r.top() - if new { 20. } else { 21. }).max(27.),
     );
-    let output = input(
-        ui,
-        field,
-        "message",
-        draft,
-        t(c, if new { 10 } else { 20 }),
-        true,
-    );
+    let output = ui
+        .add_enabled_ui(editable, |ui| {
+            input(
+                ui,
+                field,
+                "message",
+                draft,
+                t(c, if new { 10 } else { 20 }),
+                true,
+            )
+        })
+        .inner;
     if output.has_focus() || !draft.is_empty() {
         ui.painter().rect_stroke(
             r,
@@ -427,7 +520,14 @@ fn composer(
     path(ui, p, &[[0., -7.], [0., 7.]], 1.6, MUTED);
     let can = enabled && !draft.trim().is_empty();
     let compact = !new && !can;
-    let sw = if compact { 80. } else { 97. };
+    let caption = if queue { flow(c, 0) } else { t(c, 18) };
+    let sw = if queue {
+        114.
+    } else if compact {
+        80.
+    } else {
+        97.
+    };
     let send = rect(r.right() - 16. - sw, line + 12., sw, 44.);
     let privacy = rect(
         r.left() + 14.,
@@ -462,12 +562,18 @@ fn composer(
         1.4,
         MUTED,
     );
+    if queue {
+        return (
+            hit(ui, privacy, "privacy", t(c, 17), true),
+            button(ui, send, "queue", caption, true, can),
+        );
+    }
     if compact {
         fill(ui, send, 9, Color32::from_rgb(237, 241, 246));
         center(
             ui,
             send,
-            t(c, 18),
+            caption,
             14.,
             false,
             Color32::from_rgb(99, 116, 139),
@@ -486,7 +592,7 @@ fn composer(
             },
             0.,
         )),
-        t(c, 18),
+        caption,
         14.,
         true,
         tint,
@@ -496,7 +602,7 @@ fn composer(
     path(ui, p, &[[-7., -1.], [0., -8.], [7., -1.]], 2., tint);
     (
         hit(ui, privacy, "privacy", t(c, 17), true),
-        hit(ui, send, "send", t(c, 18), can),
+        hit(ui, send, "send", caption, can),
     )
 }
 
