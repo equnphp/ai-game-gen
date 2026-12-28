@@ -1,4 +1,5 @@
 //! 第一人称战斗的机械哨兵和人物共用分区、拾取与枪口协议。
+mod blend_weights;
 mod human;
 // 最后一名人物倒地时也必须有完整的表现时间，不延长权威世界的生存期。
 pub(super) const SETTLE_TICKS: u64 = 29;

@@ -62,20 +62,26 @@ fn collect(
     for &i in indices {
         let slot = geometry.meshes[i].slot as usize;
         let obj = &scene.objects[slot];
-        let mesh = obj.shape.mesh()?;
-        let bounds = if scene.presentation.exploration && slot == 0 {
+        let bounds = if let Shape::Skinned {skin}=&obj.shape {
+            skin.bounds
+        } else if scene.presentation.exploration && slot == 0 {
             // 骨骼蒙皮每帧改变，基础几何的旧包围盒不能用于剔除。
-            crate::viewport::scene::mesh_bounds(mesh)
+            crate::viewport::scene::local_bounds(&obj.shape)
         } else {
             geometry.bounds[i]
         };
         if !near(&world_bounds(&obj.world, bounds), anchor) {
             continue;
         }
-        visited += mesh.indices.len() / 3;
+        // 先用不变的拓扑计费，预算不足时不必在 CPU 展开当前姿态。
+        visited += match &obj.shape {
+            Shape::Skinned { skin } => skin.bind.mesh.indices.len(),
+            _ => obj.shape.mesh()?.indices.len(),
+        } / 3;
         if visited > limit * 4 {
             return None;
         }
+        let mesh = obj.shape.mesh()?;
         let material = tag(scene, slot, obj);
         for t in mesh.triangles() {
             let p = if obj.world == Mat4::IDENTITY {
@@ -158,7 +164,9 @@ impl Cache {
             if matches!(obj.kind.as_str(), "view" | "view-light") {
                 continue;
             }
-            let fixed = if explore {
+            let fixed = if matches!(&obj.shape,Shape::Skinned{..}) {
+                false
+            } else if explore {
                 matches!(obj.kind.as_str(), "soil" | "foliage")
                     && matches!(&obj.shape, Shape::Shared { .. })
             } else {

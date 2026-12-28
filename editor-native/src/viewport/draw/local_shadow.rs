@@ -245,8 +245,8 @@ impl Shadows {
             if matches!(o.kind.as_str(), "view" | "view-light") {
                 continue;
             }
-            // 动态骨骼首槽的顶点会逐帧更新，不能用初始姿态裁剪。
-            let bounds = if scene.presentation.exploration && slot == 0 {
+            // 蒙皮实例用当前姿态包围盒；保留旧探索首槽的动态几何支持。
+            let bounds = if matches!(o.shape,scene::Shape::Skinned{..}) || (scene.presentation.exploration && slot == 0) {
                 scene::local_bounds(&o.shape)
             } else {
                 bounds

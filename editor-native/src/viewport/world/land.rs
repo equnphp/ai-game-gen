@@ -3,6 +3,7 @@ use super::super::{
     math::{Mat4, Quat},
     mesh::Mesh,
     scene::{DrawObject, Scene, Shape},
+    skinning::{Influence, SkinInstance},
 };
 use super::{
     data::{Spec, View},
@@ -41,6 +42,41 @@ fn object(mesh: Mesh, color: V) -> DrawObject {
             bounds,
         },
         color,
+        pickable: false,
+    }
+}
+fn walker_body() -> DrawObject {
+    // 跨区会重新生成绘制列表，常量绑定只创建一次，传入的是独立的姿态副本。
+    static BODY: std::sync::OnceLock<SkinInstance> = std::sync::OnceLock::new();
+    let skin = BODY
+        .get_or_init(|| {
+            let rig = crate::asset3d::skin::walker_rig();
+            let mesh = Mesh {
+                positions: rig.vertices.iter().map(|v| v.position).collect(),
+                normals: rig.vertices.iter().map(|v| v.normal).collect(),
+                indices: rig.indices.clone(),
+            };
+            let influences = rig
+                .vertices
+                .iter()
+                .map(|v| Influence {
+                    joints: v.joints.map(|j| u8::try_from(j).expect("骨架索引已校验")),
+                    weights: v.weights,
+                })
+                .collect();
+            SkinInstance::bind(mesh, influences, (0..rig.joints.len()).collect())
+                .expect("内置步行体绑定有效")
+        })
+        .clone();
+    DrawObject {
+        id: String::new(),
+        name: String::new(),
+        kind: "land".into(),
+        world: Mat4::IDENTITY,
+        shape: Shape::Skinned {
+            skin: Box::new(skin),
+        },
+        color: [0.96, 0.31, 0.12],
         pickable: false,
     }
 }
@@ -208,9 +244,7 @@ impl Landscape {
         let mut gem = Mesh::cone(6);
         gem.append(&Mesh::cone(6), &Mat4::scaling([1., -1., 1.]));
         // 首槽固定为角色；装备与收集物独立设色，收集后几何缓存不失效。
-        self.scene
-            .objects
-            .push(object(Mesh::box_mesh([1.; 3]), [0.96, 0.31, 0.12]));
+        self.scene.objects.push(walker_body());
         self.scene
             .objects
             .push(object(Mesh::box_mesh([0.45, 0.40, 0.44]), [1., 0.86, 0.54]));
@@ -271,16 +305,15 @@ impl Landscape {
         }
         let [x, z] = g.state.pos;
         let base = trs([x, y(&g.spec, x, z), z], g.state.heading, [1.; 3]);
-        let (positions, normals, indices) =
-            crate::asset3d::skin::walker(g.steps as f32 * 0.04, if g.moving { 1. } else { 0. });
         let items = &mut self.scene.objects;
-        items[0].shape = Shape::Solid {
-            mesh: Mesh {
-                positions,
-                normals,
-                indices,
-            },
-        };
+        if let Shape::Skinned { skin } = &mut items[0].shape
+            && let Ok(matrices) = crate::asset3d::skin::walker_palette(
+                g.steps as f32 * 0.04,
+                if g.moving { 1. } else { 0. },
+            )
+        {
+            skin.update(|j| Mat4(matrices[j]));
+        }
         items[0].world = base;
         for (i, off) in [[0., 1.55, 0.], [0., 1.54, 0.18], [0., 1.09, -0.19]]
             .into_iter()
@@ -378,6 +411,37 @@ mod tests {
         assert!(s.tiles.contains_key(&(0, 0)));
     }
     #[test]
+    fn walk_uses_one_binding_and_matches_full_cpu_deformation() {
+        let mut g = Sim::new(super::super::data::fixture(), Default::default()).unwrap();
+        let mut s = Landscape::default();
+        s.pose(&g);
+        let Shape::Skinned { skin } = &s.scene.objects[0].shape else {
+            panic!()
+        };
+        let bind = skin.bind.clone();
+        for step in 0..=50 {
+            g.steps = step;
+            g.moving = step != 0;
+            s.pose(&g);
+            let Shape::Skinned { skin } = &s.scene.objects[0].shape else {
+                panic!()
+            };
+            assert!(Arc::ptr_eq(&bind, &skin.bind));
+            let mesh = skin.mesh();
+            let (p, n, i) =
+                crate::asset3d::skin::walker(step as f32 * 0.04, if g.moving { 1. } else { 0. });
+            assert_eq!(mesh.indices, i);
+            for (a, b) in mesh
+                .positions
+                .iter()
+                .chain(&mesh.normals)
+                .zip(p.iter().chain(&n))
+            {
+                assert!((0..3).all(|d| (a[d] - b[d]).abs() < 0.00001));
+            }
+        }
+    }
+    #[test]
     fn adjacent_meshes_share_terrain_edges() {
         let spec = super::super::data::fixture();
         let a = tile(&spec, (-1, 0));
@@ -403,19 +467,39 @@ mod tests {
             let mut land = Landscape::default();
             land.pose(&game);
             assert_eq!(land.scene.presentation.lights.len(), 4);
-            assert!(land.scene.presentation.lights.iter().all(|light| light.3 < super::super::super::draw::MAX_SLOTS as usize));
+            assert!(
+                land.scene
+                    .presentation
+                    .lights
+                    .iter()
+                    .all(|light| light.3 < super::super::super::draw::MAX_SLOTS as usize)
+            );
             game.state.collected.extend([0, 1]);
             land.pose(&game);
             let lights = &land.scene.presentation.lights;
             assert_eq!(lights.len(), 4);
             let follow = *lights.last().unwrap();
             assert_eq!(follow.3, super::super::super::draw::MAX_SLOTS as usize);
-            assert_eq!(follow.0, [game.state.pos[0], y(&game.spec, game.state.pos[0], game.state.pos[1]) + 1.8, game.state.pos[1]]);
-            assert!(lights[..3].iter().all(|light| light.3 < super::super::super::draw::MAX_SLOTS as usize));
+            assert_eq!(
+                follow.0,
+                [
+                    game.state.pos[0],
+                    y(&game.spec, game.state.pos[0], game.state.pos[1]) + 1.8,
+                    game.state.pos[1]
+                ]
+            );
+            assert!(
+                lights[..3]
+                    .iter()
+                    .all(|light| light.3 < super::super::super::draw::MAX_SLOTS as usize)
+            );
             let original_goals = lights[..3].to_vec();
             game.state.pos = [1., 0.];
             land.pose(&game);
-            assert_eq!(&land.scene.presentation.lights[..3], original_goals.as_slice());
+            assert_eq!(
+                &land.scene.presentation.lights[..3],
+                original_goals.as_slice()
+            );
             assert_eq!(land.scene.presentation.lights[3].0[0], 1.);
             assert_eq!(land.scene.presentation.lights.len(), 4);
         }

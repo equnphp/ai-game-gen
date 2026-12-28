@@ -14,6 +14,7 @@ use eframe::egui::mutex::RwLock;
 use wgpu::util::DeviceExt;
 
 mod arena;
+mod skin;
 mod ray_bvh;
 mod ray_extent;
 mod ray_scene;
@@ -203,6 +204,7 @@ struct Draw {
 }
 
 struct Geometry {
+    skin: skin::Batch,
     key: u64,
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
@@ -381,6 +383,7 @@ pub(crate) struct Gpu {
     grid_vertices: u32,
     axis_x: wgpu::Buffer,
     axis_z: wgpu::Buffer,
+    kernel: skin::Kernel,
     geometry: Option<Geometry>,
 }
 
@@ -560,6 +563,7 @@ impl Gpu {
             grid_vertices,
             axis_x,
             axis_z,
+            kernel: skin::Kernel::default(),
             geometry: None,
         })
     }
@@ -609,7 +613,7 @@ impl Gpu {
 
     /// 场景几何只随文档版本、内容摘要和选中对象变化；相机变化不重建顶点缓冲。
     fn rebuild_geometry(&mut self, device: &wgpu::Device, scene: &Scene, key: u64) {
-        if self.geometry.as_ref().is_some_and(|geometry| geometry.key == key) {
+        if self.geometry.as_ref().is_some_and(|geometry| geometry.key == key && geometry.skin.matches(scene)) {
             return;
         }
         let mut positions: Vec<f32> = Vec::new();
@@ -617,11 +621,17 @@ impl Gpu {
         let mut lines: Vec<f32> = Vec::new();
         let mut meshes = Vec::new();
         let mut wires = Vec::new();
+        let mut regions = Vec::new();
         // 仅在本次几何重建内按实际网格引用去重，绝不把地址当跨帧资产身份。
         let mut shared = std::collections::HashMap::<*const super::mesh::Mesh, std::ops::Range<u32>>::new();
         for (slot, object) in scene.objects.iter().enumerate() {
             let slot = slot as u64;
-            if let Some(mesh) = object.shape.mesh() {
+            // 每个蒙皮实例持有独立输出段，不能按绑定网格指针去重。
+            let source=match &object.shape {
+                Shape::Skinned{skin}=>Some(&skin.bind.mesh),
+                other=>other.mesh(),
+            };
+            if let Some(mesh) = source {
                 let key = std::ptr::from_ref(mesh);
                 if let Some(range) = shared.get(&key) {
                     meshes.push(Draw { slot, range: range.clone() });
@@ -629,6 +639,9 @@ impl Gpu {
                 }
                 if mesh.is_valid() {
                     let base = (positions.len() / 6) as u32;
+                    if let Shape::Skinned{skin}=&object.shape{
+                        regions.push(skin::Region::new(slot as usize,base,skin));
+                    }
                     for (position, normal) in mesh.positions.iter().zip(&mesh.normals) {
                         positions.extend_from_slice(position);
                         positions.extend_from_slice(normal);
@@ -647,11 +660,16 @@ impl Gpu {
                 wires.push(Draw { slot, range: start..(lines.len() / 3) as u32 });
             }
         }
+        let mut usage=wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        if self.kernel.supports(device,&regions,positions.len() as u64 *4){usage|=wgpu::BufferUsages::STORAGE;}
+        #[cfg(test)]
+        {usage|=wgpu::BufferUsages::COPY_SRC;}
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("gamegen.viewport.mesh_vertices"),
             contents: &bytes_f32(&positions),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage,
         });
+        let skin=skin::Batch::new(device,&self.kernel,regions,&vertex);
         let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("gamegen.viewport.mesh_indices"),
             contents: &bytes_u32(&indices),
@@ -664,7 +682,7 @@ impl Gpu {
         });
         // 几何不变时仅变换包围盒，避免为每个灯面重新遍历全部顶点。
         let bounds = meshes.iter().map(|d| super::scene::local_bounds(&scene.objects[d.slot as usize].shape)).collect();
-        self.geometry = Some(Geometry { key, vertex, index, lines: line_buffer, meshes, bounds, wires });
+        self.geometry = Some(Geometry { skin, key, vertex, index, lines: line_buffer, meshes, bounds, wires });
     }
 
     /// 把一帧场景画进离屏纹理并在同一队列提交；返回实际提交的对象数与是否有对象因槽位上限被跳过。
@@ -704,6 +722,7 @@ impl Gpu {
         self.rebuild_geometry(device, scene, key);
         // 角色置首，固定拓扑只在跨块时上传索引。其余帧仅写入本次骨骼姿态的顶点段。
         if explore && let Some(geo)=&self.geometry
+            && !matches!(scene.objects.first().map(|o|&o.shape),Some(Shape::Skinned{..}))
             && let Some(body)=scene.objects.first().and_then(|o|o.shape.mesh()) {
             let mut vertices=Vec::with_capacity(body.positions.len()*6);
             for (p,n) in body.positions.iter().zip(&body.normals) {
@@ -788,7 +807,7 @@ impl Gpu {
             match &object.shape {
                 Shape::Solid { mesh } if mesh.is_valid() => handle_meshes.push(mesh, handle_base + index as u64),
                 Shape::Wire { lines } => handle_thick.push(lines, handle_base + index as u64),
-                Shape::Solid { .. } | Shape::Shared { .. } => {}
+                Shape::Solid { .. } | Shape::Shared { .. } | Shape::Skinned { .. } => {}
             }
         }
         let edge_buffer = edge_thick.upload(device, "gamegen.viewport.outline_edge");
@@ -815,7 +834,9 @@ impl Gpu {
         };
         queue.write_buffer(&self.frame_buffer, 0, &frame_bytes(line_width_px * 2.));
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gamegen.viewport.frame") });
-        if let Some(geo) = self.geometry.as_ref().filter(|g| !g.meshes.is_empty()) {
+        if let Some(geo) = self.geometry.as_mut().filter(|g| !g.meshes.is_empty()) {
+            // 同一提交中先蒙皮，再投影日光与点光阴影，最后执行颜色通道。
+            geo.skin.encode(&self.kernel,&mut encoder,queue,scene,&geo.vertex);
             let flashes = self.lighting.as_mut().map(|light| light.project(
                 &mut encoder, queue, scene, view_proj, eye, geo, &self.frame_bind_group, &self.object_bind_group, drawn,
                 self.stride, effects, scene.presentation.muzzle));

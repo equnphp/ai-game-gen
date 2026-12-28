@@ -98,6 +98,7 @@ impl BoundsCache {
             // 即使当前不可拾取也要缓存：战斗中的开关可随后发生变化。
             bounds: scene.objects.iter().map(|object| match &object.shape {
                 Shape::Solid { mesh } => Some(local_bounds(mesh)),
+                Shape::Skinned { .. } => None,
                 Shape::Shared { bounds, .. } => Some(*bounds),
                 Shape::Wire { .. } => None,
             }).collect(),
@@ -152,14 +153,17 @@ fn pick_impl<const SURFACE: bool>(scene: &Scene, ray: &Ray, mut budget: u64,
         if !object.pickable || skip == Some(object.id.as_str()) {
             continue;
         }
-        let Some(mesh) = object.shape.mesh() else { continue };
+        // 宽相位先用当前骨骼保守包围盒。只有射线真正进入时才在 CPU 展开这一部件。
         let local = match &object.shape {
             Shape::Shared { bounds, .. } => *bounds,
-            _ => cached.and_then(|bounds| bounds[index]).unwrap_or_else(|| local_bounds(mesh)),
+            Shape::Skinned { skin } => skin.bounds,
+            Shape::Solid { mesh } => cached.and_then(|bounds| bounds[index]).unwrap_or_else(|| local_bounds(mesh)),
+            Shape::Wire { .. } => continue,
         };
         if !intersects_box(ray, world_bounds(&object.world, local), far) {
             continue;
         }
+        let Some(mesh) = object.shape.mesh() else { continue };
         for triangle in mesh.triangles() {
             if budget == 0 {
                 return (PickOutcome::Limit, None);

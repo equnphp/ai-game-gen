@@ -13,6 +13,8 @@ use serde_json::Value;
 pub(crate) enum Shape {
     /// 不透明三角网格。
     Solid { mesh: Mesh },
+    /// 独立变形输出。共享绑定不意味着两个实例处于同一姿态。
+    Skinned { skin: Box<super::skinning::SkinInstance> },
     /// 实例只拥有变换，网格和局部包围盒不随动作或摄像机变化。
     Shared { mesh: std::sync::Arc<Mesh>, bounds: [[f32; 3]; 2] },
     /// 线框：触发区、模型占位或选区轮廓。
@@ -23,6 +25,7 @@ impl Shape {
     pub(super) fn mesh(&self) -> Option<&Mesh> {
         match self {
             Self::Solid { mesh } => Some(mesh),
+            Self::Skinned { skin } => Some(skin.mesh()),
             Self::Shared { mesh, .. } => Some(mesh.as_ref()),
             Self::Wire { .. } => None,
         }
@@ -220,6 +223,7 @@ fn lines_bounds(lines: &[[f32; 3]]) -> [[f32; 3]; 2] {
 pub(super) fn local_bounds(shape: &Shape) -> [[f32; 3]; 2] {
     match shape {
         Shape::Solid { mesh } => mesh_bounds(mesh),
+        Shape::Skinned { skin } => skin.bounds,
         Shape::Shared { bounds, .. } => *bounds,
         Shape::Wire { lines } => lines_bounds(lines),
     }

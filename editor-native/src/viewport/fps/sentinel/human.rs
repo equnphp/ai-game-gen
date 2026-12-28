@@ -1,10 +1,11 @@
 //! 独立的成年人物网格。仍使用战斗的 24 个分区槽，绘制、拾取、遮挡、枪口和受击共用变换。
-//! 关键截面以厘米定义，沿肢体轴扫掠；在出生时一次性转成米。每帧只更新刚体关节。
+//! 关键截面以厘米定义，沿肢体轴扫掠；在绑定时一次性转成米。角色共享绑定网格，动作和拾取缓存独立。
 use super::{
     Mesh, Outfit, Pose, Zone, around,
     math::{self, Mat4, Quat, add, scale, sub},
     scene, zone,
 };
+use crate::viewport::hem::{COUNT as HEM_COUNT, Hem};
 type V = [f32; 3];
 type Object = scene::DrawObject;
 const CHEST: V = [0., 1.20, 0.];
@@ -54,7 +55,7 @@ fn loft(m: &mut Mesh, p: V, rot: Quat, n: usize, rings: &[[f32; 5]]) {
     }
 }
 fn form(m: &mut Mesh, rings: &[[f32; 5]]) {
-    loft(m, [0.; 3], Quat::IDENTITY, 16, rings)
+    loft(m, [0.; 3], Quat::IDENTITY, HEM_COUNT, rings)
 }
 fn egg(m: &mut Mesh, p: V, size: V) {
     let [w, h, d] = size;
@@ -535,19 +536,91 @@ fn paint(outfit: Outfit, index: usize, gun: &str, tone: u8) -> V {
     }
 }
 
+// 相邻骨用同一角色绑定空间。只存部件真正触及的关节，刚性附件仍走原路径。
+fn shape(slot: usize, mesh: Mesh) -> scene::Shape {
+    use crate::viewport::skinning::{Influence, SkinInstance};
+    if slot == 0 {
+        // 战术衫前两圈依次为下摆和腰部锚点。上端跟胸，下端跟胯，衣摆骨只作用于自由边。
+        let hem = Hem::bind(
+            std::array::from_fn(|i| mesh.positions[i]),
+            std::array::from_fn(|i| mesh.positions[HEM_COUNT + i]),
+        )
+        .expect("内置衣摆绑定");
+        let influences = mesh
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if i < HEM_COUNT {
+                    Influence {
+                        joints: [(2 + i) as u8, 0, 0, 0],
+                        weights: [1., 0., 0., 0.],
+                    }
+                } else {
+                    let t = ease((p[1] + CHEST[1] - 0.95) / 0.17);
+                    Influence {
+                        joints: [0, 1, 0, 0],
+                        weights: [t, 1. - t, 0., 0.],
+                    }
+                }
+            })
+            .collect();
+        let mut skin = SkinInstance::bind(mesh, influences, (0..HEM_COUNT + 2).collect())
+            .expect("战术衫骨骼绑定");
+        skin.hem = Some(Box::new(hem));
+        return scene::Shape::Skinned {
+            skin: Box::new(skin),
+        };
+    }
+    if matches!(slot, 12 | 13) {
+        // 两个武器槽可在出生后按实例换装。
+        return scene::Shape::Solid { mesh };
+    }
+    if !matches!(slot,6..=11|14..=19) {
+        return scene::Shape::Shared {
+            bounds: scene::mesh_bounds(&mesh),
+            mesh: std::sync::Arc::new(mesh),
+        };
+    }
+    let mut bones = vec![slot];
+    let mut influences = Vec::with_capacity(mesh.positions.len());
+    for &p in &mesh.positions {
+        let (other, w) = super::blend_weights::influence(slot, p).unwrap_or((slot, 0.));
+        let second = bones.iter().position(|&j| j == other).unwrap_or_else(|| {
+            bones.push(other);
+            bones.len() - 1
+        });
+        influences.push(Influence {
+            joints: [0, second as u8, 0, 0],
+            weights: [1. - w, w, 0., 0.],
+        });
+    }
+    let skin = SkinInstance::bind(mesh, influences, bones).expect("内置人物绑定必须符合蒙皮限制");
+    scene::Shape::Skinned {
+        skin: Box::new(skin),
+    }
+}
+
+fn rest_shapes() -> &'static [scene::Shape; 24] {
+    static BIND: std::sync::OnceLock<[scene::Shape; 24]> = std::sync::OnceLock::new();
+    BIND.get_or_init(|| {
+        let mut meshes: [Mesh; 24] = Default::default();
+        uniform(&mut meshes);
+        let [skin, dark, eyes] = &mut meshes[3..6] else {
+            unreachable!()
+        };
+        face(skin, dark, eyes);
+        limbs(&mut meshes, 0);
+        limbs(&mut meshes, 1);
+        (meshes[12], meshes[13]) = rifle("sentinel-mp5");
+        std::array::from_fn(|i| shape(i, std::mem::take(&mut meshes[i])))
+    })
+}
+
 pub(super) fn spawn(scene: &mut scene::Scene, id: &str, outfit: Outfit) -> usize {
     let first = scene.objects.len();
-    let mut meshes: [Mesh; 24] = Default::default();
-    uniform(&mut meshes);
-    let [skin, dark, eyes] = &mut meshes[3..6] else {
-        unreachable!()
-    };
-    face(skin, dark, eyes);
-    limbs(&mut meshes, 0);
-    limbs(&mut meshes, 1);
-    (meshes[12], meshes[13]) = rifle("sentinel-mp5");
     let tone = id.bytes().last().unwrap_or(0);
-    for (i, mesh) in meshes.into_iter().enumerate() {
+    for (i, shape) in rest_shapes().iter().cloned().enumerate() {
         let kind = match i {
             3 | 8 | 9 => "sentinel-skin",
             13 => "sentinel-mp5",
@@ -560,7 +633,7 @@ pub(super) fn spawn(scene: &mut scene::Scene, id: &str, outfit: Outfit) -> usize
             color: paint(outfit, i, "sentinel-mp5", tone),
             world: Mat4::translation(if i == 0 { CHEST } else { [0.; 3] }),
             pickable: true,
-            shape: scene::Shape::Solid { mesh },
+            shape,
         });
     }
     first
@@ -879,18 +952,53 @@ pub(super) fn pose(objects: &mut [Object], s: Pose) {
     };
     let tone = objects[0].id.bytes().last().unwrap_or(0);
     let wood = furniture(&objects[13].kind);
+    // 槽 0 网格的局部原点是胸口，蒙皮参考骨必须用去掉这段偏移的上身。
+    let joints: [Mat4; 24] = std::array::from_fn(|i| match i {
+        0 => upper,
+        1 => body.belt,
+        3..=5 => head,
+        6..=11 => arms[i - 6],
+        12 | 13 => weapon,
+        14..=19 => body.legs[i - 14],
+        20 | 21 => body.legs[2 + i % 2],
+        _ => upper,
+    });
     for (i, o) in objects.iter_mut().enumerate() {
-        let joint = match i {
-            0 => upper * Mat4::translation(CHEST),
-            1 => body.belt,
-            3..=5 => head,
-            6..=11 => arms[i - 6],
-            12 | 13 => weapon,
-            14..=19 => body.legs[i - 14],
-            20 | 21 => body.legs[2 + i % 2],
-            _ => upper,
+        let joint = joints[i];
+        if let scene::Shape::Skinned { skin } = &mut o.shape {
+            if i == 0 {
+                // 衣摆骨以胸口为绑定原点，物理解算参考系随腰带移动；上衣不带动枪、护甲或骨架。
+                let chest = Mat4::translation(CHEST);
+                let waist = body.belt * chest;
+                if let Some(inverse) = (upper * chest).inverse()
+                    && let Some(hem) = skin.hem.as_mut()
+                    && let Some(drape) = hem.step(s.tick, root * waist)
+                {
+                    let rel = inverse * waist;
+                    let ok = skin.update(|j| match j {
+                        0 => Mat4::IDENTITY,
+                        1 => rel,
+                        _ => rel * drape[j - 2],
+                    });
+                    debug_assert!(ok, "衣摆矩阵必须有效");
+                }
+            } else if let Some(inverse) = joint.inverse() {
+                // 主骨保持单位阵，局部形变只来自邻骨，不能重复乘角色位移和朝向。
+                let ok = skin.update(|j| {
+                    if j == i {
+                        Mat4::IDENTITY
+                    } else {
+                        inverse * joints[j]
+                    }
+                });
+                debug_assert!(ok, "人体关节不得退化");
+            }
+        }
+        o.world = if i == 0 {
+            root * joint * Mat4::translation(CHEST)
+        } else {
+            root * joint
         };
-        o.world = root * joint;
         o.pickable = s.down_at.is_none();
         let base = if i == 12 {
             wood
@@ -945,15 +1053,72 @@ mod tests {
                 assert_eq!(object.id, "human");
                 assert!(zone(index).is_some() && object.pickable && object.world.is_finite());
                 assert_ne!(object.kind, "sentinel-light");
-                let scene::Shape::Solid { mesh } = &object.shape else {
-                    panic!("演员部件必须可拾取")
-                };
+                let mesh = object.shape.mesh().expect("演员部件必须可拾取");
                 assert!(mesh.is_valid() && !mesh.indices.is_empty());
                 count += mesh.indices.len() / 3;
             }
             assert!(count < 16000);
             assert_eq!(scene.objects[0].world.transform_point([0.; 3]), CHEST);
         }
+    }
+
+    #[test]
+    fn waist_motion_changes_shirt_without_deforming_armor() {
+        let mut scene = scene::Scene::default();
+        let outfit = Outfit::read(&json!({"outfit":"human_urban"}));
+        let first = spawn(&mut scene, "one", outfit);
+        let mut s = state(outfit);
+        s.tick = 0;
+        super::super::pose(&mut scene, first, s);
+        let armor = scene.objects[2].shape.mesh().unwrap().clone();
+        let shirt = scene.objects[0].shape.mesh().unwrap().clone();
+        s.tick = 1;
+        s.at[0] += 0.024;
+        s.player[0] += 0.024;
+        super::super::pose(&mut scene, first, s);
+        let next = scene.objects[0].shape.mesh().unwrap().clone();
+        assert!(
+            next.positions[..HEM_COUNT]
+                .iter()
+                .zip(&shirt.positions)
+                .any(|(&a, &b)| math::length(sub(a, b)) > 0.005)
+        );
+        assert_eq!(scene.objects[2].shape.mesh().unwrap(), &armor);
+        super::super::pose(&mut scene, first, s);
+        assert_eq!(scene.objects[0].shape.mesh().unwrap(), &next);
+    }
+    #[test]
+    fn same_bindings_keep_separate_poses_and_pick_vertices() {
+        use std::sync::Arc;
+        let mut scene = scene::Scene::default();
+        let outfit = Outfit::read(&json!({"outfit":"human_urban"}));
+        let first = spawn(&mut scene, "one", outfit);
+        let other = spawn(&mut scene, "two", outfit);
+        let rest = scene.objects[other + 7].shape.mesh().unwrap().clone();
+        let mut aim = state(outfit);
+        aim.throwing = 0.5;
+        super::super::pose(&mut scene, first, aim);
+        let mut shared_slots = 0;
+        for i in 0..24 {
+            let (a, b) = (
+                &scene.objects[first + i].shape,
+                &scene.objects[other + i].shape,
+            );
+            match (a, b) {
+                (scene::Shape::Skinned { skin: a }, scene::Shape::Skinned { skin: b }) => {
+                    assert!(Arc::ptr_eq(&a.bind, &b.bind));
+                    shared_slots += 1;
+                }
+                (scene::Shape::Shared { mesh: a, .. }, scene::Shape::Shared { mesh: b, .. }) => {
+                    assert!(Arc::ptr_eq(a, b));
+                    shared_slots += 1;
+                }
+                _ => assert!(matches!(i, 12 | 13)),
+            }
+        }
+        assert_eq!(shared_slots, 22);
+        assert_eq!(scene.objects[other + 7].shape.mesh().unwrap(), &rest);
+        assert_ne!(scene.objects[first + 7].shape.mesh().unwrap(), &rest);
     }
 
     #[test]
@@ -974,9 +1139,7 @@ mod tests {
             super::super::pose(&mut scene, first, s);
             let mut low = f32::INFINITY;
             for boot in &scene.objects[18..=19] {
-                let scene::Shape::Solid { mesh } = &boot.shape else {
-                    unreachable!()
-                };
+                let mesh = boot.shape.mesh().expect("鞋底必须可检查");
                 for &p in &mesh.positions {
                     low = low.min(boot.world.transform_point(p)[1]);
                 }

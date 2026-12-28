@@ -20,6 +20,8 @@ pub(crate) use math::Quat;
 mod mesh;
 mod pick;
 mod scene;
+mod skinning;
+mod hem;
 mod presentation;
 #[cfg(any(target_os = "android", test))]
 pub(crate) use presentation::SharedPart;

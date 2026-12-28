@@ -1,5 +1,7 @@
-//! 有界的 CPU 骨骼动画与蒙皮；矩阵列主序，变换与顶点均为模型空间。
+//! 有界的骨骼动画、渲染矩阵表与 CPU 参考蒙皮；矩阵列主序，变换与顶点均为模型空间。
 use std::sync::OnceLock;
+#[path = "pose_layer.rs"]
+mod pose_layer;
 
 pub(crate) type Vec3 = [f32; 3];
 pub(crate) type Matrix = [f32; 16];
@@ -336,12 +338,8 @@ impl Skin {
         Ok(out)
     }
 
-    /// 使用局部姿态和逆绑定进行四影响线性蒙皮；法线经各骨逆转置后归一化。
-    pub(crate) fn deform_pose(
-        &self,
-        local: &[Transform],
-    ) -> Result<(Vec<Vec3>, Vec<Vec3>), &'static str> {
-        self.validate()?;
+    // 仅供通过完整绑定验证的骨架使用，不在每帧遍历静态顶点。
+    fn palette_validated(&self, local: &[Transform]) -> Result<Vec<Matrix>, &'static str> {
         if local.len() != self.joints.len() {
             return Err("SKIN_POSE");
         }
@@ -371,12 +369,28 @@ impl Skin {
             }
         }
         let mut matrices = Vec::with_capacity(self.joints.len());
-        let mut normals = Vec::with_capacity(self.joints.len());
         for (i, j) in self.joints.iter().enumerate() {
             let m = mul(world[i].ok_or("SKIN_CYCLE")?, j.inverse_bind);
-            normals.push(normal_matrix(m)?);
+            if !finite(&m) {
+                return Err("SKIN_TRANSFORM");
+            }
             matrices.push(m);
         }
+        Ok(matrices)
+    }
+
+    /// 使用局部姿态和逆绑定进行四影响线性蒙皮；法线经各骨逆转置后归一化。
+    pub(crate) fn deform_pose(
+        &self,
+        local: &[Transform],
+    ) -> Result<(Vec<Vec3>, Vec<Vec3>), &'static str> {
+        self.validate()?;
+        let matrices = self.palette_validated(local)?;
+        let normals = matrices
+            .iter()
+            .copied()
+            .map(normal_matrix)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut positions = Vec::new();
         let mut result_normals = Vec::new();
         positions
@@ -578,25 +592,76 @@ fn walker_skin() -> Skin {
     skin
 }
 
-/// 原创步行演示：返回相对原点的网格，朝 +Z，脚底始终对齐地面。
-pub(crate) fn walker(seconds: f32, stride: f32) -> (Vec<Vec3>, Vec<Vec3>, Vec<u32>) {
-    if !seconds.is_finite() || !stride.is_finite() {
-        return (Vec::new(), Vec::new(), Vec::new());
-    }
+pub(crate) fn walker_rig() -> &'static Skin {
     static RIG: OnceLock<Skin> = OnceLock::new();
-    let rig = RIG.get_or_init(walker_skin);
-    let mut pose: Vec<_> = rig.joints.iter().map(|j| j.rest).collect();
+    RIG.get_or_init(|| {
+        let rig = walker_skin();
+        rig.validate().expect("内置步行骨架应满足资源约束");
+        rig
+    })
+}
+
+fn walker_pose(seconds: f32, stride: f32) -> Result<Vec<Transform>, &'static str> {
+    if !seconds.is_finite() || !stride.is_finite() {
+        return Err("SKIN_POSE");
+    }
+    let mut pose: Vec<_> = walker_rig().joints.iter().map(|j| j.rest).collect();
     let amount = stride.clamp(0., 1.);
     let phase = seconds.rem_euclid(2.) * std::f32::consts::PI;
-    let swing = phase.sin() * 0.48 * amount;
-    pose[7].rotation = axis_x(swing);
-    pose[9].rotation = axis_x(-swing);
+    let swing = phase.sin() * 0.48;
+    pose[7].rotation = axis_x(swing * amount);
+    pose[9].rotation = axis_x(-swing * amount);
     pose[8].rotation = axis_x(-0.5 * phase.sin().max(0.) * amount);
     pose[10].rotation = axis_x(-0.5 * (-phase.sin()).max(0.) * amount);
-    pose[3].rotation = axis_x(-swing * 0.75);
-    pose[5].rotation = axis_x(swing * 0.75);
-    pose[4].rotation = axis_x(-0.12 * amount);
-    pose[6].rotation = axis_x(-0.12 * amount);
+    // 手臂单独成层，抬手或收臂时不会把下肢拉回站姿。
+    let mut arms = pose.clone();
+    arms[3].rotation = axis_x(-swing * 0.75);
+    arms[5].rotation = axis_x(swing * 0.75);
+    arms[4].rotation = axis_x(-0.12);
+    arms[6].rotation = axis_x(-0.12);
+    pose_layer::blend(
+        &pose,
+        &arms,
+        &[0., 0., 0., 1., 1., 1., 1., 0., 0., 0., 0.],
+        amount,
+    )
+}
+
+pub(crate) fn walker_palette(seconds: f32, stride: f32) -> Result<Vec<Matrix>, &'static str> {
+    let rig = walker_rig();
+    let mut matrices = rig.palette_validated(&walker_pose(seconds, stride)?)?;
+    // 内置步行体的脚底环完全绑定小腿。只计算足底接触点，不复制全身网格和索引。
+    static SOLES: OnceLock<Vec<(usize, Vec3)>> = OnceLock::new();
+    let soles = SOLES.get_or_init(|| {
+        rig.vertices
+            .iter()
+            .filter(|v| v.position[1] == 0.)
+            .map(|v| {
+                debug_assert_eq!(v.weights, [0., 1., 0., 0.]);
+                (v.joints[1], v.position)
+            })
+            .collect()
+    });
+    let floor = soles
+        .iter()
+        .map(|&(j, p)| point(matrices[j], p)[1])
+        .fold(f32::INFINITY, f32::min);
+    if !floor.is_finite() {
+        return Err("SKIN_POSE");
+    }
+    for m in &mut matrices {
+        m[13] -= floor;
+    }
+    Ok(matrices)
+}
+
+/// CPU 参考路径扫描全部顶点，独立验证脚底接触和法线。
+#[cfg(test)]
+pub(crate) fn walker(seconds: f32, stride: f32) -> (Vec<Vec3>, Vec<Vec3>, Vec<u32>) {
+    let rig = walker_rig();
+    let Ok(pose) = walker_pose(seconds, stride) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
     match rig.deform_pose(&pose) {
         Ok((mut positions, normals)) => {
             let floor = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
