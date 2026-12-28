@@ -14,6 +14,7 @@ param(
     [string]$ApkAssembler,
     [string]$ApkExportSchema,
     [switch]$FpsPlayer,
+    [string]$OpenCodeCli,
     [string]$OpenCodeComponent,
     [string]$OpenCodeInstallationSha256
 )
@@ -104,6 +105,10 @@ $openCode = @()
 if ($OpenCodeComponent) {
     if (-not $OpenCodeInstallationSha256) { throw 'OpenCodeComponent requires OpenCodeInstallationSha256.' }
     $openCode = @('--opencode-component', $OpenCodeComponent, '--opencode-installation-sha256', $OpenCodeInstallationSha256)
+}
+if ($OpenCodeCli) {
+    if (-not $OpenCodeComponent) { throw 'OpenCodeCli requires bundled OpenCode worker.' }
+    $openCode += @('--opencode-cli', $OpenCodeCli)
 }
 & $Python -B $inputTool stage --native $NativeDir --rust $RustLibrary --libcxx $libcxx --output $stage @apkExport @openCode
 if ($LASTEXITCODE -ne 0) { throw "Input staging failed (exit $LASTEXITCODE)." }

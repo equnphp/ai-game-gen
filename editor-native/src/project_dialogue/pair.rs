@@ -1,4 +1,4 @@
-//! 配对调试通道。只在本机私有目录交换数据，凭据由配对电脑上的官方客户端保管。
+//! 手机对话按原请求核对本机回执；保留旧格式用于读取已保存历史。
 use super::{Item, reply};
 use crate::job_store::{Result, digest, need, now, uuid_text};
 use serde::{Deserialize, Serialize};
@@ -143,15 +143,29 @@ fn limit() -> Value {
 fn files(projects: &Path) -> Result<&Path> {
     projects.parent().ok_or_else(|| OFF.into())
 }
-pub(crate) fn offer(projects: &Path) -> Result<Offer> {
-    let item: Offer = read_private(&files(projects)?.join("dialogue.offer"), 4096)?;
-    item.check(now())?;
-    Ok(item)
+const LOCAL: &str = "gg-project-dialogue-android/1";
+fn process_id() -> Uuid {
+    static ID: std::sync::OnceLock<Uuid> = std::sync::OnceLock::new();
+    *ID.get_or_init(Uuid::new_v4)
+}
+pub(crate) fn offer(_projects: &Path) -> Result<Offer> {
+    // 每次预览产生全新本机授权范围，不查看旧电脑邀请文件。
+    Ok(Offer {
+        schema: LOCAL.into(),
+        offer_id: Uuid::new_v4(),
+        challenge: Uuid::new_v4(),
+        peer_id: process_id(),
+        model: MODEL.into(),
+        task_hash: digest(TASK.as_bytes()),
+        reply_schema_hash: reply::SCHEMA_HASH.into(),
+        expires_at_unix_ms: now() + 480000,
+    })
 }
 impl Offer {
     fn check(&self, time: i64) -> Result<()> {
         need(
-            self.schema == PROTO
+            self.schema == LOCAL
+                && self.peer_id == process_id()
                 && self.model == MODEL
                 && self.reply_schema_hash == reply::SCHEMA_HASH
                 && self.task_hash == digest(TASK.as_bytes())
@@ -166,7 +180,7 @@ impl Offer {
         )
     }
 }
-pub(super) fn safe(text: &str) -> Result<()> {
+pub(crate) fn safe(text: &str) -> Result<()> {
     let lower = text.to_ascii_lowercase();
     need(
         !text.trim().is_empty()
@@ -326,7 +340,7 @@ impl Plan {
         let wire = wire(item, input, include, earlier)?;
         let request = Uuid::new_v4();
         let call = Uuid::new_v4();
-        let scope = json!({"purpose":"authoring","model":MODEL,"outbound":wire,"channel":"pairedDesktop","excludes":["assets","attachments","screenshots","structure"]});
+        let scope = json!({"purpose":"authoring","model":MODEL,"outbound":wire,"channel":"androidOpenCode","excludes":["assets","attachments","screenshots","structure"]});
         let plan = json!({"schema":"gg-project-dialogue-plan/1","planId":Uuid::new_v4(),"projectId":item.project,"conversationId":item.conversation,
             "turnId":Uuid::new_v4(),"stageId":Uuid::new_v4(),"startRequestId":request,"modelCallId":call,
             "contextHash":hash(&json!([item.conversation,item.version,item.pair.last_id,&basis,&wire])),"baseHash":hash(&basis),
@@ -353,7 +367,7 @@ impl Plan {
     pub fn input(&self) -> &str {
         self.wire["input"].as_str().unwrap_or_default()
     }
-    pub fn check(&self, item: &Item, basis: &Value, projects: &Path) -> Result<()> {
+    pub fn check(&self, item: &Item, basis: &Value, _projects: &Path) -> Result<()> {
         need(
             self.project == item.project
                 && self.conversation == item.conversation
@@ -364,7 +378,7 @@ impl Plan {
             "SCOPE_CHANGED",
         )?;
         need(
-            self.offer == offer(projects)?
+            self.offer.check(now()).is_ok()
                 && now() + 85000 < self.plan["expiresAtUnixMs"].as_i64().unwrap_or_default(),
             EXPIRED,
         )?;
@@ -388,32 +402,96 @@ impl Plan {
     fn dir(&self, projects: &Path) -> Result<PathBuf> {
         Ok(files(projects)?.join(format!("dialogue-{}", self.offer.offer_id)))
     }
-    pub fn publish(&self, projects: &Path) -> Result<()> {
-        // 只在本机授权和原号事务落盘后执行一次。新建独占目录，绝不覆盖已有启动号。
-        need(
-            self.offer == offer(projects)?
-                && now() + 85000 < self.plan["expiresAtUnixMs"].as_i64().unwrap_or_default(),
-            EXPIRED,
-        )?;
-        let path = self.dir(projects)?;
-        let request = json!({"schema":PROTO,"offerId":self.offer.offer_id,"challenge":self.offer.challenge,
-          "startRequestId":self.request,"modelCallId":self.call,"planHash":hash(&self.plan),"payloadHash":hash(&self.wire),
-          "taskHash":self.offer.task_hash,"replySchemaHash":reply::SCHEMA_HASH,"limit":limit(),"expiresAtUnixMs":self.plan["expiresAtUnixMs"],"wire":self.wire});
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|_| OFF)?;
-        let tmp = path.join("start.pending");
+    fn publish_file(dir: &Path, name: &str, body: &Value) -> Result<()> {
+        let tmp = dir.join(format!("{name}.pending"));
         let mut f = fs::OpenOptions::new()
             .mode(0o600)
             .write(true)
             .create_new(true)
             .open(&tmp)
             .map_err(|_| OFF)?;
-        f.write_all(request.to_string().as_bytes())
+        f.write_all(body.to_string().as_bytes())
             .and_then(|_| f.sync_all())
-            .and_then(|_| fs::rename(tmp, path.join("start.json")))
+            .and_then(|_| fs::rename(tmp, dir.join(format!("{name}.json"))))
             .map_err(|_| OFF.to_owned())
+    }
+    pub fn publish(&self, projects: &Path) -> Result<()> {
+        // 消费本机刚提交的授权，不生成电脑可认领的 start.json。旧版仅能回读。
+        self.offer.check(now())?;
+        let dir = self.dir(projects)?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| OFF)?;
+        let base = json!({"offerId":self.offer.offer_id,"challenge":self.offer.challenge,"peerId":self.offer.peer_id,
+            "startRequestId":self.request,"modelCallId":self.call,"taskId":Uuid::new_v4(),
+            "planHash":hash(&self.plan),"payloadHash":hash(&self.wire)});
+        let mut receipt = base.clone();
+        receipt["schema"] = json!(PROTO);
+        receipt["status"] = json!("accepted");
+        Self::publish_file(&dir, "receipt", &receipt)?;
+        let p = self.clone();
+        let root = projects.to_owned();
+        let dir2 = dir.clone();
+        let mut error = receipt.clone();
+        if std::thread::Builder::new()
+            .name("gg-phone-turn".into())
+            .spawn(move || {
+                let mut progress = base;
+                progress["schema"] = json!("gg-project-dialogue-progress/1");
+                progress["phase"] = json!("streaming");
+                let mut seq = 0u64;
+                let prompt = format!("{} {}", TASK.trim(), p.wire);
+                let result = crate::opencode_agent::android::mobile_cli::run(
+                    p.request,
+                    &prompt,
+                    || p.stopping(&root),
+                    |text| {
+                        seq += 1;
+                        progress["seq"] = json!(seq);
+                        progress["text"] = json!(text);
+                        let _ = Self::publish_file(&dir2, "progress", &progress);
+                    },
+                );
+                let status = match result {
+                    Ok(r) => {
+                        for key in ["providerId", "inputTokens", "outputTokens"] {
+                            receipt[key] = r[key].clone();
+                        }
+                        let raw = r["proposalJson"].as_str().unwrap_or_default().trim();
+                        let raw = raw
+                            .strip_prefix("```json")
+                            .or_else(|| raw.strip_prefix("```"))
+                            .and_then(|s| s.strip_suffix("```"))
+                            .unwrap_or(raw)
+                            .trim();
+                        if let Ok(body) = reply::parse(raw, &[])
+                            && safe(&body.to_string()).is_ok()
+                        {
+                            receipt["reply"] = json!(raw);
+                            receipt["resultHash"] = json!(digest(raw.as_bytes()));
+                            "succeeded"
+                        } else {
+                            "failed"
+                        }
+                    }
+                    Err(e) if e == crate::opencode_agent::android::mobile_cli::STOPPED => {
+                        "cancelled"
+                    }
+                    Err(e) if e == "OPENCODE_MODEL_UNAVAILABLE" => "failed",
+                    Err(_) => "unknown",
+                };
+                receipt["status"] = json!(status);
+                if Self::publish_file(&dir2, "receipt", &receipt).is_ok() {
+                    let _ = fs::remove_file(dir2.join("progress.json"));
+                }
+            })
+            .is_err()
+        {
+            error["status"] = json!("failed");
+            Self::publish_file(&dir, "receipt", &error)?;
+        }
+        Ok(())
     }
     // 只允许读取原任务的正文投影。进度不写历史，不参与方案采用。
     pub fn progress(&self, projects: &Path, receipt: &Receipt) -> Result<Progress> {
@@ -467,8 +545,15 @@ impl Plan {
     pub fn read(&self, projects: &Path) -> Result<Receipt> {
         let dir = self.dir(projects)?;
         need(fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()), OFF)?;
-        let r: Receipt = read_private(&dir.join("receipt.json"), 262144)?;
+        let mut r: Receipt = read_private(&dir.join("receipt.json"), 262144)?;
         r.check(self)?;
+        // 重启后已没有该代进程可供查询，不能重发，也不能把它当成成功。
+        if self.offer.schema == LOCAL
+            && self.offer.peer_id != process_id()
+            && r.status == "accepted"
+        {
+            r.status = "unknown".into();
+        }
         need(r.status != "cancelled" || self.stopping(projects), BAD)?;
         Ok(r)
     }
@@ -621,10 +706,10 @@ mod pair_tests {
     }
     fn offer() -> Offer {
         Offer {
-            schema: PROTO.into(),
+            schema: LOCAL.into(),
             offer_id: Uuid::new_v4(),
             challenge: Uuid::new_v4(),
-            peer_id: Uuid::new_v4(),
+            peer_id: process_id(),
             model: MODEL.into(),
             task_hash: digest(TASK.as_bytes()),
             reply_schema_hash: reply::SCHEMA_HASH.into(),

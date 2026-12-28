@@ -5,7 +5,7 @@ use crate::{
     opencode_session::{ops_requested, system_task},
 };
 use serde_json::json;
-use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::path::Path;
 use uuid::Uuid;
 pub const TASK: &str = include_str!("playable.txt");
 pub fn schema() -> String {
@@ -108,25 +108,9 @@ pub fn preflight(projects: &Path, project: Uuid, message: &str) -> Result<()> {
     pair::safe(message)?;
     let prompt = format!("{message}。{}", instructions(message));
     need(prompt.len() <= 4096, "DIALOGUE_SIZE")?;
-    let offer = pair::offer(projects)?;
-    let raw = digest(prompt.as_bytes());
-    let ops = ops_requested(message);
-    let binding = if ops {
-        digest(format!("{}\n{raw}", crate::opencode_session::OPS_SCHEMA).as_bytes())
-    } else {
-        digest(format!("{}\n{raw}", schema()).as_bytes())
-    };
-    let data = json!({"schema":"gg-dialogue-playable/1","offer":offer,"project":project,"task":if ops{"ops"}else{"range"},"promptHash":binding});
-    let dir = projects.parent().ok_or("DIALOGUE_UNAVAILABLE")?;
-    let tmp = dir.join(format!("dialogue-{}.pending", offer.offer_id));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|_| "DIALOGUE_UNAVAILABLE")?;
-    file.write_all(data.to_string().as_bytes())
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::rename(tmp, dir.join(format!("dialogue-{}.game", offer.offer_id))))
-        .map_err(|_| "DIALOGUE_UNAVAILABLE".into())
+    // 预览阶段不创建任何进程、网络请求或配对文件。确认后由机内任务绑定项目快照。
+    need(
+        projects.is_dir() && !project.is_nil(),
+        "DIALOGUE_UNAVAILABLE",
+    )
 }

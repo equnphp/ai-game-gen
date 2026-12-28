@@ -18,11 +18,13 @@ use crate::{
 use serde_json::{Value, json};
 #[path = "android_turns.rs"]
 mod turns;
-#[path = "desktop_range.rs"]
-mod desktop_range;
+#[path = "mobile_cli.rs"]
+pub(crate) mod mobile_cli;
+#[path = "embedded_range.rs"]
+mod embedded_range;
 #[path = "mobile_range.rs"]
 mod mobile_range;
-pub(crate) use desktop_range::{desktop_offer,paired,last_range};
+pub(crate) use embedded_range::{check_prompt,last_range};
 #[path = "android_chat.rs"]
 mod chat;
 pub use chat::approved_limit;
@@ -198,8 +200,8 @@ impl AgentHost for AndroidAgentHost {
                     "ok":true,"data":{"revision":receipt.revision,"profileId":receipt.profile_id,
                         "profileHash":receipt.profile_hash}}))
             }
-            Method::DesktopRange { local_session_id, text, branch, revision, snapshot, catalog } =>
-                self.range_request(request,*local_session_id,text,branch,revision,snapshot,catalog),
+            Method::AndroidRange { local_session_id, text, branch, revision, snapshot, catalog } =>
+                self.embedded_range(request,*local_session_id,text,branch,revision,snapshot,catalog),
             Method::CreateSession { local_session_id } => {
                 let mut session = self.enable_session(&request.request_id.to_string(), &local_session_id.to_string())
                     .map_err(Failure::not_submitted)?;

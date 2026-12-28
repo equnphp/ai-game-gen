@@ -518,6 +518,17 @@ def stage(args):
                 files[OPENCODE_TURN_INSTALLATION] = {
                     "bytes": len(extension), "sha256": "sha256:" + hashlib.sha256(extension).hexdigest()
                 }
+        cli = getattr(args, "opencode_cli", None)
+        if cli is not None:
+            for name in CLI_FILES:
+                src = cli / ("package/bin/opencode" if name == "libgg_oc.so" else name)
+                if not src.is_file() or src.is_symlink():
+                    raise ValueError("Android OpenCode 文件缺失")
+                dest = lib / name
+                shutil.copyfile(src, dest)
+                with dest.open("rb") as stream:
+                    files[f"{APK_ABI_PATH}/{name}"] = digest(stream)
+            verify_cli_set(files)
         (staging / "staged-inputs.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         staging.rename(args.output)
 
@@ -611,10 +622,28 @@ def check_opencode_apk_assets(apk, expected):
         raise ValueError("APK 缺少登记的 OpenCode 原生运行物")
 
 
+# 固定原版 OpenCode 1.17.13 和同架构运行库，不改 ELF，也不复制配置或用户凭据。
+# 来源 npm opencode-linux-arm64-musl、Alpine 3.22 main aarch64。
+CLI_FILES = {
+    "libgg_oc.so": "342e62078d200df2f055ac2fd21f792ef320d26c1cc725b02c4966003ca3ad25",
+    "libgg_musl.so": "42fb025bc758b76e60e7b3b0fcdcfab93b6ba1694b363244c2e8e6f51847e28c",
+    "libgg_libgcc.so": "2d945d6ce360769b41fbffc652c2440014bbd69416f13fe206fbac19d32c9431",
+    "libgg_libstdcpp.so": "85f2cd6db79578ab58be4d12b7df7482ebc003a37496c7544956d9157f8a2b3f",
+}
+
+
+def verify_cli_set(files):
+    expected = {f"{APK_ABI_PATH}/{name}": "sha256:" + sha for name, sha in CLI_FILES.items()}
+    if any(name in files for name in expected):
+        if OPENCODE_BUN_PATH not in files or any(files.get(name, {}).get("sha256") != sha for name, sha in expected.items()):
+            raise ValueError("Android OpenCode 缺件或与官方运行文件不符")
+
+
 def read_apk(args):
     # 读回五份库和清单，防止 AGP 默认 strip 或依赖引入额外 ABI。
     receipt = _unique_json((args.stage / "staged-inputs.json").read_bytes())
     expected = receipt["files"]
+    verify_cli_set(expected)
     check_libcxx_digest(expected[f"{APK_ABI_PATH}/{LIBCXX_NAME}"])
     with ZipFile(args.apk) as apk:
         check_opencode_apk_assets(apk, {**expected,
@@ -685,6 +714,7 @@ def main():
     stage_parser.add_argument("--apk-export-generation", type=Path)
     stage_parser.add_argument("--apk-assembler", type=Path)
     stage_parser.add_argument("--apk-export-schema", type=Path)
+    stage_parser.add_argument("--opencode-cli", type=Path)
     stage_parser.add_argument("--opencode-component", type=Path)
     stage_parser.add_argument("--opencode-installation-sha256")
     stage_parser.set_defaults(run=stage)

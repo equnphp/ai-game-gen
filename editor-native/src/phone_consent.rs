@@ -23,7 +23,7 @@ pub(super) fn consent_lock(ui: &Ui, p: Pos2) {
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Route {
-    Desktop,
+    Embedded,
     Invalid,
     Unconfirmed,
 }
@@ -33,24 +33,10 @@ impl Editor {
         if message.trim().is_empty() {
             return Route::Unconfirmed;
         }
-        let Some(project) = self
-            .view
-            .project_id
-            .as_deref()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        else {
-            return Route::Unconfirmed;
-        };
-        // 与 start_opencode_turn 保持同一分流条件。手机直连不能显示为电脑套餐。
-        if !crate::motion_snapshot::recipe::requested(message)
-            && matches!(&self.opencode_capabilities,Some(Ok(v)) if v.runtime_ready&&v.model_ready)
-        {
-            return Route::Unconfirmed;
-        }
-        match crate::opencode_agent::android::desktop_offer(&self.projects_root, project, message) {
-            Ok(true) => Route::Desktop,
-            Ok(false) => Route::Unconfirmed,
-            Err(_) => Route::Invalid,
+        if crate::opencode_agent::android::check_prompt(message).is_ok() {
+            Route::Embedded
+        } else {
+            Route::Invalid
         }
     }
 
@@ -72,14 +58,14 @@ impl Editor {
         let is_pair = self.phone.pair.target.is_some();
         let route = if is_pair {
             if self.phone.pair.grant.is_some() {
-                Route::Desktop
+                Route::Embedded
             } else {
                 Route::Unconfirmed
             }
         } else {
             self.consent_route(message)
         };
-        let desktop = route == Route::Desktop;
+        let embedded = route == Route::Embedded;
         if confirm {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
@@ -106,7 +92,7 @@ impl Editor {
         let producing = crate::project_dialogue::production::requested(message);
         let pairs =
             [
-                (s(1), s(if desktop { 5 } else { 13 })),
+                (s(1), s(if embedded { 5 } else { 13 })),
                 (
                     s(2),
                     if producing {
@@ -148,13 +134,13 @@ impl Editor {
                         })
                     {
                         pc(c, 34)
-                    } else if desktop {
+                    } else if embedded {
                         s(8)
                     } else {
                         s(14)
                     },
                 ),
-                (s(4), if desktop { "Coding Plan" } else { s(14) }),
+                (s(4), if embedded { "Coding Plan" } else { s(14) }),
             ];
         for (i, (k, v)) in pairs.into_iter().enumerate() {
             let top = r.top() + if i == 4 { 194. } else { 2. + 45. * i as f32 };
@@ -182,8 +168,9 @@ impl Editor {
                 4 => 16.,
                 _ => 14.,
             };
-            let ink = if i == 2 { LINK } else { INK };
-            let value = if i == 2 {
+            let model = i == 4 && embedded && confirm;
+            let ink = if i == 2 || model { LINK } else { INK };
+            let value = if i == 2 || model {
                 format!("{v}  ›")
             } else {
                 v.to_owned()
@@ -198,6 +185,10 @@ impl Editor {
                 g,
                 ink,
             );
+            if model && hit(ui, cell, "mobile-model", v, true) {
+                // 仅打开系统口令输入框。用户仍须单独确认外发，不在设置时发起模型调用。
+                crate::android_entry::open_mobile_settings();
+            }
             if i == 2 && hit(ui, cell, "scope-text", v, true) {
                 self.phone.expanded = !self.phone.expanded;
             }
@@ -208,7 +199,7 @@ impl Editor {
         );
         ui.add_space(12.);
         let warning = match route {
-            Route::Desktop => s(9),
+            Route::Embedded => s(9),
             Route::Invalid => s(20),
             Route::Unconfirmed => s(15),
         };
@@ -233,7 +224,7 @@ impl Editor {
         {
             let ink = if i > 0 {
                 MUTED
-            } else if desktop {
+            } else if embedded {
                 INK
             } else {
                 AMBER
@@ -306,8 +297,8 @@ impl Editor {
             return;
         }
         if self.phone.expanded {
-            paragraph(ui, if desktop { s(21) } else { s(15) }, 13., MUTED);
-            if desktop {
+            paragraph(ui, if embedded { s(21) } else { s(15) }, 13., MUTED);
+            if embedded {
                 paragraph(ui, "OpenCode · GLM-5.3-Flash · 512 tokens", 13., INK);
             }
             if !message.is_empty() {
@@ -329,14 +320,14 @@ impl Editor {
         let is_pair = self.phone.pair.target.is_some();
         let route = if is_pair {
             if self.phone.pair.grant.is_some() {
-                Route::Desktop
+                Route::Embedded
             } else {
                 Route::Unconfirmed
             }
         } else {
             self.consent_route(message)
         };
-        let desktop = route == Route::Desktop;
+        let embedded = route == Route::Embedded;
         let (actions, _) = ui.allocate_exact_size(vec2(w, 62.), Sense::hover());
         rule(ui, rect(actions.left() - 20., actions.top(), w + 40., 0.));
         let defer = rect(
@@ -359,7 +350,7 @@ impl Editor {
                 ui,
                 send,
                 "pair-send",
-                t(c, if desktop { 33 } else { 58 }),
+                t(c, if embedded { 33 } else { 58 }),
                 true,
                 self.phone.storage.as_ref().is_some_and(Client::idle) && !self.busy,
             ) && self.authorize_pair()
@@ -369,7 +360,7 @@ impl Editor {
             return;
         }
         let production = crate::project_dialogue::production::requested(message);
-        let enabled = desktop
+        let enabled = embedded
             && (!production
                 || (self.phone.pair.error.is_none()
                     && self.view.head == "0"
@@ -391,12 +382,12 @@ impl Editor {
         ) {
             ui.close();
         }
-        // 未核实配对时不得借确认按钮改走按量直连。
+        // 未核实授权时不得借确认按钮改走按量直连。
         if button(
             ui,
             send,
             "consent",
-            t(c, if desktop { 33 } else { 58 }),
+            t(c, if embedded { 33 } else { 58 }),
             true,
             enabled,
         ) {

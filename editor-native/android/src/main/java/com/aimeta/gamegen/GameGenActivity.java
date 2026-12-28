@@ -92,6 +92,15 @@ public final class GameGenActivity extends GameActivity {
         return FpsApkExport.invoke(this, op);
     }
 
+    // 仅应用内 JNI 可提交任务，Android Intent 不接收模型输入和密钥。
+    public String mobileCode(String request) {
+        if ("settings".equals(request)) {
+            runOnUiThread(() -> MobileCodeSettings.show(this));
+            return "ok";
+        }
+        return MobileCode.invoke(this, request);
+    }
+
     public String editText(String message) {
         return textInput.exchange(message);
     }

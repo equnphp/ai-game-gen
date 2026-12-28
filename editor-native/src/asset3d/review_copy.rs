@@ -1,4 +1,4 @@
-//! 配对模型审阅 V00 七语文案。资源名称、数量和播放时间由原件提供。
+//! 本机模型审阅 V00 七语文案。资源名称、数量和播放时间由原件提供。
 #[derive(Clone, Copy)]
 pub(super) struct Copy {
     pub title: &'static str,
@@ -18,7 +18,7 @@ pub(super) struct Copy {
 pub(super) const COPY: [Copy; 7] = [
     Copy {
         title: "Review proposal",
-        source: "Paired computer · Parametric preview",
+        source: "On-device OpenCode · Parametric preview",
         gesture: "Drag to rotate · Tap to replay",
         parts: "Parts",
         triangles: "Triangles",
@@ -33,7 +33,7 @@ pub(super) const COPY: [Copy; 7] = [
     },
     Copy {
         title: "查看方案",
-        source: "配对电脑 · 参数化候选预览",
+        source: "本机 OpenCode · 参数化候选预览",
         gesture: "拖动旋转 · 轻触重播",
         parts: "部件",
         triangles: "三角形",
@@ -48,7 +48,7 @@ pub(super) const COPY: [Copy; 7] = [
     },
     Copy {
         title: "查看方案",
-        source: "配對電腦 · 參數化候選預覽",
+        source: "本機 OpenCode · 參數化候選預覽",
         gesture: "拖動旋轉 · 輕觸重播",
         parts: "零件",
         triangles: "三角形",
@@ -63,7 +63,7 @@ pub(super) const COPY: [Copy; 7] = [
     },
     Copy {
         title: "提案を確認",
-        source: "ペアリング済み PC · パラメトリック候補",
+        source: "端末の OpenCode · パラメトリック候補",
         gesture: "ドラッグで回転 · タップで再生",
         parts: "パーツ",
         triangles: "三角形",
@@ -78,7 +78,7 @@ pub(super) const COPY: [Copy; 7] = [
     },
     Copy {
         title: "제안 보기",
-        source: "페어링된 PC · 파라메트릭 후보",
+        source: "기기의 OpenCode · 파라메트릭 후보",
         gesture: "드래그하여 회전 · 탭하여 재생",
         parts: "부품",
         triangles: "삼각형",
@@ -93,7 +93,7 @@ pub(super) const COPY: [Copy; 7] = [
     },
     Copy {
         title: "Revisar propuesta",
-        source: "Equipo vinculado · Vista paramétrica",
+        source: "OpenCode local · Vista paramétrica",
         gesture: "Gira al arrastrar · Toca para repetir",
         parts: "Piezas",
         triangles: "Triángulos",
@@ -108,7 +108,7 @@ pub(super) const COPY: [Copy; 7] = [
     },
     Copy {
         title: "Examiner la proposition",
-        source: "Ordinateur associé · Aperçu paramétrique",
+        source: "OpenCode local · Aperçu paramétrique",
         gesture: "Glisser pour tourner · Toucher pour rejouer",
         parts: "Pièces",
         triangles: "Triangles",

@@ -908,10 +908,10 @@ impl Editor {
             return;
         }
         #[cfg(target_os = "android")]
-        if crate::motion_snapshot::recipe::requested(&text)||!matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready) {
+        {
 
-            // 先核对配对授权或机内请求资格。实际外发须由模型轮次再校验，打开页面不发送。
-            let grant=gamegen_editor_native::opencode_agent::android::paired(&self.projects_root,_project,&text);
+            // 先核对机内请求资格。实际外发须由模型轮次再校验，打开页面不发送。
+            let grant=gamegen_editor_native::opencode_agent::android::check_prompt(&text);
             if let Err(code)=grant.and_then(|_|self.view.range_context.as_ref().map(|_|()).ok_or("OPENCODE_SNAPSHOT_UNAVAILABLE".into())) {
                 self.chat.set_input(text);
                 self.show_opencode_failure(&gamegen_editor_native::opencode_agent::Failure::not_submitted(code));
@@ -948,12 +948,12 @@ impl Editor {
             return;
         };
         #[cfg(target_os="android")]
-        let method=if !creating && (text.as_deref().is_some_and(crate::motion_snapshot::recipe::requested)||!matches!(&self.opencode_capabilities,Some(Ok(value)) if value.runtime_ready && value.model_ready)) {
+        let method=if !creating {
             let Some((snapshot,catalog))=self.view.range_context.clone() else {
                 self.chat.set_input(text.unwrap_or_default());
                 return self.show_opencode_failure(&gamegen_editor_native::opencode_agent::Failure::not_submitted("OPENCODE_SNAPSHOT_UNAVAILABLE"));
             };
-            gamegen_editor_native::opencode_agent::Method::DesktopRange{
+            gamegen_editor_native::opencode_agent::Method::AndroidRange{
                 local_session_id,text:text.clone().unwrap_or_default(),branch:self.view.branch_id.clone().unwrap_or_default(),
                 revision:self.view.head.clone(),snapshot,catalog,
             }

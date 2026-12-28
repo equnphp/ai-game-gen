@@ -163,6 +163,7 @@ enum ActivityMethod {
     FpsExport,
     Documents(PickerCall),
     Signing,
+    MobileCode,
     Text,
     ApkExportIndex,
     StageApkExport,
@@ -324,6 +325,14 @@ pub(crate) fn edit_text(message: &str) -> Result<String, ()> {
     activity_call(ActivityMethod::Text, message)
 }
 
+// 原生线程只投递任务或读取进度，进程和网络均由手机工作线程管理。
+pub(crate) fn open_mobile_settings() {
+    let _=activity_call(ActivityMethod::MobileCode,"settings");
+}
+pub(crate) fn mobile_code(request:&str)->Result<String,String>{
+    activity_call_blocking(ActivityMethod::MobileCode,request,std::time::Duration::from_secs(5))
+}
+
 fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
     use jni::{
         JValue, jni_sig, jni_str,
@@ -360,6 +369,7 @@ fn activity_call(call: ActivityMethod, argument: &str) -> Result<String, ()> {
                 ActivityMethod::Orientation => jni_str!("previewOrientation"),
                 #[cfg(gg_android_fps)]
                 ActivityMethod::FpsExport => jni_str!("fpsExport"),
+                ActivityMethod::MobileCode => jni_str!("mobileCode"),
                 ActivityMethod::Text => jni_str!("editText"),
                 ActivityMethod::Signing => jni_str!("signingIdentity"),
                 ActivityMethod::StageApkExport => jni_str!("stageApkExport"),

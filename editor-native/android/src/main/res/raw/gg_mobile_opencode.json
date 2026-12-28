@@ -1,0 +1,85 @@
+{
+  "model": "zhipuai-coding-plan/glm-5.3-flash",
+  "enabled_providers": [
+    "zhipuai-coding-plan"
+  ],
+  "default_agent": "build",
+  "share": "disabled",
+  "autoupdate": false,
+  "snapshot": false,
+  "plugin": [],
+  "mcp": {},
+  "instructions": [],
+  "lsp": false,
+  "formatter": false,
+  "permission": {
+    "*": "deny"
+  },
+  "agent": {
+    "title": {
+      "disable": true
+    },
+    "summary": {
+      "disable": true
+    },
+    "compaction": {
+      "disable": true
+    },
+    "explore": {
+      "disable": true
+    },
+    "general": {
+      "disable": true
+    },
+    "plan": {
+      "disable": true
+    },
+    "build": {
+      "mode": "primary",
+      "permission": {
+        "*": "deny"
+      },
+      "options": {
+        "thinking": {
+          "type": "disabled"
+        }
+      }
+    }
+  },
+  "compaction": {
+    "auto": false,
+    "prune": false
+  },
+  "provider": {
+    "zhipuai-coding-plan": {
+      "env": [
+        "GAMEGEN_CODING_PLAN_CALL_KEY"
+      ],
+      "whitelist": [
+        "glm-5.3-flash"
+      ],
+      "options": {
+        "baseURL": "https://open.bigmodel.cn/api/coding/paas/v4",
+        "includeUsage": true,
+        "timeout": 60000
+      },
+      "models": {
+        "glm-5.3-flash": {
+          "id": "glm-5.3-flash",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 32768,
+            "output": 512
+          },
+          "options": {
+            "thinking": {
+              "type": "disabled"
+            }
+          }
+        }
+      }
+    }
+  }
+}

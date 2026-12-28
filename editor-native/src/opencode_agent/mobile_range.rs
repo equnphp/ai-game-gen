@@ -14,15 +14,6 @@ use uuid::Uuid;
 const DENIED: &str = "OPENCODE_MODEL_GRANT_INVALID";
 pub(super) const PROVIDER: &str = "gamegen-android-chat-completions";
 
-/// 仅桌面配对凭据确实不存在时，才能由手机准备全新授权。损坏的凭据不触发自动降级。
-pub(super) fn needs_mobile(root: &Path, project: &str) -> Result<bool, String> {
-    match fs::symlink_metadata(root.join(format!("range-{project}.offer"))) {
-        Ok(meta) if meta.is_file() => Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        _ => Err(DENIED.into()),
-    }
-}
-
 impl AndroidAgentHost {
     pub(super) fn range_request(
         &mut self,
@@ -35,9 +26,6 @@ impl AndroidAgentHost {
         catalog: &str,
     ) -> Result<Value, Failure> {
         let fail = Failure::not_submitted;
-        if !needs_mobile(&self.private_root, &self.project_id).map_err(fail)? {
-            return self.desktop_range(request, local, text, branch, revision, snapshot, catalog);
-        }
         // 独立模型任务尚未有手机直连的授权界面，配对过期不得回退为靶场请求。
         if crate::asset3d::requested(text)||crate::project_dialogue::production::requested(text){return Err(fail(DENIED.into()))}
         let scope = self.scope().map_err(fail)?;
@@ -99,7 +87,7 @@ impl AndroidAgentHost {
         );
         let proposal_schema=if crate::motion_snapshot::recipe::requested(text){
             crate::motion_snapshot::recipe::schema_hash()
-        }else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_SCHEMA.to_owned()}else{desktop_range::SCHEMA.to_owned()};
+        }else if crate::opencode_session::ops_requested(text){crate::opencode_session::OPS_SCHEMA.to_owned()}else{embedded_range::SCHEMA.to_owned()};
         let plan = json!({
             "schema":"gg-android-opencode-turn-plan/1","planId":plan_id,
             "binding":{"localPrincipalId":scope.local_principal_id,"projectId":scope.project_id,

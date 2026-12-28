@@ -93,7 +93,7 @@ pub enum Method {
         text: String,
     },
     #[cfg(target_os = "android")]
-    DesktopRange {
+    AndroidRange {
         local_session_id: Uuid,
         text: String,
         branch: String,

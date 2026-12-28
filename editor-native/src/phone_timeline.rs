@@ -513,17 +513,7 @@ impl Editor {
                     && crate::project_dialogue::production::requested(self.phone.input.trim())
                 {
                     self.prepare_playable(id, self.phone.input.trim().to_owned());
-                } else if send
-                    && let Some(id) = id
-                    && !matches!(
-                        crate::opencode_agent::android::desktop_offer(
-                            &self.projects_root,
-                            id,
-                            self.phone.input.trim()
-                        ),
-                        Ok(true)
-                    )
-                {
+                } else if send && let Some(id) = id {
                     self.prepare_pair(id, false, true);
                 } else if send {
                     self.phone.pending_text = Some(self.phone.input.trim().to_owned());
