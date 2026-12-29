@@ -206,3 +206,146 @@ fn combat_cast_pixels() {
         }
     }
 }
+
+// 固定几何、固定通道，不经对话或生成模型，直接测量重定向和鞋底在世界空间中的误差。
+use crate::asset3d::skin::motion_fixture::human;
+#[test]
+fn fixed_source_twist_survives() {
+    let clip = human(
+        &[
+            [0.; 8],
+            [0., 60., 0., 0., 0., 0., 0., 0.],
+            [35., 0., 0., 0., 0., 0., 0., 0.],
+        ],
+        0.25,
+    );
+    check_twist(&clip);
+}
+fn check_twist(clip: &str) {
+    let perf = Performance::import(None, Some(clip)).unwrap();
+    let a = perf.palette(0.).unwrap();
+    let b = perf.palette(0.25).unwrap();
+    let c = perf.palette(0.5).unwrap();
+    let twist = (Mat4(b[4]) * Mat4(a[4]).inverse().unwrap()).transform_dir(Y);
+    let chest = Mat4(c[1]).transform_dir(Z);
+    eprintln!("twist={twist:?} chest={chest:?}");
+    assert!(math::length(sub(twist, [0., 0.5, 0.8660254])) < 0.0001);
+    assert!((chest[0] - 35f32.to_radians().sin()).abs() < 0.0001);
+}
+fn gait_sample() -> String {
+    let f: Vec<_> = (0..=64)
+        .map(|i| {
+            let p = i as f32 * std::f32::consts::TAU / 64.;
+            let wave = p.cos();
+            [
+                11. * wave,
+                0.,
+                0.,
+                0.,
+                -26. * wave,
+                26. * wave,
+                43. * (-p.sin()).max(0.),
+                43. * p.sin().max(0.),
+            ]
+        })
+        .collect();
+    human(&f, 1. / 64.)
+}
+#[test]
+fn fixed_source_stance_follows_distance() {
+    check_foot(&gait_sample());
+}
+#[test]
+#[ignore = "0861 同一对照样本"]
+fn original_inputs_after_update() {
+    let file = |name: &str| std::fs::read_to_string(std::env::temp_dir().join(name)).unwrap();
+    check_twist(&file("axis.bvh"));
+    check_foot(&file("walk.bvh"));
+}
+fn check_foot(walk: &str) {
+    let outfit = Outfit::read(&json!({"outfit":"human_urban","armor":"black"}));
+    let a = Actor::prepare(
+        &json!({"build":"heavy","motion":"guard"}),
+        None,
+        Some(&walk),
+        3,
+    )
+    .unwrap();
+    let mut scene = scene::Scene::default();
+    spawn_dressed(&mut scene, "walker", outfit);
+    let mut drift = 0f32;
+    for delay in [1, 2, 5] {
+        let mut origin = None;
+        for i in 0..=23 {
+            let phase = 0.18 + i as f32 * 0.12;
+            let mut s = pose(i * delay, 0., outfit);
+            s.phase = phase;
+            s.at = [0., 0., phase / 5.];
+            s.player = add(s.at, [0., 1.55, 5.]);
+            pose_actor(&mut scene, 0, s, 4., Some(&a));
+            let foot = scene.objects[18]
+                .world
+                .transform_point([-0.1472, 0., 0.032]);
+            drift = drift
+                .max(math::length(sub(foot, *origin.get_or_insert(foot))))
+                .max(foot[1].abs());
+        }
+    }
+    eprintln!("gait drift={drift} metres");
+    assert!(drift < 0.0001);
+}
+
+#[test]
+fn captured_feet_keep_motion_in_swing_not_during_stance() {
+    let walk = gait_sample();
+    let a = Actor::prepare(
+        &json!({"build":"balanced","motion":"patrol"}),
+        None,
+        Some(&walk),
+        3,
+    )
+    .unwrap();
+    let mut state = pose(1, 0., Outfit::read(&json!({"outfit":"human_urban"})));
+    state.phase = 1.36;
+    let early = a.steps(&state).unwrap();
+    state.tick = 823;
+    assert_eq!(a.steps(&state), Some(early));
+    state.phase += std::f32::consts::PI;
+    let late = a.steps(&state).unwrap();
+    assert!((late[0][0] - early[0][0]).abs() > 0.04);
+    state.phase += std::f32::consts::PI;
+    for i in 0..2 {
+        assert!(math::length(sub(a.steps(&state).unwrap()[i], early[i])) < 1e-5)
+    }
+}
+#[test]
+fn bvh_rotates_left_hand_and_ankle_without_moving_elbow_or_knee() {
+    use super::super::motion_body::{preview_body, preview_motion};
+    let clip = human(&[[0.; 8], [0., 0., 60., -40., 0., 0., 0., 0.]], 0.5);
+    let actor = Performance::import(None, Some(&clip)).unwrap();
+    let mut scene = preview_body();
+    let mut output = vec![];
+    for t in [0., 0.25, 0.5] {
+        let (body, tips) = actor.sample(t).unwrap();
+        assert!(preview_motion(&mut scene, &body, tips, 0));
+        output.push(scene.objects.iter().map(|o| o.world).collect::<Vec<_>>());
+    }
+    // 预览不含两个枪械槽，左脚索引为 16。左右动作不得串到另一侧。
+    for k in [8, 9, 11, 14, 15, 17] {
+        assert_eq!(output[0][k].0, output[2][k].0);
+    }
+    for (k, pivot, axis, angle) in [
+        (10, arm_bind(0)[2], Z, 60f32),
+        (16, leg_bind(0)[2], [1., 0., 0.], -40f32),
+    ] {
+        let anchor = output[0][k].transform_point(pivot);
+        for (n, frame) in output.iter().enumerate() {
+            let m = frame[k];
+            assert!(math::length(sub(m.transform_point(pivot), anchor)) < 1e-5);
+            let delta = m * output[0][k].inverse().unwrap();
+            let expected =
+                Quat::from_axis_angle(axis, angle.to_radians() * 0.5 * n as f32).rotate(Y);
+            assert!(math::length(sub(delta.transform_dir(Y), expected)) < 0.0001);
+        }
+    }
+}

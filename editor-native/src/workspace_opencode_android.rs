@@ -306,7 +306,11 @@ impl Editor {
         let p = &c.data;
         let i = self.map_copy.locale();
         if p["format"]=="fps-actor/1" {
-            return crate::project_dialogue::actor::summary(p,i);
+            let mut text=crate::project_dialogue::actor::summary(p,i);
+            if c.unchanged_actor(&self.view){
+                text.push_str(&[" · Already set, no changes"," · 已是当前设置，无需修改"," · 已是目前設定，無需修改"," · 変更なし"," · 변경 사항 없음"," · Sin cambios"," · Aucun changement"][i]);
+            }
+            return text;
         }
         if c.tuning(){
             let label=|row:[&'static str;7]|row[i];

@@ -1,6 +1,6 @@
 //! BVH 辅助骨全部参与正向运动学。用肢段方向驱动目标绑定姿势，不复制不同单位的偏移。
 use super::*;
-use crate::viewport::math::{Quat, add, length, scale, sub};
+use crate::viewport::math::{Quat, add, cross, dot, length, scale, sub};
 type Result<T> = std::result::Result<T, &'static str>;
 fn quat([x, y, z, w]: [f32; 4]) -> Quat {
     Quat { x, y, z, w }
@@ -14,6 +14,7 @@ struct Map {
     head: usize,
     limbs: [[usize; 3]; 4],
     scale: f32,
+    rest: Vec<Vec3>,
 }
 impl Map {
     fn from(src: &bvh_motion::Clip, rig: &Skin) -> Result<Self> {
@@ -105,6 +106,7 @@ impl Map {
             head,
             limbs,
             scale: target / h,
+            rest,
         })
     }
     fn convert(
@@ -113,7 +115,7 @@ impl Map {
         frame: &[Transform],
         origin: Vec3,
         rig: &Skin,
-    ) -> Result<[Transform; 11]> {
+    ) -> Result<Frame> {
         let mut positions = [[0.; 3]; MAX_JOINTS];
         let mut rotations = [Quat::IDENTITY; MAX_JOINTS];
         for (i, local) in frame.iter().enumerate() {
@@ -135,13 +137,25 @@ impl Map {
         );
         let root = rotations[self.root];
         target[0].rotation = arr(root);
-        let spine = Quat::between(
+        let mut spine = Quat::between(
             root.rotate([0., 1., 0.]),
             sub(positions[self.head], positions[self.root]),
         )
         .mul(root);
+        // 光看骨盆至头的方向，原地转肩将完全丢失。在脊柱法平面比较肩线，去掉已计入的根旋转。
+        let shoulder = |v: &[Vec3]| sub(v[self.limbs[1][0]], v[self.limbs[0][0]]);
+        let axis = spine.rotate([0., 1., 0.]);
+        let tangent = |v| normalize(sub(v, scale(axis, dot(axis, v))));
+        if let (Some(a), Some(b)) = (
+            tangent(spine.rotate(shoulder(&self.rest))),
+            tangent(shoulder(&positions)),
+        ) {
+            let angle = dot(axis, cross(a, b)).atan2(dot(a, b));
+            spine = Quat::from_axis_angle(axis, angle).mul(spine);
+        }
         target[1].rotation = arr(root.conjugate().mul(spine));
         target[2].rotation = arr(spine.conjugate().mul(rotations[self.head]));
+        let mut tips = [[0.; 4]; 4];
         for (n, chain) in self.limbs.iter().enumerate() {
             let i = 3 + 2 * n;
             let mut parent = if n < 2 { spine } else { root };
@@ -151,19 +165,33 @@ impl Map {
                     return Err("BVH_LIMB");
                 }
                 let axis = rig.joints[i + 1].rest.translation;
-                let local = Quat::between(axis, parent.conjugate().rotate(dir));
-                target[i + j].rotation = arr(local);
-                parent = parent.mul(local);
+                // 先对齐参考骨轴并应用来源的完整旋转，保留拧腕和大臂滚转。
+                // 辅助骨与平移通道若改变端点，只校正剩余的摆动，不重建一份无扭转的朝向。
+                let source_axis = sub(self.rest[chain[j + 1]], self.rest[chain[j]]);
+                let orientation = rotations[chain[j]].mul(Quat::between(axis, source_axis));
+                let world = Quat::between(orientation.rotate(axis), dir)
+                    .mul(orientation)
+                    .normalized()
+                    .ok_or("BVH_ROTATION")?;
+                target[i + j].rotation = arr(parent.conjugate().mul(world));
+                parent = world;
             }
+            // 把末端单独记作相对前臂或小腿的世界旋转。目标手脚有自己的尺寸和转轴。
+            tips[n] = arr(rotations[chain[2]].mul(rotations[chain[1]].conjugate()));
         }
         for t in target {
             transform_valid(t)?
         }
-        Ok(target)
+        Ok(Frame { body: target, tips })
     }
 }
+#[derive(Clone, Copy)]
+pub(super) struct Frame {
+    pub body: [Transform; 11],
+    pub tips: [[f32; 4]; 4],
+}
 pub(super) struct Motion {
-    frames: Vec<[Transform; 11]>,
+    frames: Vec<Frame>,
     period: f32,
 }
 impl Motion {
@@ -175,7 +203,7 @@ impl Motion {
         }
         let p = map.convert(&src, &src.frames[0], [0.; 3], rig)?;
         let origin = scale(
-            sub(p[0].translation, rig.joints[0].rest.translation),
+            sub(p.body[0].translation, rig.joints[0].rest.translation),
             1. / map.scale,
         );
         let frames = src
@@ -191,15 +219,20 @@ impl Motion {
     pub(super) fn duration(&self) -> f32 {
         self.period * (self.frames.len() - 1) as f32
     }
-    pub(super) fn sample(&self, seconds: f32) -> Result<[Transform; 11]> {
+    pub(super) fn sample(&self, seconds: f32) -> Result<Frame> {
         if !seconds.is_finite() {
             return Err("BVH_TIME");
         }
         let t = seconds.clamp(0., self.duration()) / self.period;
         let i = (t as usize).min(self.frames.len() - 2);
         let mut pose = self.frames[i];
-        for (dst, &b) in pose.iter_mut().zip(&self.frames[i + 1]) {
-            *dst = interpolate(*dst, b, (t - i as f32).clamp(0., 1.))?
+        let factor = (t - i as f32).clamp(0., 1.);
+        let next = &self.frames[i + 1];
+        for (dst, &b) in pose.body.iter_mut().zip(&next.body) {
+            *dst = interpolate(*dst, b, factor)?
+        }
+        for (dst, &b) in pose.tips.iter_mut().zip(&next.tips) {
+            *dst = slerp(*dst, b, factor)?
         }
         Ok(pose)
     }

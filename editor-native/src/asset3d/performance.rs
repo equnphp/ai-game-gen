@@ -23,11 +23,22 @@ impl Performance {
         self.clip.as_ref().map_or(4., retarget::Motion::duration)
     }
     pub fn palette(&self, t: f32) -> Result<Vec<Matrix>, &'static str> {
+        Ok(self.sample(t)?.0)
+    }
+    // 旧的十一骨矩阵表继续供玩法采样。渲染额外消费左右手和左右脚，不改变项目存档。
+    pub(crate) fn sample(
+        &self,
+        t: f32,
+    ) -> Result<(Vec<Matrix>, [crate::viewport::math::Quat; 4]), &'static str> {
+        use crate::viewport::math::Quat;
+        let mut tips = [Quat::IDENTITY; 4];
         if !t.is_finite() {
             return Err("SKIN_TIME");
         }
         let mut local = if let Some(clip) = &self.clip {
-            clip.sample(t)?
+            let f = clip.sample(t)?;
+            tips = f.tips.map(|[x, y, z, w]| Quat { x, y, z, w });
+            f.body
         } else {
             // 未搭配动捕时做小幅关节活动检查，不生成持久动作。
             let mut pose: [Transform; 11] = std::array::from_fn(|i| self.rig.joints[i].rest);
@@ -41,7 +52,7 @@ impl Performance {
         for axis in [0, 2] {
             local[0].translation[axis] = self.rig.joints[0].rest.translation[axis];
         }
-        self.rig.palette_validated(&local)
+        Ok((self.rig.palette_validated(&local)?, tips))
     }
 }
 

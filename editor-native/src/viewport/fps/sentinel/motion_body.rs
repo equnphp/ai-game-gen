@@ -51,6 +51,7 @@ fn map(p: &[Mat4; 11]) -> [Mat4; 24] {
 pub(in crate::viewport) fn preview_motion(
     scene: &mut scene::Scene,
     palette: &[[f32; 16]],
+    tips: [Quat; 4],
     tick: u64,
 ) -> bool {
     let Ok(p): Result<&[[f32; 16]; 11], _> = palette.try_into() else {
@@ -59,7 +60,16 @@ pub(in crate::viewport) fn preview_motion(
     if scene.objects.len() != 22 {
         return false;
     }
-    let joints = map(&p.map(Mat4));
+    let mut joints = map(&p.map(Mat4));
+    // 末端用自身的转轴。握拳与眼部等细节仍沿用相同的局部解算。
+    for i in 0..2 {
+        for (k, b, r) in [
+            (10 + i, arm_bind(i), tips[i]),
+            (18 + i, leg_bind(i), tips[2 + i]),
+        ] {
+            joints[k] = crate::viewport::skinning::limb_ends::rotate_tip(joints[k], b[2], r);
+        }
+    }
     let state = Pose {
         at: [0.; 3],
         player: [0., 1.67, 6.],
@@ -91,7 +101,7 @@ mod tests {
     fn moving_anchors_keep_both_elbows_and_knees_closed() {
         let mut scene = preview_body();
         assert!(scene.objects.iter().all(|o| o.kind != "sentinel-mp5"));
-        assert!(!preview_motion(&mut scene, &[], 0));
+        assert!(!preview_motion(&mut scene, &[], [Quat::IDENTITY; 4], 0));
         for t in 0..48 {
             let p = std::array::from_fn(|i| {
                 Mat4::from_trs(
@@ -118,7 +128,12 @@ mod tests {
                     }
                 }
             }
-            assert!(preview_motion(&mut scene, &p.map(|x| x.0), t as u64));
+            assert!(preview_motion(
+                &mut scene,
+                &p.map(|x| x.0),
+                [Quat::IDENTITY; 4],
+                t as u64
+            ));
         }
     }
 }

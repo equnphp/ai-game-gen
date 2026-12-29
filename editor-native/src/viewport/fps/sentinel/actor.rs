@@ -1,9 +1,14 @@
 //! 冻结的人物资源由本次试玩持有。动作采样不接触工程文件，实例只共享绑定姿态。
 use super::*;
+#[path = "gait.rs"]
+mod gait;
 use crate::core_host::CoreHost;
 use crate::{
     asset3d::skin::{Performance, Skin},
-    viewport::skinning::{Influence, SkinInstance},
+    viewport::skinning::{
+        SkinInstance,
+        limb_ends::{self, Ends},
+    },
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -14,11 +19,11 @@ pub(in crate::viewport) struct Actor {
     pub(in crate::viewport) build: usize,
     pub(super) style: &'static str,
     pub(in crate::viewport) body: Option<Body>,
-    walk: Option<Performance>,
+    walk: Option<gait::Cycle>,
 }
 pub(in crate::viewport) struct Body {
     sections: Vec<(usize, scene::Shape)>,
-    align: [Mat4; 11],
+    align: [Mat4; limb_ends::COUNT],
 }
 impl Actor {
     pub(in crate::viewport) fn load(
@@ -75,7 +80,7 @@ impl Actor {
             None
         };
         let walk = bvh
-            .map(|text| Performance::import(None, Some(text)))
+            .map(|text| gait::Cycle::bake(&Performance::import(None, Some(text))?))
             .transpose()?;
         Ok(Self {
             build,
@@ -84,26 +89,9 @@ impl Actor {
             walk,
         })
     }
-    // 保留动捕的左右腿摆幅与节奏。沿导航的行进方向展开局部摆动，根位移始终由 Jolt 决定。
-    pub(super) fn steps(&self, s: &Pose) -> Option<[[f32; 2]; 2]> {
-        let walk = self.walk.as_ref()?;
-        let t = (s.tick % 10_000_000) as f32 / 60.;
-        let pose = walk.palette(t.rem_euclid(walk.duration())).ok()?;
-        let root = Mat4(pose[0]).inverse()?;
-        let mut feet = [[0.; 2]; 2];
-        for (i, foot) in feet.iter_mut().enumerate() {
-            let k = 7 + i * 2;
-            let p = add(
-                (root * Mat4(pose[k])).transform_dir([0., -0.44, 0.]),
-                (root * Mat4(pose[k + 1])).transform_dir([0., -0.34, 0.]),
-            );
-            *foot = [p[2].clamp(-0.31, 0.31), (p[1] + 0.78).clamp(0., 0.16)];
-        }
-        let common = feet[0][1].min(feet[1][1]);
-        for p in &mut feet {
-            p[1] -= common;
-        }
-        Some(feet)
+    // 路程驱动步态，世界时钟只影响待机微动。停止或受伤减速不会让脚继续按原速走。
+    pub(super) fn steps(&self, s: &Pose) -> Option<[[f32; 3]; 2]> {
+        self.walk.as_ref().map(|walk| walk.sample(s.phase))
     }
 }
 
@@ -115,7 +103,8 @@ impl Body {
         for (i, j) in rig.joints.iter().enumerate() {
             start[i] = add(j.parent.map_or([0.; 3], |a| start[a]), j.rest.translation)
         }
-        let mut align = [Mat4::IDENTITY; 11];
+        let mut align = [Mat4::IDENTITY; limb_ends::COUNT];
+        let ends = Ends::fit(&rig).ok_or("FPS_ACTOR_HAND")?;
         for (i, dest) in [(0, HIP), (1, [0., 1.16, 0.]), (2, [0., 1.5, 0.])] {
             let scale_xyz = if i == 1 {
                 [radius, 1., 1. + (radius - 1.) * 0.82]
@@ -131,21 +120,7 @@ impl Body {
                 (7 + side * 2, leg_bind(side)),
             ] {
                 let axis = sub(start[base + 1], start[base]);
-                let end = if base >= 7 {
-                    [start[base + 1][0], 0.13, 0.]
-                } else {
-                    let last = rig
-                        .vertices
-                        .iter()
-                        .filter(|v| v.joints[0] == base + 1)
-                        .max_by(|a, b| a.position[0].abs().total_cmp(&b.position[0].abs()))
-                        .ok_or("FPS_ACTOR_HAND")?;
-                    // 手掌中心在指尖内侧，保留外端网格包裹握把。
-                    add(
-                        start[base + 1],
-                        scale(sub(last.position, start[base + 1]), 0.81),
-                    )
-                };
+                let end = ends.pivot[side + if base >= 7 { 2 } else { 0 }];
                 for (k, segment) in [axis, sub(end, start[base + 1])].into_iter().enumerate() {
                     let i = base + k;
                     let n = math::normalize(segment).ok_or("FPS_ACTOR_AXIS")?;
@@ -169,6 +144,10 @@ impl Body {
                         * Mat4::translation(scale(start[i], -1.));
                 }
             }
+        }
+        // 手和脚仍属于原命中区，转动由握把、投掷和脚底解算的独立关节驱动。
+        for (i, &k) in limb_ends::PARENT.iter().enumerate() {
+            align[11 + i] = align[k];
         }
         // 三角形按三顶点的总权重分区，接缝两侧继续使用原始四骨权重，不会重复绘制或裂开。
         let mut groups: [Vec<u32>; 11] = Default::default();
@@ -206,15 +185,12 @@ impl Body {
                     let v = rig.vertices[index as usize];
                     mesh.positions.push(v.position);
                     mesh.normals.push(v.normal);
-                    influences.push(Influence {
-                        joints: v.joints.map(|x| x as u8),
-                        weights: v.weights,
-                    });
+                    influences.push(ends.influence(&v));
                 }
                 mesh.indices.push(*idx);
             }
-            let skin =
-                SkinInstance::bind(mesh, influences, (0..11).collect()).ok_or("FPS_ACTOR_BIND")?;
+            let skin = SkinInstance::bind(mesh, influences, (0..limb_ends::COUNT).collect())
+                .ok_or("FPS_ACTOR_BIND")?;
             sections.push((
                 SLOTS[bone],
                 scene::Shape::Skinned {
@@ -240,7 +216,14 @@ impl Body {
     pub(super) fn deform(&self, o: &mut Object, i: usize, root: Mat4, joints: &[Mat4; 24]) {
         if let scene::Shape::Skinned { skin } = &mut o.shape {
             o.world = root;
-            let ok = skin.update(|k| joints[SLOTS[k]] * self.align[k]);
+            let ok = skin.update(|k| {
+                let slot = if k < 11 {
+                    SLOTS[k]
+                } else {
+                    [10, 11, 18, 19][k - 11]
+                };
+                joints[slot] * self.align[k]
+            });
             debug_assert!(ok, "战斗姿势必须产生有限蒙皮");
         } else {
             // 手掌空槽仍作投掷挂点，12/13 仍为真实装备。

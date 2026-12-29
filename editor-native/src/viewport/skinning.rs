@@ -6,6 +6,9 @@ use super::{
     scene::world_bounds,
 };
 use std::sync::{Arc, OnceLock};
+#[cfg(all(target_os="android",gg_android_fps))]
+#[path = "limb_ends.rs"]
+pub(super) mod limb_ends;
 
 type V = [f32; 3];
 type Bounds = [V; 2];

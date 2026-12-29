@@ -736,7 +736,7 @@ fn stride(
     injury: [f32; 2],
     buckle: f32,
     crouch: f32,
-    captured: Option<[[f32; 2]; 2]>,
+    captured: Option<[[f32; 3]; 2]>,
 ) -> Stride {
     let travel = face.conjugate().rotate(s.travel);
     let dir = math::normalize([travel[0], 0., travel[2]]).unwrap_or(Z);
@@ -757,9 +757,11 @@ fn stride(
         step.lift -= shared;
         // 动捕提供步幅与抬脚高度，原两段 IK 继续约束脚底和膝关节，侧移保留原交叉保护。
         if let Some(feet) = captured {
-            let w = (1. - side_mix) * 0.9;
+            // 支撑脚由真实路程反向补偿。仅摆动中段跟随动捕，起落点的校正量和斜率都为零。
+            let w = (1. - side_mix) * 0.86 * step.lift;
             step.offset += (feet[i][0] - step.offset) * w;
             step.lift += ((feet[i][1] / 0.109).min(1.3) - step.lift) * w;
+            step.pitch += (feet[i][2] - step.pitch) * w;
         }
         let dz = step.offset * motion;
         let pitch = step.pitch * motion * dir[2];

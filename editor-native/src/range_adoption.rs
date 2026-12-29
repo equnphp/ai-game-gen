@@ -72,13 +72,32 @@ impl Candidate {
     fn commit_id(&self) -> Uuid {
         range_objects::object_id(&self.start, "adopt", 0)
     }
+    pub fn unchanged_actor(&self, view: &Snapshot) -> bool {
+        self.data["format"] == "fps-actor/1"
+            && view.head == self.base
+            && view.branch_id.as_ref() == Some(&self.branch)
+            && view
+                .range_context
+                .as_ref()
+                .is_some_and(|(s, _)| s == &self.snapshot)
+            && view
+                .actor_settings
+                .as_ref()
+                .is_some_and(|cfg| actor_matches(cfg, &self.data))
+    }
     pub fn present(&self, view: &Snapshot) -> bool {
+        if self.unchanged_actor(view) {
+            return true;
+        }
         let id = self.document_id();
         view.documents
             .iter()
             .any(|d| d["kind"] == "scene3d.fps_rules" && d["id"] == id)
     }
     pub fn current(&self, view: &Snapshot) -> bool {
+        if self.unchanged_actor(view) {
+            return false;
+        }
         view.head == self.base
             && view.branch_id.as_ref() == Some(&self.branch)
             && !view.read_only
@@ -461,4 +480,36 @@ fn actor_change_is_local_and_keeps_pinned_sources() {
     assert!(
         update_actor(&v, &next, |_, _| panic!()).unwrap()["combat"]["actor"]["model"].is_null()
     );
+}
+
+// 仅凭文件名不能推出内容相同。指定原件仍须走目录解析、版本与摘要核验。
+fn actor_matches(cfg: &Value, patch: &Value) -> bool {
+    let actor = &cfg["actor"];
+    actor.is_object()
+        && (patch["outfit"] == "keep" || patch["outfit"] == cfg["outfit"])
+        && ["build", "motion"]
+            .iter()
+            .all(|k| patch[*k] == "keep" || patch[*k] == actor[*k])
+        && ["model", "walk"]
+            .iter()
+            .all(|k| patch[*k] == "keep" || (patch[*k] == "none" && actor[*k].is_null()))
+}
+#[test]
+fn repeated_actor_settings_skip_only_identical_selections() {
+    let mut p = json!({"outfit":"human_urban","build":"heavy","motion":"guard","model":"keep","walk":"none"});
+    let c = json!({"outfit":"human_urban","actor":{"build":"heavy","motion":"guard","model":{"assetId":"pinned"},"walk":null}});
+    assert!(actor_matches(&c, &p));
+    for (key, v) in [
+        ("outfit", "human_desert"),
+        ("build", "lean"),
+        ("motion", "assault"),
+        ("model", "none"),
+        ("model", "pinned.obj"),
+        ("walk", "other.bvh"),
+    ] {
+        let old = p[key].clone();
+        p[key] = v.into();
+        assert!(!actor_matches(&c, &p));
+        p[key] = old;
+    }
 }

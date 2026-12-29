@@ -12,6 +12,9 @@ mod performance;
 mod pose_layer;
 #[path = "retarget.rs"]
 mod retarget;
+#[cfg(test)]
+#[path = "motion_fixture.rs"]
+pub(crate) mod motion_fixture;
 pub(crate) use performance::Performance;
 #[cfg(test)]
 pub(crate) use performance::tests::reference as rig_fixture;

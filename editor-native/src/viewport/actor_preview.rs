@@ -5,7 +5,10 @@ use super::{
     math::Mat4,
     mesh::Mesh,
     scene::{DrawObject, Scene, Shape},
-    skinning::{Influence, SkinInstance},
+    skinning::{
+        SkinInstance,
+        limb_ends::{self, Ends},
+    },
 };
 use crate::asset3d::skin::Performance;
 use eframe::{
@@ -23,6 +26,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 const SIZE: [u32; 2] = [512, 270];
 struct Actor {
     animation: Performance,
+    ends: Option<Ends>,
     scene: Scene,
 }
 impl Actor {
@@ -60,6 +64,7 @@ impl Actor {
         if obj.is_none() {
             return Ok(Self {
                 animation,
+                ends: None,
                 scene: super::fps::preview_body(),
             });
         }
@@ -67,21 +72,16 @@ impl Actor {
     }
     fn build(mut animation: Performance) -> Result<Self> {
         let rig = &mut animation.rig;
+        let ends = Ends::fit(rig).ok_or("RIG_HAND")?;
         let vertices = std::mem::take(&mut rig.vertices);
         let mesh = Mesh {
             positions: vertices.iter().map(|x| x.position).collect(),
             normals: vertices.iter().map(|x| x.normal).collect(),
             indices: std::mem::take(&mut rig.indices),
         };
-        let inf = vertices
-            .into_iter()
-            .map(|v| Influence {
-                joints: v.joints.map(|x| x as u8),
-                weights: v.weights,
-            })
-            .collect();
+        let inf = vertices.iter().map(|v| ends.influence(v)).collect();
         let skin =
-            SkinInstance::bind(mesh, inf, (0..rig.joints.len()).collect()).ok_or("RIG_BIND")?;
+            SkinInstance::bind(mesh, inf, (0..limb_ends::COUNT).collect()).ok_or("RIG_BIND")?;
         let mut scene = Scene::default();
         scene.objects.push(DrawObject {
             id: String::new(),
@@ -94,7 +94,11 @@ impl Actor {
             color: [0.33, 0.68, 0.91],
             pickable: false,
         });
-        Ok(Self { animation, scene })
+        Ok(Self {
+            animation,
+            scene,
+            ends: Some(ends),
+        })
     }
     fn render(
         &mut self,
@@ -103,18 +107,25 @@ impl Actor {
         queue: &wgpu::Queue,
         t: f32,
     ) -> Result<()> {
-        let pose = self
+        let (pose, tips) = self
             .animation
-            .palette(t.rem_euclid(self.animation.duration()))?;
+            .sample(t.rem_euclid(self.animation.duration()))?;
         if self.scene.objects.len() != 1 {
-            if !super::fps::preview_motion(&mut self.scene, &pose, (t * 60.) as u64) {
+            if !super::fps::preview_motion(&mut self.scene, &pose, tips, (t * 60.) as u64) {
                 return Err("RIG_TRANSFORM");
             }
         } else {
             let Shape::Skinned { skin } = &mut self.scene.objects[0].shape else {
                 return Err("RIG_BIND");
             };
-            if !skin.update(|j| Mat4(pose[j])) {
+            let ends = self.ends.as_ref().ok_or("RIG_BIND")?;
+            if !skin.update(|j| {
+                if j < 11 {
+                    return Mat4(pose[j]);
+                }
+                let i = j - 11;
+                limb_ends::rotate_tip(Mat4(pose[limb_ends::PARENT[i]]), ends.pivot[i], tips[i])
+            }) {
                 return Err("RIG_TRANSFORM");
             }
         }

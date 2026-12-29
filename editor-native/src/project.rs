@@ -204,6 +204,8 @@ pub struct Snapshot {
     #[cfg(target_os="android")]
     pub range_context: Option<(String,String)>,
     #[cfg(target_os="android")]
+    pub actor_settings: Option<Value>,
+    #[cfg(target_os="android")]
     pub adventure_terrain:Option<std::sync::Arc<crate::motion_snapshot::Atlas>>,
     #[cfg(target_os="android")]
     pub range_review: Option<crate::range_adoption::Review>,
@@ -308,6 +310,7 @@ impl Snapshot {
         {
             // 只引用 Core 已提交的同修订快照。不向模型外发文档正文或资源。
             self.range_context=None;
+            self.actor_settings=None;
             self.adventure_terrain=None;
             if let Some(catalog)=info["schemaCatalogHash"].as_str() {
                 let mut query=json!({"limit":100});
@@ -317,6 +320,14 @@ impl Snapshot {
                         .find(|row|row["revision"]==self.head))
                         && let Some(hash)=row["manifestHash"].as_str(){
                         self.range_context=Some((hash.to_owned(),catalog.to_owned()));
+                        // 只用同快照的角色设置判定重复提案。不向模型发送这些字段，也不复用旧版采用回执。
+                        if let Some(rule)=docs.iter().find(|d|d["kind"]=="scene3d.fps_rules" && d["schemaVersion"]==5)
+                            && let Ok(v)=request(host,"document.read",Some(id),None,
+                                json!({"snapshotId":row["snapshotId"],"documentId":rule["id"]}))
+                            && v["contentHash"]==rule["contentHash"] && v["body"]["combat"]["actor"].is_object() {
+                            let combat=&v["body"]["combat"];
+                            self.actor_settings=Some(json!({"outfit":combat["enemy"]["outfit"],"actor":combat["actor"]}));
+                        }
                         // 仅展示已核对同版本且适合冒险的静态区域。预览租约在工作线程内取得和释放。
                         if catalog==crate::map_adoption::MOTION_CATALOG
                             &&let Some(entry)=docs.iter().find(|d|d["kind"]=="motion.space").and_then(|d|d["id"].as_str()){
