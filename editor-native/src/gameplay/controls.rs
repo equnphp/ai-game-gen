@@ -122,11 +122,16 @@ impl Session {
         let (r, f) = self.active();
         match (r, f) {
             (Rules::Platform(r), Frame::Platform(s)) => format!(
-                "{} / {}    × {}   {}",
+                "{} / {}    × {}   {}{}",
                 s.support.unwrap_or(s.last_support) + 1,
                 r.blocks.len(),
                 s.failures,
-                if s.double { "↑↑" } else { "↑" }
+                if s.double { "↑↑" } else { "↑" },
+                if r.pickups > 0 {
+                    format!("    + {}/{}", s.collected.len(), r.pickups)
+                } else {
+                    String::new()
+                }
             ),
             (Rules::Arena(r), Frame::Arena(s)) => {
                 let hp = r

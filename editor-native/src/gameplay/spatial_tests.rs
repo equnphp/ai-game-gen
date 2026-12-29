@@ -17,6 +17,8 @@ fn track() -> platform::Rules {
         radius: 100,
         height: 500,
         kill_y: -2500,
+        pickups: 0,
+        pendulums: 0,
         depth: false,
         jump: 300,
         speed: 250,

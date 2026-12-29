@@ -4,10 +4,16 @@ use super::{
     platform::{Action, Rules, State},
 };
 const HORIZON: usize = 96;
+const WAIT_LIMIT: usize = 144;
 
 pub(crate) fn plan(r: &Rules, s: &State, target: usize) -> Option<Vec<Action>> {
-    let b = r.blocks.get(target)?;
-    if s.support? == target
+    plan_with_wait(r, s, target, r.pendulums > 0)
+}
+
+fn plan_with_wait(r: &Rules, s: &State, target: usize, allow_wait: bool) -> Option<Vec<Action>> {
+    r.blocks.get(target)?;
+    let support = s.support?;
+    if support == target
         || s.stomped.contains(&target)
         || s.jump_held
         || s.foot[1] <= r.kill_y
@@ -15,11 +21,57 @@ pub(crate) fn plan(r: &Rules, s: &State, target: usize) -> Option<Vec<Action>> {
     {
         return None;
     }
+    // 所有等待与预测共用旧版的执行预算，不因摆锤增加每次点击的工作上限。
+    let mut budget = 65536 / r.blocks.len();
+    let mut waiting = s.clone();
+    let mut prefix = Vec::new();
+    for wait in 0..=if allow_wait { WAIT_LIMIT } else { 0 } {
+        if let Some(jump) = jump_from(r, &waiting, target, &mut budget, allow_wait) {
+            prefix.extend(jump);
+            return Some(prefix);
+        }
+        if wait == WAIT_LIMIT || !allow_wait || budget == 0 {
+            break;
+        }
+        let idle = Action {
+            stick: [0, 0],
+            jump: false,
+            drop: false,
+        };
+        budget -= 1;
+        waiting.apply(r, &idle).ok()?;
+        // 等待也是实际物理步；危险复位、踩碎平台或离开支撑都不能隐藏。
+        if waiting.failures != s.failures
+            || waiting.stomped != s.stomped
+            || waiting.support != Some(support)
+        {
+            break;
+        }
+        prefix.push(idle);
+    }
+    None
+}
+
+fn jump_from(
+    r: &Rules,
+    s: &State,
+    target: usize,
+    budget: &mut usize,
+    charge_estimate: bool,
+) -> Option<Vec<Action>> {
+    let b = r.blocks.get(target)?;
     // 抛物线只用来估计拦截移动台的时刻。可达性必须由同版本执行器逐步证实。
     let mut y = s.foot[1];
     let mut vy = r.jump;
     let mut intercept = None;
     for n in 1..=HORIZON {
+        // 有等待分支时重复估算也记入总预算；旧无摆锤路径保持原有行为。
+        if charge_estimate {
+            if *budget == 0 {
+                return None;
+            }
+            *budget -= 1;
+        }
         vy = (vy - r.gravity).max(-3000);
         y += vy;
         let origin = b.origin(s.tick.checked_add(n as u32)?);
@@ -37,15 +89,14 @@ pub(crate) fn plan(r: &Rules, s: &State, target: usize) -> Option<Vec<Action>> {
     }
     let (ticks, point) = intercept?;
     // 匀速接近、提前对正，以及最后一段跟随平台。限制大地图单次点击的碰撞工作。
-    let mut budget = 65536 / r.blocks.len();
     for strategy in 0..3 {
         let mut f = s.clone();
         let mut inputs = Vec::with_capacity(ticks);
         for i in 0..HORIZON {
-            if budget == 0 {
+            if *budget == 0 {
                 return None;
             }
-            budget -= 1;
+            *budget -= 1;
             let aim = if strategy == 2 {
                 let o = b.origin(f.tick.checked_add(1)?);
                 [

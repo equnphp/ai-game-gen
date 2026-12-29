@@ -4,6 +4,11 @@ use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "PLATFORM_RULES";
 type P = [i32; 3];
+#[path = "pendulum.rs"]
+pub(crate) mod swing;
+fn zero(n: &u16) -> bool {
+    *n == 0
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Kind {
@@ -38,6 +43,11 @@ pub struct Rules {
     pub grace: u8,
     pub buffer: u8,
     pub blocks: Vec<Block>,
+    // 仅以非零扩展参与绑定，旧关卡的规则字节保持不变。
+    #[serde(default, skip_serializing_if = "zero")]
+    pub pickups: u16,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub pendulums: u16,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +70,8 @@ pub struct State {
     pub checkpoint: P,
     pub failures: u32,
     pub stomped: BTreeSet<usize>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub collected: BTreeSet<usize>,
     pub ignored: Option<usize>,
     // 只用于试玩姿态与预测线，从输入重放恢复，不参与存档哈希或碰撞。
     #[serde(skip)]
@@ -91,7 +103,7 @@ impl Bounds {
     }
 }
 impl Block {
-    pub(super) fn origin(&self, tick: u32) -> P {
+    pub(crate) fn origin(&self, tick: u32) -> P {
         self.at(tick).lo
     }
     fn at(&self, t: u32) -> Bounds {
@@ -125,6 +137,8 @@ impl Rules {
     fn validate(&self) -> Result<()> {
         if self.blocks.is_empty()
             || self.blocks.len() > 512
+            || usize::from(self.pickups.max(self.pendulums)) >= self.blocks.len()
+            || self.pickups.max(self.pendulums) > 7
             || !(1..=2000).contains(&self.radius)
             || !(1..=8000).contains(&self.height)
             || !(1..=2000).contains(&self.jump)
@@ -168,6 +182,7 @@ impl State {
             checkpoint: r.spawn,
             failures: 0,
             stomped: BTreeSet::new(),
+            collected: BTreeSet::new(),
             ignored: None,
             stride: 0,
             last_support: 0,
@@ -400,7 +415,14 @@ impl State {
         {
             return self.restore(r);
         }
+        if swing::hit(r, start, self.foot, self.tick) {
+            return self.restore(r);
+        }
         if let Some(i) = self.support {
+            // 信件属于台面。确认安全着陆才领取，回到检查点不重复计数。
+            if i > 0 && i <= usize::from(r.pickups) {
+                self.collected.insert(i);
+            }
             self.last_support = i;
         }
         // 站在移动台上不做踏步，被墙挡住也不累加步幅。
@@ -443,6 +465,8 @@ mod moving_contact_tests {
             radius: 50,
             height: 200,
             kill_y: -1000,
+            pickups: 0,
+            pendulums: 0,
             depth,
             jump: 160,
             speed: 200,

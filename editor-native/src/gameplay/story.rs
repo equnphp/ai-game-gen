@@ -38,6 +38,7 @@ pub enum Goal {
     ArenaClear,
     ArenaWin(u8),
     OnPlatform(u16),
+    WithPickups { platform: u16, count: u16 },
     HasDoubleJump,
     MatchWin(u8),
     ParkedAt(u16),
@@ -88,6 +89,9 @@ impl Goal {
             (Self::ArenaWin(team), Arena(a)) => {
                 a.score_limit.is_some() && a.actors.iter().any(|p| p.team == *team)
             }
+            (Self::WithPickups { platform: n, count }, Platform(p)) => {
+                *count > 0 && *count == p.pickups && Self::OnPlatform(*n).accepts(r)
+            }
             (Self::OnPlatform(n), Platform(p)) => p
                 .blocks
                 .get(*n as usize)
@@ -114,6 +118,9 @@ impl Goal {
             (Self::TacticsWin(n), Frame::Tactics(t)) => t.winner == Some(*n),
             (Self::ArenaClear, Frame::Arena(a)) => a.objectives_met,
             (Self::ArenaWin(team), Frame::Arena(a)) => a.score_winner == Some(*team),
+            (Self::WithPickups { platform: n, count }, Frame::Platform(p)) => {
+                p.support == Some(usize::from(*n)) && p.collected.len() == usize::from(*count)
+            }
             (Self::OnPlatform(n), Frame::Platform(p)) => p.support == Some(*n as usize),
             (Self::HasDoubleJump, Frame::Platform(p)) => p.double,
             (Self::MatchWin(t), Frame::Sports(s)) => {

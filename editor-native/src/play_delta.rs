@@ -153,6 +153,8 @@ fn read(r: &crate::gameplay::Rules, out: &mut Values) {
         }
         Rules::Platform(r) => {
             add("jump_buffer", r.buffer.into());
+            add("pickups", r.pickups);
+            add("pendulums", r.pendulums);
             if let [a, b, ..] = r.blocks.as_slice() {
                 if let Ok(gap) = u16::try_from(b.min[0] - a.max[0]) {
                     add("platform_gap", gap);
@@ -367,6 +369,8 @@ fn level_diff(
         top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
         platform_gap=>["Initial gap (mm)","初始净距（毫米）","初始淨距（毫米）","初期間隔 (mm)","초기 간격 (mm)","Separación inicial (mm)","Écart initial (mm)"],
         depth_shift=>["Depth offset (mm)","前后偏移（毫米）","前後偏移（毫米）","奥行きのずれ (mm)","깊이 오프셋 (mm)","Desfase de fondo (mm)","Décalage en profondeur (mm)"],
+        pickups=>["Letters","信件数","信件數","手紙","편지","Cartas","Lettres"],
+        pendulums=>["Pendulums","摆锤数","擺錘數","振り子","진자","Péndulos","Pendules"],
         jump_buffer=>["Jump buffer (ticks)","跳跃缓冲帧","跳躍緩衝幀","ジャンプ猶予 (F)","점프 유예 (틱)","Margen de salto (pasos)","Délai de saut (pas)"],
         health=>["HP","生命值","生命值","HP","HP","Vida","PV"],
         damage=>["Damage","伤害","傷害","ダメージ","피해","Daño","Dégâts"],

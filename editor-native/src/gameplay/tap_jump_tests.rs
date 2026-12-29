@@ -25,6 +25,8 @@ fn level(target: Block) -> Rules {
         gravity: 10,
         grace: 5,
         buffer: 6,
+        pickups: 0,
+        pendulums: 0,
         blocks: vec![start, target],
     }
 }
@@ -108,6 +110,55 @@ fn moving_platform_uses_its_landing_frame() {
     let actual = target.origin(end.tick);
     assert_ne!(actual, target.origin(s.tick));
     assert_eq!(end.foot[1], actual[1] + target.max[1] - target.min[1]);
+}
+
+#[test]
+fn bounded_wait_replays_idle_frames_on_moving_support_before_jump() {
+    // 合成慢速降落台用于确定性验证等待与跟随，不冒充实际摆锤夹具。
+    let mut r = level(Block {
+        travel: [0, -1800, 0],
+        half: 144,
+        ..deck(1800, 2200, 0)
+    });
+    r.blocks[0].travel = [180, 0, 0];
+    r.blocks[0].half = 72;
+    // 出生必须是静止实心台。通过真实横移登上移动板，不直接注入支撑编号。
+    r.blocks.push(deck(-2300, 0, 0));
+    r.spawn = [-400, 0, 800];
+    let mut start = State::start(&r).unwrap();
+    for _ in 0..10 {
+        start
+            .apply(
+                &r,
+                &Action {
+                    stick: [1000, 0],
+                    jump: false,
+                    drop: false,
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(start.support, Some(0));
+    assert_eq!(start.failures, 0);
+    assert!(plan_with_wait(&r, &start, 1, false).is_none());
+    let actions = plan_with_wait(&r, &start, 1, true).expect("应等待移动台进入单跳范围");
+    let wait = actions.iter().position(|a| a.jump).unwrap();
+    assert!((1..=WAIT_LIMIT).contains(&wait));
+    assert!(actions[..wait].iter().all(|a| a.stick == [0, 0] && !a.drop));
+    let mut current = start.clone();
+    for (i, action) in actions.iter().enumerate() {
+        current.apply(&r, action).unwrap();
+        assert_eq!(current.failures, start.failures);
+        assert_eq!(current.stomped, start.stomped);
+        if i < wait {
+            assert_eq!(current.support, Some(0));
+        }
+    }
+    assert_ne!(
+        r.blocks[0].origin(start.tick + wait as u32),
+        r.blocks[0].origin(start.tick)
+    );
+    assert_eq!(current.support, Some(1));
 }
 
 #[test]

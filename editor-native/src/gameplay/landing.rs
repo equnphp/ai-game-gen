@@ -107,6 +107,8 @@ mod tests {
             radius: 50,
             height: 200,
             kill_y: -1000,
+            pickups: 0,
+            pendulums: 0,
             depth: true,
             jump: 160,
             speed: 200,

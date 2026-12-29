@@ -109,6 +109,7 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
                 }
             }
             named!(
+                pickups=>["信件","收集数","收集品","收集信件"],pendulums=>["摆锤","摆动障碍"],
                 damage=>["伤害","玩家伤害","攻击力"],health=>["血量","生命值","玩家生命","玩家血量"],
                 enemy_health=>["敌人血量","敌方血量","敌人生命"],enemy_damage=>["敌人伤害","敌方伤害"],
                 jump_buffer=>["跳跃缓冲","起跳缓冲"],platform_gap=>["平台净距","初始净距","台间距"],
@@ -236,7 +237,10 @@ impl Editor {
             .ok_or(STALE)?
             .to_owned();
         let spec = blueprint::parse_receipt(answer, revision)?;
-        if revision == blueprint::ReceiptSchema::Current {
+        if matches!(
+            revision,
+            blueprint::ReceiptSchema::Current | blueprint::ReceiptSchema::Chapters
+        ) {
             check_chapter_edit(user, &spec)?;
         }
         spec.game(project, proposal)?.start(Uuid::new_v4())?;

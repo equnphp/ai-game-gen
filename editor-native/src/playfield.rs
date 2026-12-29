@@ -116,6 +116,68 @@ impl Cam {
             ));
         }
     }
+    // 与碰撞器共享同一固定步和世界坐标。渲染不能改变收集结果、摆动相位或拾取区域。
+    fn challenges(&self, r: &platform::Rules, s: &platform::State) {
+        for id in 1..=usize::from(r.pickups) {
+            if s.collected.contains(&id) {
+                continue;
+            }
+            let b = &r.blocks[id];
+            let [x, y, z] = b.origin(s.tick);
+            let center = self.point([
+                (x + (b.max[0] - b.min[0]) / 2) as f64,
+                (y + b.max[1] - b.min[1] + 420) as f64,
+                (z + (b.max[2] - b.min[2]) / 2) as f64,
+            ]);
+            let w = (self.scale * 445.).clamp(13., 23.);
+            let bounds = Rect::from_center_size(center, vec2(w, 0.71 * w));
+            let paper = Color32::from_rgb(255, 245, 199);
+            self.p.circle_filled(
+                center,
+                w * 0.84,
+                Color32::from_rgba_unmultiplied(250, 189, 52, 49),
+            );
+            self.p
+                .rect_filled(bounds.expand(1.3), 3., Color32::from_rgb(136, 73, 18));
+            self.p.rect_filled(bounds, 2., paper);
+            for corner in [bounds.left_top(), bounds.right_top()] {
+                self.p.line_segment(
+                    [corner, center + vec2(0., 1.)],
+                    Stroke::new(1.35, Color32::from_rgb(188, 102, 22)),
+                );
+            }
+            self.p.circle_filled(center + vec2(0., 1.), w * 0.11, RED);
+        }
+        for id in 1..=usize::from(r.pendulums) {
+            let (pivot, head) = platform::swing::pose(r, id, s.tick);
+            let a = pivot.map(f64::from);
+            let b = head.map(f64::from);
+            let tip = self.point(b);
+            let radius = (platform::swing::HEAD_RADIUS as f32 * self.scale).max(5.);
+            // 淡色弧线始终展示危险范围，等待安全窗口时仍看得到摆锤的两端。
+            let mut prev = None;
+            for phase in (0..=144).step_by(6) {
+                let pt = self.point(platform::swing::pose(r, id, phase).1.map(f64::from));
+                if let Some(start) = prev {
+                    self.p.line_segment(
+                        [start, pt],
+                        Stroke::new(1., Color32::from_rgba_unmultiplied(162, 54, 28, 47)),
+                    );
+                }
+                prev = Some(pt);
+            }
+            self.line(a, b, 2.4, NAVY);
+            self.p.circle_filled(self.point(a), 4., NAVY);
+            self.p.circle_filled(self.point(a), 1.8, GOLD);
+            self.p.circle_filled(tip, radius + 1.2, NAVY);
+            self.p.circle_filled(tip, radius, RED);
+            self.p.circle_filled(
+                tip - vec2(radius * 0.25, radius * 0.32),
+                radius * 0.28,
+                Color32::from_rgb(255, 196, 137),
+            );
+        }
+    }
     fn badge(&self, at: P, id: u16, c: Color32, active: bool) {
         let p = self.point(at);
         let rad = (self.scale * 280.).clamp(if id >= 100 { 10. } else { 7. }, 15.);
@@ -737,6 +799,9 @@ pub(super) fn draw(
             }
             _ => {}
         }
+    }
+    if let (Rules::Platform(cfg), Frame::Platform(state)) = (r, f) {
+        c.challenges(cfg, state)
     }
     for p in poses {
         let [x, y, z] = p.world;

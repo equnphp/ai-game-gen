@@ -18,6 +18,8 @@ mod controls;
 mod course_tests;
 mod drive;
 #[cfg(test)]
+mod platform_challenge_tests;
+#[cfg(test)]
 mod playable_tests;
 #[cfg(test)]
 mod playbook_regression;
