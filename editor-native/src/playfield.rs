@@ -819,7 +819,9 @@ pub(super) fn draw(
             ObjectKind::Actor => {
                 if let (Rules::Arena(cfg), Frame::Arena(v)) = (r, f) {
                     let b = &v.bodies[&p.id];
-                    if b.hp != 0
+                    if b.hp == 0 && b.motion.down_age < 24 {
+                        c.fallen(p.world, b, v.complete, enemy.contains(&p.id));
+                    } else if b.hp != 0
                         && let Some(a) = cfg.actors.iter().find(|a| a.id == p.id)
                     {
                         c.marker(

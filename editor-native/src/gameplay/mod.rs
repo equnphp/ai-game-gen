@@ -37,6 +37,8 @@ mod platform_challenge_tests;
 mod playable_tests;
 #[cfg(test)]
 mod playbook_regression;
+#[cfg(test)]
+mod replay_batch_tests;
 mod sequence;
 #[cfg(test)]
 mod sequence_gameplay_tests;
@@ -245,14 +247,14 @@ impl Game {
             total += entry.count;
         }
         for Entry { count, action } in log.entries {
-            let mut request = Request {
-                expected: result.cursor,
-                action,
-            };
+            // 临时会话从未发布，任意一步失败直接丢弃整份结果。只省下重复编码和帧复制，
+            // 所有物理、AI、发奖和失败检查仍按原顺序逐步执行，不能跳步或信任输入分段。
+            let encoded = bytes(&action)?;
+            let growth = result.log_growth(&encoded, count)?;
             for _ in 0..count {
-                request.expected = result.cursor;
-                result.advance(&request)?;
+                result.game.rules.perform(&mut result.frame, &action)?;
             }
+            result.record_run(&action, encoded, count, growth);
         }
         Ok(result)
     }
@@ -317,32 +319,49 @@ impl Session {
                 duplicate: true,
             });
         }
-        let repeat = self.last == encoded;
-        let growth = if repeat { 0 } else { encoded.len() + 32 };
-        if self.cursor.sequence >= MAX_STEPS || self.size + growth > MAX_LOG {
+        let growth = self.log_growth(&encoded, 1)?;
+        // 在线指令仍使用候选帧，失败时不改变当前可见状态或日志。
+        self.frame = self.candidate(&request.action)?;
+        self.record_run(&request.action, encoded, 1, growth);
+        Ok(Receipt {
+            committed: self.cursor,
+            duplicate: false,
+        })
+    }
+    fn log_growth(&self, encoded: &[u8], count: u32) -> Result<usize> {
+        if count == 0
+            || count > MAX_STEPS - self.cursor.sequence
+            || encoded.len() > MAX_ACTION_BYTES
+        {
             return Err(LIMIT);
         }
-        let next = self.candidate(&request.action)?;
-        let sequence = self.cursor.sequence + 1;
-        if repeat {
+        let growth = if self.last == encoded {
+            0
+        } else {
+            encoded.len() + 32
+        };
+        if self.size + growth > MAX_LOG {
+            return Err(LIMIT);
+        }
+        Ok(growth)
+    }
+    // 在线追加与读档共用同一个分段规则，保持旧版的存档字节和迟到请求定位。
+    fn record_run(&mut self, action: &Action, encoded: Vec<u8>, count: u32, growth: usize) {
+        let sequence = self.cursor.sequence + count;
+        if growth == 0 {
             let i = self.entries.len() - 1;
-            self.entries[i].count += 1;
+            self.entries[i].count += count;
             self.ends[i] = sequence;
         } else {
             self.entries.push(Entry {
-                count: 1,
-                action: request.action.clone(),
+                count,
+                action: action.clone(),
             });
             self.ends.push(sequence);
             self.size += growth;
             self.last = encoded;
         }
-        self.frame = next;
         self.cursor.sequence = sequence;
-        Ok(Receipt {
-            committed: self.cursor,
-            duplicate: false,
-        })
     }
     pub fn save(&self) -> Result<Vec<u8>> {
         #[derive(Serialize)]

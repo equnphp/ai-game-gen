@@ -15,6 +15,7 @@ pub struct Motion {
     pub stride: u16,
     pub shot_age: u8,
     pub hurt_age: u8,
+    pub down_age: u8,
     pub delta: [f64; 2],
     pub crouched: bool,
 }
@@ -25,6 +26,7 @@ impl Default for Motion {
             stride: 0,
             shot_age: 255,
             hurt_age: 255,
+            down_age: 255,
             delta: [0.; 2],
             crouched: false,
         }
@@ -32,6 +34,13 @@ impl Default for Motion {
 }
 impl Motion {
     pub fn step(&mut self, delta: [f64; 2], shot: bool, hurt: bool, crouch: bool, down: bool) {
+        self.down_age = if !down {
+            255
+        } else if self.phase == Phase::Down {
+            self.down_age.saturating_add(1)
+        } else {
+            0
+        };
         self.shot_age = if shot {
             0
         } else {

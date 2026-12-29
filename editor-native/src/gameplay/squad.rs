@@ -140,6 +140,34 @@ impl State {
         nearest
     }
 
+    // 有地形视线但前排挡住实际射线时，先找能开火的侧向位置。
+    // 只允许当前可达的点，检查沿途实体半径和落点到目标的整条射线。
+    fn clear_lane(&self, actor: &Actor, p: Point, target: u16, q: Point) -> Option<Point> {
+        let forward = toward(p, q);
+        let preferred = if actor.id % 2 == 0 { 1. } else { -1. };
+        let side = [-forward[1] * preferred, forward[0] * preferred];
+        for lateral in [450., 800., 1300., 1900.] {
+            for sign in [1., -1.] {
+                for approach in [0., lateral * 0.6] {
+                    let end = shift(shift(p, side, sign * lateral), forward, approach);
+                    if self.space.fit(end, R)
+                        && self.space.clear(p, end, R)
+                        && self.visible(end, q, actor.sight)
+                        && self.bodies.iter().all(|(&id, b)| {
+                            id == actor.id
+                                || b.hp == 0
+                                || (!overlaps(p, end, b.position)
+                                    && (id == target
+                                        || !intersects(end, q, b.position, f64::from(R))))
+                        })
+                    {
+                        return Some(end);
+                    }
+                }
+            }
+        }
+        None
+    }
     fn course(&self, r: &Rules, a: &Actor, p: Point, q: Point, flank: bool) -> (Task, Point) {
         let dir = toward(q, p);
         let gap = (f64::from(a.sight) * 0.56).clamp(650., 2890.);
@@ -230,6 +258,11 @@ impl State {
                 };
                 if let Some(t) = cover {
                     (Task::Cover, t)
+                } else if aim.is_none()
+                    && let Some((id, _)) = visible
+                    && let Some(lane) = self.clear_lane(a, p, id, q)
+                {
+                    (Task::Flank, lane)
                 } else {
                     self.course(r, a, p, q, style == 2)
                 }

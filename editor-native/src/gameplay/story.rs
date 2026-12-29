@@ -104,6 +104,9 @@ pub struct State {
     // 外部只能看当前区域。存档重放同一串指令重建休眠帧，不接受客户端替换。
     #[serde(skip)]
     archive: BTreeMap<u16, Arc<Frame>>,
+    // 最多 32 幕。只由已校验的出口图派生，禁止写入快照或者从存档注入。
+    #[serde(skip)]
+    reachable: Arc<[u32; 32]>,
 }
 impl Goal {
     fn accepts(&self, r: &super::Rules) -> bool {
@@ -186,6 +189,26 @@ impl Goal {
     }
 }
 impl Rules {
+    fn reachability(&self) -> Arc<[u32; 32]> {
+        let mut masks = [0u32; 32];
+        for (i, scene) in self.scenes.iter().enumerate() {
+            masks[i] = 1 << i;
+            // 先保守地包含所有带条件的边，即使当前还没拿到钥匙，也不能清掉未来能回访的区域。
+            for next in scene.exits.iter().filter_map(|e| e.to) {
+                masks[i] |= 1 << next;
+            }
+        }
+        for k in 0..self.scenes.len() {
+            let indirect = masks[k];
+            for row in &mut masks[..self.scenes.len()] {
+                if *row & (1 << k) != 0 {
+                    *row |= indirect;
+                }
+            }
+        }
+        Arc::new(masks)
+    }
+
     fn validate(&self) -> Result<()> {
         if !(1..=32).contains(&self.scenes.len()) {
             return Err(INVALID);
@@ -268,6 +291,7 @@ impl State {
                 })
                 .then(Default::default),
             archive: BTreeMap::new(),
+            reachable: r.reachability(),
         };
         state.refresh(r);
         Ok(state)
@@ -371,12 +395,16 @@ impl State {
                         Some(cached) => Arc::unwrap_or_clone(cached),
                         None => r.scenes[to as usize].rules.start()?,
                     };
-                    self.archive.insert(
-                        self.scene,
-                        Arc::new(std::mem::replace(&mut *self.current, next)),
-                    );
+                    // 目标幕建立成功后才收回不可回访的运行帧。独立事实、经验和指令日志照常保留。
+                    let keep = self.reachable[to as usize];
+                    let old = std::mem::replace(&mut *self.current, next);
+                    self.archive.retain(|&id, _| keep & (1 << id) != 0);
+                    if keep & (1 << self.scene) != 0 {
+                        self.archive.insert(self.scene, Arc::new(old));
+                    }
                     self.scene = to;
                 } else {
+                    self.archive.clear();
                     self.complete = true
                 }
                 if let Some(id) = e.grant {
@@ -490,3 +518,7 @@ mod arena_reward_tests {
         assert_eq!(frame.bonus, 0);
     }
 }
+
+#[cfg(test)]
+#[path = "story_residency_tests.rs"]
+mod story_residency_tests;

@@ -526,10 +526,14 @@ impl State {
         self.resolve(r, fire)?;
         if animate {
             for ((p, was_alive), a) in from.into_iter().zip(&r.actors) {
+                let b = self.bodies.get_mut(&a.id).ok_or(INPUT)?;
                 if !was_alive {
+                    // 仅推进倒地姿态。复生由 spawn 清空年龄，严禁重复结算或计算传送步幅。
+                    if b.hp == 0 {
+                        b.motion.step([0.; 2], false, false, false, true);
+                    }
                     continue;
                 }
-                let b = self.bodies.get_mut(&a.id).ok_or(INPUT)?;
                 let delta = [b.position[0] - p[0], b.position[1] - p[1]];
                 let shot = b.ready == self.tick + u32::from(a.cooldown);
                 let hurt = self.hits.iter().any(|(_, id, _)| *id == a.id);
@@ -566,3 +570,7 @@ fn intersects(p: Point, q: Point, b: Point, r: f64) -> bool {
 fn overlaps(p: Point, q: Point, b: Point) -> bool {
     intersects(p, q, b, 2. * f64::from(R))
 }
+
+#[cfg(test)]
+#[path = "squad_obstruction_tests.rs"]
+mod squad_obstruction_tests;

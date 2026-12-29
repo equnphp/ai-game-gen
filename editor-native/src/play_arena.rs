@@ -111,6 +111,47 @@ impl Cam {
             WHITE,
         );
     }
+    // 只消费已提交的倒地帧，不再绘制可选中光圈、姓名或血条。终局没有下一步，直接停在落地姿态。
+    pub(super) fn fallen(&self, world: P, b: &Body, terminal: bool, opponent: bool) {
+        let p = &self.p;
+        let age = if terminal {
+            13.
+        } else {
+            f32::from(b.motion.down_age)
+        };
+        let opacity = ((24. - age) / 10.).clamp(0., 1.);
+        let t = (age / 13.).min(1.);
+        let fall = t * t * (3. - 2. * t);
+        let radius = (self.scale * 380.).clamp(7.5, 14.);
+        let pt = self.point(world);
+        let dir = (self.point([
+            world[0] + b.heading[0] * 340.,
+            0.,
+            world[2] + b.heading[1] * 340.,
+        ]) - pt)
+            .normalized();
+        let side = vec2(-dir.y, dir.x);
+        let axis = dir * (1. - fall * 0.6) + side * fall;
+        let hip = pt - dir * radius * (0.28 * fall);
+        let head = hip + axis * radius * (0.12 + 0.8 * fall);
+        let suit =
+            mix(if opponent { RED } else { BLUE }, DEEP, 0.63 * fall).gamma_multiply(opacity);
+        let shadow = DEEP.gamma_multiply(opacity);
+        p.add(Shape::ellipse_filled(
+            hip,
+            vec2(radius * 1.2, radius * 0.8),
+            Color32::from_black_alpha((60. * opacity) as u8),
+        ));
+        for sign in [-1., 1.] {
+            let foot = hip + side * sign * radius * 0.42 - axis * radius * (0.4 + fall * 0.65);
+            let hand = head + dir * sign * radius * (0.62 + fall * 0.28) - axis * radius * 0.4;
+            p.line_segment([hip, foot], Stroke::new(radius * 0.36, shadow));
+            p.line_segment([head, hand], Stroke::new(radius * 0.3, suit));
+        }
+        p.line_segment([hip, head], Stroke::new(radius * 0.82, suit));
+        p.circle_filled(head, radius * 0.5, shadow);
+        p.circle_filled(head, radius * 0.38, suit);
+    }
     pub(super) fn marker(
         &self,
         world: P,
