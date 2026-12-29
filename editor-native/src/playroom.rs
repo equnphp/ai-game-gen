@@ -28,6 +28,8 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
             // 单关的委托也要保留结构化原案，才能验证“只改奖励”没有顺带改地图和敌人。
             if s.parameters.quest_xp.is_some()
                 || s.parameters.quest_chain.is_some()
+                || s.parameters.encounters.is_some()
+                || blueprint::encounter_edit::mode(clean).is_some()
                 || blueprint::chain_edit::mode(clean).is_some()
                 || quest_edit(clean).is_some()
                 || blueprint::append::mode(clean).is_some()
@@ -378,6 +380,14 @@ impl Editor {
                 steps.iter().map(|s| s.xp).sum(),
             ));
         }
+        if let Some(rows) = &spec.parameters.encounters {
+            msg.push_str(" · ");
+            msg.push_str(&gameplay::encounter_copy::summary(
+                lang,
+                rows.len(),
+                rows.iter().filter(|r| r.choices.len() > 1).count(),
+            ));
+        }
         if adopted {
             self.phone.playroom.candidate = None;
         } else {
@@ -551,6 +561,63 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn encounter_receipts_preserve_older_edits_and_reject_unconfirmed_rerouting() {
+        use blueprint::{ReceiptSchema, append, encounter_edit as edit};
+        let raw = r#"{"title":"港口","genre":5,"view":"Side","seed":1,"difficulty":1,"length":2}"#;
+        let mut spec = blueprint::parse(raw).unwrap();
+        spec.chapters = vec![spec.clone(), spec.clone()];
+        let revised = bind_prompt("设置第1关剧情对话：走哪条路", Some(&spec), 4, "2D");
+        let receipt = edit::schema(edit::Mode::SetOne);
+        assert!(blueprint::requested(&revised) && edit::check(&revised));
+        assert_eq!(
+            crate::project_dialogue::production::instructions(&revised),
+            edit::instructions(edit::Mode::SetOne)
+        );
+        assert!(revised.len() + edit::instructions(edit::Mode::SetOne).len() + 3 <= 4096);
+        let response = r#"{"encounters":[{"chapter":1,"speaker":"船长","line":"怎么走？","choices":[{"label":"顺路","to":2},{"label":"直达","to":3}]}]}"#;
+        let next = append::resolve(
+            &revised,
+            response,
+            ReceiptSchema::identify(&receipt).unwrap(),
+        )
+        .unwrap();
+        let forged = serde_json::to_string(&next).unwrap();
+        assert!(blueprint::parse(&forged).is_err());
+        assert!(append::resolve(&revised, response, ReceiptSchema::Current).is_err());
+        assert!(
+            append::resolve(
+                &revised,
+                response,
+                ReceiptSchema::Chain(blueprint::chain_edit::Mode::Create)
+            )
+            .is_err()
+        );
+        let normal = bind_prompt("调整玩法：提高第一关难度", Some(&next), 4, "2D");
+        spec.difficulty = 2;
+        let edited = append::resolve(
+            &normal,
+            &serde_json::to_string(&spec).unwrap(),
+            ReceiptSchema::Current,
+        )
+        .unwrap();
+        assert_eq!(edited.parameters.encounters, next.parameters.encounters);
+        assert_eq!(edited.difficulty, 2);
+        let add = bind_prompt("设置第3关剧情对话：告别", Some(&next), 4, "2D");
+        let with_last=append::resolve(&add,r#"{"encounters":[{"chapter":3,"speaker":"船长","line":"到港。","choices":[{"label":"下船","to":0}]}]}"#,ReceiptSchema::Encounter(edit::Mode::SetOne)).unwrap();
+        assert!(!append::check(&bind_prompt(
+            "追加一关：下一站",
+            Some(&with_last),
+            4,
+            "2D"
+        )));
+        assert!(append::check(&bind_prompt(
+            "追加一关：下一站",
+            Some(&next),
+            4,
+            "2D"
+        )));
+    }
     #[test]
     fn chain_commands_are_scoped_to_the_original_game_and_edit_type() {
         use blueprint::{ReceiptSchema, append, chain_edit as edit};
@@ -1175,6 +1242,7 @@ impl Panel {
             self.walk.as_ref(),
             self.flight.as_ref(),
         ) && self.session.verdict().is_none()
+            && self.session.encounter().is_none()
         {
             self.confirm = None;
             match pick {
@@ -1412,7 +1480,18 @@ impl Panel {
         {
             self.error = Some(e)
         }
-        let pad = if let Some(selected) = self.selection.as_ref() {
+        // 有剧情时替换本关的普通前进键。按实际关序标注去向，台词不经过界面词条翻译。
+        let encounter = self.session.encounter().and_then(|_| {
+            self.spec
+                .parameters
+                .encounters
+                .as_deref()?
+                .iter()
+                .find(|e| usize::from(e.chapter) == stage + 1)
+        });
+        let pad = if let Some(row) = encounter {
+            encounter_pad(ui, scene, ctrl, row, i)
+        } else if let Some(selected) = self.selection.as_ref() {
             // 预览不消费行动点。确认时仍用原来的运行号与序号，棋盘变化后旧操作必定失效。
             let verb = if selected.target.is_some() {
                 [
@@ -1496,4 +1575,83 @@ impl Panel {
         }
         false
     }
+}
+
+// 使用试玩现有的字体和按钮，台词随可用宽度换行。只接受本轮对话按钮自己的完整点击，
+// 不把刚才用于过关的射击、跳跃或按住事件当成回答。
+fn encounter_pad(
+    ui: &Ui,
+    scene: Rect,
+    ctrl: Rect,
+    talk: &gameplay::encounter::Encounter,
+    lang: usize,
+) -> Pad {
+    let width = (scene.width() - 20.).max(32.);
+    let panel_width = width.min(500.);
+    let body_width = (panel_width - 24.).max(8.);
+    let mut job =
+        egui::text::LayoutJob::simple(talk.line.clone(), font(15., false), INK, body_width);
+    job.wrap.break_anywhere = true;
+    let body = ui.painter().layout_job(job);
+    let height = 42. + body.size().y;
+    let panel = rect(
+        scene.center().x - panel_width / 2.,
+        scene.bottom() - height - 10.,
+        panel_width,
+        height,
+    );
+    card(ui, panel, 12, LINE);
+    text(
+        ui,
+        rect(panel.left() + 12., panel.top() + 6., body_width, 22.),
+        &talk.speaker,
+        14.,
+        true,
+        LINK,
+    );
+    ui.painter().galley(panel.min + vec2(12., 30.), body, INK);
+    let mut pad = Pad::default();
+    let count = talk.choices.len();
+    let w = (ctrl.width() - 8. * (count - 1) as f32) / count as f32;
+    for (i, choice) in talk.choices.iter().enumerate() {
+        let area = rect(
+            ctrl.left() + i as f32 * (w + 8.),
+            ctrl.center().y - 31.,
+            w,
+            62.,
+        );
+        let dest = gameplay::encounter_copy::destination(lang, choice.to);
+        if i == 0 {
+            fill(ui, area, 12, BLUE)
+        } else {
+            card(ui, area, 12, BORDER)
+        }
+        let ink = if i == 0 { WHITE } else { LINK };
+        center(
+            ui,
+            rect(area.left() + 5., area.top() + 7., w - 10., 24.),
+            &choice.label,
+            15.,
+            true,
+            ink,
+        );
+        center(
+            ui,
+            rect(area.left() + 5., area.top() + 32., w - 10., 21.),
+            &dest,
+            12.,
+            false,
+            ink,
+        );
+        if hit(
+            ui,
+            area,
+            ("play-reply", talk.chapter, i),
+            &format!("{} · {}", choice.label, dest),
+            true,
+        ) {
+            pad.press.get_or_insert(i);
+        }
+    }
+    pad
 }

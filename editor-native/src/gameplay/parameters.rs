@@ -14,6 +14,12 @@ fn steps<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<Vec<super::chain::Step>>, D::Error> {
     Vec::deserialize(d).map(Some)
 }
+// 省略沿用原格式，不允许 null 表达隐式删除对话。
+fn encounters<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Vec<super::encounter::Encounter>>, D::Error> {
+    Vec::deserialize(d).map(Some)
+}
 macro_rules! fields {
  ($($field:ident),+)=> {
  #[derive(Clone,Debug,Default,Serialize,Deserialize,PartialEq,Eq)]
@@ -21,6 +27,8 @@ macro_rules! fields {
  pub struct Parameters{
     #[serde(default,deserialize_with="steps",skip_serializing_if="Option::is_none")]
     pub quest_chain:Option<Vec<super::chain::Step>>,
+    #[serde(default,deserialize_with="encounters",skip_serializing_if="Option::is_none")]
+    pub encounters:Option<Vec<super::encounter::Encounter>>,
     #[serde(default,deserialize_with="supplied",skip_serializing_if="Option::is_none")]
     pub quest_kills:Option<u16>,
     #[serde(default,deserialize_with="supplied",skip_serializing_if="Option::is_none")]
@@ -29,7 +37,7 @@ macro_rules! fields {
     pub quest_xp:Option<u16>,
     $(#[serde(skip_serializing_if="Option::is_none")] pub $field:Option<u16>),+}
  impl Parameters{
- pub fn empty(&self)->bool{!self.has_quest() && self.quest_chain.is_none() $(&&self.$field.is_none())+}
+ pub fn empty(&self)->bool{!self.has_quest() && self.quest_chain.is_none() && self.encounters.is_none() $(&&self.$field.is_none())+}
  }
  }
 }

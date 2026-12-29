@@ -95,12 +95,28 @@ impl Session {
             _ => input,
         }
     }
-    pub fn commands(&self) -> Vec<&'static str> {
+    // 关卡内的按钮只有达成真实出口后才会切换成回答，拒绝客户端提前打开或自报选择。
+    pub(crate) fn encounter(&self) -> Option<&super::encounter::Encounter> {
+        match (&self.game.rules, self.frame()) {
+            (Rules::Story(r), Frame::Story(s)) if !s.available.is_empty() && !s.complete => {
+                r.encounter(s.scene)
+            }
+            _ => None,
+        }
+    }
+    pub fn commands(&self) -> Vec<&str> {
         if self.verdict().is_some() {
             return vec![];
         }
         if let Frame::Story(s) = self.frame() {
             if !s.available.is_empty() {
+                if let Some(row) = self.encounter() {
+                    return s
+                        .available
+                        .iter()
+                        .map(|&i| row.choices[usize::from(i)].label.as_str())
+                        .collect();
+                }
                 return vec!["前进"; s.available.len()];
             }
             if self.retry_scene() {

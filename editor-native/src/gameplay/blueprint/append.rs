@@ -48,7 +48,11 @@ pub(crate) fn prior(text: &str, quest: bool) -> Result<Spec> {
     }
     let old: Spec = serde_json::from_str(raw).map_err(|_| BAD)?;
     old.validate()?;
-    if old.chapters.len() >= 31
+    // 新增一关会把原末关的结局悄悄改成转场。先要求独立移除末关结局，避免发出必败请求。
+    if old.parameters.encounters.as_ref().is_some_and(|v| {
+        v.last()
+            .is_some_and(|e| usize::from(e.chapter) == old.chapters.len() + 1)
+    }) || old.chapters.len() >= 31
         || (quest && (old.parameters.has_quest() || old.parameters.quest_chain.is_some()))
         || serde_json::to_string(&old).map_err(|_| BAD)? != raw
     {
@@ -82,6 +86,7 @@ fn merge(prior: &Spec, answer: &str, with_quest: bool) -> Result<Spec> {
         || !chapter.chapters.is_empty()
         || chapter.parameters.has_quest()
         || chapter.parameters.quest_chain.is_some()
+        || chapter.parameters.encounters.is_some()
     {
         return Err(BAD);
     }
@@ -101,6 +106,11 @@ fn merge(prior: &Spec, answer: &str, with_quest: bool) -> Result<Spec> {
 }
 
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<Spec> {
+    if super::encounter_edit::mode(text).is_some()
+        || matches!(revision, ReceiptSchema::Encounter(_))
+    {
+        return super::encounter_edit::resolve(text, answer, revision);
+    }
     if super::chain_edit::mode(text).is_some() || matches!(revision, ReceiptSchema::Chain(_)) {
         return super::chain_edit::resolve(text, answer, revision);
     }
@@ -118,10 +128,10 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
                 && raw.starts_with('{')
             {
                 let prior: Spec = serde_json::from_str(raw).map_err(|_| BAD)?;
-                if let Some(steps) = prior.parameters.quest_chain {
-                    spec.parameters.quest_chain = Some(steps);
-                    spec.validate()?;
-                }
+                // 全案指令无权删除对话或改道。合并后再核对每个目的地、必做任务和容量。
+                spec.parameters.encounters = prior.parameters.encounters;
+                spec.parameters.quest_chain = prior.parameters.quest_chain;
+                spec.validate()?;
             }
             Ok(spec)
         }

@@ -37,6 +37,10 @@ mod platform_challenge_tests;
 mod playable_tests;
 #[cfg(test)]
 mod playbook_regression;
+pub(crate) mod encounter;
+pub(crate) mod encounter_copy;
+#[cfg(test)]
+mod encounter_flow_tests;
 pub(crate) mod chain;
 mod chain_validation;
 pub(crate) mod chain_copy;

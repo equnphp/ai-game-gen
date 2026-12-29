@@ -44,6 +44,9 @@ pub struct Rules {
     // 此处的步骤编号已映射到一开始的运行幕序。无链作品保持原有摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<Vec<chain::Step>>,
+    // 文本、选项顺序和目的地也绑定存档规则摘要。关号及非零目标均为一开始的幕号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounters: Option<Vec<super::encounter::Encounter>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +64,7 @@ pub struct Exit {
     pub requires: Option<u16>,
     pub grant: Option<u16>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Goal {
     CampaignStage(u16),
@@ -103,6 +106,9 @@ pub struct State {
     pub available: Vec<u16>,
     pub complete: bool,
     pub transitions: u32,
+    // 只记录真实出口命令。即使分路后来会合，读档也能还原当时的回答。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<u16, u16>,
     // 只在有奖励的作品中建立账本。历史作品的帧与回放继续沿用原字节表示。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expedition: Option<super::expedition::Expedition>,
@@ -251,14 +257,61 @@ impl Rules {
         }
         Ok(capacity)
     }
-    fn chain_capacity(&self, steps: &[chain::Step]) -> Result<()> {
-        // 只有单一路径才能按幕号分配强制步骤；旧可选委托仍使用下方的分支可达性算法。
-        if self.quest.is_some()
-            || self.scenes.iter().enumerate().any(|(i, s)| {
-                let next = (i + 1 < self.scenes.len()).then_some((i + 1) as u16);
-                s.exits.len() != 1 || s.exits[0].to != next
-            })
+    pub(super) fn encounter(&self, scene: u16) -> Option<&super::encounter::Encounter> {
+        self.encounters
+            .as_deref()?
+            .iter()
+            .find(|e| e.chapter == scene + 1)
+    }
+    // 强制链仍要求一条完整主路。额外出口必须与作者回答一一对应，
+    // 并且所有可走路径都必须拥有后续要求的事实，不能只靠旧图的并集可达。
+    fn check_routes(&self) -> Result<()> {
+        if let Some(rows) = &self.encounters
+            && !super::encounter::validate(
+                rows,
+                self.scenes.len(),
+                self.chain.as_deref().unwrap_or_default(),
+            )
         {
+            return Err(INVALID);
+        }
+        let mut known = vec![None::<BTreeSet<u16>>; self.scenes.len()];
+        known[0] = Some(BTreeSet::new());
+        for (i, scene) in self.scenes.iter().enumerate() {
+            let facts = known[i].take().ok_or(INVALID)?;
+            let main = &scene.exits[0];
+            let next = (i + 1 < self.scenes.len()).then_some((i + 1) as u16);
+            let talk = self.encounter(i as u16);
+            if main.to != next
+                || scene.exits.len() != talk.map_or(1, |d| d.choices.len())
+                || main.requires.is_some_and(|v| !facts.contains(&v))
+            {
+                return Err(INVALID);
+            }
+            let mut after = facts;
+            after.extend(main.grant);
+            for (idx, edge) in scene.exits.iter().enumerate() {
+                if edge.goal != main.goal
+                    || edge.requires != main.requires
+                    || edge.grant != main.grant
+                    || talk.is_some_and(|row| row.choices[idx].to.checked_sub(1) != edge.to)
+                {
+                    return Err(INVALID);
+                }
+                if let Some(t) = edge.to {
+                    let target = &mut known[usize::from(t)];
+                    if let Some(prev) = target {
+                        prev.retain(|id| after.contains(id));
+                    } else {
+                        *target = Some(after.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn chain_capacity(&self, steps: &[chain::Step]) -> Result<()> {
+        if self.quest.is_some() {
             return Err(INVALID);
         }
         let capacity = self.capacities(true)?;
@@ -351,6 +404,9 @@ impl Rules {
             }
             s.rules.start()?;
         }
+        if self.chain.is_some() || self.encounters.is_some() {
+            self.check_routes()?;
+        }
         if let Some(steps) = &self.chain {
             self.chain_capacity(steps)?
         }
@@ -406,6 +462,7 @@ impl State {
             available: vec![],
             complete: false,
             transitions: 0,
+            answers: BTreeMap::new(),
             quest: r.quest.map(|_| quest::Progress::default()),
             chain: r.chain.as_ref().map(|_| Default::default()),
             expedition: (r.quest.is_some()
@@ -552,6 +609,13 @@ impl State {
         if self.complete {
             return Err("STORY_COMPLETE");
         }
+        // 已经打开对话时，只能使用这一幕真实解锁的出口；底层回放也不能用重试或移动跳过选择。
+        if !self.available.is_empty()
+            && r.encounter(self.scene).is_some()
+            && !matches!(a, Action::Exit { .. })
+        {
+            return Err(LOCKED);
+        }
         let s = &r.scenes[self.scene as usize];
         let mut living_before = 0u8;
         match a {
@@ -606,6 +670,9 @@ impl State {
                     self.archive.clear();
                     self.complete = true
                 }
+                if r.encounter(*scene).is_some() {
+                    self.answers.insert(*scene, *index);
+                }
                 if let Some(id) = e.grant {
                     self.facts.insert(id);
                 }
@@ -641,6 +708,7 @@ mod arena_reward_tests {
         Rules {
             quest: None,
             chain: None,
+            encounters: None,
             scenes: vec![Scene {
                 view: View::Top,
                 rules: GameRules::Arena(arena),

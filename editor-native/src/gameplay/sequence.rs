@@ -31,6 +31,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
     // 整份作品共享同一运行日志。仅凭必须打满的赛时和出口就超额的组合不可开局。
     let mut minimum_steps = 0u64;
     let mut levels = levels.peekable();
+    let mut encounters = levels.peek().and_then(|s| s.parameters.encounters.clone());
     let mut chain = levels.peek().and_then(|s| s.parameters.quest_chain.clone());
     let quest = levels.peek().and_then(|spec| spec.parameters.quest());
     while let Some(spec) = levels.next() {
@@ -102,6 +103,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
     if starts.len() < 2
         && quest.is_none()
         && chain.is_none()
+        && encounters.is_none()
         && !matches!(scenes.as_slice(),[Scene{rules:Rules::Arena(a),..}] if a.arena_xp.is_some())
     {
         return Err(BAD);
@@ -120,11 +122,46 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
             };
         }
     }
+    // 出口对话属于作者关最后一幕。目的地必须从目标关第一幕进入，不能跳过前置战斗。
+    if let Some(rows) = &mut encounters {
+        for row in rows {
+            let end = starts
+                .get(usize::from(row.chapter))
+                .copied()
+                .unwrap_or(scenes.len());
+            let scene = scenes.get_mut(end.checked_sub(1).ok_or(BAD)?).ok_or(BAD)?;
+            let [original] = scene.exits.as_slice() else {
+                return Err(BAD);
+            };
+            let original = original.clone();
+            row.chapter = end as u16;
+            for (i, choice) in row.choices.iter_mut().enumerate() {
+                let to = if choice.to == 0 {
+                    None
+                } else {
+                    let target = *starts.get(usize::from(choice.to - 1)).ok_or(BAD)?;
+                    choice.to = (target + 1) as u16;
+                    Some(target as u16)
+                };
+                if i == 0 {
+                    if original.to != to {
+                        return Err(BAD);
+                    }
+                } else {
+                    scene.exits.push(Exit {
+                        to,
+                        ..original.clone()
+                    });
+                }
+            }
+        }
+    }
     Ok((
         Rules::Story(story::Rules {
             scenes,
             quest,
             chain,
+            encounters,
         }),
         starts,
     ))
