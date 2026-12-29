@@ -965,6 +965,8 @@ impl Editor {
             local_session_id, request_id, text, creating,
             #[cfg(target_os = "android")]
             original_request_id: None,
+            #[cfg(target_os = "android")]
+            restoring_play: false,
         };
         let submitted = self.opencode.as_ref().map(|controller| controller.submit(request));
         match submitted {
@@ -1018,7 +1020,7 @@ impl Editor {
                 if self.opencode_local_session.is_none() && self.opencode_unconfirmed.is_none()
                     && let Some((local_session_id,request_id))=gamegen_editor_native::opencode_agent::android::last_range(&self.projects_root,id) {
                     self.opencode_unconfirmed=Some(OpenCodePending{local_session_id,request_id,
-                        creating:false,text:None,original_request_id:None});
+                        creating:false,text:None,original_request_id:None,restoring_play:false});
                     self.check_original();
                 }
             }
@@ -1045,6 +1047,10 @@ impl Editor {
                     let Some(pending) = self.opencode_pending.take_if(|value| value.request_id == request_id) else { continue };
                     #[cfg(target_os = "android")]
                     {
+                        if pending.restoring_play {
+                            if let Ok(value) = &result { self.finish_play_recovery(&pending, value); }
+                            continue;
+                        }
                         let known=pending.original_request_id.and_then(|original|{
                             if pending.creating{return None;}
                             let hash=result.as_ref().ok()?["data"]["resultHash"].as_str()?.to_owned();
@@ -1090,7 +1096,9 @@ impl Editor {
             // 后台已收件但断开，不能当作未提交。重建控制器仅用于用户发起的查询。
             self.opencode = None;
             self.opencode_capabilities = None;
-            self.keep_original(pending, "OPENCODE_HOST_UNAVAILABLE".into());
+            if !pending.restoring_play {
+                self.keep_original(pending, "OPENCODE_HOST_UNAVAILABLE".into());
+            }
         }
     }
 

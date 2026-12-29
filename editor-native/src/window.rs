@@ -175,6 +175,9 @@ struct OpenCodePending {
     /// 查询请求有自己的请求号，不能替换原始创建或发送号。
     #[cfg(target_os = "android")]
     original_request_id: Option<Uuid>,
+    // 只读补回上一份候选，不能进入外发、未知任务对账或消息写入路径。
+    #[cfg(target_os = "android")]
+    restoring_play: bool,
 }
 
 impl Editor {

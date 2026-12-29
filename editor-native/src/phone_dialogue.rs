@@ -43,6 +43,8 @@ mod projects;
 mod timeline;
 #[path = "playroom.rs"]
 mod playroom;
+#[path = "play_recovery.rs"]
+mod play_recovery;
 
 pub(super) const INK: Color32 = Color32::from_rgb(23, 43, 77);
 const MUTED: Color32 = Color32::from_rgb(83, 105, 132);

@@ -244,6 +244,9 @@ pub(super) struct State {
     error: Option<&'static str>,
 }
 impl State {
+    pub(super) fn has_candidate(&self) -> bool {
+        self.candidate.is_some()
+    }
     pub(super) fn back(&mut self) -> bool {
         if let Some(panel) = &mut self.panel {
             if panel.leave() {

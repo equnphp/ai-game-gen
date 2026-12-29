@@ -142,6 +142,7 @@ impl Editor {
             self.chat_messages.clear();
             self.opencode_notice=None;
             self.chat.set_phase(ChatPhase::Consult);
+            self.recover_previous_play(original);
             return;
         }
         match data["phase"].as_str() {
@@ -163,6 +164,7 @@ impl Editor {
                 };
                 self.opencode_notice =
                     Some((code.into(), self.map_copy.t("chat.error.model").into()));
+                self.recover_previous_play(original);
                 return;
             }
             _ => return self.keep_original(pending, "OPENCODE_TURN_NEEDS_CONFIRMATION".into()),
@@ -206,8 +208,11 @@ impl Editor {
                 data["sourceBranch"].as_str(),data["sourceSnapshot"].as_str());
             match reply {
                 Ok(text)=>self.chat_messages.push(ChatMessage{speaker:Speaker::Assistant,text}),
-                Err(code)=>self.opencode_notice=Some((code.into(),crate::adventure_copy::tr(self.map_copy.locale(),
-                    if code=="PLAY_SPEC_INVALID" {"invalid"}else{"stale"}).into())),
+                Err(code)=>{
+                    self.opencode_notice=Some((code.into(),crate::adventure_copy::tr(self.map_copy.locale(),
+                        if code=="PLAY_SPEC_INVALID" {"invalid"}else{"stale"}).into()));
+                    self.recover_previous_play(original);
+                }
             }
             return
         }
