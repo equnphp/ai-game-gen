@@ -203,8 +203,10 @@ final class MobileCode implements Runnable {
         StringBuilder body=new StringBuilder();
         int total=0, deltas=0;
         boolean begun=false;
+        // 仅记录本地枚举的失败阶段。不要把消息、密钥、请求号、模型返回的错误或工具参数写入日志。
         while(true){
             ensureActive();
+            stage="events";
             String line=in.readLine();
             check(line!=null && line.length()<=524288 && (total+=line.length())<=12582912);
             if(!line.startsWith("data:")) continue;
@@ -218,6 +220,7 @@ final class MobileCode implements Runnable {
                 fault="session";throw new IOException();
             }
             if(type.equals("message.updated")){
+                stage="identity";
                 JSONObject info=p.getJSONObject("info");
                 if(!session.equals(info.optString("sessionID")))continue;
                 String msg=info.getString("id");
@@ -230,6 +233,7 @@ final class MobileCode implements Runnable {
                         && (response==null||response.equals(msg)));response=msg;
                 }
             }else if(type.equals("message.part.delta") && textId!=null && textId.equals(p.optString("partID"))){
+                stage="delta";
                 check(raw==null && session.equals(p.getString("sessionID")) && response.equals(p.getString("messageID"))
                         && "text".equals(p.getString("field")));
                 body.append(p.getString("delta"));deltas++;
@@ -241,20 +245,31 @@ final class MobileCode implements Runnable {
                 JSONObject part=p.getJSONObject("part");
                 if(response==null || !session.equals(part.optString("sessionID")) || !response.equals(part.optString("messageID")))continue;
                 String pid=part.getString("id");
+                stage="part";
                 switch(part.getString("type")){
                     case "snapshot": case "patch": case "reasoning": break;
                     case "step-start": check(!begun);begun=true;break;
                     case "text":
+                        stage="text";
                         check(begun && raw==null && (textId==null||textId.equals(pid)) && !part.optBoolean("ignored") && !part.optBoolean("synthetic"));
                         textId=pid;
                         if(part.optJSONObject("time")!=null && part.getJSONObject("time").optLong("end")>0){
+                            stage="assembled";
                             raw=part.getString("text");
                             check(!raw.trim().isEmpty() && raw.getBytes(UTF_8).length<=16384 && !raw.contains(key) &&
                                 !raw.contains(password) && (deltas==0||body.toString().trim().equals(raw.trim())));
                         }
                         break;
                     case "step-finish":
-                        check(raw!=null && "stop".equals(part.optString("reason")));
+                        stage="finish";
+                        String reason=part.optString("reason");
+                        if(!"stop".equals(reason)){
+                            // 达到输出上限仍是未完成的回合，绝不将半截方案交付给工程。
+                            fault="length".equals(reason) ? "output-limit" : "unfinished";
+                            throw new IOException();
+                        }
+                        check(raw!=null);
+                        stage="usage";
                         JSONObject t=part.getJSONObject("tokens"), cache=t.getJSONObject("cache");
                         long a=amount(t,"input")+amount(cache,"read")+amount(cache,"write");
                         long b=amount(t,"output"), r=t.has("reasoning")?amount(t,"reasoning"):0;
@@ -263,7 +278,10 @@ final class MobileCode implements Runnable {
                             if(sum==a+b+r)b+=r;
                             else check(sum==a+b && b>=r);
                         }
-                        check(a>0 && a<=32768 && b>0 && b<=512 && (!t.has("total")||amount(t,"total")==a+b));
+                        stage="budget";
+                        check(a>0 && a<=32768 && b>0 && b<=512);
+                        stage="accounting";
+                        check(!t.has("total")||amount(t,"total")==a+b);
                         Log.i(TAG,"official-cli android-arm64 completed model="+MODEL+" deltas="+deltas+" input="+a+" output="+b);
                         return row("succeeded").put("providerId",response).put("inputTokens",a)
                                 .put("outputTokens",b).put("proposalJson",raw);
