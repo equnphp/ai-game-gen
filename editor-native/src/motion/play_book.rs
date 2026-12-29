@@ -1,6 +1,8 @@
 //! 原生玩法的采用簿和进度。宿主负责提供受管目录与当前工程分支。
 //! 采用只追加版本，进度仅保存 Session 生成的输入回放，不接受外部帧或路径。
 use super::slot_store::SlotStore;
+#[path = "play_replay.rs"]
+mod play_replay;
 use crate::gameplay::{Cursor, Session, blueprint::Spec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -76,7 +78,12 @@ impl<T: Serialize> Slot<T> {
         (self.generation, self.checksum)
     }
 
-    fn write(store: &SlotStore, key: &str, generation: u64, value: T) -> Result<Self, &'static str> {
+    fn write(
+        store: &SlotStore,
+        key: &str,
+        generation: u64,
+        value: T,
+    ) -> Result<Self, &'static str> {
         let slot = Self {
             key: key.into(),
             generation,
@@ -224,9 +231,9 @@ impl Progress {
         if let Some((last, prefix)) = previous.split_last() {
             // 连续相同动作会合并计数，旧末项可增长，之前各项必须完全相同。
             if !entries.starts_with(prefix)
-                || entries.get(prefix.len()).is_none_or(|row| {
-                    row.action != last.action || row.count < last.count
-                })
+                || entries
+                    .get(prefix.len())
+                    .is_none_or(|row| row.action != last.action || row.count < last.count)
             {
                 return Err(OLD_RUN);
             }
@@ -329,7 +336,8 @@ impl Book {
         let session = match prior.as_ref() {
             Some(row) if !restart => {
                 let saved = &row.value;
-                let restored = game.resume(saved.cursor.run, saved.replay.as_bytes())?;
+                let bytes = play_replay::decode(&saved.replay, !edition.spec.chapters.is_empty())?;
+                let restored = game.resume(saved.cursor.run, bytes.as_ref())?;
                 if restored.cursor() != saved.cursor {
                     return Err(INVALID);
                 }
@@ -365,16 +373,26 @@ impl Book {
             cursor: session.cursor(),
             replay: String::from_utf8(session.save()?).map_err(|_| INVALID)?,
         };
+        let multi = !self.current().ok_or(EMPTY)?.spec.chapters.is_empty();
         let prior = Slot::<Progress>::read(&saves, &key)?;
         let stamp = prior.as_ref().map(Slot::stamp);
+        // 先验证磁盘原件并记住真实代次，再还原进度。前缀与幂等判断永远比较未压缩内容。
+        let prior = prior
+            .map(|row| -> Result<Progress, &'static str> {
+                let mut p = row.value;
+                if let std::borrow::Cow::Owned(bytes) = play_replay::decode(&p.replay, multi)? {
+                    p.replay = String::from_utf8(bytes).map_err(|_| INVALID)?;
+                }
+                Ok(p)
+            })
+            .transpose()?;
         let generation = writer
             .seen
             .map_or(0, |s| s.0)
             .checked_add(1)
             .ok_or(INVALID)?;
-        if let Some(row) = &prior
-            && row.value == next
-            && (stamp == writer.seen || row.generation == generation)
+        if prior.as_ref() == Some(&next)
+            && (stamp == writer.seen || stamp.is_some_and(|v| v.0 == generation))
         {
             // 允许同一批字节补确认，不能借重试覆盖别人已提交的不同进度。
             saves.sync_directory()?;
@@ -384,7 +402,9 @@ impl Book {
         if stamp != writer.seen {
             return Err(OLD_RUN);
         }
-        next.check_extension(writer, prior.as_ref().map(|s| &s.value))?;
+        next.check_extension(writer, prior.as_ref())?;
+        drop(prior);
+        let next = play_replay::prepare(&key, generation, next, multi)?;
         let saved = Slot::write(&saves, &key, generation, next)?;
         writer.seen = Some(saved.stamp());
         Ok(())
@@ -401,7 +421,9 @@ mod tests {
 
     fn spec() -> Spec {
         Spec {
-            title: "小工坊".into(), parameters: Default::default(),
+            title: "小工坊".into(),
+            parameters: Default::default(),
+            chapters: vec![],
             genre: 1,
             view: View::Top,
             seed: 7,
@@ -494,6 +516,113 @@ mod tests {
         assert_eq!(a.resume().unwrap().save().unwrap(), run.save().unwrap());
     }
 
+    #[test]
+    fn real_long_replay_crosses_slots_restores_and_reconfirms_without_rewriting() {
+        use crate::gameplay::Pad;
+        let root = TempRoot::new();
+        let project = Uuid::new_v4();
+        let open = || Book::open(&root.0, project, "main").unwrap();
+        let mut book = open();
+        let level = Spec {
+            genre: 5,
+            view: View::Side,
+            ..spec()
+        };
+        let mut multi = level.clone();
+        multi.chapters.push(level);
+        book.adopt(0, "s", Uuid::new_v4(), multi).unwrap();
+        let mut run = book.resume().unwrap();
+        let pair = |run: &mut Session, n: usize| {
+            // 交替短移避免相同指令合并，始终站在首个平台。
+            for _ in 0..n {
+                for x in [1000, -1000] {
+                    assert!(
+                        run.control(Pad {
+                            axis: [x, 0],
+                            ..Pad::default()
+                        })
+                        .unwrap()
+                    );
+                }
+            }
+        };
+        pair(&mut run, 5);
+        book.checkpoint(&run).unwrap();
+        pair(&mut run, 7000);
+        assert!(run.save().unwrap().len() > 1024 * 1024);
+        book.checkpoint(&run).unwrap();
+        let raw = run.save().unwrap();
+        let read = |b: &Book| {
+            let (_, s, k) = b.slots().unwrap();
+            Slot::<Progress>::read(&s, &k).unwrap().unwrap()
+        };
+        let stored = read(&book);
+        assert_eq!(stored.generation, 2);
+        assert!(stored.value.replay.starts_with("zlib1:"));
+        let reopened = open();
+        let mut recovered = reopened.resume().unwrap();
+        assert_eq!(recovered.save().unwrap(), raw);
+        reopened.checkpoint(&recovered).unwrap();
+        assert_eq!(read(&reopened).stamp(), stored.stamp());
+        pair(&mut recovered, 3);
+        reopened.checkpoint(&recovered).unwrap();
+        assert_eq!(
+            open().resume().unwrap().save().unwrap(),
+            recovered.save().unwrap()
+        );
+        assert_eq!(book.checkpoint(&run), Err(OLD_RUN));
+    }
+    #[test]
+    fn cross_chapter_checkpoint_reopens_the_second_game_and_preserves_old_version() {
+        use crate::gameplay::{Frame, Pad};
+        let root = TempRoot::new();
+        let project = Uuid::new_v4();
+        let open = || Book::open(&root.0, project, "main").unwrap();
+        let mut book = open();
+        let mut multi = spec();
+        multi.chapters.push(Spec {
+            title: "弯道".into(),
+            genre: 19,
+            view: View::Isometric,
+            ..spec()
+        });
+        book.adopt(0, "s", Uuid::new_v4(), multi.clone()).unwrap();
+        let mut run = book.resume().unwrap();
+        // 以真实订单完成事件开门，存盘后重开同工程，不要求模型重建第二关。
+        for _ in 0..40 {
+            if run.scene_index() == 1 {
+                break;
+            }
+            assert!(
+                run.control(Pad {
+                    press: Some(0),
+                    ..Pad::default()
+                })
+                .unwrap()
+            );
+        }
+        assert!(matches!(run.active().1, Frame::Road(_)));
+        let gas = Pad {
+            held: [true, false, false, false],
+            ..Pad::default()
+        };
+        for _ in 0..10 {
+            assert!(run.control(gas).unwrap())
+        }
+        book.checkpoint(&run).unwrap();
+        drop(book);
+        let mut book = open();
+        let restored = book.resume().unwrap();
+        assert_eq!(restored.view(), View::Isometric);
+        assert_eq!(restored.save().unwrap(), run.save().unwrap());
+        let mut changed = multi;
+        changed.chapters[0].difficulty = 5;
+        book.adopt(1, "s", Uuid::new_v4(), changed).unwrap();
+        let new_run = book.resume().unwrap();
+        assert_ne!(new_run.cursor().run, restored.cursor().run);
+        assert_eq!(new_run.scene_index(), 0);
+        assert!(book.checkpoint(&restored).is_err());
+    }
     #[test]
     fn restart_only_supersedes_saved_run_on_checkpoint() {
         let root = TempRoot::new();

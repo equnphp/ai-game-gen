@@ -12,6 +12,7 @@ fn start(genre: u8, view: View) -> (Game, Session) {
     let game = Spec {
         title: "河谷哨站".into(),
         parameters: Default::default(),
+        chapters: vec![],
         genre,
         view,
         seed: 1,

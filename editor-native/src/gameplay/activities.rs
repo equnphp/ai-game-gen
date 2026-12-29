@@ -266,6 +266,7 @@ mod tests {
         Spec {
             title: "规则测试".into(),
             parameters: Default::default(),
+            chapters: vec![],
             genre,
             view: View::Top,
             seed,

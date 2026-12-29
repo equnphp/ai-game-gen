@@ -13,8 +13,11 @@ pub(crate) struct Selection {
 
 impl Session {
     pub(crate) fn select_cell(&self, cell: u16) -> Result<Selection, &'static str> {
-        // 只给手机独立战棋和日程遭遇发出动作，不能把章节中的战场绕过章节入口直接提交。
-        let (player, encounter) = match (&self.game.rules, self.frame()) {
+        // 预演和正式提交使用同一幕、同一游标，切关后不能把旧棋盘的选格应用到新棋盘。
+        if matches!(self.frame(), Frame::Story(s) if s.complete || !s.available.is_empty()) {
+            return Err(MISMATCH);
+        }
+        let (player, encounter) = match self.active() {
             (Rules::Tactics(_), Frame::Tactics(_)) => (0, false),
             (Rules::Campaign(r), Frame::Campaign(s)) => {
                 let e = s.encounter.as_ref().ok_or(MISMATCH)?;
@@ -67,7 +70,7 @@ impl Session {
         };
         let request = Request {
             expected: self.cursor(),
-            action,
+            action: self.scene_action(action),
         };
         // 完整预演会核射程、视线、占位、行动点以及遭遇结算，候选帧到此即丢弃。
         self.preview(&request)?;
@@ -98,6 +101,7 @@ mod tests {
             difficulty: 1,
             length: 2,
             parameters: Default::default(),
+            chapters: vec![],
         }
         .game(Uuid::from_u128(1), Uuid::from_u128(2))
         .unwrap()

@@ -1,0 +1,104 @@
+//! 将作者关卡展开为单个可回放的 Story。关号、运行幕号和局部事实号分开处理。
+use super::{
+    Rules, activities,
+    blueprint::Spec,
+    story::{self, Exit, Goal, Scene},
+};
+use std::collections::BTreeMap;
+const BAD: &str = "PLAY_SPEC_INVALID";
+type Result<T> = std::result::Result<T, &'static str>;
+
+fn leaf(r: &Rules) -> Result<Goal> {
+    Ok(match r {
+        Rules::Campaign(_) => Goal::CampaignStage(activities::COMPLETE),
+        Rules::Tactics(_) => Goal::TacticsWin(0),
+        Rules::Arena(a) if a.score_limit.is_some() => Goal::ArenaWin(1),
+        Rules::Arena(_) => Goal::ArenaClear,
+        Rules::Assembly(a) => Goal::StandingOn(a.parts.iter().map(|p| p.id).max().ok_or(BAD)?),
+        Rules::Road(r) if r.checkpoints.is_empty() => Goal::FootArrived(3),
+        Rules::Road(_) => Goal::Laps(1),
+        Rules::Sports(_) => Goal::MatchWin(0),
+        Rules::Duel(_) => Goal::DuelWin(0),
+        // 平台的终点和能力由原作者规则决定，不能猜测最后一个方块。
+        _ => return Err(BAD),
+    })
+}
+
+pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rules, Vec<usize>)> {
+    let mut scenes = Vec::new();
+    let mut starts = Vec::new();
+    let mut last_fact = 0u16;
+    // 整份作品共享同一运行日志。仅凭必须打满的赛时和出口就超额的组合不可开局。
+    let mut minimum_steps = 0u64;
+    let mut levels = levels.peekable();
+    while let Some(spec) = levels.next() {
+        let mut segment = match spec.single_rules()? {
+            Rules::Story(s) => s.scenes,
+            rules => {
+                let goal = leaf(&rules)?;
+                vec![Scene {
+                    view: spec.effective_view(),
+                    rules,
+                    exits: vec![Exit {
+                        goal,
+                        to: None,
+                        requires: None,
+                        grant: None,
+                    }],
+                }]
+            }
+        };
+        for scene in &segment {
+            minimum_steps += 1;
+            if let Rules::Sports(r) = &scene.rules {
+                minimum_steps += u64::from(r.ticks)
+            }
+        }
+        if minimum_steps > u64::from(super::MAX_STEPS) {
+            return Err("GAMEPLAY_LIMIT");
+        }
+        let first = scenes.len();
+        let end = first
+            .checked_add(segment.len())
+            .filter(|&n| n > first && n <= 32)
+            .ok_or(BAD)?;
+        starts.push(first);
+        let mut ids = BTreeMap::new();
+        for edge in segment.iter().flat_map(|s| &s.exits) {
+            if let Some(id) = edge.grant {
+                ids.insert(id, 0);
+            }
+        }
+        for slot in ids.values_mut() {
+            last_fact = last_fact.checked_add(1).ok_or(BAD)?;
+            *slot = last_fact;
+        }
+        let mut terminal = false;
+        for (local, scene) in segment.iter_mut().enumerate() {
+            for edge in &mut scene.exits {
+                // 不允许后来关卡恰好同号的事实补全当前关缺失的前置条件。
+                for key in [&mut edge.grant, &mut edge.requires].into_iter().flatten() {
+                    *key = *ids.get(key).ok_or(BAD)?;
+                }
+                edge.to = match edge.to {
+                    Some(id) if usize::from(id) != local && first + usize::from(id) < end => {
+                        Some(first as u16 + id)
+                    }
+                    Some(_) => return Err(BAD),
+                    None => {
+                        terminal = true;
+                        levels.peek().is_some().then_some(end as u16)
+                    }
+                };
+            }
+        }
+        if !terminal {
+            return Err(BAD);
+        }
+        scenes.extend(segment);
+    }
+    if starts.len() < 2 {
+        return Err(BAD);
+    }
+    Ok((Rules::Story(story::Rules { scenes }), starts))
+}

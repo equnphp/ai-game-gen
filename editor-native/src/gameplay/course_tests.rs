@@ -111,20 +111,30 @@ fn advance_scene(s: &mut Session) {
 }
 
 fn win_duel(s: &mut Session) {
-    // 只按玩家键位。对手由正式控制器驱动，防住起手后再用轻击确认接重击。
+    // 从已看到的防住、收招与命中状态决定反击。对手已经不再按旧固定周期出招。
+    let mut blocked = false;
+    let mut followed = false;
     for _ in 0..600 {
         let (Rules::Duel(r), Frame::Duel(f)) = s.active() else {
             panic!("应转入格斗")
         };
         if let Some(outcome) = f.outcome {
             assert_eq!(outcome, duel::Outcome::Win(0));
+            assert!(blocked && followed, "应完成防御反击和轻击确认追击");
             return;
         }
         let [a, b] = &f.fighters;
-        let period = 24 + 4 * u32::from(r.buffer_ticks);
+        let opening = b
+            .attack
+            .is_some_and(|hit| hit.contact == Some(duel::Contact::Block));
+        blocked |= opening;
+        let range = r.strikes[0].forward[1] + r.hurt_radius;
         let press = match a.attack {
-            Some(hit) if hit.strike == 0 && hit.contact == Some(duel::Contact::Hit) => Some(1),
-            None if (a.x - b.x).abs() <= 1200 && f.tick % period == 20 => Some(0),
+            Some(hit) if hit.strike == 0 && hit.contact == Some(duel::Contact::Hit) => {
+                followed = true;
+                Some(1)
+            }
+            None if opening && (a.x - b.x).abs() < range && f.tick + 1 >= a.block_until => Some(0),
             _ => None,
         };
         assert!(
@@ -143,6 +153,7 @@ fn run(genre: u8, difficulty: u8, length: u8, seed: u16, view: View, recover: bo
     let game = Spec {
         title: "攀越".into(),
         parameters: Default::default(),
+        chapters: vec![],
         genre,
         difficulty,
         length,

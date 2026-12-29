@@ -1,6 +1,9 @@
 //! 从已提交的动作玩法帧生成下一条意图。保持无私有计时器，回放恢复后控制与对手节奏不漂移。
 use super::{Action, Frame, Rules, assembly, duel, road, sports};
 
+#[path = "duel_opponent.rs"]
+mod duel_opponent;
+
 pub(super) fn labels(r: &Rules, f: &Frame) -> Vec<&'static str> {
     match (r, f) {
         (Rules::Assembly(_), Frame::Assembly(_)) => vec!["搭桥", "攀爬", "向右", "向左"],
@@ -252,17 +255,8 @@ fn fight(
         Some(2) => player.jump = true,
         _ => player.guard = held[3],
     }
-    // 靠近后按固定节奏攻防，给玩家可观察的格挡与反击窗口。
-    let [a, b] = &s.fighters;
-    let period = 24 + 4 * u32::from(r.buffer_ticks);
-    let mut foe = Input::default();
-    if (a.x - b.x).abs() > 1100 {
-        foe.axis = (a.x - b.x).signum() as i8;
-    } else if s.tick % period == 0 {
-        foe.attack = Some(((s.tick / period) % 2) as u8);
-    } else {
-        foe.guard = (12..20).contains(&(s.tick % period));
-    }
+    // 对手仅观察上一已提交帧，不能读取本步玩家的按键。
+    let foe = duel_opponent::decide(r, s);
     Some(Action::Tick {
         round: s.round,
         inputs: [player, foe],
@@ -536,6 +530,7 @@ mod tests {
             difficulty,
             length,
             parameters: Default::default(),
+            chapters: vec![],
         }
     }
 

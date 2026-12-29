@@ -7,20 +7,23 @@ type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "PLAY_SPEC_INVALID";
 // 第一版仅在原号回读时接受。新的发起一律使用当前版本的提示与摘要。
 pub const LEGACY: &str = "sha256:11cc86b05d35db58d9eb685deab0d3454fd64d3ec607be7841588e94034d0d39";
-pub const TASK: &str = r#"本轮只为原创可玩原型选参数。只返回一个 JSON 对象，例如 {"title":"云间走廊","genre":5,"view":"Side","seed":83,"difficulty":2,"length":4}。六个字段必填，可加parameters对象。不要解释或代码。title 只用中英文、数字或空格，1至24字符。genre 整数：1生活模拟，2物理探索，3城市驾驶，4动作平台，5跳跃闯关，6射击对战，7剧情射击，8队伍冒险，9生存探索，10双人合作，11即时冒险，12战棋，13篮球，14足球，15能力探索，16日历社交，17剧情战术，18格斗，19道具赛车。view 只能用 Side 横版、Top 俯视、Isometric 斜视或 Spatial 透视。seed 为0至65535整数，difficulty 难度1至5整数，length 规模2至6整数，生活模拟是订单件数，跳跃为中间台数，射击为守卫数，冒险为章节数。数量以用户明确要求为准。若提供当前设置则原样保留未要求修改的值。parameters按需填写整数，只能用对应类型的字段：1每件分钟batchMinutes 5至80；2体力stamina 40至300；3或19极速topSpeed 200至600；4或5或15跳跃缓冲帧jumpBuffer 1至12；仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；6或7或9或10或11玩家health 10至500、damage 1至200、cooldown 3至120帧、敌人enemyHealth 1至500和enemyDamage 1至80，其中6获胜分winScore 1至30，其余占点帧holdTicks 1至180；8或12或16或17我方teamHealth 10至300、teamDamage 1至100；13或14或18时长seconds 10至300，18双方health 10至500。"#;
+pub const TASK: &str = r#"本轮只为原创可玩原型选参数。只返回一个 JSON 对象，例如 {"title":"云间走廊","genre":5,"view":"Side","seed":83,"difficulty":2,"length":4}。六个字段必填，可加parameters对象。不要解释或代码。title 只用中英文、数字或空格，1至24字符。genre 整数：1生活模拟，2物理探索，3城市驾驶，4动作平台，5跳跃闯关，6射击对战，7剧情射击，8队伍冒险，9生存探索，10双人合作，11即时冒险，12战棋，13篮球，14足球，15能力探索，16日历社交，17剧情战术，18格斗，19道具赛车。view 只能用 Side 横版、Top 俯视、Isometric 斜视或 Spatial 透视。seed 为0至65535整数，difficulty 难度1至5整数，length 规模2至6整数，生活模拟是订单件数，跳跃为中间台数，射击为守卫数，冒险为章节数。数量以用户明确要求为准。若提供当前设置则原样保留未要求修改的值。parameters按需填写整数，只能用对应类型的字段：1每件分钟batchMinutes 5至80；2体力stamina 40至300；3或19极速topSpeed 200至600；4或5或15跳跃缓冲帧jumpBuffer 1至12；仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；6或7或9或10或11玩家health 10至500、damage 1至200、cooldown 3至120帧、敌人enemyHealth 1至500和enemyDamage 1至80，其中6获胜分winScore 1至30，其余占点帧holdTicks 1至180；8或12或16或17我方teamHealth 10至300、teamDamage 1至100；13或14或18时长seconds 10至300，18双方health 10至500。多关时第一关写在顶层，后续关卡放顶层chapters数组，每项用同样六字段和可选parameters，不可嵌套。单关省略chapters。调整时完整返回所有关卡，禁止漏关。"#;
 pub fn schema() -> String {
     format!(
         "sha256:{:x}",
-        Sha256::digest(format!("gg-play-spec/2\n{TASK}"))
+        Sha256::digest(format!("gg-play-spec/3\n{TASK}"))
     )
 }
 // 只在核对历史任务时识别过去的确切摘要。每次新发起仍绑定当前完整的 TASK。
+const BEFORE_CHAPTERS: &str =
+    "sha256:5218768994bd1bf00165bafc56765eeddd50b18476f3f0e5c776bc948fff4613";
 const BEFORE_DEPTH: &str =
     "sha256:612dec4d3a7864d6134b47eacc6c5b4f984fdd66ce8d7589c366fcb4317d6abe";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReceiptSchema {
     Original,
     Tunable,
+    Single,
     Current,
 }
 impl ReceiptSchema {
@@ -28,6 +31,7 @@ impl ReceiptSchema {
         match hash {
             LEGACY => Some(Self::Original),
             BEFORE_DEPTH => Some(Self::Tunable),
+            BEFORE_CHAPTERS => Some(Self::Single),
             _ if hash == schema() => Some(Self::Current),
             _ => None,
         }
@@ -61,6 +65,48 @@ pub struct Spec {
     // 旧版没有此字段，空值序列化仍使用原预像，保护已有存档。
     #[serde(default, skip_serializing_if = "super::parameters::Parameters::empty")]
     pub parameters: super::parameters::Parameters,
+    // 无后续关时省略字段，旧采用版、快照和回放摘要保持逐字节一致。
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "read_chapters"
+    )]
+    pub chapters: Vec<Spec>,
+}
+
+// 模型与本地采用簿都按非递归叶配置读取，嵌套的空数组也不能通过。
+fn read_chapters<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Spec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Chapter {
+        title: String,
+        genre: u8,
+        view: View,
+        seed: u16,
+        difficulty: u8,
+        length: u8,
+        #[serde(default)]
+        parameters: super::parameters::Parameters,
+    }
+    let items = Vec::<Chapter>::deserialize(d)?;
+    if !(1..=31).contains(&items.len()) {
+        return Err(serde::de::Error::custom(BAD));
+    }
+    Ok(items
+        .into_iter()
+        .map(|c| Spec {
+            title: c.title,
+            genre: c.genre,
+            view: c.view,
+            seed: c.seed,
+            difficulty: c.difficulty,
+            length: c.length,
+            parameters: c.parameters,
+            chapters: vec![],
+        })
+        .collect())
 }
 pub fn parse(input: &str) -> Result<Spec> {
     parse_receipt(input, ReceiptSchema::Current)
@@ -80,10 +126,12 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
     if revision != ReceiptSchema::Current {
         // 拒绝跨版本字段，即使值为 null 也不能从新版反向扩充旧回执。
         let obj: serde_json::Value = serde_json::from_str(raw).map_err(|_| BAD)?;
-        if let Some(p) = obj.get("parameters")
-            && (revision == ReceiptSchema::Original
-                || p.get("platformGap").is_some()
-                || p.get("depthShift").is_some())
+        if obj.get("chapters").is_some()
+            || obj.get("parameters").is_some_and(|p| {
+                revision == ReceiptSchema::Original
+                    || revision == ReceiptSchema::Tunable
+                        && (p.get("platformGap").is_some() || p.get("depthShift").is_some())
+            })
         {
             return Err(BAD);
         }
@@ -109,10 +157,41 @@ impl Spec {
         if self.parameters.depth_shift.is_some() && self.effective_view() == View::Side {
             return Err(BAD);
         }
-        self.parameters.check(self.genre)
+        self.parameters.check(self.genre)?;
+        if self.chapters.len() > 31 || self.chapters.iter().any(|c| !c.chapters.is_empty()) {
+            return Err(BAD);
+        }
+        let mut count = 0;
+        for c in self.chapters.iter() {
+            c.validate()?;
+        }
+        for level in self.levels() {
+            count += if level.genre == 4 { 2 } else { 1 };
+        }
+        if count > 32 {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+    pub(crate) fn levels(&self) -> impl Iterator<Item = &Spec> {
+        std::iter::once(self).chain(&self.chapters)
+    }
+    pub(crate) fn level(&self, i: usize) -> &Spec {
+        if i == 0 { self } else { &self.chapters[i - 1] }
+    }
+    pub(crate) fn chapter_starts(&self) -> Result<Vec<usize>> {
+        if self.chapters.is_empty() {
+            return Ok(vec![0]);
+        }
+        self.validate()?;
+        Ok(super::sequence::compile(self.levels())?.1)
     }
     // 给模型的上下文只包含这份可见配置。历史正文、存档、目录与标识均不进入发包。
     pub fn describe(&self) -> String {
+        if !self.chapters.is_empty() {
+            // 多关按有序结构回传，避免同名关卡混淆。不携带运行进度及项目身份。
+            return serde_json::to_string(self).expect("play spec");
+        }
         let mut summary = format!(
             "{}，类型{}，视角{:?}，种子{}，难度{}，规模{}",
             self.title, self.genre, self.view, self.seed, self.difficulty, self.length
@@ -135,6 +214,12 @@ impl Spec {
     }
     pub(crate) fn rules(&self) -> Result<Rules> {
         self.validate()?;
+        if !self.chapters.is_empty() {
+            return Ok(super::sequence::compile(self.levels())?.0);
+        }
+        self.single_rules()
+    }
+    pub(crate) fn single_rules(&self) -> Result<Rules> {
         let view = self.effective_view();
         let mut rules = match self.genre {
             1 | 8 | 12 | 16 | 17 => super::activities::build(self)?,
@@ -340,7 +425,15 @@ mod tests {
     use super::*;
     #[test]
     fn only_exact_versions_can_read_their_own_fields() {
-        let older=TASK.replace("仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；","");
+        let old_task = TASK.split_once("多关时第一关").unwrap().0;
+        assert_eq!(
+            BEFORE_CHAPTERS,
+            format!(
+                "sha256:{:x}",
+                Sha256::digest(format!("gg-play-spec/2\n{old_task}"))
+            )
+        );
+        let older=old_task.replace("仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；","");
         assert_eq!(
             BEFORE_DEPTH,
             format!(
@@ -357,7 +450,17 @@ mod tests {
             r#"{"title":"桥","genre":5,"view":"Isometric","seed":7,"difficulty":1,"length":3}"#;
         let tuned = plain.replace("}", r#","parameters":{"jumpBuffer":6}}"#);
         let depth = tuned.replace("jumpBuffer", "depthShift");
-        for rev in [six, old, current] {
+        let single = ReceiptSchema::identify(BEFORE_CHAPTERS).unwrap();
+        assert!(parse_receipt(&depth, single).is_ok());
+        let multiple = format!(
+            "{},\"chapters\":[{plain}]}}",
+            plain.strip_suffix('}').unwrap()
+        );
+        assert!(parse_receipt(&multiple, current).is_ok());
+        for rev in [six, old, single] {
+            assert!(parse_receipt(&multiple, rev).is_err());
+        }
+        for rev in [six, old, single, current] {
             assert!(parse_receipt(plain, rev).is_ok());
         }
         assert!(parse_receipt(&tuned, six).is_err());
@@ -399,6 +502,7 @@ mod tests {
                     let s = Spec {
                         title: "长夜".into(),
                         parameters: Default::default(),
+                        chapters: vec![],
                         genre,
                         view,
                         difficulty,

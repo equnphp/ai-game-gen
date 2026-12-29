@@ -170,6 +170,7 @@ mod tests {
                     difficulty: 2,
                     length: 3,
                     parameters: Default::default(),
+                    chapters: vec![],
                 };
                 let s = spec
                     .game(Uuid::new_v4(), Uuid::new_v4())

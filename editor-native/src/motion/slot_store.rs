@@ -2,7 +2,7 @@
 use std::path::Path;
 
 const STORAGE: &str = "MOVE_SAVE_STORAGE";
-const LIMIT: usize = 4 * 1024 * 1024;
+pub(super) const LIMIT: usize = 4 * 1024 * 1024;
 
 // 只在已有 libc 依赖的平台启用持久实现；其它平台明确拒绝，避免误报持久性。
 #[cfg(any(target_os = "linux", target_os = "android"))]

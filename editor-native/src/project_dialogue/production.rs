@@ -36,20 +36,30 @@ pub fn game_prompt(item: &Item) -> Option<String> {
     if item.shell || item.pair.pending.is_some() || item.pair.has_questions() {
         return None;
     }
-    let plan = item.recent.iter().rev().find(|r| r.session == item.conversation
-        && r.delivery.as_ref().is_some_and(|v| v["kind"] == "plan"))?;
-    let mut message = format!("制作玩法：{}。{}",clean(&item.name),clean(&item.first));
-    let fits = |s: &str| s.len() + 568 + instructions(s).len() <= 4096;
-    for decision in item.recent.iter().rev().filter(|r| r.session == item.conversation && r.decision).take(4) {
-        let updated = format!("{message}。{}",clean(&decision.user));
-        if fits(&updated) { message = updated; }
-    }
-    let proposal=clean(&plan.answer);
-    if !fits(&message) { return None; }
-    message.push_str("。方案：");
-    for ch in proposal.chars() {
-        if !fits(&message) { break; }
-        message.push(ch);
+    let plan = item.recent.iter().rev().find(|r| {
+        r.session == item.conversation && r.delivery.as_ref().is_some_and(|v| v["kind"] == "plan")
+    })?;
+    // 不在这里按字符裁掉方案尾部。绑定真实分支配置后统一按 UTF-8 字节预检，
+    // 超额沿用可见的 DIALOGUE_SIZE，不把残缺关卡提交给模型。
+    let mut message = format!(
+        "制作玩法：{}。{}。方案：{}",
+        clean(&item.name),
+        clean(&item.first),
+        clean(&plan.answer)
+    );
+    let recent = item
+        .recent
+        .iter()
+        .rev()
+        .filter(|r| r.session == item.conversation && r.decision)
+        .take(4)
+        .collect::<Vec<_>>();
+    if !recent.is_empty() {
+        message.push_str("。用户已确认的选择按时间排列，冲突时以最新为准");
+        for decision in recent.into_iter().rev() {
+            message.push('。');
+            message.push_str(&clean(&decision.user));
+        }
     }
     Some(message)
 }
@@ -68,23 +78,54 @@ pub fn prompt(item: &Item) -> Option<String> {
         .find(|r| r.delivery.as_ref().is_some_and(|v| v["kind"] == "plan"))?;
     let title = clean(&item.name);
     let first = item.first.to_ascii_lowercase();
-    if ![
-        "射击",
-        "射擊",
-        "枪战",
-        "槍戰",
-        "fps",
-        "shooter",
-        "shooting",
-        "拆弹",
-        "拆彈",
-        "シューティング",
-        "슈팅",
-        "disparos",
-        "tir à la première personne",
-    ]
-    .iter()
-    .any(|t| first.contains(t))
+    // 首句只说“3D”时，允许当前主对话后续已确认的明确 FPS 选择。
+    // 仅讨论过或其他会话中的关键词不能把普通项目带入射击生成器。
+    let chose_fps = item
+        .recent
+        .iter()
+        .rev()
+        .find(|r| {
+            r.session == item.conversation && r.decision && {
+                let text = r.user.to_ascii_lowercase();
+                ["fps", "第一人称射击", "第一人稱射擊"]
+                    .iter()
+                    .any(|word| text.contains(word))
+            }
+        })
+        .map(|r| r.user.trim().to_ascii_lowercase());
+    if chose_fps.as_deref().is_some_and(|s| {
+        ["不做", "不要", "取消", "放弃", "no "]
+            .iter()
+            .any(|n| s.contains(n))
+    }) {
+        return None;
+    }
+    let confirmed = chose_fps.as_deref().is_some_and(|s| {
+        ["fps", "第一人称射击", "第一人稱射擊"].iter().any(|name| {
+            s == *name
+                || ["选择", "确认", "改为", "制作", "我要", "就做"]
+                    .iter()
+                    .any(|v| s.starts_with(&format!("{v}{name}")))
+        })
+    });
+    if !confirmed
+        && ![
+            "射击",
+            "射擊",
+            "枪战",
+            "槍戰",
+            "fps",
+            "shooter",
+            "shooting",
+            "拆弹",
+            "拆彈",
+            "シューティング",
+            "슈팅",
+            "disparos",
+            "tir à la première personne",
+        ]
+        .iter()
+        .any(|t| first.contains(t))
     {
         return None;
     }
@@ -168,8 +209,8 @@ pub fn tune_prompt(item: &Item) -> Option<String> {
     // 角色只读最新一条真实用户要求。旧方案和模型补充的文件名没有资产选择权。
     #[cfg(gg_android_fps)]
     if super::actor::wants_actor(&last.user) {
-        let text=format!("{}{}",super::actor::PREFIX,clean(&last.user));
-        return (text.len()+3+super::actor::TASK.len()<=4096).then_some(text);
+        let text = format!("{}{}", super::actor::PREFIX, clean(&last.user));
+        return (text.len() + 3 + super::actor::TASK.len() <= 4096).then_some(text);
     }
     let mut text = format!(
         "{UPDATE}以最后要求优先。{}。{}",

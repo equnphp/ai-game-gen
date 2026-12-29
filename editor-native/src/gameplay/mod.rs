@@ -10,6 +10,8 @@ mod activities;
 mod arena_pad_tests;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod board_pick;
+#[cfg(test)]
+mod chapter_matrix_tests;
 pub mod control_copy;
 mod controls;
 #[cfg(test)]
@@ -17,6 +19,13 @@ mod course_tests;
 mod drive;
 #[cfg(test)]
 mod playable_tests;
+#[cfg(test)]
+mod playbook_regression;
+mod sequence;
+#[cfg(test)]
+mod sequence_gameplay_tests;
+#[cfg(test)]
+mod sequence_tests;
 mod turns;
 pub use controls::Pad;
 mod arcade;
@@ -51,6 +60,7 @@ const MISMATCH: &str = "GAMEPLAY_RULE_MISMATCH";
 const MAX_RULE_BYTES: usize = 512 * 1024;
 const MAX_ACTION_BYTES: usize = 4096;
 const MAX_LOG: usize = 8 * 1024 * 1024;
+pub(crate) const SAVE_BYTES: usize = MAX_LOG + 1024;
 const MAX_STEPS: u32 = 216_000;
 const FORMAT: &str = "gg-gameplay-replay/1";
 
@@ -194,7 +204,7 @@ impl Game {
     }
     /// 校验和只检测损坏；宿主仍负责验明工程身份和存档来源，不能把它当作联网授权。
     pub fn resume(self, run: Uuid, raw: &[u8]) -> Result<Session> {
-        let save: Save = parse(raw, MAX_LOG + 1024)?;
+        let save: Save = parse(raw, SAVE_BYTES)?;
         let log = save.replay;
         let mut result = self.start(run)?;
         if log.format != FORMAT

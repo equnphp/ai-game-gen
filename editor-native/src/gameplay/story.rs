@@ -41,6 +41,8 @@ pub enum Goal {
     HasDoubleJump,
     MatchWin(u8),
     ParkedAt(u16),
+    // 城市终点是人行道，安全停车与完成最后一段步行是两个不同目标。
+    FootArrived(u16),
     Laps(u32),
     StandingOn(u16),
     DuelWin(u8),
@@ -96,6 +98,11 @@ impl Goal {
                 .any(|b| b.kind == platform::Kind::DoubleJump),
             (Self::MatchWin(t), Sports(_)) | (Self::DuelWin(t), Duel(_)) => *t < 2,
             (Self::ParkedAt(n), Road(r)) => r.nodes.get(*n as usize).is_some_and(|p| p.safe_stop),
+            (Self::FootArrived(n), Road(r)) => {
+                r.checkpoints.is_empty()
+                    && r.nodes.get(usize::from(*n)).is_some()
+                    && r.edges.iter().any(|e| e.to == *n && e.walk)
+            }
             (Self::Laps(n), Road(r)) => *n > 0 && !r.checkpoints.is_empty(),
             (Self::StandingOn(n), Assembly(a)) => a.parts.iter().any(|p| p.id == *n),
             _ => false,
@@ -115,6 +122,13 @@ impl Goal {
             }
             (Self::ParkedAt(n), Frame::Road(s)) => {
                 s.node == *n && s.vehicle == *n && !s.driving && s.offset == 0 && s.speed == 0
+            }
+            (Self::FootArrived(n), Frame::Road(s)) => {
+                s.node == *n
+                    && !s.driving
+                    && s.offset == 0
+                    && s.route.is_empty()
+                    && s.destination.is_none()
             }
             (Self::Laps(n), Frame::Road(s)) => s.laps >= *n,
             (Self::StandingOn(n), Frame::Assembly(a)) => a.support == Some(*n),

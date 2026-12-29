@@ -191,7 +191,7 @@ impl Phone {
         self.record_pending = true;
     }
     pub(in crate::window) fn submitting(&mut self) {
-        self.playroom.discard_preview();
+        // 仍可查看上一份已校验的试玩。新请求失败或取消不能撤掉候选，切工程由 observe 清场。
         self.latest = None;
         self.record_pending = false;
     }

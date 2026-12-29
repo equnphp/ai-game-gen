@@ -320,6 +320,7 @@ mod tests {
         Spec {
             title: "动作玩法".into(),
             parameters: Default::default(),
+            chapters: vec![],
             genre,
             view: View::Isometric,
             seed,

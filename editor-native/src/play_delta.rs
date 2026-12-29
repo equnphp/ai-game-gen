@@ -69,14 +69,29 @@ fn view(v: View, i: usize) -> &'static str {
 // 仅在收到候选时编译一次。直接读执行器最终规则，同字段有多组默认值时保留全部取值。
 type Values = std::collections::BTreeMap<&'static str, std::collections::BTreeSet<u16>>;
 #[derive(Clone)]
-pub(super) struct Resolved(Values, Values);
+pub(super) struct Resolved(Vec<Vec<Values>>, Vec<Vec<Values>>);
 impl Resolved {
     pub(super) fn new(old: &Spec, new: &Spec) -> super::Result<Self> {
-        let mut a = Values::new();
-        let mut b = Values::new();
-        read(&old.rules()?, &mut a);
-        read(&new.rules()?, &mut b);
-        Ok(Self(a, b))
+        fn one(r: &crate::gameplay::Rules) -> Values {
+            let mut out = Values::new();
+            read(r, &mut out);
+            out
+        }
+        // 分别保留每一关的每一幕。两个关卡互换数值时，全局去重会把修改藏掉。
+        fn compile(spec: &Spec) -> super::Result<Vec<Vec<Values>>> {
+            spec.validate()?;
+            spec.levels()
+                .map(|level| {
+                    Ok(match level.single_rules()? {
+                        crate::gameplay::Rules::Story(s) => {
+                            s.scenes.iter().map(|v| one(&v.rules)).collect()
+                        }
+                        r => vec![one(&r)],
+                    })
+                })
+                .collect()
+        }
+        Ok(Self(compile(old)?, compile(new)?))
     }
 }
 fn read(r: &crate::gameplay::Rules, out: &mut Values) {
@@ -159,126 +174,54 @@ fn describe(saved: &Edition, proposed: &Spec, i: usize) -> String {
     summary(saved, proposed, &values, i)
 }
 pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: usize) -> String {
-    let before = &saved.spec;
     let mut rows = vec![];
-    let mut diff = |names, a: String, b: String| {
-        if a != b {
-            rows.push(format!("{} {a} → {b}", tr(names, i)));
-        }
-    };
-    diff(
-        ["Title", "名称", "名稱", "名前", "이름", "Nombre", "Nom"],
-        before.title.clone(),
-        proposed.title.clone(),
-    );
-    diff(
-        ["Type", "类型", "類型", "種類", "유형", "Tipo", "Type"],
-        genre::label(before.genre, i).into(),
-        genre::label(proposed.genre, i).into(),
-    );
-    // 当前视角使用引擎实际选择的投影。视角请求被约束时，额外说明原始选择。
-    diff(
-        ["View", "视角", "視角", "視点", "시점", "Vista", "Vue"],
-        view(before.effective_view(), i).into(),
-        view(proposed.effective_view(), i).into(),
-    );
-    if before.effective_view() != before.view || proposed.effective_view() != proposed.view {
-        diff(
-            [
-                "Requested view",
-                "请求视角",
-                "要求視角",
-                "指定視点",
-                "요청 시점",
-                "Vista solicitada",
-                "Vue demandée",
-            ],
-            view(before.view, i).into(),
-            view(proposed.view, i).into(),
-        );
-    }
-    diff(
-        [
-            "Seed",
-            "种子",
-            "種子",
-            "シード",
-            "시드",
-            "Semilla",
-            "Graine",
-        ],
-        before.seed.to_string(),
-        proposed.seed.to_string(),
-    );
-    diff(
-        [
-            "Difficulty",
-            "难度",
-            "難度",
-            "難易度",
-            "난이도",
-            "Dificultad",
-            "Difficulté",
-        ],
-        before.difficulty.to_string(),
-        proposed.difficulty.to_string(),
-    );
-    diff(
-        ["Size", "规模", "規模", "規模", "규모", "Tamaño", "Taille"],
-        before.length.to_string(),
-        proposed.length.to_string(),
-    );
-
-    let default = tr(
-        [
-            "Default",
-            "默认",
-            "預設",
-            "既定",
-            "기본",
-            "Predeterminado",
-            "Par défaut",
-        ],
-        i,
-    );
-    let value = |key: &str, raw: Option<u16>, table: &Values| {
-        if let Some(n) = raw {
-            return n.to_string();
-        }
-        if let Some(set) = table.get(key) {
-            let numbers = set.iter().map(u16::to_string).collect::<Vec<_>>().join("/");
-            format!("{numbers} ({default})")
+    let total = values.0.len().max(values.1.len());
+    for n in 0..total {
+        let section = if total > 1 {
+            format!("#{} ", n + 1)
         } else {
-            "—".to_owned()
-        }
-    };
-    // 完整解构使新增可调参数必须同步补充对比。留空表示交由规则计算，不等价于零。
-    macro_rules! compare {
-        ($($field:ident => $names:expr),+ $(,)?)=>{
-            let Parameters { $($field),+ }=before.parameters;
-            $(if $field!=proposed.parameters.$field || values.0.get(stringify!($field))!=values.1.get(stringify!($field)) {
-                diff($names,value(stringify!($field),$field,&values.0),value(stringify!($field),proposed.parameters.$field,&values.1));
-            })+
+            String::new()
+        };
+        let add_remove = |sign: &str, s: &Spec| {
+            format!(
+                "{section}{sign} {} · {} · {} · {} / {} / {}",
+                s.title,
+                genre::label(s.genre, i),
+                view(s.effective_view(), i),
+                s.seed,
+                s.difficulty,
+                s.length
+            )
+        };
+        match (values.0.get(n), values.1.get(n)) {
+            (Some(old), Some(new)) => {
+                let a = saved.spec.level(n);
+                let b = proposed.level(n);
+                for k in 0..old.len().max(new.len()) {
+                    let empty = Values::new();
+                    let changes = level_diff(
+                        a,
+                        b,
+                        (old.get(k).unwrap_or(&empty), new.get(k).unwrap_or(&empty)),
+                        i,
+                        k,
+                    );
+                    if changes.is_empty() {
+                        continue;
+                    }
+                    let scene = if old.len().max(new.len()) > 1 {
+                        format!("·{} ", k + 1)
+                    } else {
+                        String::new()
+                    };
+                    rows.push(format!("{section}{scene}{}", changes.join("    ·    ")))
+                }
+            }
+            (None, Some(_)) => rows.push(add_remove("+", proposed.level(n))),
+            (Some(_), None) => rows.push(add_remove("−", saved.spec.level(n))),
+            _ => unreachable!(),
         }
     }
-    compare!(
-        batch_minutes=>["Min/item","每件耗时（分钟）","每件耗時（分鐘）","分/個","분/개","Min/unidad","Min/unité"],
-        stamina=>["Stamina","体力","體力","スタミナ","스태미나","Energía","Endurance"],
-        top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
-        platform_gap=>["Initial gap (mm)","初始净距（毫米）","初始淨距（毫米）","初期間隔 (mm)","초기 간격 (mm)","Separación inicial (mm)","Écart initial (mm)"],
-        depth_shift=>["Depth offset (mm)","前后偏移（毫米）","前後偏移（毫米）","奥行きのずれ (mm)","깊이 오프셋 (mm)","Desfase de fondo (mm)","Décalage en profondeur (mm)"],
-        jump_buffer=>["Jump buffer (ticks)","跳跃缓冲帧","跳躍緩衝幀","ジャンプ猶予 (F)","점프 유예 (틱)","Margen de salto (pasos)","Délai de saut (pas)"],
-        health=>["HP","生命值","生命值","HP","HP","Vida","PV"],
-        damage=>["Damage","伤害","傷害","ダメージ","피해","Daño","Dégâts"],
-        cooldown=>["Cooldown (ticks)","冷却帧","冷卻幀","クールダウン (F)","재사용 (틱)","Recarga (pasos)","Recharge (pas)"],
-        enemy_health=>["Enemy HP","敌人生命值","敵人生命值","敵HP","적 HP","Vida enemiga","PV ennemis"],
-        enemy_damage=>["Enemy damage","敌人伤害","敵人傷害","敵ダメージ","적 피해","Daño enemigo","Dégâts ennemis"],
-        win_score=>["Winning score","获胜分数","獲勝分數","勝利点","승리 점수","Puntos para ganar","Score requis"],
-        hold_ticks=>["Capture (ticks)","占点帧","佔點幀","占領 (F)","점령 (틱)","Captura (pasos)","Capture (pas)"],
-        team_health=>["Team HP","队员生命值","隊員生命值","味方HP","아군 HP","Vida del equipo","PV de l’équipe"],
-        team_damage=>["Team damage","队员伤害","隊員傷害","味方ダメージ","아군 피해","Daño del equipo","Dégâts de l’équipe"],
-        seconds=>["Duration (s)","时长（秒）","時長（秒）","時間 (秒)","시간 (초)","Duración (s)","Durée (s)"],
-    );
     if rows.is_empty() {
         let msg = tr(
             [
@@ -309,6 +252,135 @@ pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: us
         format!("{msg} v{}\n{}", saved.version, rows.join("    ·    "))
     }
 }
+fn level_diff(
+    before: &Spec,
+    proposed: &Spec,
+    values: (&Values, &Values),
+    i: usize,
+    scene: usize,
+) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut diff = |names, a: String, b: String| {
+        if a != b {
+            rows.push(format!("{} {a} → {b}", tr(names, i)));
+        }
+    };
+    if scene == 0 {
+        diff(
+            ["Title", "名称", "名稱", "名前", "이름", "Nombre", "Nom"],
+            before.title.clone(),
+            proposed.title.clone(),
+        );
+        diff(
+            ["Type", "类型", "類型", "種類", "유형", "Tipo", "Type"],
+            genre::label(before.genre, i).into(),
+            genre::label(proposed.genre, i).into(),
+        );
+        // 当前视角使用引擎实际选择的投影。视角请求被约束时，额外说明原始选择。
+        diff(
+            ["View", "视角", "視角", "視点", "시점", "Vista", "Vue"],
+            view(before.effective_view(), i).into(),
+            view(proposed.effective_view(), i).into(),
+        );
+        if before.effective_view() != before.view || proposed.effective_view() != proposed.view {
+            diff(
+                [
+                    "Requested view",
+                    "请求视角",
+                    "要求視角",
+                    "指定視点",
+                    "요청 시점",
+                    "Vista solicitada",
+                    "Vue demandée",
+                ],
+                view(before.view, i).into(),
+                view(proposed.view, i).into(),
+            );
+        }
+        diff(
+            [
+                "Seed",
+                "种子",
+                "種子",
+                "シード",
+                "시드",
+                "Semilla",
+                "Graine",
+            ],
+            before.seed.to_string(),
+            proposed.seed.to_string(),
+        );
+        diff(
+            [
+                "Difficulty",
+                "难度",
+                "難度",
+                "難易度",
+                "난이도",
+                "Dificultad",
+                "Difficulté",
+            ],
+            before.difficulty.to_string(),
+            proposed.difficulty.to_string(),
+        );
+        diff(
+            ["Size", "规模", "規模", "規模", "규모", "Tamaño", "Taille"],
+            before.length.to_string(),
+            proposed.length.to_string(),
+        );
+    }
+    let default = tr(
+        [
+            "Default",
+            "默认",
+            "預設",
+            "既定",
+            "기본",
+            "Predeterminado",
+            "Par défaut",
+        ],
+        i,
+    );
+    let value = |key: &str, raw: Option<u16>, table: &Values| {
+        if let Some(n) = raw {
+            return n.to_string();
+        }
+        if let Some(set) = table.get(key) {
+            let numbers = set.iter().map(u16::to_string).collect::<Vec<_>>().join("/");
+            format!("{numbers} ({default})")
+        } else {
+            "—".to_owned()
+        }
+    };
+    // 完整解构使新增可调参数必须同步补充对比。留空表示交由规则计算，不等价于零。
+    macro_rules! compare {
+        ($($field:ident => $names:expr),+ $(,)?)=>{
+            let Parameters { $($field),+ }=before.parameters;
+            $(if (scene==0 && $field!=proposed.parameters.$field) || values.0.get(stringify!($field))!=values.1.get(stringify!($field)) {
+                diff($names,value(stringify!($field),if scene==0{$field}else{None},values.0),value(stringify!($field),if scene==0{proposed.parameters.$field}else{None},values.1));
+            })+
+        }
+    }
+    compare!(
+        batch_minutes=>["Min/item","每件耗时（分钟）","每件耗時（分鐘）","分/個","분/개","Min/unidad","Min/unité"],
+        stamina=>["Stamina","体力","體力","スタミナ","스태미나","Energía","Endurance"],
+        top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
+        platform_gap=>["Initial gap (mm)","初始净距（毫米）","初始淨距（毫米）","初期間隔 (mm)","초기 간격 (mm)","Separación inicial (mm)","Écart initial (mm)"],
+        depth_shift=>["Depth offset (mm)","前后偏移（毫米）","前後偏移（毫米）","奥行きのずれ (mm)","깊이 오프셋 (mm)","Desfase de fondo (mm)","Décalage en profondeur (mm)"],
+        jump_buffer=>["Jump buffer (ticks)","跳跃缓冲帧","跳躍緩衝幀","ジャンプ猶予 (F)","점프 유예 (틱)","Margen de salto (pasos)","Délai de saut (pas)"],
+        health=>["HP","生命值","生命值","HP","HP","Vida","PV"],
+        damage=>["Damage","伤害","傷害","ダメージ","피해","Daño","Dégâts"],
+        cooldown=>["Cooldown (ticks)","冷却帧","冷卻幀","クールダウン (F)","재사용 (틱)","Recarga (pasos)","Recharge (pas)"],
+        enemy_health=>["Enemy HP","敌人生命值","敵人生命值","敵HP","적 HP","Vida enemiga","PV ennemis"],
+        enemy_damage=>["Enemy damage","敌人伤害","敵人傷害","敵ダメージ","적 피해","Daño enemigo","Dégâts ennemis"],
+        win_score=>["Winning score","获胜分数","獲勝分數","勝利点","승리 점수","Puntos para ganar","Score requis"],
+        hold_ticks=>["Capture (ticks)","占点帧","佔點幀","占領 (F)","점령 (틱)","Captura (pasos)","Capture (pas)"],
+        team_health=>["Team HP","队员生命值","隊員生命值","味方HP","아군 HP","Vida del equipo","PV de l’équipe"],
+        team_damage=>["Team damage","队员伤害","隊員傷害","味方ダメージ","아군 피해","Daño del equipo","Dégâts de l’équipe"],
+        seconds=>["Duration (s)","时长（秒）","時長（秒）","時間 (秒)","시간 (초)","Duración (s)","Durée (s)"],
+    );
+    rows
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,11 +398,26 @@ mod tests {
                 seed: 1,
                 difficulty: 1,
                 length: 3,
+                chapters: vec![],
                 parameters: Parameters {
                     batch_minutes: Some(37),
                     ..Default::default()
                 },
             },
+        }
+    }
+    #[test]
+    fn identical_global_values_still_show_each_chapter_change() {
+        let mut e = edition();
+        e.spec.parameters.batch_minutes = Some(10);
+        let mut next = e.spec.clone();
+        next.parameters.batch_minutes = Some(30);
+        e.spec.chapters.push(next);
+        let mut s = e.spec.clone();
+        std::mem::swap(&mut s.parameters, &mut s.chapters[0].parameters);
+        let text = describe(&e, &s, 1);
+        for part in ["#1", "10 → 30", "#2", "30 → 10"] {
+            assert!(text.contains(part), "{text}")
         }
     }
     #[test]

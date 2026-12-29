@@ -17,6 +17,7 @@ fn start(genre: u8, length: u8, difficulty: u8, seed: u16) -> (Game, Session) {
         difficulty,
         length,
         parameters: Default::default(),
+        chapters: vec![],
     }
     .game(Uuid::new_v4(), Uuid::new_v4())
     .unwrap();

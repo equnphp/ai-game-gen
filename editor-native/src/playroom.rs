@@ -29,6 +29,107 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
         .unwrap_or_else(|| camera.to_string());
     format!("{clean}{PRIOR}{settings}{MARK}{version}")
 }
+// 直接读发起时确认过的整案。后续回复不能自行缩关，或把“只改第 N 关”扩成整案改写。
+fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
+    let Some((body, _)) = user.rsplit_once(MARK) else {
+        return Ok(());
+    };
+    let Some((request, raw)) = body.rsplit_once(PRIOR) else {
+        return Ok(());
+    };
+    if !raw.starts_with('{') {
+        return Ok(());
+    }
+    let old: Spec = serde_json::from_str(raw).map_err(|_| STALE)?;
+    old.validate()?;
+    let instruction = request
+        .split_once(['：', ':'])
+        .map_or(request, |(_, text)| text)
+        .trim();
+    let target = [
+        "只把第",
+        "仅把第",
+        "只将第",
+        "仅将第",
+        "仅调整第",
+        "仅修改第",
+        "只调整第",
+        "只修改第",
+        "只改第",
+        "仅改第",
+        "仅第",
+        "只第",
+    ]
+    .into_iter()
+    .find_map(|prefix| instruction.split_once(prefix).map(|(_, body)| body));
+    if let Some(text) = target {
+        let (ordinal, change) = text.split_once('关').ok_or(STALE)?;
+        let n = ordinal
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .or_else(|| {
+                "一二三四五六七八九十"
+                    .chars()
+                    .position(|c| ordinal.trim() == c.to_string())
+                    .map(|i| i + 1)
+            })
+            .filter(|&n| n > 0 && n <= old.chapters.len() + 1)
+            .ok_or(STALE)?;
+        if old.chapters.len() != next.chapters.len() {
+            return Err(STALE);
+        }
+        let mut allowed = old.clone();
+        let dst = if n == 1 {
+            &mut allowed
+        } else {
+            &mut allowed.chapters[n - 2]
+        };
+        let result = next.level(n - 1);
+        // 常用的单项编辑只放行明确指定的字段。标题相同也不能改变其余关。
+        let key = change.trim_start_matches([' ', '的', '，', '：', ',', ':']);
+        if key.starts_with("难度") {
+            dst.difficulty = result.difficulty
+        } else if key.starts_with("规模") {
+            dst.length = result.length
+        } else if key.starts_with("视角") {
+            dst.view = result.view
+        } else if key.starts_with("种子") {
+            dst.seed = result.seed
+        } else if key.starts_with("名称") || key.starts_with("标题") {
+            dst.title = result.title.clone()
+        } else {
+            // 仅复制用户点名的数值。其余字段须和被确认的有序配置逐项相同。
+            let a = &mut dst.parameters;
+            let b = &result.parameters;
+            macro_rules! named {
+                ($($f:ident=>[$($name:literal),+]),+) => {
+                    $(if [$($name),+].iter().any(|pattern|key.starts_with(pattern)) {a.$f=b.$f;}else)+
+                    {return Err(STALE)}
+                }
+            }
+            named!(
+                damage=>["伤害","玩家伤害","攻击力"],health=>["血量","生命值","玩家生命","玩家血量"],
+                enemy_health=>["敌人血量","敌方血量","敌人生命"],enemy_damage=>["敌人伤害","敌方伤害"],
+                jump_buffer=>["跳跃缓冲","起跳缓冲"],platform_gap=>["平台净距","初始净距","台间距"],
+                depth_shift=>["前后偏移","纵深偏移"],stamina=>["体力"],seconds=>["时长","比赛时间"],
+                top_speed=>["极速","最高速度"],win_score=>["获胜分","获胜目标"],cooldown=>["冷却","射击间隔"],
+                hold_ticks=>["占点帧","占领时间"],team_health=>["队员生命","我方生命"],
+                team_damage=>["队员伤害","我方伤害"],batch_minutes=>["每件时间","每件分钟","工时"]
+            );
+        }
+        if allowed != *next {
+            return Err(STALE);
+        }
+    } else if next.chapters.len() < old.chapters.len()
+        && !["删除", "删掉", "移除", "减少", "保留前", "缩减", "重做"]
+            .iter()
+            .any(|k| instruction.contains(k))
+    {
+        return Err(STALE);
+    }
+    Ok(())
+}
 #[derive(Clone)]
 struct Candidate {
     project: Uuid,
@@ -55,9 +156,6 @@ impl State {
             return true;
         }
         false
-    }
-    pub(super) fn discard_preview(&mut self) {
-        self.candidate = None
     }
 }
 impl Editor {
@@ -118,7 +216,6 @@ impl Editor {
         branch: Option<&str>,
         source: Option<&str>,
     ) -> Result<String> {
-        self.phone.playroom.candidate = None;
         let project = self
             .view
             .project_id
@@ -139,6 +236,9 @@ impl Editor {
             .ok_or(STALE)?
             .to_owned();
         let spec = blueprint::parse_receipt(answer, revision)?;
+        if revision == blueprint::ReceiptSchema::Current {
+            check_chapter_edit(user, &spec)?;
+        }
         spec.game(project, proposal)?.start(Uuid::new_v4())?;
         let book = self.play_book(project)?;
         let base = user
@@ -153,13 +253,19 @@ impl Editor {
             return Err(STALE);
         }
         let lang = self.map_copy.locale();
+        let titles = spec
+            .levels()
+            .map(|c| format!("{} · {}", c.title, gameplay::genre::label(c.genre, lang)))
+            .collect::<Vec<_>>()
+            .join(" → ");
         let msg = format!(
-            "{} · {} · {}",
-            spec.title,
-            gameplay::genre::label(spec.genre, lang),
+            "{} · {}",
+            titles,
             label(if adopted { "已采用" } else { "试玩候选" }, lang)
         );
-        if !adopted {
+        if adopted {
+            self.phone.playroom.candidate = None;
+        } else {
             let comparison = book
                 .current()
                 .map(|e| delta::Resolved::new(&e.spec, &spec))
@@ -310,6 +416,7 @@ struct Panel {
     book: Book,
     preview: Option<Candidate>,
     spec: Spec,
+    starts: Vec<usize>,
     session: Session,
     running: bool,
     clock: Instant,
@@ -328,6 +435,91 @@ struct Panel {
 mod tests {
     use super::*;
     #[test]
+    fn chapter_edits_keep_the_confirmed_order_and_other_settings() {
+        let mut prior = blueprint::parse(
+            r#"{"title":"风阶","genre":5,"view":"Side","difficulty":1,"length":2,"seed":7}"#,
+        )
+        .unwrap();
+        prior.chapters.push(prior.clone());
+        let text = bind_prompt("调整玩法：只改第二关的难度为3", Some(&prior), 1, "2D");
+        let mut next = prior.clone();
+        next.chapters[0].difficulty = 3;
+        assert!(check_chapter_edit(&text, &next).is_ok());
+        next.seed = 46;
+        assert!(check_chapter_edit(&text, &next).is_err());
+        next.seed = 7;
+        next.chapters[0].length = 3;
+        assert!(check_chapter_edit(&text, &next).is_err());
+        next.chapters.clear();
+        assert!(check_chapter_edit(&text, &next).is_err());
+        let general = bind_prompt("调整玩法：增加起跳缓冲", Some(&prior), 1, "2D");
+        assert!(check_chapter_edit(&general, &next).is_err());
+        assert_eq!(text, bind_prompt(&text, Some(&prior), 1, "2D"));
+    }
+    #[test]
+    fn qualified_parameter_edits_do_not_grant_sibling_writes() {
+        let mut old = blueprint::parse(
+            r#"{"title":"驿站","genre":11,"view":"Top","difficulty":2,"seed":7,"length":2}"#,
+        )
+        .unwrap();
+        old.chapters.push(old.clone());
+        let input = bind_prompt("调整玩法：请只修改第2关的伤害为45", Some(&old), 0, "2D");
+        let mut new = old.clone();
+        new.chapters[0].parameters.damage = Some(45);
+        assert!(check_chapter_edit(&input, &new).is_ok());
+        new.parameters.damage = Some(45);
+        assert!(check_chapter_edit(&input, &new).is_err());
+    }
+    #[test]
+    fn first_press_after_paused_finish_transitions_even_without_a_fixed_step() {
+        // 直接从作者输入开局，第一关每次出一个合法订单动作。真实手机在刚恢复时没有补步时间。
+        let spec=blueprint::parse(r#"{"title":"作坊","genre":1,"view":"Top","difficulty":1,"seed":7,"length":2,"chapters":[{"title":"旗","genre":5,"view":"Side","difficulty":1,"seed":7,"length":2},{"title":"驿站","genre":1,"view":"Top","difficulty":1,"seed":7,"length":2}]}"#).unwrap();
+        let project = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("playroom-{project}"));
+        std::fs::create_dir(&root).unwrap();
+        let book = Book::open(&root, project, "main").unwrap();
+        let c = Candidate {
+            project,
+            branch: "main".into(),
+            source: "s".into(),
+            base: 0,
+            comparison: None,
+            proposal: Uuid::new_v4(),
+            spec,
+        };
+        let mut panel = Panel::new(book, Some(c)).unwrap();
+        let tap = Pad {
+            press: Some(0),
+            ..Pad::default()
+        };
+        for _ in 0..40 {
+            if panel.boundary() {
+                break;
+            }
+            panel.input_step(tap).unwrap();
+        }
+        panel.input_step(tap).unwrap();
+        assert_eq!(panel.session.scene_index(), 1);
+        for b in 1..=3 {
+            let mut flight = Flight::begin(&panel.session, b);
+            while let Some(p) = Flight::next(&mut flight, &panel.session, false) {
+                panel.input_step(p).unwrap();
+            }
+        }
+        assert!(panel.boundary());
+        panel.pause();
+        panel.touch.insert(3, egui::Pos2::ZERO);
+        let before = panel.session.cursor();
+        panel.clock = Instant::now();
+        panel.running = true;
+        panel.advance(tap);
+        assert_eq!(panel.session.scene_index(), 2);
+        assert_eq!(panel.session.cursor().sequence, before.sequence + 1);
+        assert!(!panel.running && panel.touch.is_empty() && panel.edge.is_none());
+        drop(panel);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
     fn dialogue_rebinds_once_and_honors_message_limit() {
         let mut spec = Spec {
             title: "远方".into(),
@@ -337,6 +529,7 @@ mod tests {
             length: 3,
             view: gameplay::View::Isometric,
             parameters: Default::default(),
+            chapters: vec![],
         };
         spec.parameters.batch_minutes = Some(27);
         let input = "调整玩法：只将时间改为二十分钟";
@@ -370,6 +563,7 @@ impl Panel {
         Ok(Self {
             book,
             preview,
+            starts: spec.chapter_starts()?,
             spec,
             session,
             running: false,
@@ -451,13 +645,29 @@ impl Panel {
             _ => None,
         };
         let before = pos(&self.session, &self.walk);
+        let scene = self.session.scene_index();
+        let was_retry = self.session.retry_scene();
         let changed = Walk::control(&mut self.walk, &mut self.session, jump.unwrap_or(p))?;
+        if changed && (scene != self.session.scene_index() || was_retry) {
+            // 转场后先画一帧新场景。旧的补步、自动寻路、选区和双人触点均在此结束。
+            self.pause();
+            self.selection = None;
+            self.clock = Instant::now();
+            self.confirm = None;
+            self.error = None;
+            self.played |= manual;
+            return Ok(());
+        }
         // 被队友占住时空等也会推进时钟，只有实际位移才计为自动行走。
         let moved = before
             .zip(pos(&self.session, &self.walk))
             .is_some_and(|(a, b)| a != b);
         self.played |= (manual || moved || jump.is_some()) && available && changed;
         Ok(())
+    }
+    fn boundary(&self) -> bool {
+        self.session.retry_scene()
+            || matches!(self.session.frame(),gameplay::Frame::Story(st) if !st.available.is_empty())
     }
     fn advance(&mut self, pad: Pad) {
         let dt = self.clock.elapsed().as_secs_f32();
@@ -467,6 +677,16 @@ impl Panel {
         }
         // 系统切后台不补算离开期间的输入，触点和短按边沿都要清掉。
         if dt > 0.5 {
+            self.pause();
+            return;
+        }
+        // 出口和重试是离散命令。暂停后第一帧 dt 可能为零，此时等固定步会丢掉按下沿。
+        if self.boundary() {
+            if pad.press.is_some()
+                && let Err(e) = self.input_step(pad)
+            {
+                self.error = Some(e)
+            }
             self.pause();
             return;
         }
@@ -505,7 +725,7 @@ impl Panel {
                 }
             }
         }
-        if self.session.verdict().is_some() {
+        if self.session.verdict().is_some() || self.boundary() {
             self.pause()
         }
     }
@@ -517,10 +737,20 @@ impl Panel {
         let x = a.left();
         let y = a.top();
         let l = |k: &'static str| label(k, i);
+        let stage = self
+            .starts
+            .partition_point(|&start| start <= self.session.scene_index())
+            - 1;
+        let level = self.spec.level(stage);
         let heading = format!(
-            "{} · {}",
-            self.spec.title,
-            gameplay::genre::label(self.spec.genre, i)
+            "{}{} · {}",
+            if self.starts.len() > 1 {
+                format!("{}/{}  ", stage + 1, self.starts.len())
+            } else {
+                String::new()
+            },
+            level.title,
+            gameplay::genre::label(level.genre, i)
         );
         text(ui, rect(x, y, w - 84., 34.), &heading, 16., true, INK);
         let mut note = if self.preview.is_some() {
@@ -604,6 +834,7 @@ impl Panel {
         }
         // 先展示决定玩法规模和时间的真实配置，便于采用前与要求核对。
         if scene.height() > 210. {
+            let level = self.spec.level(stage);
             let mut detail = format!(
                 "{} {}   ·   {} {}",
                 [
@@ -615,20 +846,20 @@ impl Panel {
                     "Nivel",
                     "Niveau"
                 ][i],
-                self.spec.difficulty,
+                level.difficulty,
                 ["Size", "规模", "規模", "規模", "규모", "Tamaño", "Taille"][i],
-                self.spec.length
+                level.length
             );
             let (rules, _) = self.session.active();
             use gameplay::Rules;
             let suffix = match rules {
                 Rules::Campaign(r) if !r.stations.is_empty() => {
-                    format!("{} min × {}", r.stations[0].duration, self.spec.length)
+                    format!("{} min × {}", r.stations[0].duration, level.length)
                 }
                 Rules::Duel(r) => format!("HP {} · {}s", r.hp, r.round_ticks / 60),
                 Rules::Arena(r) => format!("HP {} · ATK {}", r.actors[0].hp, r.actors[0].power),
                 Rules::Sports(r) => format!("{}s", r.ticks / 60),
-                Rules::Platform(r) if self.spec.genre == 5 && r.blocks.len() >= 2 => {
+                Rules::Platform(r) if level.genre == 5 && r.blocks.len() >= 2 => {
                     let a = &r.blocks[0];
                     let b = &r.blocks[1];
                     let gap = b.min[0] - a.max[0];
@@ -758,6 +989,7 @@ impl Panel {
             ) {
                 let request = self.selection.take().unwrap().request;
                 match self.session.advance(&request) {
+                    Ok(receipt) if receipt.duplicate => {}
                     Ok(_) => {
                         self.running = true;
                         self.played = true;

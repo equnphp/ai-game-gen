@@ -21,6 +21,9 @@ impl Session {
         if let Frame::Story(s) = self.frame() {
             return s.complete.then_some("完成");
         }
+        self.leaf_result()
+    }
+    fn leaf_result(&self) -> Option<&'static str> {
         match self.active() {
             (_, Frame::Arena(s)) if s.complete => {
                 Some(if s.objectives_met || s.score_winner == Some(1) {
@@ -59,13 +62,47 @@ impl Session {
             _ => None,
         }
     }
+    // 仅已结算的失败、平局可重试。中途倒地、等待复活和对方行动不等于终局。
+    pub(crate) fn retry_scene(&self) -> bool {
+        matches!(self.frame(),Frame::Story(st) if !st.complete && st.available.is_empty())
+            && match self.active().1 {
+                Frame::Duel(d) => matches!(
+                    d.outcome,
+                    Some(super::duel::Outcome::Win(1) | super::duel::Outcome::Draw)
+                ),
+                _ => matches!(self.leaf_result(), Some("失败" | "平局")),
+            }
+    }
+    pub(crate) fn scene_index(&self) -> usize {
+        if let Frame::Story(st) = self.frame() {
+            usize::from(st.scene)
+        } else {
+            0
+        }
+    }
+    pub(super) fn scene_action(&self, input: Action) -> Action {
+        match self.frame() {
+            Frame::Story(s) => Action::Story(story::Action::Play {
+                scene: s.scene,
+                input: Box::new(input),
+            }),
+            _ => input,
+        }
+    }
     pub fn commands(&self) -> Vec<&'static str> {
         if self.verdict().is_some() {
             return vec![];
         }
         if let Frame::Story(s) = self.frame() {
             if !s.available.is_empty() {
-                return vec!["前进"];
+                return vec!["前进"; s.available.len()];
+            }
+            if self.retry_scene() {
+                return if matches!(self.active().1, Frame::Duel(_)) {
+                    vec!["下一局", "重试"]
+                } else {
+                    vec!["重试"]
+                };
             }
         }
         let (r, f) = self.active();
@@ -125,12 +162,23 @@ impl Session {
             None
         };
         let next = if let Some(s) = story.filter(|s| !s.available.is_empty()) {
-            p.press.filter(|&i| i == 0).map(|_| {
+            p.press.and_then(|i| s.available.get(i)).map(|&index| {
                 Action::Story(story::Action::Exit {
                     scene: s.scene,
-                    index: s.available[0],
+                    index,
                 })
             })
+        } else if let Some(s) = story.filter(|_| self.retry_scene()) {
+            // 格斗的“下一局”保留比分，重试只清本幕，不重置已经过关的部分。
+            match (f, p.press) {
+                (Frame::Duel(_), Some(0)) => {
+                    drive::step(r, f, [0; 2], [false; 4], Some(0)).map(|a| self.scene_action(a))
+                }
+                (Frame::Duel(_), Some(1)) | (_, Some(0)) => {
+                    Some(Action::Story(story::Action::Retry { scene: s.scene }))
+                }
+                _ => None,
+            }
         } else {
             let held = |i: usize| p.press == Some(i) || p.held[i];
             let a = match (r, f) {
@@ -168,13 +216,7 @@ impl Session {
                     .or_else(|| turns::options(r, f).into_iter().nth(p.press?).map(|v| v.1)),
                 _ => drive::step(r, f, p.axis, p.held, p.press),
             };
-            a.map(|a| match story {
-                Some(s) => Action::Story(story::Action::Play {
-                    scene: s.scene,
-                    input: Box::new(a),
-                }),
-                None => a,
-            })
+            a.map(|a| self.scene_action(a))
         };
         let Some(action) = next else { return Ok(false) };
         self.advance(&Request {
@@ -195,6 +237,7 @@ mod tests {
             let game = Spec {
                 title: "远行".into(),
                 parameters: Default::default(),
+                chapters: vec![],
                 genre,
                 seed: 27,
                 difficulty: 1,

@@ -484,6 +484,7 @@ mod tests {
         Spec {
             title: "回合检验".into(),
             parameters: Default::default(),
+            chapters: vec![],
             genre,
             view: View::Isometric,
             seed: 27,

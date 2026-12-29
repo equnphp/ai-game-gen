@@ -16,8 +16,8 @@ const TASK: &str = include_str!("task.txt");
 // 本机授权和制作计划共享模型身份。历史回执继续按原请求号回读，不复用旧授权。
 pub(crate) const MODEL: &str = "zhipuai-coding-plan/glm-5.4";
 pub(crate) fn model_label() -> String {
-    let id=MODEL.split_once('/').unwrap().1;
-    format!("OpenCode · {} · 512 tokens",id.to_ascii_uppercase())
+    let id = MODEL.split_once('/').unwrap().1;
+    format!("OpenCode · {} · 512 tokens", id.to_ascii_uppercase())
 }
 const BAD: &str = "DIALOGUE_RECEIPT";
 const EXPIRED: &str = "DIALOGUE_EXPIRED";
@@ -695,19 +695,28 @@ mod pair_tests {
     use super::*;
     use crate::project_dialogue::Record;
     #[test]
-    fn coding_plan_offer_matches_mobile_config(){
-        let config:Value=serde_json::from_str(include_str!("../../android/src/main/res/raw/gg_mobile_opencode.json")).unwrap();
-        let (provider, model)=MODEL.split_once('/').unwrap();
-        let plan=&config["provider"][provider];
-        assert_eq!(config["model"],MODEL);
-        assert_eq!(config["enabled_providers"],json!([provider]));
-        assert_eq!(plan["whitelist"],json!([model]));
-        assert_eq!(plan["models"][model]["id"],model);
-        assert_eq!(plan["models"][model]["limit"]["output"],limit()["maxOutputTokens"]);
-        assert_eq!(plan["options"]["baseURL"],"https://open.bigmodel.cn/api/coding/paas/v4");
-        assert_eq!(model_label(),"OpenCode · GLM-5.4 · 512 tokens");
-        let mut outdated=super::offer(Path::new("unused")).unwrap();
-        outdated.model="zhipuai-coding-plan/glm-5.3-flash".into();
+    fn coding_plan_offer_matches_mobile_config() {
+        let config: Value = serde_json::from_str(include_str!(
+            "../../android/src/main/res/raw/gg_mobile_opencode.json"
+        ))
+        .unwrap();
+        let (provider, model) = MODEL.split_once('/').unwrap();
+        let plan = &config["provider"][provider];
+        assert_eq!(config["model"], MODEL);
+        assert_eq!(config["enabled_providers"], json!([provider]));
+        assert_eq!(plan["whitelist"], json!([model]));
+        assert_eq!(plan["models"][model]["id"], model);
+        assert_eq!(
+            plan["models"][model]["limit"]["output"],
+            limit()["maxOutputTokens"]
+        );
+        assert_eq!(
+            plan["options"]["baseURL"],
+            "https://open.bigmodel.cn/api/coding/paas/v4"
+        );
+        assert_eq!(model_label(), "OpenCode · GLM-5.4 · 512 tokens");
+        let mut outdated = super::offer(Path::new("unused")).unwrap();
+        outdated.model = "zhipuai-coding-plan/glm-5.3-flash".into();
         assert!(outdated.check(now()).is_err());
     }
     fn item() -> Item {
@@ -836,6 +845,46 @@ mod pair_tests {
         i.pair.last = Some(json!({"kind":"clarification"}));
         assert!(super::super::production::prompt(&i).is_none());
     }
+    #[test]
+    fn gameplay_preview_never_drops_the_plan_tail_or_reverses_decisions() {
+        let mut i = item();
+        i.shell = false;
+        i.first = "三维探险".into();
+        let mut row = Record {
+            request: Uuid::new_v4(),
+            session: i.conversation,
+            hash: digest(b"plan"),
+            user: "低速".into(),
+            answer: format!("{}最终检查点", "路线".repeat(800)),
+            delivery: Some(json!({"kind":"plan"})),
+            context: vec![],
+            decision: true,
+        };
+        i.recent = vec![row.clone()];
+        row.user = "高速".into();
+        row.request = Uuid::new_v4();
+        row.delivery = Some(json!({"kind":"discussion"}));
+        i.recent.push(row.clone());
+        let text = super::super::production::game_prompt(&i).unwrap();
+        assert!(text.contains("最终检查点"));
+        assert!(text.find("低速").unwrap() < text.find("高速").unwrap());
+        assert_eq!(
+            super::super::production::preflight(std::path::Path::new("."), Uuid::new_v4(), &text),
+            Err("DIALOGUE_SIZE".into())
+        );
+        i.recent[0].answer = "原创训练场".into();
+        row.user = "选择FPS".into();
+        row.session = Uuid::new_v4();
+        i.recent.push(row.clone());
+        assert!(super::super::production::prompt(&i).is_none());
+        row.session = i.conversation;
+        i.recent.push(row.clone());
+        assert!(super::super::production::prompt(&i).is_some());
+        row.user = "不做FPS".into();
+        i.recent.push(row);
+        assert!(super::super::production::prompt(&i).is_none());
+    }
+
     #[test]
     fn archive_requires_original_receipt_and_matching_message() {
         let i = item();
