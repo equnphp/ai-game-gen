@@ -7,11 +7,13 @@ pub(super) struct TempRoot(pub(super) std::path::PathBuf);
 
 impl TempRoot {
     pub(super) fn new() -> Self {
-        let report = std::fs::canonicalize(std::env::var_os("GG_MOTION_SAMPLES").unwrap()).unwrap();
-        let root = report
-            .parent()
-            .unwrap()
-            .join(format!("motion-resume-{}", Uuid::new_v4()));
+        // 独立冒险的存档用例无需作者样本。明确传入的样本路径仍须真实存在，
+        // 依赖具体作者内容的用例继续由 sample() 读取并严格校验，不在此伪造输入。
+        let base = match std::env::var_os("GG_MOTION_SAMPLES") {
+            Some(report) => std::fs::canonicalize(report).unwrap().parent().unwrap().to_owned(),
+            None => std::env::temp_dir(),
+        };
+        let root = base.join(format!("motion-resume-{}", Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         Self(root)
     }

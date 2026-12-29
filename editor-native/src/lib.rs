@@ -32,6 +32,8 @@ mod map_draft_store;
 mod map_preview;
 // 普通地图按角色体型计算通行；已发布的 RPG、独立探索仍保留各自的路线规则。
 pub mod motion;
+// 跨视角的玩法规则独立于界面；只执行固定版本的类型化输入。
+pub mod gameplay;
 pub mod motion_snapshot;
 mod sky_cycle;
 mod weather;

@@ -1,0 +1,1051 @@
+//! 分层道路上的单车与步行控制。一个 Tick 是 1/60 秒，长度用毫米，速度用毫米/步。
+//! 节点与有向路段使用规则数组下标，坐标只供呈现，不会因投影重合而换层或过线。
+use serde::{Deserialize, Serialize};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, BinaryHeap, VecDeque},
+    sync::Arc,
+};
+
+type Result<T> = std::result::Result<T, &'static str>;
+const INVALID: &str = "ROAD_RULES";
+const BLOCKED: &str = "ROAD_BLOCKED";
+const CONTROL: &str = "ROAD_CONTROL";
+const ITEM: &str = "ROAD_ITEM";
+const OVERFLOW: &str = "ROAD_OVERFLOW";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub position: [i32; 3],
+    pub layer: i16,
+    pub safe_stop: bool,
+    /// 同一节点的道具在本局只生成一次。
+    pub boost: Option<Boost>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Boost {
+    pub ticks: u16,
+    pub speed_bonus: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub from: u16,
+    pub to: u16,
+    pub cost: u32,
+    pub width: u16,
+    pub walk: bool,
+    pub drive: bool,
+    pub ramp: bool,
+    /// 抓地为千分比，弯道为维持中心线所需的有符号转向量。
+    pub grip: u16,
+    pub bend: i16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub spawn: u16,
+    pub vehicle: u16,
+    pub driving: bool,
+    pub pedestrian_width: u16,
+    pub walk_speed: u16,
+    pub car_width: u16,
+    pub max_speed: u16,
+    pub acceleration: u16,
+    pub brake: u16,
+    pub steering: u16,
+    /// 依次通过的有向路段，末项为终点线。空表表示普通道路。
+    pub checkpoints: Vec<u16>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Action {
+    Route {
+        to: u16,
+    },
+    /// 手动选择下一条有向路段，允许选择同端点、不同代价的支路。
+    Take {
+        edge: u16,
+    },
+    Closure {
+        edge: u16,
+        closed: bool,
+    },
+    Access {
+        node: u16,
+        occupied: bool,
+        resident: bool,
+    },
+    Board,
+    Exit,
+    Walk,
+    /// 油门与转向都用 [-1000, 1000]，负油门制动，反向行驶必须有合法反向路段。
+    Tick {
+        throttle: i16,
+        steer: i16,
+        drift: bool,
+    },
+    UseBoost {
+        node: u16,
+    },
+    Reset,
+}
+
+#[derive(Debug)]
+struct Graph {
+    outgoing: Vec<Vec<u16>>,
+    length: Vec<u32>,
+    gate_at: Vec<Option<usize>>,
+    reverse: BTreeSet<(u16, u16)>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct State {
+    // 候选帧共享经校验的只读索引。恢复时由绑定的规则重建。
+    #[serde(skip)]
+    graph: Arc<Graph>,
+    /// 行进中为当前段起点，route 首项和 offset 唯一确定段上位置。
+    pub node: u16,
+    pub vehicle: u16,
+    pub driving: bool,
+    pub destination: Option<u16>,
+    pub route: VecDeque<u16>,
+    pub offset: u32,
+    pub speed: u32,
+    pub lateral: i32,
+    pub slip: i32,
+    pub drifting: bool,
+    pub closed: BTreeSet<u16>,
+    pub occupied: BTreeSet<u16>,
+    pub unloaded: BTreeSet<u16>,
+    pub laps: u32,
+    pub next_gate: usize,
+    pub anchor: u16,
+    pub held: BTreeSet<u16>,
+    pub spent: BTreeSet<u16>,
+    pub boost_ticks: u16,
+    pub bonus: u16,
+}
+
+impl Edge {
+    fn fits(&self, r: &Rules, car: bool) -> bool {
+        if car {
+            self.drive && self.width >= r.car_width && self.bend.unsigned_abs() <= r.steering
+        } else {
+            self.walk && self.width >= r.pedestrian_width
+        }
+    }
+}
+
+impl Graph {
+    fn build(r: &Rules) -> Result<Self> {
+        let n = r.nodes.len();
+        if !(2..=1024).contains(&n)
+            || !(1..=4096).contains(&r.edges.len())
+            || r.spawn as usize >= n
+            || r.vehicle as usize >= n
+            || (r.driving && r.spawn != r.vehicle)
+            || (!r.driving && !r.nodes[r.vehicle as usize].safe_stop)
+            || [
+                r.car_width,
+                r.pedestrian_width,
+                r.walk_speed,
+                r.max_speed,
+                r.acceleration,
+                r.brake,
+            ]
+            .contains(&0)
+            || !(1..=1000).contains(&r.steering)
+            || r.checkpoints.len() == 1
+            || r.checkpoints.len() > n
+            || r.nodes.iter().any(|v| {
+                v.boost
+                    .as_ref()
+                    .is_some_and(|b| b.ticks == 0 || b.speed_bonus == 0)
+            })
+        {
+            return Err(INVALID);
+        }
+        let mut graph = Self {
+            outgoing: vec![Vec::new(); n],
+            length: Vec::with_capacity(r.edges.len()),
+            gate_at: vec![None; n],
+            reverse: BTreeSet::new(),
+        };
+        for (id, e) in r.edges.iter().enumerate() {
+            let from = r.nodes.get(e.from as usize).ok_or(INVALID)?;
+            let to = r.nodes.get(e.to as usize).ok_or(INVALID)?;
+            if e.cost == 0
+                || e.width == 0
+                || (!e.drive && !e.walk)
+                || e.ramp != (from.layer != to.layer)
+                || !(1..=1000).contains(&e.grip)
+                || e.bend.unsigned_abs() > 1000
+            {
+                return Err(INVALID);
+            }
+            // 极端坐标差的平方可超过 i64。向上取整，不能让零长度或过长段绕过预算。
+            let squared: i128 = (0..3)
+                .map(|a| (i128::from(from.position[a]) - i128::from(to.position[a])).pow(2))
+                .sum();
+            if squared == 0 {
+                return Err(INVALID);
+            }
+            graph
+                .length
+                .push(u32::try_from((squared - 1).isqrt() + 1).map_err(|_| OVERFLOW)?);
+            graph.outgoing[e.from as usize].push(id as u16);
+        }
+        for (i, &id) in r.checkpoints.iter().enumerate() {
+            let e = r.edges.get(id as usize).ok_or(INVALID)?;
+            if !e.fits(r, true)
+                || graph.gate_at[e.to as usize].replace(i).is_some()
+                || graph.reverse.contains(&(e.from, e.to))
+                || (i + 1 == r.checkpoints.len() && e.to != r.vehicle)
+            {
+                return Err(INVALID);
+            }
+            graph.reverse.insert((e.to, e.from));
+        }
+        graph.validate_circuit(r)?;
+        Ok(graph)
+    }
+
+    // 逐段证明从上一个合法锚点能到达下一检查点的入口，不能借逆行或漏点连通。
+    // 临时封路和占用只影响运行时改道，不回写作者路网。
+    fn validate_circuit(&self, r: &Rules) -> Result<()> {
+        let mut start = r.vehicle;
+        for &id in &r.checkpoints {
+            let gate = &r.edges[id as usize];
+            let mut seen = vec![false; r.nodes.len()];
+            let mut queue = VecDeque::from([start]);
+            seen[start as usize] = true;
+            while let Some(node) = queue.pop_front() {
+                if node == gate.from {
+                    break;
+                }
+                for &next in &self.outgoing[node as usize] {
+                    let e = &r.edges[next as usize];
+                    if !seen[e.to as usize]
+                        && self.gate_at[e.to as usize].is_none()
+                        && !self.reverse.contains(&(e.from, e.to))
+                        && e.fits(r, true)
+                    {
+                        seen[e.to as usize] = true;
+                        queue.push_back(e.to);
+                    }
+                }
+            }
+            if !seen[gate.from as usize] {
+                return Err(INVALID);
+            }
+            start = gate.to;
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn start(r: &Rules) -> Result<Self> {
+        Ok(Self {
+            graph: Arc::new(Graph::build(r)?),
+            node: r.spawn,
+            vehicle: r.vehicle,
+            driving: r.driving,
+            destination: None,
+            route: VecDeque::new(),
+            offset: 0,
+            speed: 0,
+            lateral: 0,
+            slip: 0,
+            drifting: false,
+            closed: BTreeSet::new(),
+            occupied: BTreeSet::new(),
+            unloaded: BTreeSet::new(),
+            laps: 0,
+            next_gate: 0,
+            anchor: r.vehicle,
+            held: BTreeSet::new(),
+            spent: BTreeSet::new(),
+            boost_ticks: 0,
+            bonus: 0,
+        })
+    }
+
+    fn free(&self, node: u16) -> bool {
+        !self.occupied.contains(&node) && !self.unloaded.contains(&node)
+    }
+
+    // 正代价 Dijkstra，平局按节点号和规则中的边顺序决定，不能受哈希表枚举顺序影响。
+    fn plan(&self, r: &Rules, start: u16, goal: u16) -> Option<VecDeque<u16>> {
+        let mut cost = vec![u64::MAX; r.nodes.len()];
+        let mut parent = vec![None; r.nodes.len()];
+        let mut queue = BinaryHeap::from([Reverse((0u64, start))]);
+        cost[start as usize] = 0;
+        while let Some(Reverse((d, node))) = queue.pop() {
+            if d != cost[node as usize] {
+                continue;
+            }
+            if node == goal {
+                let mut path = VecDeque::new();
+                let mut cursor = goal;
+                while cursor != start {
+                    let edge = parent[cursor as usize]?;
+                    path.push_front(edge);
+                    cursor = r.edges[edge as usize].from;
+                }
+                return Some(path);
+            }
+            for &id in &self.graph.outgoing[node as usize] {
+                let e = &r.edges[id as usize];
+                if self.closed.contains(&id) || !self.free(e.to) || !e.fits(r, self.driving) {
+                    continue;
+                }
+                // 最短简单路径最多 1023 段，每段最多 u32::MAX。
+                let next = d + u64::from(e.cost);
+                if next < cost[e.to as usize] {
+                    cost[e.to as usize] = next;
+                    parent[e.to as usize] = Some(id);
+                    queue.push(Reverse((next, e.to)));
+                }
+            }
+        }
+        None
+    }
+
+    fn stop(&mut self) {
+        self.speed = 0;
+        self.slip = 0;
+        self.drifting = false;
+    }
+
+    fn replan(&mut self, r: &Rules) {
+        let Some(goal) = self.destination else { return };
+        // 已在路上时锁定当前段，禁止重算从段首瞬移。后续无路就停在下一安全节点等候。
+        let active = self.route.front().copied().filter(|_| self.offset > 0);
+        let start = active.map_or(self.node, |id| r.edges[id as usize].to);
+        self.route = self.plan(r, start, goal).unwrap_or_default();
+        if let Some(id) = active {
+            self.route.push_front(id);
+        }
+        if self.route.is_empty() || !self.free(start) {
+            self.stop();
+        }
+    }
+
+    pub(super) fn apply(&mut self, r: &Rules, a: &Action) -> Result<()> {
+        match *a {
+            Action::Route { to } => {
+                if self.offset != 0 || to == self.node || to as usize >= r.nodes.len() {
+                    return Err(CONTROL);
+                }
+                self.route = self.plan(r, self.node, to).ok_or(BLOCKED)?;
+                self.destination = Some(to);
+            }
+            Action::Take { edge } => {
+                let e = r.edges.get(edge as usize).ok_or(INVALID)?;
+                if self.offset != 0
+                    || e.from != self.node
+                    || !e.fits(r, self.driving)
+                    || self.closed.contains(&edge)
+                    || !self.free(e.to)
+                {
+                    return Err(BLOCKED);
+                }
+                self.route = VecDeque::from([edge]);
+                self.destination = Some(e.to);
+            }
+            Action::Closure { edge, closed } => {
+                if edge as usize >= r.edges.len() {
+                    return Err(INVALID);
+                }
+                // 不能在当前车身下关路，等车辆离开后再请求。
+                if closed && self.offset != 0 && self.route.front() == Some(&edge) {
+                    return Err(BLOCKED);
+                }
+                if closed {
+                    self.closed.insert(edge);
+                } else {
+                    self.closed.remove(&edge);
+                }
+                self.replan(r);
+            }
+            Action::Access {
+                node,
+                occupied,
+                resident,
+            } => {
+                if node as usize >= r.nodes.len() {
+                    return Err(INVALID);
+                }
+                if !resident && (self.node == node || self.vehicle == node) {
+                    return Err(BLOCKED);
+                }
+                if occupied {
+                    self.occupied.insert(node);
+                } else {
+                    self.occupied.remove(&node);
+                }
+                if resident {
+                    self.unloaded.remove(&node);
+                } else {
+                    self.unloaded.insert(node);
+                }
+                self.replan(r);
+            }
+            Action::Board | Action::Exit => {
+                let board = matches!(a, Action::Board);
+                if board == self.driving
+                    || self.node != self.vehicle
+                    || self.offset != 0
+                    || self.speed != 0
+                    || !r.nodes[self.node as usize].safe_stop
+                    || !self.free(self.node)
+                {
+                    return Err(CONTROL);
+                }
+                self.driving = board;
+                self.route.clear();
+                self.destination = None;
+            }
+            Action::Walk => {
+                if self.driving {
+                    return Err(CONTROL);
+                }
+                self.advance(r, u32::from(r.walk_speed), 0, false)?;
+            }
+            Action::Tick {
+                throttle,
+                steer,
+                drift,
+            } => {
+                if !self.driving || throttle.unsigned_abs() > 1000 || steer.unsigned_abs() > 1000 {
+                    return Err(CONTROL);
+                }
+                let edge = &r.edges[*self.route.front().ok_or(BLOCKED)? as usize];
+                if !self.free(edge.to) {
+                    return Err(BLOCKED);
+                }
+                let grip = traction(edge.grip, drift);
+                let rate = if throttle > 0 {
+                    r.acceleration
+                } else {
+                    r.brake
+                };
+                let change = (i64::from(rate) * i64::from(throttle.unsigned_abs()) * grip)
+                    .div_euclid(1_000_000)
+                    .max(1) as u32;
+                // 零油门保留滚动，负油门只制动，不能越过零直接逆行。
+                let speed = match throttle.cmp(&0) {
+                    std::cmp::Ordering::Greater => {
+                        self.speed.checked_add(change).ok_or(OVERFLOW)?
+                    }
+                    std::cmp::Ordering::Less => self.speed.saturating_sub(change),
+                    std::cmp::Ordering::Equal => self.speed,
+                };
+                self.speed = speed.min(u32::from(r.max_speed) + u32::from(self.bonus));
+                if self.speed > 0 {
+                    self.advance(r, self.speed, steer, drift)?;
+                } else {
+                    self.stop();
+                }
+                if self.boost_ticks > 0 {
+                    self.boost_ticks -= 1;
+                    if self.boost_ticks == 0 {
+                        self.bonus = 0;
+                    }
+                }
+            }
+            Action::UseBoost { node } => {
+                if !self.driving || self.boost_ticks != 0 || !self.held.contains(&node) {
+                    return Err(ITEM);
+                }
+                let boost = r.nodes[node as usize].boost.as_ref().ok_or(ITEM)?;
+                self.boost_ticks = boost.ticks;
+                self.bonus = boost.speed_bonus;
+                self.held.remove(&node);
+                self.spent.insert(node);
+            }
+            Action::Reset => {
+                if !self.driving || r.checkpoints.is_empty() || !self.free(self.anchor) {
+                    return Err(BLOCKED);
+                }
+                // 回到最后合法路段的终点，不合成任何进入事件，不恢复已消耗的道具。
+                self.node = self.anchor;
+                self.vehicle = self.anchor;
+                self.offset = 0;
+                self.lateral = 0;
+                self.destination = None;
+                self.route.clear();
+                self.stop();
+            }
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, r: &Rules, mut distance: u32, steer: i16, drift: bool) -> Result<()> {
+        if self.route.is_empty() {
+            return Err(BLOCKED);
+        }
+        // 一步可经过多个短路段，每段按实际通过顺序处理，不只检查最终落点。
+        while distance != 0 {
+            let Some(&id) = self.route.front() else { break };
+            let e = &r.edges[id as usize];
+            // 不信任缓存路线。对每一段复核方向、净空、封路和驻留，失败由父会话丢弃候选帧。
+            if e.from != self.node
+                || !e.fits(r, self.driving)
+                || self.closed.contains(&id)
+                || !self.free(e.to)
+            {
+                return Err(BLOCKED);
+            }
+            let length = self.graph.length[id as usize];
+            let mut step = distance.min(length - self.offset);
+            distance -= step;
+            if self.driving {
+                let grip = traction(e.grip, drift);
+                let demand = i64::from(steer) * i64::from(r.steering) / 1000 - i64::from(e.bend);
+                // 相对中心线的横向速度按抓地追随转向。漂移降低响应，保留先前的侧滑。
+                let slip = (i64::from(self.slip) * (1000 - grip) + demand * grip) / 1000;
+                self.slip = slip as i32;
+                self.drifting = drift && slip != 0;
+                let limit = i64::from(e.width - r.car_width) / 2;
+                let previous = i64::from(self.lateral).clamp(-limit, limit);
+                let offset = previous + slip * i64::from(step) / 1000;
+                self.lateral = offset.clamp(-limit, limit) as i32;
+                if offset.abs() > limit {
+                    // 只推进到首次碰到路缘的位置，不能把余量带过检查点。越界必有非零侧滑。
+                    let available = limit - previous * slip.signum();
+                    step = step.min((available * 1000 / slip.abs()) as u32);
+                    self.stop();
+                    distance = 0;
+                }
+            }
+            self.offset += step;
+            if self.offset != length {
+                break;
+            }
+            self.route.pop_front();
+            self.offset = 0;
+            self.node = e.to;
+            if self.driving {
+                self.vehicle = e.to;
+                self.arrive(r, id)?;
+            }
+            if self.destination == Some(e.to) {
+                self.destination = None;
+            }
+            if self.route.is_empty() {
+                self.stop();
+                self.lateral = 0;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn arrive(&mut self, r: &Rules, id: u16) -> Result<()> {
+        let e = &r.edges[id as usize];
+        if r.nodes[e.to as usize].boost.is_some() && !self.spent.contains(&e.to) {
+            self.held.insert(e.to);
+        }
+        // 到达同一节点也要核对入口。逆向过线、漏点或走错入口作废未完成的圈。
+        let gate = self.graph.gate_at[e.to as usize];
+        if self.graph.reverse.contains(&(e.from, e.to))
+            || gate.is_some_and(|i| i != self.next_gate || r.checkpoints[i] != id)
+        {
+            self.anchor = r.vehicle;
+            self.next_gate = 0;
+        } else if gate.is_some() {
+            self.anchor = e.to;
+            self.next_gate += 1;
+            if self.next_gate == r.checkpoints.len() {
+                self.laps = self.laps.checked_add(1).ok_or(OVERFLOW)?;
+                self.next_gate = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// 从段上里程得到三维坐标；换层只在显式坡道末端发生，视觉插值不反写逻辑。
+    pub(super) fn position(&self, r: &Rules) -> [f64; 3] {
+        let start = r.nodes[self.node as usize].position.map(f64::from);
+        let Some(&id) = self.route.front() else {
+            return start;
+        };
+        let end = r.nodes[r.edges[id as usize].to as usize]
+            .position
+            .map(f64::from);
+        let t = f64::from(self.offset) / f64::from(self.graph.length[id as usize]);
+        let mut pos = std::array::from_fn(|a| start[a] + (end[a] - start[a]) * t);
+        let dx = end[0] - start[0];
+        let dz = end[2] - start[2];
+        let flat = dx.hypot(dz);
+        if flat > 0.0 {
+            pos[0] -= f64::from(self.lateral) * dz / flat;
+            pos[2] += f64::from(self.lateral) * dx / flat;
+        }
+        pos
+    }
+}
+
+fn traction(grip: u16, drift: bool) -> i64 {
+    if drift {
+        (i64::from(grip) / 2).max(1)
+    } else {
+        i64::from(grip)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn sample() -> (Rules, Action) {
+    let mut nodes: Vec<_> = [
+        [0, 0, 0],
+        [100, 0, 0],
+        [100, 0, 100],
+        [0, 0, 100],
+        [100, -200, 0],
+        [100, -200, 100],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, position)| Node {
+        position,
+        layer: if i >= 4 { -1 } else { 0 },
+        safe_stop: i == 0 || i == 2 || i == 3,
+        boost: None,
+    })
+    .collect();
+    nodes[1].boost = Some(Boost {
+        ticks: 2,
+        speed_bonus: 80,
+    });
+    let edge = |from, to, cost| Edge {
+        from,
+        to,
+        cost,
+        width: 3000,
+        walk: true,
+        drive: true,
+        ramp: (from >= 4) != (to >= 4),
+        grip: 1000,
+        bend: 0,
+    };
+    let mut edges = vec![
+        edge(0, 1, 1),
+        edge(1, 2, 1),
+        edge(2, 3, 1),
+        edge(3, 0, 1),
+        edge(0, 4, 2),
+        edge(4, 5, 2),
+        edge(5, 2, 2),
+        edge(1, 0, 1),
+        edge(0, 3, 10),
+        edge(0, 2, 1),
+    ];
+    edges[9].width = 900;
+    (
+        Rules {
+            nodes,
+            edges,
+            spawn: 0,
+            vehicle: 0,
+            driving: false,
+            pedestrian_width: 700,
+            walk_speed: 200,
+            car_width: 1800,
+            max_speed: 120,
+            acceleration: 40,
+            brake: 20,
+            steering: 1000,
+            checkpoints: vec![0, 3],
+        },
+        Action::Board,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GAS: Action = Action::Tick {
+        throttle: 1000,
+        steer: 0,
+        drift: false,
+    };
+
+    fn driver(r: &Rules) -> State {
+        let mut s = State::start(r).unwrap();
+        s.apply(r, &Action::Board).unwrap();
+        s
+    }
+
+    fn drive(s: &mut State, r: &Rules, to: u16) {
+        s.apply(r, &Action::Route { to }).unwrap();
+        for _ in 0..32 {
+            s.apply(r, &GAS).unwrap();
+            if s.destination.is_none() {
+                assert_eq!(s.node, to);
+                return;
+            }
+        }
+        panic!("车辆未在预期步数内到达");
+    }
+
+    #[test]
+    fn cheaper_path_then_bridge_detour_and_wait_for_loading() {
+        let (r, _) = sample();
+        let mut s = driver(&r);
+        s.apply(&r, &Action::Route { to: 3 }).unwrap();
+        assert_eq!(s.route, [0, 1, 2]);
+        s.apply(
+            &r,
+            &Action::Closure {
+                edge: 0,
+                closed: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.route, [4, 5, 6, 2]);
+        s.apply(
+            &r,
+            &Action::Closure {
+                edge: 8,
+                closed: true,
+            },
+        )
+        .unwrap();
+        s.apply(
+            &r,
+            &Action::Access {
+                node: 4,
+                occupied: false,
+                resident: false,
+            },
+        )
+        .unwrap();
+        assert!(s.route.is_empty());
+        assert_eq!(s.apply(&r, &GAS), Err(BLOCKED));
+        assert_eq!(s.node, 0);
+        s.apply(
+            &r,
+            &Action::Access {
+                node: 4,
+                occupied: false,
+                resident: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.route, [4, 5, 6, 2]);
+        s.apply(&r, &GAS).unwrap();
+        assert!(s.position(&r)[1] < 0.0);
+        assert_eq!(
+            s.apply(
+                &r,
+                &Action::Closure {
+                    edge: 4,
+                    closed: true
+                }
+            ),
+            Err(BLOCKED)
+        );
+        s.apply(
+            &r,
+            &Action::Access {
+                node: 4,
+                occupied: true,
+                resident: true,
+            },
+        )
+        .unwrap();
+        let before = s.position(&r);
+        assert_eq!(s.apply(&r, &GAS), Err(BLOCKED));
+        assert_eq!(s.position(&r), before);
+    }
+
+    #[test]
+    fn fast_vehicle_cannot_cross_new_closure_or_occupied_node() {
+        let (mut r, _) = sample();
+        r.max_speed = 1000;
+        r.acceleration = 300;
+        for block in [
+            Action::Closure {
+                edge: 1,
+                closed: true,
+            },
+            Action::Access {
+                node: 2,
+                occupied: true,
+                resident: true,
+            },
+            Action::Access {
+                node: 2,
+                occupied: false,
+                resident: false,
+            },
+        ] {
+            let mut s = driver(&r);
+            s.apply(&r, &Action::Route { to: 3 }).unwrap();
+            s.apply(
+                &r,
+                &Action::Tick {
+                    throttle: 100,
+                    steer: 0,
+                    drift: false,
+                },
+            )
+            .unwrap();
+            assert_eq!((s.node, s.offset), (0, 30));
+            s.apply(&r, &block).unwrap();
+            assert_eq!(s.route.get(1), Some(&7));
+            assert!(!s.route.contains(&1));
+            s.apply(&r, &GAS).unwrap();
+            // 第一段已进入，下一路口只能经 1→0 退出，不能穿进 2。
+            assert!(!s.route.contains(&1));
+            assert_ne!(s.node, 2);
+            assert_ne!(s.vehicle, 2);
+            assert_eq!(s.next_gate, 0);
+        }
+    }
+
+    #[test]
+    fn parking_requires_stationary_driver_and_free_legal_stop() {
+        let (r, _) = sample();
+        let mut s = driver(&r);
+        assert_eq!(s.apply(&r, &Action::Board), Err(CONTROL));
+        s.apply(&r, &Action::Route { to: 1 }).unwrap();
+        s.apply(&r, &GAS).unwrap();
+        assert_eq!(s.apply(&r, &Action::Exit), Err(CONTROL));
+        s.apply(&r, &GAS).unwrap();
+        assert_eq!(s.node, 1);
+        assert_eq!(s.apply(&r, &Action::Exit), Err(CONTROL));
+        drive(&mut s, &r, 2);
+        s.apply(
+            &r,
+            &Action::Access {
+                node: 2,
+                occupied: true,
+                resident: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.apply(&r, &Action::Exit), Err(CONTROL));
+        s.apply(
+            &r,
+            &Action::Access {
+                node: 2,
+                occupied: false,
+                resident: true,
+            },
+        )
+        .unwrap();
+        s.apply(&r, &Action::Exit).unwrap();
+        s.apply(&r, &Action::Route { to: 3 }).unwrap();
+        s.apply(&r, &Action::Walk).unwrap();
+        assert_eq!((s.node, s.vehicle), (3, 2));
+        assert_eq!(s.apply(&r, &Action::Board), Err(CONTROL));
+        assert_eq!(s.apply(&r, &GAS), Err(CONTROL));
+    }
+
+    #[test]
+    fn foot_path_cannot_advance_race_or_move_car() {
+        let (r, _) = sample();
+        let mut s = State::start(&r).unwrap();
+        s.apply(&r, &Action::Route { to: 2 }).unwrap();
+        assert_eq!(s.route, [9]);
+        s.apply(&r, &Action::Walk).unwrap();
+        s.apply(&r, &Action::Route { to: 0 }).unwrap();
+        s.apply(&r, &Action::Walk).unwrap();
+        assert_eq!((s.laps, s.next_gate, s.vehicle), (0, 0, 0));
+        s.apply(&r, &Action::Board).unwrap();
+        assert_eq!(s.apply(&r, &Action::Walk), Err(CONTROL));
+    }
+
+    #[test]
+    fn traction_drift_braking_and_lateral_boundary() {
+        let (mut r, _) = sample();
+        let steer = Action::Tick {
+            throttle: 1000,
+            steer: 1000,
+            drift: false,
+        };
+        let mut s = driver(&r);
+        s.apply(&r, &Action::Route { to: 2 }).unwrap();
+        let mut drifting = s.clone();
+        s.apply(&r, &steer).unwrap();
+        assert_eq!((s.offset, s.speed, s.lateral), (40, 40, 40));
+        drifting
+            .apply(
+                &r,
+                &Action::Tick {
+                    throttle: 1000,
+                    steer: 1000,
+                    drift: true,
+                },
+            )
+            .unwrap();
+        assert!(drifting.drifting);
+        assert_eq!((drifting.speed, drifting.lateral), (20, 10));
+        s.apply(
+            &r,
+            &Action::Tick {
+                throttle: -1000,
+                steer: 0,
+                drift: false,
+            },
+        )
+        .unwrap();
+        assert_eq!((s.speed, s.offset), (20, 60));
+
+        r.edges[0].width = r.car_width + 10;
+        r.edges[0].grip = 500;
+        let mut narrow = driver(&r);
+        narrow.apply(&r, &Action::Route { to: 1 }).unwrap();
+        narrow.apply(&r, &steer).unwrap();
+        assert_eq!((narrow.speed, narrow.offset, narrow.lateral), (0, 10, 5));
+        assert_eq!(
+            narrow.apply(
+                &r,
+                &Action::Tick {
+                    throttle: i16::MIN,
+                    steer: 0,
+                    drift: false
+                }
+            ),
+            Err(CONTROL)
+        );
+    }
+
+    #[test]
+    fn bridge_under_gate_missed_gate_and_reverse_never_score() {
+        let (r, _) = sample();
+        let mut s = driver(&r);
+        drive(&mut s, &r, 1);
+        assert_eq!(s.next_gate, 1);
+        drive(&mut s, &r, 0);
+        assert_eq!((s.next_gate, s.laps), (0, 0));
+        s.apply(
+            &r,
+            &Action::Closure {
+                edge: 0,
+                closed: true,
+            },
+        )
+        .unwrap();
+        drive(&mut s, &r, 4);
+        assert_eq!(s.next_gate, 0);
+        drive(&mut s, &r, 3);
+        drive(&mut s, &r, 0);
+        assert_eq!(s.laps, 0);
+        s.apply(
+            &r,
+            &Action::Closure {
+                edge: 0,
+                closed: false,
+            },
+        )
+        .unwrap();
+        drive(&mut s, &r, 3);
+        drive(&mut s, &r, 0);
+        assert_eq!((s.next_gate, s.laps), (0, 1));
+        s.apply(&r, &Action::Reset).unwrap();
+        s.apply(
+            &r,
+            &Action::Closure {
+                edge: 0,
+                closed: true,
+            },
+        )
+        .unwrap();
+        drive(&mut s, &r, 3);
+        drive(&mut s, &r, 0);
+        assert_eq!(s.laps, 1);
+    }
+
+    #[test]
+    fn reset_restores_anchor_not_pickup_and_boost_expires() {
+        let (r, _) = sample();
+        let mut s = driver(&r);
+        let use_item = Action::UseBoost { node: 1 };
+        assert_eq!(s.apply(&r, &use_item), Err(ITEM));
+        drive(&mut s, &r, 2);
+        s.apply(&r, &Action::Reset).unwrap();
+        assert_eq!((s.node, s.next_gate, s.laps), (1, 1, 0));
+        s.apply(&r, &use_item).unwrap();
+        assert_eq!(s.apply(&r, &use_item), Err(ITEM));
+        drive(&mut s, &r, 0);
+        assert_eq!((s.boost_ticks, s.bonus), (0, 0));
+        drive(&mut s, &r, 1);
+        assert!(s.held.is_empty());
+        assert_eq!(s.apply(&r, &use_item), Err(ITEM));
+    }
+
+    #[test]
+    fn parallel_entrance_does_not_imply_forward_gate_crossing() {
+        let (mut r, _) = sample();
+        let mut parallel = r.edges[0].clone();
+        parallel.cost = 10;
+        r.edges.push(parallel);
+        let mut s = driver(&r);
+        assert_eq!(s.apply(&r, &Action::Take { edge: 3 }), Err(BLOCKED));
+        s.apply(&r, &Action::Take { edge: 10 }).unwrap();
+        s.apply(&r, &GAS).unwrap();
+        s.apply(&r, &GAS).unwrap();
+        assert_eq!((s.node, s.next_gate), (1, 0));
+        drive(&mut s, &r, 3);
+        drive(&mut s, &r, 0);
+        assert_eq!(s.laps, 0);
+    }
+
+    #[test]
+    fn boost_increases_maximum_speed_for_exactly_its_drive_ticks() {
+        let (mut r, _) = sample();
+        r.max_speed = 20;
+        r.acceleration = 40;
+        let mut s = driver(&r);
+        drive(&mut s, &r, 1);
+        s.apply(&r, &Action::UseBoost { node: 1 }).unwrap();
+        s.apply(&r, &Action::Route { to: 3 }).unwrap();
+        s.apply(&r, &GAS).unwrap();
+        assert_eq!((s.speed, s.boost_ticks), (40, 1));
+        s.apply(&r, &GAS).unwrap();
+        assert_eq!((s.speed, s.boost_ticks), (80, 0));
+        s.apply(&r, &GAS).unwrap();
+        assert_eq!(s.speed, 20);
+    }
+
+    #[test]
+    fn malformed_edges_gate_order_and_overflow_are_rejected() {
+        let (r, _) = sample();
+        let mut bad = r.clone();
+        bad.edges[4].ramp = false;
+        assert!(matches!(State::start(&bad), Err(INVALID)));
+        bad = r.clone();
+        bad.edges[1].to = u16::MAX;
+        assert!(matches!(State::start(&bad), Err(INVALID)));
+        bad = r.clone();
+        bad.checkpoints = vec![0, 0, 3];
+        assert!(matches!(State::start(&bad), Err(INVALID)));
+        bad = r.clone();
+        bad.edges[1].drive = false;
+        assert!(matches!(State::start(&bad), Err(INVALID)));
+        bad = r.clone();
+        bad.nodes[0].position = [i32::MIN; 3];
+        bad.nodes[1].position = [i32::MAX; 3];
+        assert!(matches!(State::start(&bad), Err(OVERFLOW)));
+        let mut s = driver(&r);
+        drive(&mut s, &r, 3);
+        s.laps = u32::MAX;
+        s.apply(&r, &Action::Route { to: 0 }).unwrap();
+        s.apply(&r, &GAS).unwrap();
+        assert_eq!(s.apply(&r, &GAS), Err(OVERFLOW));
+    }
+}
