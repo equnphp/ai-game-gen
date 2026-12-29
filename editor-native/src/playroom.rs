@@ -7,6 +7,8 @@ use crate::gameplay::{
 };
 use crate::motion_snapshot::play_book::{Book, Edition};
 use std::time::{Duration, Instant};
+#[path = "play_delta.rs"]
+mod delta;
 #[path = "playfield.rs"]
 mod field;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -32,6 +34,7 @@ struct Candidate {
     branch: String,
     source: String,
     base: u64,
+    comparison: Option<delta::Resolved>,
     proposal: Uuid,
     spec: Spec,
 }
@@ -159,7 +162,12 @@ impl Editor {
             label(if adopted { "已采用" } else { "试玩候选" }, lang)
         );
         if !adopted {
+            let comparison = book
+                .current()
+                .map(|e| delta::Resolved::new(&e.spec, &spec))
+                .transpose()?;
             self.phone.playroom.candidate = Some(Candidate {
+                comparison,
                 project,
                 branch,
                 source,
@@ -171,6 +179,20 @@ impl Editor {
         self.phone.playroom.error = None;
         self.phone.playroom.cache = None;
         Ok(msg)
+    }
+    // 工程修订和本机采用簿分别计数。只显示已读出的当前工程、分支版本。
+    pub(super) fn play_versions(&self) -> Option<String> {
+        let (id, branch, edition) = self.phone.playroom.cache.as_ref()?;
+        if self.view.branch_id.as_ref() != Some(branch)
+            || self.view.project_id.as_deref()?.parse::<Uuid>().ok()? != *id
+        {
+            return None;
+        }
+        Some(delta::versions(
+            self.map_copy.locale(),
+            &self.view.head,
+            edition.as_ref()?.version,
+        ))
     }
     pub(super) fn play_card(&mut self, ui: &mut Ui, id: Uuid) {
         let Some(branch) = self.view.branch_id.as_ref() else {
@@ -185,7 +207,10 @@ impl Editor {
         {
             match self.play_book(id) {
                 Ok(book) => {
-                    self.phone.playroom.cache = Some((id, branch.clone(), book.current().cloned()))
+                    self.phone.playroom.cache = Some((id, branch.clone(), book.current().cloned()));
+                    if book.current().is_some() {
+                        ui.ctx().request_repaint()
+                    }
                 }
                 Err(e) => {
                     self.phone.playroom.error = Some(e);
@@ -204,6 +229,12 @@ impl Editor {
             .as_ref()
             .filter(|p| p.project == id && p.branch == *branch)
         {
+            if let (Some((_, _, Some(saved))), Some(values)) =
+                (&self.phone.playroom.cache, &c.comparison)
+                && saved.version == c.base
+            {
+                timeline::paragraph(ui, &delta::summary(saved, &c.spec, values, i), 13., MUTED);
+            }
             if timeline::button_row(
                 ui,
                 "test-candidate",
@@ -323,7 +354,13 @@ impl Panel {
     fn new(book: Book, preview: Option<Candidate>) -> Result<Self> {
         let (spec, session) = if let Some(p) = &preview {
             (
-                p.spec.clone(),
+                {
+                    // 读卡到点击之间也可能有新的采用回执，过期对比不得进入试玩。
+                    if book.current().map_or(0, |e| e.version) != p.base {
+                        return Err(STALE);
+                    }
+                    p.spec.clone()
+                },
                 p.spec.game(p.project, p.proposal)?.start(Uuid::new_v4())?,
             )
         } else {

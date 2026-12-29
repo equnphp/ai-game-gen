@@ -1,0 +1,371 @@
+//! 只比较当前分支已采用的配置与待试玩配置。摘要不依赖模型自述，也不进入发包或存档。
+use super::{Edition, Spec};
+use crate::gameplay::{View, genre, parameters::Parameters};
+fn tr(names: [&'static str; 7], i: usize) -> &'static str {
+    names.get(i).copied().unwrap_or(names[0])
+}
+
+pub(super) fn versions(i: usize, core: &str, version: u64) -> String {
+    let project = tr(
+        [
+            "Project",
+            "工程",
+            "工程",
+            "プロジェクト",
+            "프로젝트",
+            "Proyecto",
+            "Projet",
+        ],
+        i,
+    );
+    let play = tr(
+        ["Play", "玩法", "玩法", "遊び方", "플레이", "Juego", "Jeu"],
+        i,
+    );
+    format!("{project} v{core} · {play} v{version}")
+}
+
+fn view(v: View, i: usize) -> &'static str {
+    match v {
+        View::Side => tr(
+            [
+                "2D side",
+                "2D 横版",
+                "2D 橫版",
+                "2D 横",
+                "2D 횡",
+                "2D lateral",
+                "2D profil",
+            ],
+            i,
+        ),
+        View::Top => tr(
+            [
+                "2D top",
+                "2D 俯视",
+                "2D 俯視",
+                "2D 俯瞰",
+                "2D 탑뷰",
+                "2D cenital",
+                "2D dessus",
+            ],
+            i,
+        ),
+        View::Isometric => "2.5D",
+        View::Spatial => tr(
+            [
+                "3D perspective",
+                "3D 透视",
+                "3D 透視",
+                "3D 透視",
+                "3D 원근",
+                "3D perspectiva",
+                "3D perspective",
+            ],
+            i,
+        ),
+    }
+}
+// 仅在收到候选时编译一次。直接读执行器最终规则，同字段有多组默认值时保留全部取值。
+type Values = std::collections::BTreeMap<&'static str, std::collections::BTreeSet<u16>>;
+#[derive(Clone)]
+pub(super) struct Resolved(Values, Values);
+impl Resolved {
+    pub(super) fn new(old: &Spec, new: &Spec) -> super::Result<Self> {
+        let mut a = Values::new();
+        let mut b = Values::new();
+        read(&old.rules()?, &mut a);
+        read(&new.rules()?, &mut b);
+        Ok(Self(a, b))
+    }
+}
+fn read(r: &crate::gameplay::Rules, out: &mut Values) {
+    use crate::gameplay::{Rules, arena::Role};
+    let mut add = |name: &'static str, v: u16| {
+        out.entry(name).or_default().insert(v);
+    };
+    match r {
+        Rules::Campaign(r) => {
+            for s in &r.stations {
+                add("batch_minutes", s.duration);
+            }
+            for b in &r.battles {
+                for a in b.board.units.iter().filter(|u| u.team == 0) {
+                    add("team_health", a.hp);
+                    add("team_damage", a.power);
+                }
+            }
+        }
+        Rules::Tactics(r) => {
+            for a in r.units.iter().filter(|u| u.team == 0) {
+                add("team_health", a.hp);
+                add("team_damage", a.power);
+            }
+        }
+        Rules::Story(r) => {
+            for s in &r.scenes {
+                read(&s.rules, out)
+            }
+        }
+        Rules::Assembly(r) => add("stamina", r.stamina),
+        Rules::Road(r) => add("top_speed", r.max_speed),
+        Rules::Sports(r) => add("seconds", (r.ticks / 60) as u16),
+        Rules::Duel(r) => {
+            add("seconds", (r.round_ticks / 60) as u16);
+            add("health", r.hp);
+        }
+        Rules::Arena(r) => {
+            for a in &r.actors {
+                match a.role {
+                    Role::Guard => {
+                        add("enemy_health", a.hp);
+                        add("enemy_damage", a.power);
+                    }
+                    Role::Player { .. } => {
+                        add("health", a.hp);
+                        add("damage", a.power);
+                        add("cooldown", a.cooldown);
+                    }
+                    _ => {}
+                }
+            }
+            for cp in &r.checkpoints {
+                add("hold_ticks", cp.hold);
+            }
+            if let Some(score) = r.score_limit {
+                add("win_score", score);
+            }
+        }
+        Rules::Platform(r) => add("jump_buffer", r.buffer.into()),
+    }
+}
+
+#[cfg(test)]
+fn describe(saved: &Edition, proposed: &Spec, i: usize) -> String {
+    let values = Resolved::new(&saved.spec, proposed).unwrap();
+    summary(saved, proposed, &values, i)
+}
+pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: usize) -> String {
+    let before = &saved.spec;
+    let mut rows = vec![];
+    let mut diff = |names, a: String, b: String| {
+        if a != b {
+            rows.push(format!("{} {a} → {b}", tr(names, i)));
+        }
+    };
+    diff(
+        ["Title", "名称", "名稱", "名前", "이름", "Nombre", "Nom"],
+        before.title.clone(),
+        proposed.title.clone(),
+    );
+    diff(
+        ["Type", "类型", "類型", "種類", "유형", "Tipo", "Type"],
+        genre::label(before.genre, i).into(),
+        genre::label(proposed.genre, i).into(),
+    );
+    // 当前视角使用引擎实际选择的投影。视角请求被约束时，额外说明原始选择。
+    diff(
+        ["View", "视角", "視角", "視点", "시점", "Vista", "Vue"],
+        view(before.effective_view(), i).into(),
+        view(proposed.effective_view(), i).into(),
+    );
+    if before.effective_view() != before.view || proposed.effective_view() != proposed.view {
+        diff(
+            [
+                "Requested view",
+                "请求视角",
+                "要求視角",
+                "指定視点",
+                "요청 시점",
+                "Vista solicitada",
+                "Vue demandée",
+            ],
+            view(before.view, i).into(),
+            view(proposed.view, i).into(),
+        );
+    }
+    diff(
+        [
+            "Seed",
+            "种子",
+            "種子",
+            "シード",
+            "시드",
+            "Semilla",
+            "Graine",
+        ],
+        before.seed.to_string(),
+        proposed.seed.to_string(),
+    );
+    diff(
+        [
+            "Difficulty",
+            "难度",
+            "難度",
+            "難易度",
+            "난이도",
+            "Dificultad",
+            "Difficulté",
+        ],
+        before.difficulty.to_string(),
+        proposed.difficulty.to_string(),
+    );
+    diff(
+        ["Size", "规模", "規模", "規模", "규모", "Tamaño", "Taille"],
+        before.length.to_string(),
+        proposed.length.to_string(),
+    );
+
+    let default = tr(
+        [
+            "Default",
+            "默认",
+            "預設",
+            "既定",
+            "기본",
+            "Predeterminado",
+            "Par défaut",
+        ],
+        i,
+    );
+    let value = |key: &str, raw: Option<u16>, table: &Values| {
+        if let Some(n) = raw {
+            return n.to_string();
+        }
+        if let Some(set) = table.get(key) {
+            let numbers = set.iter().map(u16::to_string).collect::<Vec<_>>().join("/");
+            format!("{numbers} ({default})")
+        } else {
+            "—".to_owned()
+        }
+    };
+    // 完整解构使新增可调参数必须同步补充对比。留空表示交由规则计算，不等价于零。
+    macro_rules! compare {
+        ($($field:ident => $names:expr),+ $(,)?)=>{
+            let Parameters { $($field),+ }=before.parameters;
+            $(if $field!=proposed.parameters.$field || values.0.get(stringify!($field))!=values.1.get(stringify!($field)) {
+                diff($names,value(stringify!($field),$field,&values.0),value(stringify!($field),proposed.parameters.$field,&values.1));
+            })+
+        }
+    }
+    compare!(
+        batch_minutes=>["Min/item","每件耗时（分钟）","每件耗時（分鐘）","分/個","분/개","Min/unidad","Min/unité"],
+        stamina=>["Stamina","体力","體力","スタミナ","스태미나","Energía","Endurance"],
+        top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
+        jump_buffer=>["Jump buffer (ticks)","跳跃缓冲帧","跳躍緩衝幀","ジャンプ猶予 (F)","점프 유예 (틱)","Margen de salto (pasos)","Délai de saut (pas)"],
+        health=>["HP","生命值","生命值","HP","HP","Vida","PV"],
+        damage=>["Damage","伤害","傷害","ダメージ","피해","Daño","Dégâts"],
+        cooldown=>["Cooldown (ticks)","冷却帧","冷卻幀","クールダウン (F)","재사용 (틱)","Recarga (pasos)","Recharge (pas)"],
+        enemy_health=>["Enemy HP","敌人生命值","敵人生命值","敵HP","적 HP","Vida enemiga","PV ennemis"],
+        enemy_damage=>["Enemy damage","敌人伤害","敵人傷害","敵ダメージ","적 피해","Daño enemigo","Dégâts ennemis"],
+        win_score=>["Winning score","获胜分数","獲勝分數","勝利点","승리 점수","Puntos para ganar","Score requis"],
+        hold_ticks=>["Capture (ticks)","占点帧","佔點幀","占領 (F)","점령 (틱)","Captura (pasos)","Capture (pas)"],
+        team_health=>["Team HP","队员生命值","隊員生命值","味方HP","아군 HP","Vida del equipo","PV de l’équipe"],
+        team_damage=>["Team damage","队员伤害","隊員傷害","味方ダメージ","아군 피해","Daño del equipo","Dégâts de l’équipe"],
+        seconds=>["Duration (s)","时长（秒）","時長（秒）","時間 (秒)","시간 (초)","Duración (s)","Durée (s)"],
+    );
+    if rows.is_empty() {
+        let msg = tr(
+            [
+                "Same settings as",
+                "配置与已采用版本相同",
+                "設定與已採用版本相同",
+                "設定は同じです",
+                "설정 동일",
+                "Mismos ajustes que",
+                "Mêmes réglages que",
+            ],
+            i,
+        );
+        format!("{msg} v{}", saved.version)
+    } else {
+        let msg = tr(
+            [
+                "Changes from",
+                "对比已采用的玩法",
+                "對比已採用的玩法",
+                "変更元",
+                "변경 전",
+                "Cambios desde",
+                "Changements depuis",
+            ],
+            i,
+        );
+        format!("{msg} v{}\n{}", saved.version, rows.join("    ·    "))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+    fn edition() -> Edition {
+        Edition {
+            version: 3,
+            source: "private".into(),
+            proposal: Uuid::new_v4(),
+            snapshot: Uuid::new_v4(),
+            spec: Spec {
+                title: "星灯".into(),
+                genre: 1,
+                view: View::Isometric,
+                seed: 1,
+                difficulty: 1,
+                length: 3,
+                parameters: Parameters {
+                    batch_minutes: Some(37),
+                    ..Default::default()
+                },
+            },
+        }
+    }
+    #[test]
+    fn compares_with_adopted_rules_not_the_last_message() {
+        let e = edition();
+        let mut s = e.spec.clone();
+        s.parameters.batch_minutes = Some(20);
+        assert_eq!(
+            describe(&e, &s, 1),
+            "对比已采用的玩法 v3\n每件耗时（分钟） 37 → 20"
+        );
+        s.length = 4;
+        s.difficulty = 3;
+        for i in 0..7 {
+            let t = describe(&e, &s, i);
+            assert_eq!(t.matches('→').count(), 3);
+            assert!(!t.contains("private"));
+            assert!(t.contains("3 → 4") && t.contains("1 → 3") && t.contains("37 → 20"));
+        }
+        assert_eq!(versions(1, "0", 3), "工程 v0 · 玩法 v3");
+        assert!(!describe(&e, &e.spec, 1).contains('→'));
+    }
+    #[test]
+    fn computed_defaults_match_the_workshop_and_the_arena() {
+        let mut e = edition();
+        e.spec.seed = 4271;
+        e.spec.parameters.batch_minutes = None;
+        let mut s = e.spec.clone();
+        s.parameters.batch_minutes = Some(20);
+        assert!(describe(&e, &s, 1).contains("37 (默认) → 20"));
+        e.spec = s;
+        let mut dropped = e.spec.clone();
+        dropped.parameters.batch_minutes = None;
+        assert!(describe(&e, &dropped, 1).contains("20 → 37 (默认)"));
+        e.spec = dropped;
+        e.spec.genre = 7;
+        let mut shooter = e.spec.clone();
+        shooter.parameters.hold_ticks = Some(30);
+        assert!(describe(&e, &shooter, 1).contains("22/24 (默认) → 30"));
+    }
+    #[test]
+    fn dropped_override_and_camera_constraint_are_visible() {
+        let e = edition();
+        let mut s = e.spec.clone();
+        s.parameters.batch_minutes = None;
+        s.genre = 5;
+        s.view = View::Top;
+        let t = describe(&e, &s, 1);
+        assert!(
+            t.contains("37 → —") && t.contains("2.5D → 2D 横版") && t.contains("2.5D → 2D 俯视")
+        );
+    }
+}

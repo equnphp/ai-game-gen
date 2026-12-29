@@ -243,7 +243,7 @@ impl Editor {
                 } else if self.view.read_only {
                     c.t("pProtected").into()
                 } else {
-                    format!("{} v{}", t(c, 6), self.view.head)
+                    self.play_versions().unwrap_or_else(|| format!("{} v{}", t(c, 6), self.view.head))
                 };
                 text(
                     ui,

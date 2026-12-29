@@ -88,15 +88,18 @@ impl Spec {
         }
         summary
     }
-    pub fn game(&self, project: Uuid, snapshot: Uuid) -> Result<Game> {
-        self.validate()?;
-        // 平台必须保留高度，平面活动必须保留纵深，避免同一屏幕点代表不同落脚点。
+    pub fn effective_view(&self) -> View {
+        // 试玩和对话对比共用同一投影约束，避免同一屏幕点代表不同落脚点。
         let side = matches!(self.genre, 2 | 4 | 5 | 15 | 18);
-        let view = match (side, self.view) {
+        match (side, self.view) {
             (true, View::Top) => View::Side,
             (false, View::Side) => View::Top,
             (_, v) => v,
-        };
+        }
+    }
+    pub(crate) fn rules(&self) -> Result<Rules> {
+        self.validate()?;
+        let view = self.effective_view();
         let mut rules = match self.genre {
             1 | 8 | 12 | 16 | 17 => super::activities::build(self)?,
             2 | 3 | 13 | 14 | 18 | 19 => super::arcade::build(self)?,
@@ -105,11 +108,14 @@ impl Spec {
             _ => return Err(BAD),
         };
         self.parameters.apply(&mut rules);
+        Ok(rules)
+    }
+    pub fn game(&self, project: Uuid, snapshot: Uuid) -> Result<Game> {
         Ok(Game {
             project,
             snapshot,
-            view,
-            rules,
+            view: self.effective_view(),
+            rules: self.rules()?,
         })
     }
 }
