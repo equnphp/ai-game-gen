@@ -238,7 +238,12 @@ impl Cam {
             _ => {}
         }
     }
-    pub(super) fn runner(&self, s: &State, guide: gameplay::landing::Guide) {
+    pub(super) fn runner(
+        &self,
+        s: &State,
+        guide: gameplay::landing::Guide,
+        pose: Option<gameplay::sword_pose::SwordPose>,
+    ) -> Pos2 {
         let project = |q: [i32; 3]| self.point(q.map(f64::from));
         let feet = project(s.foot);
         let step = (self.scale * 550.).clamp(22., 52.);
@@ -271,9 +276,10 @@ impl Cam {
         let line = |a, b, w, c| {
             self.p.line_segment([a, b], Stroke::new(w * step, c));
         };
-        let bob = wave.abs() * 0.05;
-        let hip = at(0., 0.33 + bob);
-        let neck = at(0.04, 0.61 + bob);
+        let lean = pose.map_or(0., |p| p.lean);
+        let bob = wave.abs() * 0.05 - pose.map_or(0., |p| p.crouch);
+        let hip = at(lean * 0.25, 0.33 + bob * 0.6);
+        let neck = at(0.04 + lean, 0.61 + bob);
         for sign in [-1., 1.] {
             let phase = sign * wave;
             let knee = at(0.06 + phase * 0.15, 0.20 + bob + phase.max(0.) * 0.09);
@@ -302,12 +308,23 @@ impl Cam {
             STONE,
         );
         self.p
-            .circle_filled(at(0.04, 0.82 + bob), step * 0.213, INK);
+            .circle_filled(at(0.04 + lean, 0.82 + bob), step * 0.213, INK);
         self.p
-            .circle_filled(at(0.04, 0.835 + bob), step * 0.18, rgb(255, 173, 44));
-        line(at(0.02, 0.8 + bob), at(0.19, 0.8 + bob), 0.125, STONE);
+            .circle_filled(at(0.04 + lean, 0.835 + bob), step * 0.18, rgb(255, 173, 44));
+        line(
+            at(0.02 + lean, 0.8 + bob),
+            at(0.19 + lean, 0.8 + bob),
+            0.125,
+            STONE,
+        );
         self.p
-            .circle_filled(at(0.155, 0.81 + bob), step * 0.032, WHITE);
-        line(at(-0.117, 0.646 + bob), at(0.16, 0.646 + bob), 0.10, scarf);
+            .circle_filled(at(0.155 + lean, 0.81 + bob), step * 0.032, WHITE);
+        line(
+            at(-0.117 + lean, 0.646 + bob),
+            at(0.16 + lean, 0.646 + bob),
+            0.10,
+            scarf,
+        );
+        neck
     }
 }

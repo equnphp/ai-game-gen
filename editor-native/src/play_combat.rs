@@ -62,10 +62,14 @@ impl Cam {
                 line(at(-0.18, 0.04), at(0.13, 0.18), 0.07, RED);
                 continue;
             }
+            let braced = enemy.braced();
+            if enemy.clash() > 0 {
+                self.sparks(at(0.4, 0.58), size, u16::from(5 - enemy.clash()));
+            }
             let hurt = g.phase == Phase::Hurt;
             let attack = g.phase == Phase::Active;
-            let prep = g.phase == Phase::Windup;
-            let wave = if matches!(g.phase, Phase::Patrol | Phase::Chase) {
+            let prep = !braced && g.phase == Phase::Windup;
+            let wave = if !braced && matches!(g.phase, Phase::Patrol | Phase::Chase) {
                 (g.ticks as f32 * 0.29).sin()
             } else {
                 0.
@@ -118,7 +122,9 @@ impl Cam {
                 0.045,
                 WHITE,
             );
-            let fist = if prep {
+            let fist = if braced {
+                at(0.31, 0.41)
+            } else if prep {
                 at(-0.20, 0.84)
             } else if attack {
                 at(0.56, 0.5)
@@ -126,13 +132,20 @@ impl Cam {
                 at(0.29, 0.44)
             };
             line(chest, fist, 0.125, NAVY);
-            let tip = if prep {
+            let tip = if braced {
+                at(0.38, 1.11)
+            } else if prep {
                 at(-0.56, 1.22)
             } else if attack {
                 at(1.2, 0.50)
             } else {
                 at(0.43, 0.94)
             };
+            if braced {
+                // 金色格挡弧只在实际防御窗口内可见，反击仍有独立的前摇预警。
+                line(at(0.35, 0.21), at(0.52, 0.55), 0.08, GOLD);
+                line(at(0.52, 0.55), at(0.35, 0.89), 0.08, GOLD);
+            }
             line(fist, tip, 0.105, INK);
             line(fist, tip, 0.065, if prep { GOLD } else { WHITE });
             self.p.circle_filled(fist, size * 0.09, coat);
@@ -168,7 +181,13 @@ impl Cam {
             }
         }
     }
-    pub(super) fn strike(&self, r: &platform::Rules, s: &platform::State) {
+    pub(super) fn strike(
+        &self,
+        r: &platform::Rules,
+        s: &platform::State,
+        pose: gameplay::sword_pose::SwordPose,
+        shoulder: Pos2,
+    ) {
         let (Some(c), Some(b)) = (&r.combat, &s.battle) else {
             return;
         };
@@ -185,29 +204,46 @@ impl Cam {
         if b.stun > 0 {
             self.sparks(center, size, 14 - b.stun)
         }
+        // 躯干起伏由跑跳取样，剑与手臂共享同一肩点；武器相对位移按斩击所在世界平面投影。
+        let [fx, fy, fz] = s.foot.map(f64::from);
+        let root = self.point([fx, fy + 330., fz]);
+        let at = |[x, y]: [f32; 2]| {
+            let dx = f64::from((x - 0.04 - pose.lean) * f32::from(s.facing)) * 550.;
+            let dy = f64::from(y - 0.61 + pose.crouch) * 550.;
+            shoulder
+                + (self.point([fx + dx, fy + 330. + dy, fz]) - root)
+                    * (size / (550. * self.scale).max(0.01))
+        };
+        let fist = at(pose.hand);
+        let tip = at(pose.tip);
+        let elbow = shoulder.lerp(fist, 0.5) + vec2(-0.09 * f32::from(s.facing), 0.105) * size;
+        let blade = match b.stage() {
+            2 => Color32::from_rgb(92, 241, 172),
+            3 => GOLD,
+            _ => Color32::from_rgb(56, 220, 255),
+        };
         if b.active(c) {
             self.slash(
                 s.foot,
                 b.direction,
                 f64::from(c.reach),
-                Color32::from_rgb(56, 220, 255),
-            );
-        } else if b.swing > 0 {
-            let raised = b.swing <= c.windup;
-            let dir = f32::from(b.direction);
-            let fist = center + vec2(dir * 0.21, -0.06) * size;
-            let tip = fist
-                + if raised {
-                    vec2(dir * (-0.4), -0.83)
-                } else {
-                    vec2(dir * 0.57, 0.24)
-                } * size;
-            self.p.line_segment([center, fist], Stroke::new(3., INK));
-            self.p.line_segment([fist, tip], Stroke::new(4., NAVY));
-            self.p.line_segment(
-                [fist, tip],
-                Stroke::new(2., if raised { GOLD } else { WHITE }),
+                blade.gamma_multiply(0.45 + pose.trail * 0.55),
             );
         }
+        for pair in [[shoulder, elbow], [elbow, fist]] {
+            self.p.line_segment(pair, Stroke::new(size * 0.12, NAVY));
+        }
+        self.p
+            .line_segment([fist, tip], Stroke::new(size * 0.14, INK));
+        self.p.line_segment(
+            [fist, tip],
+            Stroke::new(size * 0.07, if b.swing > 0 { blade } else { WHITE }),
+        );
+        let cross = (tip - fist).normalized().rot90() * size * 0.12;
+        self.p.line_segment(
+            [fist - cross, fist + cross],
+            Stroke::new(size * 0.075, GOLD),
+        );
+        self.p.circle_filled(fist, size * 0.076, INK);
     }
 }

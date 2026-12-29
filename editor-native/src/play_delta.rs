@@ -155,6 +155,9 @@ fn read(r: &crate::gameplay::Rules, out: &mut Values) {
             if let Some(c) = &r.combat {
                 for (k, v) in [
                     ("guard_count", c.count),
+                    ("guard_xp", c.guard_xp.unwrap_or(0)),
+                    ("guard_tactic", c.guard_tactic.unwrap_or(1)),
+                    ("combo", c.combo.unwrap_or(1)),
                     ("windup", c.windup),
                     ("active_ticks", c.active_ticks),
                     ("knockback", c.knockback),
@@ -389,6 +392,9 @@ fn level_diff(
         top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
         platform_gap=>["Initial gap (mm)","初始净距（毫米）","初始淨距（毫米）","初期間隔 (mm)","초기 간격 (mm)","Separación inicial (mm)","Écart initial (mm)"],
         depth_shift=>["Depth offset (mm)","前后偏移（毫米）","前後偏移（毫米）","奥行きのずれ (mm)","깊이 오프셋 (mm)","Desfase de fondo (mm)","Décalage en profondeur (mm)"],
+        guard_xp=>["XP per guard","每名守卫经验","每名守衛經驗","番兵ごとの経験値","경비당 경험치","EXP por guardia","EXP par garde"],
+        guard_tactic=>["Guard tactics","守卫战术","守衛戰術","番兵の戦術","경비 전술","Táctica de guardia","Tactique de garde"],
+        combo=>["Combo length","连击段数","連擊段數","連撃数","연속 공격 수","Golpes por combo","Coups par combo"],
         guard_count=>["Guards","守卫数","守衛數","番兵の数","경비 수","Guardias","Gardes"],
         windup=>["Windup (ticks)","攻击前摇（帧）","攻擊前搖（幀）","攻撃予備動作 (F)","공격 준비 (틱)","Preparación (pasos)","Préparation (pas)"],
         active_ticks=>["Active ticks","攻击有效帧","攻擊有效幀","攻撃判定 (F)","공격 판정 (틱)","Pasos activos","Durée active (pas)"],

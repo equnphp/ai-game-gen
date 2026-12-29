@@ -853,8 +853,24 @@ pub(super) fn draw(
                         Some(v) => gameplay::landing::guided(cfg, state, v.remaining()),
                         None => gameplay::landing::guide(cfg, state),
                     };
-                    c.runner(state, hint);
-                    c.strike(cfg, state);
+                    // 一次取样供躯干和持剑手共同使用，渲染帧不能提前或延后判伤。
+                    let pose = cfg
+                        .combat
+                        .as_ref()
+                        .zip(state.battle.as_ref())
+                        .map(|(rule, b)| {
+                            gameplay::sword_pose::sample(
+                                b.pose_tick(rule),
+                                rule.windup,
+                                rule.active_ticks,
+                                b.stage(),
+                                b.stun,
+                            )
+                        });
+                    let shoulder = c.runner(state, hint, pose);
+                    if let Some(pose) = pose {
+                        c.strike(cfg, state, pose, shoulder)
+                    }
                 } else if matches!(r, Rules::Assembly(_)) {
                     c.tile([x - 150., y, z - 120.], [300., 440., 240.], BLUE);
                     c.p.circle_filled(c.point([x, y + 540., z]), 5., GOLD);

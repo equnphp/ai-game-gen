@@ -393,6 +393,7 @@ impl State {
             return Err("PLATFORM_INPUT");
         }
         self.tick = self.tick.checked_add(1).ok_or(BAD)?;
+        let previous_contact = (self.support, self.foot);
         let stunned = self.battle.as_ref().is_some_and(|b| b.stun != 0);
         let push = self.battle.as_ref().map_or(0, |b| b.displacement());
         let locked = Action {
@@ -468,7 +469,7 @@ impl State {
             if input.stick[0] != 0 {
                 self.facing = input.stick[0].signum() as i8;
             }
-            let hurt = b.step(r, c, self, input.strike);
+            let hurt = b.step(r, c, self, input.strike, previous_contact);
             let dead = b.hp == 0;
             if b.swing != 0 {
                 self.facing = b.direction;

@@ -72,6 +72,9 @@ pub struct State {
     pub available: Vec<u16>,
     pub complete: bool,
     pub transitions: u32,
+    // 只在有奖励的作品中建立账本。历史作品的帧与回放继续沿用原字节表示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expedition: Option<super::expedition::Expedition>,
     // 外部只能看当前区域。存档重放同一串指令重建休眠帧，不接受客户端替换。
     #[serde(skip)]
     archive: BTreeMap<u16, Arc<Frame>>,
@@ -227,10 +230,40 @@ impl State {
             available: vec![],
             complete: false,
             transitions: 0,
+            expedition: r
+                .scenes
+                .iter()
+                .any(|s| {
+                    matches!(&s.rules, super::Rules::Platform(p)
+              if p.combat.as_ref().is_some_and(|c|c.guard_xp.is_some()))
+                })
+                .then(Default::default),
             archive: BTreeMap::new(),
         };
         state.refresh(r);
         Ok(state)
+    }
+    // 和本步的物理、击倒、出口同时提交。读档从受限指令重放，不接受客户端提交经验。
+    fn settle(&mut self, r: &Rules, living_before: u8) {
+        let Some(log) = &mut self.expedition else {
+            return;
+        };
+        let (super::Rules::Platform(rule), Frame::Platform(state)) =
+            (&r.scenes[self.scene as usize].rules, self.current.as_mut())
+        else {
+            return;
+        };
+        let Some(xp) = rule.combat.as_ref().and_then(|c| c.guard_xp) else {
+            return;
+        };
+        let Some(b) = &mut state.battle else { return };
+        for (index, enemy) in b.enemies.iter().enumerate() {
+            if living_before & (1 << index) != 0 && enemy.guard.hp == 0 {
+                // 重试/回访同一幕同一对象不会二次领取；新收益从下一次起手生效。
+                log.record(self.scene, index as u16, xp);
+            }
+        }
+        b.bonus = log.bonus();
     }
     fn refresh(&mut self, r: &Rules) {
         self.available.clear();
@@ -249,8 +282,20 @@ impl State {
             return Err("STORY_COMPLETE");
         }
         let s = &r.scenes[self.scene as usize];
+        let mut living_before = 0u8;
         match a {
             Action::Play { scene, input } if *scene == self.scene => {
+                // 只结算一次真实的存活到击倒。读档、切幕、重试本身都不能触发发奖。
+                if self.expedition.is_some()
+                    && let Frame::Platform(p) = self.current.as_ref()
+                    && let Some(b) = &p.battle
+                {
+                    for (n, e) in b.enemies.iter().enumerate() {
+                        if e.guard.hp > 0 {
+                            living_before |= 1 << n
+                        }
+                    }
+                }
                 s.rules.perform(&mut self.current, input)?
             }
             Action::Exit { scene, index }
@@ -280,6 +325,7 @@ impl State {
             }
             _ => return Err(LOCKED),
         }
+        self.settle(r, living_before);
         self.refresh(r);
         Ok(())
     }

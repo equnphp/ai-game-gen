@@ -213,3 +213,97 @@ fn riding_two_periods_and_resuming_never_detaches_the_player() {
         assert!(!bytes.contains("strike") && !bytes.contains("combat"));
     }
 }
+
+#[test]
+fn a_three_hit_chain_uses_contact_and_survives_mid_chain_resume() {
+    for view in ["Side", "Isometric", "Spatial"] {
+        let (game, mut s) = open(
+            4,
+            view,
+            json!({"guardCount":1,"damage":20,"enemyHealth":80,"combo":3,"reach":1500,"windup":4,"activeTicks":3,"knockback":20}),
+        );
+        jump(&mut s, 1);
+        // 在空台上长按不能凭空从第二段开始。
+        for _ in 0..48 {
+            play(&mut s, attack());
+            assert_eq!(fight(&s).stage(), 1);
+        }
+        for _ in 0..25 {
+            play(&mut s, Pad::default());
+        }
+        jump(&mut s, 2);
+        let mut hits = vec![];
+        let mut hp = 80;
+        for _ in 0..65 {
+            play(&mut s, attack());
+            let b = fight(&s);
+            let now = b.enemies[0].guard.hp;
+            if now != hp {
+                hits.push((b.stage(), hp - now));
+                hp = now;
+                if hits.len() == 2 {
+                    s = restored(&game, &s);
+                }
+                if now == 0 {
+                    break;
+                }
+            }
+        }
+        assert_eq!(hits, [(1, 20), (2, 25), (3, 35)], "{view}");
+        assert_eq!(fight(&restored(&game, &s)).defeated(), 1);
+    }
+}
+
+#[test]
+fn a_tap_without_another_input_stops_after_one_strike() {
+    let (_, mut s) = open(
+        4,
+        "Side",
+        json!({"guardCount":1,"damage":20,"enemyHealth":80,"combo":3,"reach":1500,"windup":3}),
+    );
+    jump(&mut s, 1);
+    jump(&mut s, 2);
+    play(&mut s, attack());
+    for _ in 0..24 {
+        play(&mut s, Pad::default())
+    }
+    assert_eq!(fight(&s).enemies[0].guard.hp, 60);
+    assert_eq!(fight(&s).swing, 0);
+}
+
+#[test]
+fn guard_reads_visible_windup_and_counter_is_avoidable() {
+    let (game, mut s) = open(
+        4,
+        "Side",
+        json!({"guardCount":1,"guardTactic":2,"damage":30,"enemyHealth":100,"reach":1500,"windup":8,"activeTicks":4}),
+    );
+    jump(&mut s, 1);
+    jump(&mut s, 2);
+    for tick in 1..=8 {
+        play(&mut s, attack());
+        assert_eq!(fight(&s).enemies[0].guard.hp, 100);
+        if tick <= 4 {
+            assert!(!fight(&s).enemies[0].braced());
+        }
+    }
+    assert!(fight(&s).enemies[0].braced());
+    s = restored(&game, &s);
+    play(&mut s, attack());
+    assert_eq!(fight(&s).enemies[0].guard.hp, 90);
+    assert_eq!(fight(&s).enemies[0].clash(), 5);
+    let mut dodge = restored(&game, &s);
+    for _ in 0..10 {
+        play(&mut s, Pad::default());
+        play(
+            &mut dodge,
+            Pad {
+                press: Some(0),
+                ..Pad::default()
+            },
+        );
+    }
+    assert_eq!(fight(&dodge).hp, 100);
+    assert!(fight(&s).hp < 100);
+    assert_eq!(fight(&s).stage(), 1);
+}

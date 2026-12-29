@@ -109,6 +109,7 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
                 }
             }
             named!(
+                guard_xp=>["每名守卫经验","守卫经验","击倒经验","击杀经验"],guard_tactic=>["守卫战术","守卫策略"],combo=>["连击","连招"],
                 guard_count=>["守卫数","守卫数量"],windup=>["攻击前摇","前摇","起手帧"],active_ticks=>["攻击有效帧","有效帧"],
                 knockback=>["击退","后退强度"],protection=>["受击保护","无敌帧"],reach=>["攻击距离","攻击范围"],
                 checkpoint=>["中途复活旗","复活点","复活旗","检查点","中途检查点"],jump_speed=>["跳跃速度","起跳初速","初速","起跳速度","跳跃初速"],
@@ -242,7 +243,9 @@ impl Editor {
         let spec = blueprint::parse_receipt(answer, revision)?;
         if matches!(
             revision,
-            blueprint::ReceiptSchema::Current | blueprint::ReceiptSchema::Chapters
+            blueprint::ReceiptSchema::Current
+                | blueprint::ReceiptSchema::Combat
+                | blueprint::ReceiptSchema::Chapters
         ) {
             check_chapter_edit(user, &spec)?;
         }
@@ -982,7 +985,14 @@ impl Panel {
                 Rules::Sports(r) => format!("{}s", r.ticks / 60),
                 Rules::Platform(r) if r.combat.is_some() => {
                     let c = r.combat.as_ref().unwrap();
-                    format!("ATK {}  ·  {} + {} F", c.damage, c.windup, c.active_ticks)
+                    if let gameplay::Frame::Story(st) = self.session.frame()
+                        && let Some(xp) = &st.expedition
+                        && c.guard_xp.is_some()
+                    {
+                        format!("ATK {}  ·  XP {}", c.damage + xp.bonus(), xp.xp())
+                    } else {
+                        format!("ATK {}  ·  {} + {} F", c.damage, c.windup, c.active_ticks)
+                    }
                 }
                 Rules::Platform(r) if level.genre == 5 && r.blocks.len() >= 2 => {
                     let a = &r.blocks[0];

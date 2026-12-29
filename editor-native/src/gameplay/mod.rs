@@ -12,8 +12,11 @@ mod arena_pad_tests;
 pub(crate) mod board_pick;
 #[cfg(test)]
 mod chapter_matrix_tests;
+#[cfg(test)]
+mod combat_param_tests;
 pub mod control_copy;
 mod controls;
+mod counter;
 #[cfg(test)]
 mod course_tests;
 #[cfg(test)]
@@ -25,6 +28,9 @@ mod deck_config_tests;
 mod deck_flow_tests;
 pub(crate) mod deck_guard;
 mod drive;
+mod expedition;
+#[cfg(test)]
+mod expedition_tests;
 #[cfg(test)]
 mod platform_challenge_tests;
 #[cfg(test)]
@@ -36,6 +42,7 @@ mod sequence;
 mod sequence_gameplay_tests;
 #[cfg(test)]
 mod sequence_tests;
+pub(crate) mod sword_pose;
 mod turns;
 pub use controls::Pad;
 mod arcade;
