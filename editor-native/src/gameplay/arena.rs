@@ -7,6 +7,8 @@ type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "ARENA_INVALID";
 const INPUT: &str = "ARENA_INPUT";
 const R: u32 = 200;
+#[path = "autowalk.rs"]
+pub mod walk;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

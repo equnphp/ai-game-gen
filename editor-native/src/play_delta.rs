@@ -136,7 +136,20 @@ fn read(r: &crate::gameplay::Rules, out: &mut Values) {
                 add("win_score", score);
             }
         }
-        Rules::Platform(r) => add("jump_buffer", r.buffer.into()),
+        Rules::Platform(r) => {
+            add("jump_buffer", r.buffer.into());
+            if let [a, b, ..] = r.blocks.as_slice() {
+                if let Ok(gap) = u16::try_from(b.min[0] - a.max[0]) {
+                    add("platform_gap", gap);
+                }
+                if r.depth {
+                    let delta = (b.min[2] + b.max[2] - a.min[2] - a.max[2]).unsigned_abs() / 2;
+                    if let Ok(delta) = u16::try_from(delta) {
+                        add("depth_shift", delta);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -252,6 +265,8 @@ pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: us
         batch_minutes=>["Min/item","每件耗时（分钟）","每件耗時（分鐘）","分/個","분/개","Min/unidad","Min/unité"],
         stamina=>["Stamina","体力","體力","スタミナ","스태미나","Energía","Endurance"],
         top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
+        platform_gap=>["Initial gap (mm)","初始净距（毫米）","初始淨距（毫米）","初期間隔 (mm)","초기 간격 (mm)","Separación inicial (mm)","Écart initial (mm)"],
+        depth_shift=>["Depth offset (mm)","前后偏移（毫米）","前後偏移（毫米）","奥行きのずれ (mm)","깊이 오프셋 (mm)","Desfase de fondo (mm)","Décalage en profondeur (mm)"],
         jump_buffer=>["Jump buffer (ticks)","跳跃缓冲帧","跳躍緩衝幀","ジャンプ猶予 (F)","점프 유예 (틱)","Margen de salto (pasos)","Délai de saut (pas)"],
         health=>["HP","生命值","生命值","HP","HP","Vida","PV"],
         damage=>["Damage","伤害","傷害","ダメージ","피해","Daño","Dégâts"],
@@ -317,6 +332,20 @@ mod tests {
                 },
             },
         }
+    }
+    #[test]
+    fn compares_course_dimensions_using_the_actual_stage() {
+        let mut e = edition();
+        e.spec.genre = 5;
+        e.spec.view = View::Isometric;
+        e.spec.difficulty = 1;
+        e.spec.parameters = Parameters::default();
+        let mut s = e.spec.clone();
+        s.parameters.depth_shift = Some(800);
+        s.parameters.platform_gap = Some(720);
+        let text = describe(&e, &s, 1);
+        assert!(text.contains("初始净距（毫米） 530 (默认) → 720"), "{text}");
+        assert!(text.contains("前后偏移（毫米） 0 (默认) → 800"), "{text}");
     }
     #[test]
     fn compares_with_adopted_rules_not_the_last_message() {

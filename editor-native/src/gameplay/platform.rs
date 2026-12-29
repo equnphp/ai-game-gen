@@ -61,6 +61,18 @@ pub struct State {
     pub failures: u32,
     pub stomped: BTreeSet<usize>,
     pub ignored: Option<usize>,
+    // 只用于试玩姿态与预测线，从输入重放恢复，不参与存档哈希或碰撞。
+    #[serde(skip)]
+    pub stride: u32,
+    // 离地时维持上一次真正站稳的平台编号，落到新台或回档后再更新。
+    #[serde(skip)]
+    pub last_support: usize,
+    #[serde(skip)]
+    pub moving: bool,
+    #[serde(skip)]
+    pub facing: i8,
+    #[serde(skip)]
+    pub stick: [i16; 2],
 }
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -83,7 +95,13 @@ impl Block {
         self.at(tick).lo
     }
     fn at(&self, t: u32) -> Bounds {
-        let h = u32::from(self.half).max(1);
+        if self.half == 0 || self.travel == [0; 3] {
+            return Bounds {
+                lo: self.min,
+                hi: self.max,
+            };
+        }
+        let h = u32::from(self.half);
         let phase = t % (2 * h);
         let offset = phase.min(2 * h - phase);
         let shift = |p: P| {
@@ -151,6 +169,11 @@ impl State {
             failures: 0,
             stomped: BTreeSet::new(),
             ignored: None,
+            stride: 0,
+            last_support: 0,
+            moving: false,
+            facing: 1,
+            stick: [0; 2],
         };
         let body = r.body(s.foot);
         for (i, b) in r.blocks.iter().enumerate() {
@@ -164,6 +187,7 @@ impl State {
                 && b.kind == Kind::Solid
                 && b.travel == [0; 3]
             {
+                s.last_support = i;
                 s.support = Some(i)
             }
         }
@@ -173,6 +197,8 @@ impl State {
         Ok(s)
     }
     fn restore(&mut self, r: &Rules) -> Result<()> {
+        self.moving = false;
+        self.stick = [0; 2];
         self.failures = self.failures.checked_add(1).ok_or(BAD)?;
         self.vertical = 0;
         self.air_used = false;
@@ -181,6 +207,9 @@ impl State {
         self.ignored = None;
         // 升降台可能盖住旧旗点。只选当前可站立的静态落点，拒绝把玩家送进实体。
         for p in [self.checkpoint, r.spawn] {
+            if p[1] <= r.kill_y {
+                continue;
+            }
             let body = r.body(p);
             if r.blocks.iter().enumerate().any(|(i, b)| {
                 !self.stomped.contains(&i) && b.kind != Kind::OneWay && body.inside(b.at(self.tick))
@@ -194,6 +223,7 @@ impl State {
                     && body.sides(b.at(self.tick), 1)
                 {
                     self.foot = p;
+                    self.last_support = i;
                     self.support = Some(i);
                     return Ok(());
                 }
@@ -201,24 +231,37 @@ impl State {
         }
         Err("PLATFORM_NO_SAFE_SPAWN")
     }
-    fn horizontal(&mut self, r: &Rules, axis: usize, mut delta: i32) {
+    // 固定步依次解 X、Z、Y。用旧面确定角色原来在哪侧，再用新面约束位移。
+    // 即使薄墙一步跨过整个角色，也必须把人推向原来所在的一侧。
+    fn horizontal(&mut self, r: &Rules, axis: usize, delta: i32) -> bool {
         let body = r.body(self.foot);
+        let (mut low, mut high) = (i32::MIN, i32::MAX);
         for (i, b) in r.blocks.iter().enumerate() {
-            if b.kind == Kind::OneWay || self.stomped.contains(&i) || Some(i) == self.support {
+            if b.kind == Kind::OneWay || self.stomped.contains(&i) {
                 continue;
             }
-            let wall = b.at(self.tick);
-            if !body.sides(wall, axis) {
+            let old = b.at(self.tick - 1);
+            // 解 X 时 Z 尚未移动；解 Z 时 X 已到新位置。Y 均取步首，
+            // 避免把正在上升的脚下平台当作横向障碍。
+            if !body.overlap(old, 1) || (axis == 0 && !body.overlap(old, 2)) {
                 continue;
             }
-            if body.hi[axis] <= wall.lo[axis] {
-                delta = delta.min(wall.lo[axis] - body.hi[axis])
+            let now = b.at(self.tick);
+            if axis == 2 && !body.overlap(now, 0) {
+                continue;
             }
-            if body.lo[axis] >= wall.hi[axis] {
-                delta = delta.max(wall.hi[axis] - body.lo[axis])
+            if body.hi[axis] <= old.lo[axis] {
+                high = high.min(now.lo[axis] - body.hi[axis]);
+            } else if body.lo[axis] >= old.hi[axis] {
+                low = low.max(now.hi[axis] - body.lo[axis]);
             }
         }
-        self.foot[axis] += delta;
+        // 载台的切向携带可以被墙截短；只有相向实体间已无容身空间时才算挤压。
+        if low > high {
+            return false;
+        }
+        self.foot[axis] += delta.clamp(low, high);
+        true
     }
     fn launch(&mut self, r: &Rules) {
         self.vertical = r.jump;
@@ -248,11 +291,12 @@ impl State {
             self.launch(r)
         }
     }
-    fn vertical(&mut self, r: &Rules, carry: i32) {
+    fn vertical(&mut self, r: &Rules, carry: i32) -> bool {
         let body = r.body(self.foot);
-        let mut offset = self.vertical + carry;
+        let wanted = self.vertical + carry;
+        let (mut floor, mut ceiling) = (i32::MIN, i32::MAX);
         let mut landing = None;
-        // 以旧支撑面判断接近方向，以新支撑面夹紧最终位移。上穿单向板与贴侧面都不会补跳。
+        // 分开求脚下最高的面与头顶最低的面。不能让后枚举的升降台覆盖先前的顶棚约束。
         for (i, b) in r.blocks.iter().enumerate() {
             if self.stomped.contains(&i) || self.ignored == Some(i) {
                 continue;
@@ -262,30 +306,32 @@ impl State {
                 continue;
             }
             let old = b.at(self.tick - 1);
-            let down = now.hi[1] - body.lo[1];
-            if body.lo[1] >= old.hi[1] && offset <= down {
-                if landing.is_none() || offset < down {
-                    offset = down;
-                    landing = Some(i)
+            if body.lo[1] >= old.hi[1] {
+                let rise = now.hi[1] - body.lo[1];
+                if rise > floor {
+                    floor = rise;
+                    landing = Some(i);
                 }
-            } else if b.kind != Kind::OneWay
-                && body.hi[1] <= old.lo[1]
-                && offset >= now.lo[1] - body.hi[1]
-            {
-                offset = now.lo[1] - body.hi[1];
-                self.vertical = 0;
-                landing = None;
+            } else if b.kind != Kind::OneWay && body.hi[1] <= old.lo[1] {
+                ceiling = ceiling.min(now.lo[1] - body.hi[1]);
             }
         }
+        if floor > ceiling {
+            return false;
+        }
         let grounded = self.support.take().is_some();
-        self.foot[1] += offset;
-        if let Some(i) = landing {
+        self.foot[1] += wanted.clamp(floor, ceiling);
+        if wanted >= ceiling {
+            self.vertical = 0;
+        }
+        if let Some(i) = landing.filter(|_| wanted <= floor) {
             self.land(r, i)
         } else if grounded {
             self.grace = r.grace
         } else {
             self.grace = self.grace.saturating_sub(1)
         }
+        true
     }
     pub(super) fn apply(&mut self, r: &Rules, input: &Action) -> Result<()> {
         if input.stick.iter().any(|n| n.unsigned_abs() > 1000)
@@ -295,12 +341,6 @@ impl State {
             return Err("PLATFORM_INPUT");
         }
         self.tick = self.tick.checked_add(1).ok_or(BAD)?;
-        if self
-            .ignored
-            .is_some_and(|i| self.foot[1] + r.height < r.blocks[i].at(self.tick).lo[1])
-        {
-            self.ignored = None
-        }
         if input.drop
             && self
                 .support
@@ -318,6 +358,8 @@ impl State {
         } else {
             [0; 3]
         };
+        let start = self.foot;
+        self.stick = input.stick;
         let pressed = input.jump && !self.jump_held;
         if pressed {
             self.buffer = r.buffer.saturating_add(1)
@@ -333,20 +375,265 @@ impl State {
         self.jump_held = input.jump;
         let v = input.stick.map(f64::from);
         let factor = f64::from(r.speed) / v[0].hypot(v[1]).max(1000.);
-        self.horizontal(r, 0, carry[0] + (v[0] * factor).round() as i32);
-        self.horizontal(r, 2, carry[2] + (v[1] * factor).round() as i32);
         self.vertical = (self.vertical - r.gravity).max(-3000);
-        self.vertical(r, if self.support.is_some() { carry[1] } else { 0 });
+        if !self.horizontal(r, 0, carry[0] + (v[0] * factor).round() as i32)
+            || !self.horizontal(r, 2, carry[2] + (v[1] * factor).round() as i32)
+            || !self.vertical(r, if self.support.is_some() { carry[1] } else { 0 })
+        {
+            return self.restore(r);
+        }
         self.buffer = self.buffer.saturating_sub(1);
         let body = r.body(self.foot);
+        // 单向板只接脚底。脚已穿面、离开投影或已落到别处，就结束本次下穿。
+        // 若等头顶低于板底，低净空处角色会永久失去再次着陆的机会。
+        if self.ignored.is_some_and(|i| {
+            let plate = r.blocks[i].at(self.tick);
+            self.support.is_some() || body.lo[1] < plate.hi[1] || !body.sides(plate, 1)
+        }) {
+            self.ignored = None;
+        }
         if self.foot[1] <= r.kill_y
             || self.foot.iter().any(|n| n.unsigned_abs() > 16_000_000)
             || r.blocks.iter().enumerate().any(|(i, b)| {
                 !self.stomped.contains(&i) && b.kind != Kind::OneWay && body.inside(b.at(self.tick))
             })
         {
-            self.restore(r)?
+            return self.restore(r);
+        }
+        if let Some(i) = self.support {
+            self.last_support = i;
+        }
+        // 站在移动台上不做踏步，被墙挡住也不累加步幅。
+        let dx = self.foot[0] - start[0] - carry[0];
+        let dz = self.foot[2] - start[2] - carry[2];
+        if input.stick[0] != 0 {
+            self.facing = input.stick[0].signum() as i8;
+        }
+        self.moving = self.support.is_some() && input.stick != [0; 2] && (dx != 0 || dz != 0);
+        if self.moving {
+            self.stride = (self.stride + (dx as f32).hypot(dz as f32).round() as u32) % 1440;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod moving_contact_tests {
+    use super::*;
+
+    const IDLE: Action = Action {
+        stick: [0; 2],
+        jump: false,
+        drop: false,
+    };
+
+    fn solid(min: P, max: P) -> Block {
+        Block {
+            min,
+            max,
+            kind: Kind::Solid,
+            travel: [0; 3],
+            half: 0,
+        }
+    }
+
+    fn course(depth: bool) -> Rules {
+        Rules {
+            spawn: [1000, 0, 1000],
+            radius: 50,
+            height: 200,
+            kill_y: -1000,
+            depth,
+            jump: 160,
+            speed: 200,
+            gravity: 40,
+            grace: 2,
+            buffer: 2,
+            blocks: vec![solid([0, -100, 0], [2200, 0, 2200])],
+        }
+    }
+
+    #[test]
+    fn moving_thin_wall_pushes_on_the_original_side_even_against_input() {
+        for axis in [0, 2] {
+            for direction in [-1, 1] {
+                let mut r = course(axis == 2);
+                let mut wall = solid([500, 0, 500], [1500, 600, 1500]);
+                let centre = 1000 - direction * 250;
+                wall.min[axis] = centre - 5;
+                wall.max[axis] = centre + 5;
+                wall.travel[axis] = direction * 500;
+                wall.half = 1;
+                r.blocks.push(wall);
+                let mut s = State::start(&r).unwrap();
+                let mut input = IDLE;
+                input.stick[axis / 2] = (-direction * 1000) as i16;
+                s.apply(&r, &input).unwrap();
+                assert_eq!(s.foot[axis], 1000 + direction * 305);
+                assert_eq!(s.support, Some(0));
+                // 折返时不能像磁铁一样把人带回。
+                s.apply(&r, &IDLE).unwrap();
+                assert_eq!(s.foot[axis], 1000 + direction * 305);
+                assert_eq!(s.failures, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn rider_slides_against_wall_and_then_follows_returning_platform() {
+        for axis in [0, 2] {
+            let mut r = course(axis == 2);
+            let mut carrier = solid([0, 140, 0], [1600, 160, 1600]);
+            carrier.kind = Kind::OneWay;
+            carrier.half = 8;
+            carrier.travel[axis] = 800;
+            let mut wall = solid([0, 0, 0], [1800, 600, 1800]);
+            wall.min[axis] = 1100;
+            wall.max[axis] = 1110;
+            r.blocks.extend([carrier, wall]);
+            let mut s = State::start(&r).unwrap();
+            for _ in 0..6 {
+                s.apply(&r, &Action { jump: true, ..IDLE }).unwrap();
+            }
+            assert_eq!(s.support, Some(1));
+            for expected in [1050, 1050, 950] {
+                s.apply(&r, &IDLE).unwrap();
+                assert_eq!(s.foot[axis], expected);
+                assert_eq!(s.support, Some(1));
+                assert_eq!(s.failures, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn squeezing_walls_recover_once_in_either_block_order() {
+        for reverse in [false, true] {
+            let mut r = course(false);
+            let pusher = Block {
+                travel: [500, 0, 0],
+                half: 2,
+                ..solid([850, 0, 0], [860, 500, 2000])
+            };
+            let stop = solid([1420, 0, 0], [1440, 500, 2000]);
+            let mut walls = [pusher, stop];
+            if reverse {
+                walls.reverse();
+            }
+            r.blocks.extend(walls);
+            let mut s = State::start(&r).unwrap();
+            s.apply(
+                &r,
+                &Action {
+                    stick: [1000, 0],
+                    ..IDLE
+                },
+            )
+            .unwrap();
+            assert_eq!(s.foot[0], 1200);
+            s.apply(&r, &IDLE).unwrap();
+            assert_eq!(s.failures, 1);
+            assert_eq!(s.foot, r.spawn);
+            assert_eq!(s.support, Some(0));
+            assert_eq!((s.vertical, s.grace, s.buffer), (0, 0, 0));
+        }
+    }
+
+    #[test]
+    fn lowering_ceiling_blocks_checkpoint_and_uses_clear_spawn() {
+        let mut r = course(false);
+        r.blocks[0].max[0] = 1100;
+        r.blocks.push(Block {
+            kind: Kind::Checkpoint,
+            ..solid([1100, -100, 0], [1600, 0, 2000])
+        });
+        r.blocks.push(Block {
+            half: 2,
+            travel: [0, -500, 0],
+            ..solid([1100, 660, 0], [1600, 670, 2000])
+        });
+        let mut s = State::start(&r).unwrap();
+        s.apply(
+            &r,
+            &Action {
+                stick: [1000, 0],
+                ..IDLE
+            },
+        )
+        .unwrap();
+        assert_eq!(s.checkpoint, [1200, 0, 1000]);
+        s.apply(&r, &IDLE).unwrap();
+        assert_eq!(s.failures, 1);
+        assert_eq!(s.foot, r.spawn);
+        assert_eq!(s.support, Some(0));
+    }
+
+    #[test]
+    fn rising_carrier_cannot_pass_a_thin_ceiling() {
+        for reverse in [false, true] {
+            let mut r = course(false);
+            r.blocks[0].max[0] = 1100;
+            let mut pair = [
+                Block {
+                    half: 3,
+                    travel: [0, 300, 0],
+                    ..solid([1100, -120, 0], [1800, -100, 2000])
+                },
+                solid([1100, 250, 0], [1800, 255, 2000]),
+            ];
+            if reverse {
+                pair.reverse();
+            }
+            r.blocks.extend(pair);
+            let mut s = State::start(&r).unwrap();
+            s.apply(
+                &r,
+                &Action {
+                    stick: [1000, 0],
+                    ..IDLE
+                },
+            )
+            .unwrap();
+            assert_eq!(s.foot, [1200, 0, 1000]);
+            assert_eq!(s.support, Some(if reverse { 2 } else { 1 }));
+            s.apply(&r, &IDLE).unwrap();
+            assert_eq!(s.failures, 1);
+            assert_eq!(s.foot, r.spawn);
+            assert_eq!(s.support, Some(0));
+        }
+    }
+
+    #[test]
+    fn no_clear_spawn_rejects_the_candidate() {
+        let mut r = course(false);
+        r.blocks.push(Block {
+            half: 1,
+            travel: [0, -200, 0],
+            ..solid([0, 300, 0], [1800, 310, 2000])
+        });
+        let mut candidate = State::start(&r).unwrap();
+        assert_eq!(candidate.apply(&r, &IDLE), Err("PLATFORM_NO_SAFE_SPAWN"));
+    }
+
+    #[test]
+    fn drop_through_can_land_again_without_head_clearance() {
+        let mut r = course(false);
+        r.blocks.push(Block {
+            kind: Kind::OneWay,
+            ..solid([0, 140, 0], [2000, 160, 2000])
+        });
+        let mut s = State::start(&r).unwrap();
+        for _ in 0..3 {
+            for _ in 0..6 {
+                s.apply(&r, &Action { jump: true, ..IDLE }).unwrap();
+            }
+            assert_eq!(s.support, Some(1));
+            s.apply(&r, &Action { drop: true, ..IDLE }).unwrap();
+            assert_eq!(s.ignored, None);
+            for _ in 0..2 {
+                s.apply(&r, &IDLE).unwrap();
+            }
+            assert_eq!(s.support, Some(0));
+            assert_eq!(s.failures, 0);
+        }
     }
 }

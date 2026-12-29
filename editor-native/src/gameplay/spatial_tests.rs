@@ -285,6 +285,11 @@ fn full_ball_crossing_and_post_clearance() {
     assert_eq!(score(&s).score, [1, 0]);
     let mut r = pitch();
     r.players[0].at[1] = 4450;
+    let mut struck = start(Rules::Sports(r.clone()));
+    run(&mut struck, kick([500, 0, 0]));
+    assert!(matches!(score(&struck).ball,Ball::Flight{velocity,..} if velocity[0]<0.));
+    // 门柱中心 4500，球半径 100，柱半径 60，越过接触边界 1 mm 才是门球。
+    r.players[0].at[1] = 4661;
     let mut s = start(Rules::Sports(r));
     run(&mut s, kick([500, 0, 0]));
     assert!(matches!(

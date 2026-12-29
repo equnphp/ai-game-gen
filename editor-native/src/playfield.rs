@@ -1,6 +1,20 @@
 //! 轻量试玩视口。相机只读已提交的世界帧，按键只提交意图，透视缩放不影响规则碰撞。
 use super::*;
 use gameplay::{Frame, ObjectKind, Rules, View, platform, sports};
+#[path = "play_arena.rs"]
+mod arena_art;
+#[path = "play_ground.rs"]
+mod ground;
+fn high_angle(r: Rect, s: &Session) -> bool {
+    r.height() > r.width() && s.view() == View::Isometric && matches!(s.active().0, Rules::Arena(_))
+}
+#[path = "play_land.rs"]
+mod land;
+pub(super) enum Pick {
+    Cell(u16),
+    Point([f64; 2]),
+    Ledge(usize),
+}
 type P = [f64; 3];
 const SKY: Color32 = Color32::from_rgb(231, 240, 251);
 const NAVY: Color32 = Color32::from_rgb(44, 70, 107);
@@ -21,10 +35,11 @@ struct Cam {
     base: P,
     scale: f32,
     span: f64,
+    steep: bool,
     mid: Pos2,
 }
 impl Cam {
-    fn new(ui: &Ui, r: Rect, view: View, lo: P, hi: P) -> Self {
+    fn new(ui: &Ui, r: Rect, view: View, lo: P, hi: P, steep: bool) -> Self {
         let span = (hi[0] - lo[0])
             .max(hi[1] - lo[1])
             .max(hi[2] - lo[2])
@@ -35,6 +50,7 @@ impl Cam {
             base: std::array::from_fn(|i| (hi[i] + lo[i]) * 0.5),
             scale: 1.,
             span,
+            steep,
             mid: Pos2::ZERO,
         };
         let mut bounds = Rect::NOTHING;
@@ -52,7 +68,14 @@ impl Cam {
     }
     fn point(&self, p: P) -> Pos2 {
         let [x, y, z] = std::array::from_fn(|i| p[i] - self.base[i]);
-        let [a, b, _] = if self.view == View::Spatial {
+        let [a, b, _] = if self.steep && self.view == View::Isometric {
+            // 竖屏保留正交斜视，俯角由 35° 提至约 55°。不修改世界坐标和存档视角。
+            [
+                (x - z) * 0.8660254037844386,
+                (x + z - y) * std::f64::consts::FRAC_1_SQRT_2,
+                z,
+            ]
+        } else if self.view == View::Spatial {
             // 俯斜观察，透视除数按场地尺度界定，视野内不越过相机近平面。
             let d = (1. - (z * 0.78 + y * 0.625) / (self.span * 1.6)).max(0.2);
             [x / d, (z * 0.625 - y * 0.78) / d, z]
@@ -162,7 +185,7 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| {
-                            assert!(draw(ui, rect, &s, None).is_none());
+                            assert!(draw(ui, rect, &s, None, None, None).is_none());
                         },
                     );
                     let meshes = ctx.tessellate(frame.shapes, frame.pixels_per_point);
@@ -191,7 +214,9 @@ pub(super) fn draw(
     rect: Rect,
     s: &Session,
     selection: Option<&gameplay::board_pick::Selection>,
-) -> Option<u16> {
+    walk: Option<&Walk>,
+    flight: Option<&Flight>,
+) -> Option<Pick> {
     let mut pick = None;
     fill(ui, rect, 16, SKY);
     let (r, f) = s.active();
@@ -206,10 +231,15 @@ pub(super) fn draw(
             ],
         ),
         (Rules::Platform(r), Frame::Platform(v)) => {
-            let left = (v.foot[0] as f64 - 2700.)
-                .max(0.)
-                .min((r.blocks.last().unwrap().max[0] as f64 - 9000.).max(0.));
-            ([left, -1000., 0.], [left + 9000., 3750., 2600.])
+            // 保留前方一整跳的视野，同时扩大纵屏中的人物和可点击台面。
+            let width = if rect.height() > rect.width() {
+                6200.
+            } else {
+                9000.
+            };
+            let end = r.blocks.iter().map(|b| b.max[0]).max().unwrap() as f64;
+            let left = (v.foot[0] as f64 - width * 0.25).clamp(0., (end - width).max(0.));
+            ([left, -1000., 0.], [left + width, 3750., 2600.])
         }
         (Rules::Sports(r), _) => (
             [0.; 3],
@@ -250,36 +280,52 @@ pub(super) fn draw(
             }
         }
     };
-    let c = Cam::new(ui, rect, s.view(), lo, hi);
+    let bounds = if matches!(r, Rules::Arena(_)) && rect.height() > 210. {
+        Rect::from_min_max(rect.min + vec2(0., 38.), rect.max - vec2(0., 14.))
+    } else {
+        rect
+    };
+    let mut c = Cam::new(ui, bounds, s.view(), lo, hi, high_angle(rect, s));
+    // 取景留出上下信息区，但背景仍填满整个试玩画布。
+    c.p = ui.painter().with_clip_rect(rect);
     let mut enemy = vec![];
     let mut focus = None;
     match (r, f) {
         (Rules::Arena(r), Frame::Arena(v)) => {
-            c.tile(
-                [0., -80., 0.],
-                [hi[0], 80., hi[2]],
-                Color32::from_rgb(202, 220, 225),
-            );
+            c.floor_art(rect, hi, r, v);
+            pick = c.field_input(ui, rect, hi);
+            focus = r
+                .actors
+                .iter()
+                .find(|a| matches!(a.role, gameplay::arena::Role::Player { slot: 0 }))
+                .map(|a| a.id);
+            let graticule = Color32::from_white_alpha(90);
+            for n in 0..=r.width {
+                let x = n as f64 * 1000.;
+                c.line([x, 0., 0.], [x, 0., hi[2]], 1., graticule)
+            }
+            for n in 0..=r.open.len() / r.width as usize {
+                let z = n as f64 * 1000.;
+                c.line([0., 0., z], [hi[0], 0., z], 1., graticule)
+            }
+            if let Some(order) = walk {
+                c.path(order, v)
+            }
             for (k, open) in r.open.iter().enumerate() {
                 if !open {
-                    c.tile(
-                        [
-                            (k % r.width as usize) as f64 * 1000.,
-                            0.,
-                            (k / r.width as usize) as f64 * 1000.,
-                        ],
-                        [1000., 700., 1000.],
-                        SLATE,
-                    )
+                    c.barricade(
+                        (k % r.width as usize) as f64 * 1000.,
+                        (k / r.width as usize) as f64 * 1000.,
+                    );
                 }
             }
             if let Some(goal) = r.checkpoints.get(v.stage) {
                 for &[x, z] in &goal.pads {
-                    let p = c.point([x as f64, 0., z as f64]);
-                    c.p.circle_stroke(
-                        p,
-                        (goal.radius as f32 * c.scale).max(7.),
-                        Stroke::new(3., GREEN),
+                    c.zone(
+                        x as f64,
+                        z as f64,
+                        goal.radius as f64,
+                        v.held as f32 / goal.hold as f32,
                     );
                 }
             }
@@ -381,7 +427,30 @@ pub(super) fn draw(
                         } else {
                             w - inset as f64
                         };
-                        c.line([x, 0., d / 2.], [x, height as f64, d / 2.], 2., WHITE);
+                        let front = x + (if x < w / 2. { -1. } else { 1. }) * sports::BOARD_OFFSET;
+                        let min = if front < w / 2. {
+                            front - sports::BOARD_THICKNESS
+                        } else {
+                            front
+                        };
+                        let h = height as f64;
+                        let half = sports::BOARD_HALF_WIDTH;
+                        c.line([front, 0., d / 2.], [front, h, d / 2.], 2., WHITE);
+                        c.tile(
+                            [min, h - sports::BOARD_BELOW, d / 2. - half],
+                            [
+                                sports::BOARD_THICKNESS,
+                                sports::BOARD_ABOVE + sports::BOARD_BELOW,
+                                2. * half,
+                            ],
+                            WHITE,
+                        );
+                        c.line(
+                            [front, h, d / 2. - half],
+                            [front, h, d / 2. + half],
+                            2.,
+                            WHITE,
+                        );
                         c.p.circle_stroke(
                             c.point([x, height as f64, d / 2.]),
                             6.,
@@ -399,10 +468,11 @@ pub(super) fn draw(
                             c.line([net, 0., z], [x, h, z], 0.8, line);
                         }
                         c.line([net, 0., lo], [net, 0., hi], 1.5, line);
+                        let tube = (2. * sports::POST_RADIUS as f32 * c.scale).max(1.7);
                         for z in [lo, hi] {
-                            c.line([x, 0., z], [x, h, z], 2., WHITE)
+                            c.line([x, 0., z], [x, h, z], tube, WHITE)
                         }
-                        c.line([x, h, lo], [x, h, hi], 3., WHITE);
+                        c.line([x, h, lo], [x, h, hi], tube, WHITE);
                         let penalty = x + dir * w * 0.15;
                         let a = (lo - d * 0.12).max(0.);
                         let b = (hi + d * 0.12).min(d);
@@ -454,6 +524,7 @@ pub(super) fn draw(
                 )
             }
         }
+        (Rules::Platform(_), Frame::Platform(v)) => c.horizon(rect, v),
         (Rules::Duel(_), _) => {
             c.line([0.; 3], [hi[0], 0., 0.], 6., NAVY);
             enemy.push(1)
@@ -477,7 +548,7 @@ pub(super) fn draw(
                         let corners = [[x, z], [x + 1., z], [x + 1., z + 1.], [x, z + 1.]]
                             .map(|[a, b]| c.point([a * 1000., y, b * 1000.]));
                         if inside(corners, at) {
-                            pick = Some(cell);
+                            pick = Some(Pick::Cell(cell));
                             height = t.elevation[index]
                         }
                     }
@@ -631,22 +702,28 @@ pub(super) fn draw(
             }
         }
     }
+    let tap = if matches!(f,Frame::Platform(v) if v.support.is_some() && !v.jump_held)
+        && flight.is_none()
+    {
+        let res = ui.interact(rect, ui.scope_id().with("platform-surface"), Sense::click());
+        res.interact_pointer_pos()
+            .filter(|a| res.clicked() && (rect.height() <= 210. || a.y >= rect.top() + 40.))
+    } else {
+        None
+    };
+    let mut nearest = f32::INFINITY;
     for p in &poses {
         match (p.kind, r) {
             (ObjectKind::Platform, Rules::Platform(r)) => {
                 let b = &r.blocks[p.id as usize];
-                let color = match b.kind {
-                    platform::Kind::Checkpoint => CYAN,
-                    platform::Kind::DoubleJump => GOLD,
-                    platform::Kind::Stomp => RED,
-                    platform::Kind::OneWay => SLATE,
-                    _ => NAVY,
-                };
-                c.tile(
-                    p.world,
-                    std::array::from_fn(|i| (b.max[i] - b.min[i]) as f64),
-                    color,
-                )
+                if let Some(at) = tap
+                    && let Some(d) = c.surface_distance(b, p.world, at)
+                    && d < nearest
+                {
+                    nearest = d;
+                    pick = Some(Pick::Ledge(p.id as usize));
+                }
+                c.ledge(b, p.world)
             }
             (ObjectKind::Part, Rules::Assembly(r)) => {
                 if let Some(part) = r.parts.iter().find(|v| v.id == p.id) {
@@ -665,22 +742,14 @@ pub(super) fn draw(
         let col = if enemy.contains(&p.id) { RED } else { BLUE };
         match p.kind {
             ObjectKind::Actor => {
-                if let Frame::Arena(v) = f {
-                    let hp = v.bodies[&p.id].hp;
-                    if hp == 0 {
-                        continue;
-                    }
-                    if let Rules::Arena(cfg) = r
+                if let (Rules::Arena(cfg), Frame::Arena(v)) = (r, f) {
+                    let b = &v.bodies[&p.id];
+                    if b.hp != 0
                         && let Some(a) = cfg.actors.iter().find(|a| a.id == p.id)
                     {
-                        let point =
-                            c.point(p.world) - vec2(9., (c.scale * 280.).clamp(6., 15.) + 5.);
-                        c.p.line_segment([point, point + vec2(18., 0.)], Stroke::new(3., NAVY));
-                        c.p.line_segment(
-                            [point, point + vec2(18. * hp as f32 / a.hp as f32, 0.)],
-                            Stroke::new(3., if a.team == 1 { GREEN } else { RED }),
-                        );
+                        c.marker(p.world, a, b, focus == Some(p.id));
                     }
+                    continue;
                 }
                 if let Rules::Duel(d) = r {
                     let h = d.body_height as f64;
@@ -704,7 +773,13 @@ pub(super) fn draw(
                         6.,
                         if fighter.attack.is_some() { GOLD } else { col },
                     );
-                } else if matches!(r, Rules::Platform(_) | Rules::Assembly(_)) {
+                } else if let (Rules::Platform(cfg), Frame::Platform(state)) = (r, f) {
+                    let hint = match flight {
+                        Some(v) => gameplay::landing::guided(cfg, state, v.remaining()),
+                        None => gameplay::landing::guide(cfg, state),
+                    };
+                    c.runner(state, hint);
+                } else if matches!(r, Rules::Assembly(_)) {
                     c.tile([x - 150., y, z - 120.], [300., 440., 240.], BLUE);
                     c.p.circle_filled(c.point([x, y + 540., z]), 5., GOLD);
                 } else if let Frame::Road(v) = f {
@@ -756,6 +831,7 @@ pub(super) fn controls(
     s: &Session,
     lang: usize,
     touches: &mut HashMap<u64, Pos2>,
+    scene: Rect,
 ) -> Pad {
     let keys = s.commands();
     let mut pad = Pad::default();
@@ -770,10 +846,14 @@ pub(super) fn controls(
         for event in &i.events {
             if let egui::Event::Touch { id, phase, pos, .. } = *event {
                 match phase {
-                    egui::TouchPhase::Start | egui::TouchPhase::Move => {
+                    egui::TouchPhase::Start if r.contains(pos) => {
                         touches.insert(id.0, pos);
-                        if phase == egui::TouchPhase::Start {
-                            presses.push(pos)
+                        presses.push(pos);
+                    }
+                    egui::TouchPhase::Move => {
+                        // 清过触点的暂停与新局不接收上一代的移动事件。
+                        if let Some(prior) = touches.get_mut(&id.0) {
+                            *prior = pos
                         }
                     }
                     _ => {
@@ -804,30 +884,20 @@ pub(super) fn controls(
         ui.painter().circle_stroke(p, rad, Stroke::new(1., BORDER));
         let axis = held
             .iter()
-            .find(|v| v.distance(p) < rad * 1.35)
+            .find(|v| r.contains(**v) && v.distance(p) < rad * 1.35)
             .map_or(egui::Vec2::ZERO, |v| {
                 let stick = (*v - p) / (rad * 0.7);
                 stick / stick.length().max(1.)
             });
         ui.painter()
             .circle_filled(p + axis * rad * 0.65, rad * 0.31, BLUE);
-        let mut x = axis.x;
-        let mut z = axis.y;
-        if s.view() == View::Isometric
-            && !matches!(
-                s.active().0,
-                Rules::Platform(_) | Rules::Assembly(_) | Rules::Duel(_) | Rules::Road(_)
-            )
-        {
-            (x, z) = (x * 0.577 + z, z - x * 0.577)
-        }
-        [x, z].map(|v| {
-            if v.abs() < 0.12 {
-                0
-            } else {
-                (1000. * v.clamp(-1., 1.)) as i16
-            }
-        })
+        ground::axes(
+            s.view(),
+            axis,
+            matches!(s.active().0, Rules::Arena(_) | Rules::Sports(_))
+                || matches!(s.active().0,Rules::Platform(cfg) if cfg.depth),
+            high_angle(scene, s),
+        )
     };
     if !turn {
         pad.axis = stick(pos2(r.left() + d / 2., r.center().y))

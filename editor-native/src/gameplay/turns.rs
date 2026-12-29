@@ -2,7 +2,7 @@
 //! 敌方也只返回一步，宿主仍须沿用同一个 Session 游标提交、保存和回放。
 use super::{Action, Frame, Rules, activities::COMPLETE, campaign, tactics};
 use campaign::Action as Job;
-use std::collections::VecDeque;
+use std::{cmp::Reverse, collections::BinaryHeap};
 use tactics::Action as Turn;
 
 type Choices = Vec<(&'static str, Action)>;
@@ -75,14 +75,15 @@ impl Board<'_> {
             .map(|(_, hit)| hit)
     }
 
-    // 从敌方反向标记剩余步数，仅给实际可达格排序。这样即使要先背向敌人绕障也能前进。
-    // 敌方格自身永远不会作为落点；反向走边要检查出发格的出口位。
-    fn distances(&self, actor: &tactics::Unit) -> Vec<u16> {
+    // 从对方反向寻路。玩家按钮保留原来的格数排序，电脑追击按实际进格费与上坡费排序。
+    // 最后一条边代表从相邻格攻击，目标所在的格子不必也不能走进去。
+    fn distances(&self, actor: &tactics::Unit) -> Vec<u32> {
+        let weighted = actor.team != self.player;
         let w = usize::from(self.rules.width);
         let n = self.rules.costs.len();
-        let mut dist = vec![u16::MAX; n];
+        let mut dist = vec![u32::MAX; n];
         let mut blocked = vec![false; n];
-        let mut queue = VecDeque::new();
+        let mut queue = BinaryHeap::new();
         for u in self
             .state
             .roster
@@ -94,10 +95,13 @@ impl Board<'_> {
                 blocked[i] = true;
             } else {
                 dist[i] = 0;
-                queue.push_back(i);
+                queue.push(Reverse((0u32, i)));
             }
         }
-        while let Some(i) = queue.pop_front() {
+        while let Some(Reverse((cost, i))) = queue.pop() {
+            if cost != dist[i] {
+                continue;
+            }
             for (prev, exit) in [
                 ((i % w > 0).then(|| i - 1), 1),
                 (i.checked_sub(w), 2),
@@ -105,13 +109,20 @@ impl Board<'_> {
                 ((i + w < n).then_some(i + w), 8),
             ] {
                 let Some(p) = prev else { continue };
-                if dist[p] == u16::MAX
-                    && !blocked[p]
-                    && self.rules.costs[p] > 0
-                    && self.rules.exits[p] & exit != 0
-                {
-                    dist[p] = dist[i] + 1;
-                    queue.push_back(p);
+                if blocked[p] || self.rules.costs[p] == 0 || self.rules.exits[p] & exit == 0 {
+                    continue;
+                }
+                // 反向松弛 p → i，要看 p 的出口、i 的地形。单步超过满行动点的坡永远走不上去。
+                let step = if weighted && cost != 0 {
+                    let rise =
+                        i32::from(self.rules.elevation[i]) - i32::from(self.rules.elevation[p]);
+                    u32::from(self.rules.costs[i]) + rise.max(0) as u32
+                } else {
+                    1
+                };
+                if step <= u32::from(actor.ap) && cost + step < dist[p] {
+                    dist[p] = cost + step;
+                    queue.push(Reverse((dist[p], p)));
                 }
             }
         }
@@ -137,7 +148,7 @@ impl Board<'_> {
                     advance = Some(rank);
                 }
             }
-            if d > u16::from(actor.reach) || s.remaining - cost < actor.strike_cost {
+            if d > u32::from(actor.reach) || s.remaining - cost < actor.strike_cost {
                 continue;
             }
             let mut moved = s.clone();
@@ -164,19 +175,100 @@ impl Board<'_> {
         })
     }
 
-    fn choices(&self, enemy: bool) -> Choices {
+    // 只枚举执行器给出的可达落点和原地，先比较本回合能否击倒，再看余下打击数、
+    // 对方整轮火力和射程。同分时保留行动点，最后按单位号和格号裁决。
+    fn enemy_attack(&self, actor: &tactics::Unit, range: &[(u16, u16)]) -> Option<Turn> {
+        let s = self.state;
+        let w = u16::from(self.rules.width);
+        let mut best = None;
+        let mut action = None;
+        for (to, cost) in std::iter::once((actor.cell, 0)).chain(range.iter().copied()) {
+            let shots = (s.remaining - cost) / actor.strike_cost;
+            if shots == 0 {
+                continue;
+            }
+            for target in s.roster.iter().filter(|u| u.hp > 0 && u.team != actor.team) {
+                let d = (to / w).abs_diff(target.cell / w) + (to % w).abs_diff(target.cell % w);
+                if d > u16::from(actor.reach) {
+                    continue;
+                }
+                let hits = target.hp.div_ceil(actor.power);
+                let threat = u32::from(target.power) * u32::from(target.ap / target.strike_cost);
+                let rank = (
+                    hits.saturating_sub(shots),
+                    hits,
+                    Reverse(threat),
+                    Reverse(target.reach),
+                    target.hp,
+                    cost,
+                    d <= u16::from(target.reach),
+                    target.id,
+                    to,
+                );
+                if best.is_some_and(|prev| prev <= rank) {
+                    continue;
+                }
+                // 仅为排名更好的候选做预演。先按正式路径扣费，再用移动后的占位检查射线。
+                let mut probe = s.clone();
+                let step = Turn::Move {
+                    unit: actor.id,
+                    to,
+                    expected_cost: cost,
+                };
+                if cost != 0 && probe.apply(self.rules, &step).is_err() {
+                    continue;
+                }
+                let hit = Turn::Strike {
+                    unit: actor.id,
+                    target: target.id,
+                };
+                if probe.apply(self.rules, &hit).is_err() {
+                    continue;
+                }
+                best = Some(rank);
+                action = Some(if cost == 0 { hit } else { step });
+            }
+        }
+        action
+    }
+
+    fn enemy_turn(&self, actor: &tactics::Unit) -> Option<Turn> {
+        let mut range = self.state.range(self.rules, actor.id).ok()?;
+        range.sort_unstable_by_key(|&(cell, cost)| (cost, cell));
+        if let Some(action) = self.enemy_attack(actor, &range) {
+            return Some(action);
+        }
+        if range.is_empty() {
+            return None;
+        }
+        // 仅沿总费用最低的路线推进。余点不足以跨过下一格时等待下回合，避免绕路后又折返。
+        let dist = self.distances(actor);
+        let here = dist[usize::from(actor.cell)];
+        let (_, expected_cost, to) = range
+            .into_iter()
+            .filter_map(|(to, cost)| {
+                let left = dist[usize::from(to)];
+                (here != u32::MAX && left.checked_add(u32::from(cost)) == Some(here))
+                    .then_some((left, cost, to))
+            })
+            .min()?;
+        Some(Turn::Move {
+            unit: actor.id,
+            to,
+            expected_cost,
+        })
+    }
+
+    fn choices(&self) -> Choices {
         let mut out = vec![];
         let Some(actor) = self.actor() else {
             return out;
         };
-        if self.state.winner.is_some() || (actor.team != self.player) != enemy {
+        if self.state.winner.is_some() || actor.team != self.player {
             return out;
         }
         if let Some(hit) = self.strike(self.state, actor) {
             out.push(("最近攻击", self.wrap(hit)));
-            if enemy {
-                return out;
-            }
         }
         if let Some(step) = self.movement(actor) {
             out.push(("战术移动", self.wrap(step)));
@@ -306,7 +398,7 @@ fn schedule(r: &campaign::Rules, s: &campaign::State) -> Choices {
 
 pub(super) fn options(r: &Rules, f: &Frame) -> Vec<(&'static str, Action)> {
     if let Some(b) = board(r, f) {
-        return b.choices(false);
+        return b.choices();
     }
     match (r, f) {
         (Rules::Campaign(r), Frame::Campaign(s)) => schedule(r, s),
@@ -315,11 +407,13 @@ pub(super) fn options(r: &Rules, f: &Frame) -> Vec<(&'static str, Action)> {
 }
 
 pub(super) fn auto(r: &Rules, f: &Frame) -> Option<Action> {
-    board(r, f)?
-        .choices(true)
-        .into_iter()
-        .next()
-        .map(|(_, a)| a)
+    let b = board(r, f)?;
+    let actor = b.actor()?;
+    if b.state.winner.is_some() || actor.team == b.player {
+        return None;
+    }
+    // 每次只提交一步，移动后的下一击要从新帧重新选择。旧存档按已记录动作回放。
+    Some(b.wrap(b.enemy_turn(actor).unwrap_or(Turn::End { unit: actor.id })))
 }
 
 pub(super) fn status(r: &Rules, f: &Frame) -> String {
@@ -495,6 +589,205 @@ mod tests {
                 .iter()
                 .all(|(label, _)| *label != "结伴活动")
         );
+    }
+
+    fn piece(id: u16, cell: u16, hp: u16) -> tactics::Unit {
+        tactics::Unit {
+            id,
+            team: u8::from(id >= 100),
+            cell,
+            initiative: if id == 101 { 10 } else { 1 },
+            hp,
+            ap: 4,
+            strike_cost: 3,
+            reach: 1,
+            power: 4,
+            affinity: 0,
+        }
+    }
+
+    fn field(width: u8, units: Vec<tactics::Unit>) -> tactics::Rules {
+        let n = 3 * usize::from(width);
+        tactics::Rules {
+            width,
+            costs: vec![1; n],
+            exits: vec![15; n],
+            elevation: vec![0; n],
+            units,
+        }
+    }
+
+    fn first_move(map: tactics::Rules) -> Turn {
+        let r = Rules::Tactics(map);
+        let mut f = r.start().unwrap();
+        assert!(options(&r, &f).is_empty());
+        let a = auto(&r, &f).unwrap();
+        r.perform(&mut f, &a).unwrap();
+        let Action::Tactics(turn) = a else { panic!() };
+        turn
+    }
+
+    #[test]
+    fn enemy_prefers_finish_but_replays_a_recorded_nearest_strike() {
+        let mut g = game(12);
+        let archer = tactics::Unit {
+            reach: 2,
+            ..piece(101, 0, 20)
+        };
+        g.rules = Rules::Tactics(field(3, vec![archer, piece(1, 1, 20), piece(2, 6, 4)]));
+        let id = Uuid::from_u128(3);
+        let mut run = g.clone().start(id).unwrap();
+        assert!(matches!(
+            auto(&g.rules, run.frame()),
+            Some(Action::Tactics(Turn::Strike {
+                unit: 101,
+                target: 2
+            }))
+        ));
+        // 旧策略会攻击邻格 1。写入这条合法历史动作，读档时不能换成新策略的选择。
+        run.advance(&Request {
+            expected: run.cursor(),
+            action: Action::Tactics(Turn::Strike {
+                unit: 101,
+                target: 1,
+            }),
+        })
+        .unwrap();
+        let resumed = g.resume(id, &run.save().unwrap()).unwrap();
+        let (_, b) = resumed.board().unwrap();
+        assert_eq!(b.roster.iter().find(|u| u.id == 1).unwrap().hp, 16);
+        assert_eq!(b.roster.iter().find(|u| u.id == 2).unwrap().hp, 4);
+        assert_eq!(b.remaining, 1);
+    }
+
+    #[test]
+    fn enemy_respects_blocked_corners_and_breaks_threat_ties_by_id() {
+        let archer = tactics::Unit {
+            reach: 2,
+            ap: 3,
+            ..piece(101, 0, 20)
+        };
+        let mut map = field(3, vec![archer, piece(1, 4, 1), piece(2, 6, 12)]);
+        map.costs[1] = 0;
+        assert!(matches!(first_move(map), Turn::Strike { target: 2, .. }));
+
+        // 2 号先行动，且原来能连打两次。同等火力后改选低编号，不能依赖遍历先后。
+        let mut faster = tactics::Unit {
+            initiative: 2,
+            ap: 6,
+            ..piece(2, 5, 8)
+        };
+        for (ap, expected) in [(6, 2), (4, 1)] {
+            faster.ap = ap;
+            let map = field(3, vec![piece(101, 4, 20), faster.clone(), piece(1, 3, 8)]);
+            assert!(matches!(first_move(map), Turn::Strike { target, .. } if target == expected));
+        }
+    }
+
+    #[test]
+    fn enemy_detours_around_expensive_ground_hills_and_one_way_exits() {
+        // 中路两块泥地都能单独通过，但总费高于上下两路。两条绕路同费取小格号。
+        let unit = tactics::Unit {
+            ap: 3,
+            ..piece(101, 7, 20)
+        };
+        let mut map = field(7, vec![unit, piece(1, 13, 12)]);
+        map.costs[9..=10].fill(3);
+        assert!(matches!(
+            first_move(map.clone()),
+            Turn::Move {
+                to: 2,
+                expected_cost: 3,
+                ..
+            }
+        ));
+        // 恢复普通地块，单次上坡超过满行动点。上路只许反向穿过，故改走下路。
+        map.costs.fill(1);
+        map.elevation[9] = 3;
+        map.exits[2] &= !1;
+        assert!(matches!(
+            first_move(map.clone()),
+            Turn::Move {
+                to: 16,
+                expected_cost: 3,
+                ..
+            }
+        ));
+        map.exits[2] = 15;
+        map.units.push(piece(102, 2, 12));
+        assert!(matches!(
+            first_move(map),
+            Turn::Move {
+                to: 16,
+                expected_cost: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn expedition_moves_then_strikes_only_if_the_move_leaves_enough_points() {
+        for cost in [1, 2] {
+            let mut g = game(8);
+            let Rules::Campaign(r) = &mut g.rules else {
+                panic!()
+            };
+            let mut map = field(5, vec![piece(101, 4, 20), piece(1, 3, 20), piece(2, 8, 4)]);
+            map.costs[9] = cost;
+            r.battles[0].board = map;
+            let id = Uuid::from_u128(7);
+            let mut run = g.clone().start(id).unwrap();
+            for job in [
+                Job::Visit { index: 0 },
+                Job::Deploy {
+                    index: 0,
+                    party: vec![1, 2],
+                },
+            ] {
+                run.advance(&Request {
+                    expected: run.cursor(),
+                    action: Action::Campaign(job),
+                })
+                .unwrap();
+            }
+            let action = auto(&g.rules, run.frame()).unwrap();
+            if cost == 2 {
+                assert!(matches!(
+                    action,
+                    Action::Campaign(Job::Turn(Turn::Strike { target: 1, .. }))
+                ));
+                continue;
+            }
+            assert!(matches!(
+                action,
+                Action::Campaign(Job::Turn(Turn::Move {
+                    to: 9,
+                    expected_cost: 1,
+                    ..
+                }))
+            ));
+            run.advance(&Request {
+                expected: run.cursor(),
+                action,
+            })
+            .unwrap();
+            let mut restored = g.clone().resume(id, &run.save().unwrap()).unwrap();
+            assert_eq!(restored.board().unwrap().1.remaining, 3);
+            let action = auto(&g.rules, restored.frame()).unwrap();
+            assert!(matches!(
+                action,
+                Action::Campaign(Job::Turn(Turn::Strike { target: 2, .. }))
+            ));
+            restored
+                .advance(&Request {
+                    expected: restored.cursor(),
+                    action,
+                })
+                .unwrap();
+            let (_, b) = restored.board().unwrap();
+            assert_eq!(b.active, 1);
+            assert_eq!(b.roster.iter().find(|u| u.id == 2).unwrap().hp, 0);
+        }
     }
 
     #[test]

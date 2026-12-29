@@ -181,17 +181,17 @@ impl Editor {
         self.range_candidate = None;
         self.model_candidate = None;
         // 旧版任务摘要不匹配时不得落入普通聊天并显示原始模型对象。
+        let play_schema = data["proposalSchema"].as_str()
+            .and_then(crate::gameplay::blueprint::ReceiptSchema::identify);
         if page.first().is_some_and(|m|m.speaker==Speaker::User && crate::gameplay::blueprint::requested(&m.text))
-            && data["proposalSchema"] != crate::gameplay::blueprint::schema()
-            && data["proposalSchema"] != crate::gameplay::blueprint::LEGACY {
+            && play_schema.is_none() {
             self.opencode_unconfirmed=None;
             self.chat_messages=vec![page[0].clone()];
             self.chat.set_phase(ChatPhase::Consult);
             self.opencode_notice=Some(("PLAY_SCHEMA_CHANGED".into(),crate::adventure_copy::tr(self.map_copy.locale(),"stale").into()));
             return
         }
-        if data["proposalSchema"] == crate::gameplay::blueprint::schema()
-            || data["proposalSchema"] == crate::gameplay::blueprint::LEGACY {
+        if let Some(revision) = play_schema {
             let [user,assistant]=page.as_slice() else{return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())};
             if user.speaker!=Speaker::User || assistant.speaker!=Speaker::Assistant
                 || !crate::gameplay::blueprint::requested(&user.text) {
@@ -202,7 +202,7 @@ impl Editor {
             self.chat.set_phase(ChatPhase::Consult);
             self.chat_messages=vec![user.clone()];
             let reply = self.receive_play(original,&user.text,&assistant.text,
-                data["proposalSchema"] == crate::gameplay::blueprint::LEGACY,
+                revision,
                 data["sourceBranch"].as_str(),data["sourceSnapshot"].as_str());
             match reply {
                 Ok(text)=>self.chat_messages.push(ChatMessage{speaker:Speaker::Assistant,text}),

@@ -6,6 +6,7 @@ use crate::gameplay::{
     control_copy::label,
 };
 use crate::motion_snapshot::play_book::{Book, Edition};
+use gameplay::{arena::walk::Walk, tap_jump::Flight};
 use std::time::{Duration, Instant};
 #[path = "play_delta.rs"]
 mod delta;
@@ -113,7 +114,7 @@ impl Editor {
         proposal: Uuid,
         user: &str,
         answer: &str,
-        legacy: bool,
+        revision: blueprint::ReceiptSchema,
         branch: Option<&str>,
         source: Option<&str>,
     ) -> Result<String> {
@@ -137,10 +138,7 @@ impl Editor {
             })
             .ok_or(STALE)?
             .to_owned();
-        let spec = blueprint::parse(answer)?;
-        if legacy && !spec.parameters.empty() {
-            return Err("PLAY_SPEC_INVALID");
-        }
+        let spec = blueprint::parse_receipt(answer, revision)?;
         spec.game(project, proposal)?.start(Uuid::new_v4())?;
         let book = self.play_book(project)?;
         let base = user
@@ -323,6 +321,8 @@ struct Panel {
     saved: u32,
     played: bool,
     selection: Option<gameplay::board_pick::Selection>,
+    walk: Option<Walk>,
+    flight: Option<Flight>,
 }
 #[cfg(test)]
 mod tests {
@@ -382,12 +382,16 @@ impl Panel {
             saved,
             played: false,
             selection: None,
+            walk: None,
+            flight: None,
         })
     }
     fn pause(&mut self) {
         self.running = false;
         self.acc = 0.;
         self.edge = None;
+        self.walk = None;
+        self.flight = None;
         self.touch.clear()
     }
     fn twice(&mut self, k: &'static str) -> bool {
@@ -427,6 +431,7 @@ impl Panel {
             }
             self.book.adopt(c.base, &c.source, c.proposal, c.spec)?;
             self.session = self.book.resume()?;
+            self.selection = None;
             self.preview = None;
         } else {
             self.book.checkpoint(&self.session)?
@@ -440,8 +445,18 @@ impl Panel {
         let manual =
             p.press.is_some() || p.held.iter().any(|v| *v) || p.axis != [0; 2] || p.other != [0; 2];
         let available = !self.session.turn_based() || !self.session.commands().is_empty();
-        let changed = self.session.control(p)?;
-        self.played |= manual && available && changed;
+        let jump = Flight::next(&mut self.flight, &self.session, manual);
+        let pos = |session: &Session, walk: &Option<Walk>| match (session.active().1, walk) {
+            (gameplay::Frame::Arena(v), Some(w)) => Some(w.from(v)),
+            _ => None,
+        };
+        let before = pos(&self.session, &self.walk);
+        let changed = Walk::control(&mut self.walk, &mut self.session, jump.unwrap_or(p))?;
+        // 被队友占住时空等也会推进时钟，只有实际位移才计为自动行走。
+        let moved = before
+            .zip(pos(&self.session, &self.walk))
+            .is_some_and(|(a, b)| a != b);
+        self.played |= (manual || moved || jump.is_some()) && available && changed;
         Ok(())
     }
     fn advance(&mut self, pad: Pad) {
@@ -466,6 +481,13 @@ impl Panel {
                 self.pause()
             }
         } else {
+            // 哪怕本帧还没积满一步也必须接受手动接管。
+            if pad.axis != [0; 2] {
+                self.walk = None;
+            }
+            if pad.axis != [0; 2] || pad.press.is_some() || pad.held.iter().any(|x| *x) {
+                self.flight = None;
+            }
             if let Some(i) = pad.press {
                 self.edge = Some(i)
             }
@@ -541,12 +563,44 @@ impl Panel {
         let bottom = a.bottom() - 44.;
         let ctrl = rect(x, bottom - h - 9., w, h);
         let scene = rect(x, y + 66., w, (ctrl.top() - y - 74.).max(24.));
-        if let Some(cell) = field::draw(ui, scene, &self.session, self.selection.as_ref())
-            && self.session.verdict().is_none()
-            && !self.session.commands().is_empty()
+        if let Some(pick) = field::draw(
+            ui,
+            scene,
+            &self.session,
+            self.selection.as_ref(),
+            self.walk.as_ref(),
+            self.flight.as_ref(),
+        ) && self.session.verdict().is_none()
         {
             self.confirm = None;
-            self.selection = self.session.select_cell(cell).ok();
+            match pick {
+                field::Pick::Cell(cell) if !self.session.commands().is_empty() => {
+                    self.selection = self.session.select_cell(cell).ok()
+                }
+                field::Pick::Ledge(target) => {
+                    if let Some(route) = Flight::begin(&self.session, target) {
+                        self.flight = Some(route);
+                        if !self.running {
+                            self.clock = Instant::now();
+                            self.running = true;
+                            self.error = None;
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                }
+                field::Pick::Point(goal) => {
+                    if let Some(walk) = Walk::begin(&self.session, goal) {
+                        self.walk = Some(walk);
+                    }
+                    if self.walk.as_ref().is_some_and(Walk::active) && !self.running {
+                        self.clock = Instant::now();
+                        self.running = true;
+                        self.error = None;
+                    }
+                    ui.ctx().request_repaint();
+                }
+                _ => {}
+            }
         }
         // 先展示决定玩法规模和时间的真实配置，便于采用前与要求核对。
         if scene.height() > 210. {
@@ -574,6 +628,17 @@ impl Panel {
                 Rules::Duel(r) => format!("HP {} · {}s", r.hp, r.round_ticks / 60),
                 Rules::Arena(r) => format!("HP {} · ATK {}", r.actors[0].hp, r.actors[0].power),
                 Rules::Sports(r) => format!("{}s", r.ticks / 60),
+                Rules::Platform(r) if self.spec.genre == 5 && r.blocks.len() >= 2 => {
+                    let a = &r.blocks[0];
+                    let b = &r.blocks[1];
+                    let gap = b.min[0] - a.max[0];
+                    let offset = (b.max[2] + b.min[2] - a.max[2] - a.min[2]).abs() / 2;
+                    if r.depth {
+                        format!("↔ {gap}  ↕ {offset} mm")
+                    } else {
+                        format!("↔ {gap} mm")
+                    }
+                }
                 Rules::Assembly(r) => format!("{} {}", l("体力"), r.stamina),
                 Rules::Road(r) => format!("{} km/h", u32::from(r.max_speed) * 216 / 1000),
                 _ => String::new(),
@@ -716,7 +781,7 @@ impl Panel {
             }
             Pad::default()
         } else {
-            field::controls(ui, ctrl, &self.session, i, &mut self.touch)
+            field::controls(ui, ctrl, &self.session, i, &mut self.touch, scene)
         };
         if let Some(verdict) = done {
             let banner = Rect::from_center_size(

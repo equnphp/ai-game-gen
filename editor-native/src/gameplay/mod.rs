@@ -26,9 +26,12 @@ pub mod blueprint;
 pub mod campaign;
 pub mod duel;
 pub mod genre;
+pub mod landing;
 pub mod parameters;
 pub mod platform;
 mod presentation;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod tap_jump;
 pub use presentation::{ObjectKind, Pose};
 pub mod road;
 #[cfg(test)]

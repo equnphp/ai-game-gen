@@ -182,6 +182,24 @@ impl Space {
         )
     }
 
+    // 同屏玩家寻路与普通地图寻路复用同一格心图、临时占位和逐边扫掠。
+    pub(crate) fn plan_occupied(
+        &self,
+        from: Point,
+        to: Point,
+        radius: u32,
+        occupied: &[(Point, u32)],
+    ) -> Result<Route, Error> {
+        let mut budget = 4096;
+        self.planner(occupied).route(
+            from,
+            Destination::Exact(to),
+            radius,
+            true,
+            &mut budget,
+            &TravelCost::Shortest,
+        )
+    }
     pub(super) fn planner<'a>(&'a self, occupied: &'a [(Point, u32)]) -> Planner<'a> {
         Planner {
             terrain: self,

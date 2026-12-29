@@ -61,6 +61,34 @@ fn reopen(game: &Game, s: &Session) -> Session {
     restored
 }
 
+#[test]
+fn world_pad_diagonal_speed_is_bounded_across_views() {
+    for view in [View::Top, View::Isometric, View::Spatial] {
+        let (_, mut s) = start(9, view);
+        let [x, z] = arena(&s).bodies[&1].position;
+        steps(&mut s, 8, [1000, 1000], STILL, false);
+        let [u, v] = arena(&s).bodies[&1].position;
+        assert!(u > x && v > z);
+        assert!(((u - x).hypot(v - z) - 8. * 80.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn world_pad_save_resume_is_view_independent() {
+    // 跨视角只比世界状态，每局有独立的工程和存档标识。
+    let mut frames = Vec::new();
+    for view in [View::Top, View::Isometric, View::Spatial] {
+        let (g, mut s) = start(9, view);
+        steps(&mut s, 8, [1000, 1000], STILL, false);
+        let mut restored = reopen(&g, &s);
+        for session in [&mut restored, &mut s] {
+            steps(session, 6, NORTH, STILL, false);
+            frames.push(serde_json::to_vec(session.frame()).unwrap());
+        }
+    }
+    assert!(frames.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
 fn won(game: &Game, s: &Session) {
     assert!(arena(s).complete);
     assert!(arena(s).objectives_met || arena(s).score_winner == Some(1));
