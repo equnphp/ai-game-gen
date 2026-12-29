@@ -700,7 +700,12 @@ impl Panel {
             self.confirm = None;
             self.error = None
         }
+        let ticking = self.running;
         self.advance(pad);
+        // 本轮先画上次提交帧再处理输入。终场、死亡或错误使时钟停下时，仍需将最后一帧送给屏幕。
+        if ticking && !self.running {
+            ui.ctx().request_repaint();
+        }
         if self.running {
             ui.ctx()
                 .request_repaint_after(Duration::from_millis(if self.session.turn_based() {

@@ -354,15 +354,48 @@ fn play(
                 let dz = ((tz - from[1]) / 10).clamp(-2000, 2000);
                 release = Some((id, [dx as i16, 45, dz as i16]));
             }
-            // 对方一人跟防，一人守住弱侧接应点。
-            moves.push((3, toward(s.positions[&3], [x + 900, z], 65)));
-            moves.push((4, toward(s.positions[&4], s.positions[&mate], 50)));
+            // 每两秒的末十步贴防，最后一步尝试抢断。换手后先给新持球者留出保护时间，
+            // 再由最近的对手尝试一次反抢；两个窗口不叠加，传球、出手始终优先。
+            let phase = r.ticks.saturating_sub(s.left) % 120;
+            let age = s.since_steal();
+            let challenge_at = sports::STEAL_LOCK + 12;
+            let counter = age.is_some_and(|t| t <= challenge_at);
+            let press_window = phase >= 110 && age.is_none_or(|t| t >= 60);
+            let marker = if counter {
+                [3, 4].into_iter().min_by_key(distance)?
+            } else {
+                3
+            };
+            let cover = 7 - marker;
+            let mark = if counter || press_window {
+                target
+            } else {
+                [x + 900, z]
+            };
+            moves.push((marker, toward(s.positions[&marker], mark, 65)));
+            moves.push((cover, toward(s.positions[&cover], s.positions[&mate], 50)));
+            let challenge = age == Some(challenge_at) || press_window && phase == 119;
+            if release.is_none() && s.steal_ready() && challenge {
+                return Some(Action::Steal {
+                    moves,
+                    defender: marker,
+                    holder: id,
+                });
+            }
         } else {
             let centre = r.width / 2;
             if x <= 7900 && (z - centre).abs() < 120 {
                 release = Some((id, shot(r, target, 1)));
             } else {
                 moves.push((id, toward(target, [7600, centre], 85)));
+                // 按住争抢仍要执行带球者的跑动。保护期间只追防，出手步交回飞行球争抢。
+                if held[2] && s.steal_ready() {
+                    return Some(Action::Steal {
+                        moves,
+                        defender: controlled,
+                        holder: id,
+                    });
+                }
             }
         }
         // 出手步禁止抛球者立即抢回短传。随后由球高、距离和越位规则裁决。
@@ -383,6 +416,7 @@ fn play(
     })
 }
 
+#[cfg(test)]
 pub(super) fn status(r: &Rules, f: &Frame) -> String {
     status_in(r, f, 1)
 }
@@ -643,13 +677,104 @@ mod tests {
         assert!(matches!(run.frame(), Frame::Sports(s) if matches!(s.ball, sports::Ball::Held(3))));
     }
 
+    // 时钟用例要求同一方一直持球。逼抢时后退十步，之后回到原位；另测静止不动会被断球。
+    fn protect_ball(tick: u32) -> Pad {
+        let x = match tick % 120 {
+            110..=119 => -1000,
+            0..=9 if tick >= 120 => 1000,
+            _ => 0,
+        };
+        Pad {
+            axis: [x, 0],
+            ..Pad::default()
+        }
+    }
+
+    fn sports_state(s: &Session) -> &sports::State {
+        let Frame::Sports(state) = s.frame() else {
+            panic!()
+        };
+        state
+    }
+
+    #[test]
+    fn idle_pad_is_pressured_only_at_the_end_of_the_two_second_window() {
+        for genre in [13, 14] {
+            let mut run = session(spec(genre, 5, 6));
+            for _ in 0..110 {
+                run.control(Pad::default()).unwrap();
+            }
+            let s = sports_state(&run);
+            assert_eq!(s.positions[&3][0] - s.positions[&1][0], 900);
+            for _ in 0..9 {
+                run.control(Pad::default()).unwrap();
+                assert!(matches!(sports_state(&run).ball, sports::Ball::Held(1)));
+            }
+            let s = sports_state(&run);
+            assert!(s.positions[&3][0] - s.positions[&1][0] < 550);
+            run.control(Pad::default()).unwrap();
+            let s = sports_state(&run);
+            assert!(matches!(s.ball, sports::Ball::Held(3)));
+            assert_eq!(s.since_steal(), Some(0));
+            assert_eq!(s.left, 45 * 60 - 120);
+        }
+    }
+
+    #[test]
+    fn holding_contest_chases_then_steals_and_counterpress_survives_reload() {
+        let settings = spec(14, 5, 6);
+        let mut run = session(settings.clone());
+        run.control(tap(0)).unwrap();
+        for _ in 0..20 {
+            run.control(Pad::default()).unwrap();
+        }
+        assert!(matches!(sports_state(&run).ball, sports::Ball::Held(3)));
+        let chase = Pad {
+            held: [false, false, true, false],
+            ..Pad::default()
+        };
+        let (r, f) = run.active();
+        assert!(matches!(
+            step(r, f, chase.axis, chase.held, None),
+            Some(Action::Sports(sports::Action::Steal { holder: 3, .. }))
+        ));
+        // 按住争抢不能暂停对方带球。双方接近到触球距离后才换手。
+        let before = sports_state(&run).positions[&3][0];
+        run.control(chase).unwrap();
+        assert!(sports_state(&run).positions[&3][0] < before);
+        assert!(matches!(sports_state(&run).ball, sports::Ball::Held(3)));
+        for _ in 0..50 {
+            if matches!(sports_state(&run).ball, sports::Ball::Held(1 | 2)) {
+                break;
+            }
+            run.control(chase).unwrap();
+        }
+        assert_eq!(sports_state(&run).since_steal(), Some(0));
+        let game = settings
+            .game(Uuid::from_u128(1), Uuid::from_u128(2))
+            .unwrap();
+        let mut restored = game.resume(run.cursor().run, &run.save().unwrap()).unwrap();
+        for age in 0..=sports::STEAL_LOCK + 12 {
+            for s in [&mut run, &mut restored] {
+                assert_eq!(sports_state(s).since_steal(), Some(age));
+                assert!(matches!(sports_state(s).ball, sports::Ball::Held(1 | 2)));
+                s.control(chase).unwrap();
+            }
+        }
+        assert!(matches!(sports_state(&run).ball, sports::Ball::Held(3 | 4)));
+        assert_eq!(sports_state(&run).since_steal(), Some(0));
+        assert_eq!(run.save().unwrap(), restored.save().unwrap());
+        run.control(chase).unwrap();
+        assert!(matches!(sports_state(&run).ball, sports::Ball::Held(3 | 4)));
+    }
+
     #[test]
     fn possession_clock_and_match_clock_have_distinct_deadlines() {
         for difficulty in 1..=5 {
             let mut run = session(spec(13, difficulty, 2));
             let clock = 900 - 100 * u32::from(difficulty);
-            for _ in 0..clock {
-                run.control(Pad::default()).unwrap();
+            for tick in 0..clock {
+                run.control(protect_ball(tick)).unwrap();
             }
             let Frame::Sports(s) = run.frame() else {
                 panic!()
@@ -676,8 +801,8 @@ mod tests {
             let mut settings = spec(genre, 1, 6);
             settings.parameters.seconds = Some(10);
             let mut run = session(settings);
-            for _ in 0..599 {
-                run.control(Pad::default()).unwrap();
+            for tick in 0..599 {
+                run.control(protect_ball(tick)).unwrap();
             }
             run.control(tap(0)).unwrap();
             if genre == 13 {

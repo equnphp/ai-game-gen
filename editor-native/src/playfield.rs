@@ -95,7 +95,7 @@ impl Cam {
     }
     fn badge(&self, at: P, id: u16, c: Color32, active: bool) {
         let p = self.point(at);
-        let rad = (self.scale * 280.).clamp(6., 15.);
+        let rad = (self.scale * 280.).clamp(if id >= 100 { 10. } else { 7. }, 15.);
         self.p
             .circle_filled(p + vec2(0., 2.), rad, mix(c, INK, 0.4));
         self.p.circle_filled(p, rad, c);
@@ -111,9 +111,73 @@ impl Cam {
             p,
             Align2::CENTER_CENTER,
             id.to_string(),
-            font((rad * 1.3).clamp(9., 15.), true),
+            font(
+                (rad * if id >= 100 { 0.8 } else { 1.3 }).clamp(9., 15.),
+                true,
+            ),
             WHITE,
         );
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mobile_projection_generates_finite_meshes_without_advancing_world() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        for family in ["phone-bold", "phone-body"] {
+            let names = fonts
+                .families
+                .get(&FontFamily::Proportional)
+                .unwrap()
+                .clone();
+            fonts
+                .families
+                .insert(FontFamily::Name(family.into()), names);
+        }
+        ctx.set_fonts(fonts);
+        for genre in 1..=19 {
+            for view in [View::Side, View::Isometric, View::Top, View::Spatial] {
+                let spec = Spec {
+                    title: "Mesh".into(),
+                    genre,
+                    view,
+                    seed: 7,
+                    difficulty: 2,
+                    length: 3,
+                    parameters: Default::default(),
+                };
+                let s = spec
+                    .game(Uuid::new_v4(), Uuid::new_v4())
+                    .unwrap()
+                    .start(Uuid::new_v4())
+                    .unwrap();
+                let before = s.save().unwrap();
+                for size in [vec2(352., 493.), vec2(720., 163.)] {
+                    let rect = Rect::from_min_size(Pos2::ZERO, size);
+                    let frame = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(rect),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            assert!(draw(ui, rect, &s, None).is_none());
+                        },
+                    );
+                    let meshes = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+                    let mut vertices = 0;
+                    for item in &meshes {
+                        if let egui::epaint::Primitive::Mesh(m) = &item.primitive {
+                            assert!(m.vertices.iter().all(|v| v.pos.is_finite()));
+                            vertices += m.vertices.len();
+                        }
+                    }
+                    assert!(vertices > 24, "空投影 {genre} {view:?}");
+                }
+                assert_eq!(before, s.save().unwrap());
+            }
+        }
     }
 }
 // 直接用投影后的顶面命中测试，高格优先，避免把透视画面当成等宽二维索引。
@@ -232,8 +296,40 @@ pub(super) fn draw(
                 c.line(p(a), p(b), 3., GOLD)
             }
         }
-        (Rules::Sports(r), _) => {
+        (Rules::Sports(r), Frame::Sports(state)) => {
             let (w, d) = (hi[0], hi[2]);
+            if let sports::Ball::Held(holder) = state.ball {
+                focus = Some(holder)
+            }
+            // 计时牌使用规则帧的分数与剩余分钟，暂停、重开和读档没有第二套墙钟。
+            if rect.height() > 330. && rect.width() > 235. {
+                let at = pos2(rect.center().x, rect.top() + 68.);
+                let panel = Rect::from_center_size(at, vec2(182., 35.));
+                c.p.rect_filled(panel, 10, NAVY);
+                let seconds = state.left.div_ceil(60);
+                c.p.text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    format!("{:02}:{:02}", seconds / 60, seconds % 60),
+                    font(15., true),
+                    WHITE,
+                );
+                for (i, side) in [-1., 1.].into_iter().enumerate() {
+                    let pt = at + vec2(side * 68., 0.);
+                    c.p.rect_filled(
+                        Rect::from_center_size(pt, vec2(43., 35.)),
+                        9,
+                        if i == 0 { BLUE } else { RED },
+                    );
+                    c.p.text(
+                        pt,
+                        Align2::CENTER_CENTER,
+                        state.score[i].to_string(),
+                        font(17., true),
+                        WHITE,
+                    );
+                }
+            }
             let basket = matches!(r.field, sports::Field::Basket { .. });
             c.tile(
                 [0., -5., 0.],
@@ -244,12 +340,39 @@ pub(super) fn draw(
                     Color32::from_rgb(51, 151, 120)
                 },
             );
-            c.line([w / 2., 0., 0.], [w / 2., 0., d], 1.5, WHITE);
-            c.p.circle_stroke(
-                c.point([w / 2., 0., d / 2.]),
-                d as f32 * c.scale * 0.14,
-                Stroke::new(1., WHITE),
-            );
+            // 标线、球门和中圈共用同一球场投影，斜视下不画成屏幕圆。
+            if !basket {
+                for k in (0..10).step_by(2) {
+                    let x = w * k as f64 / 10.;
+                    let shape = [
+                        [x, 0., 0.],
+                        [x + w / 10., 0., 0.],
+                        [x + w / 10., 0., d],
+                        [x, 0., d],
+                    ]
+                    .map(|p| c.point(p));
+                    c.p.add(Shape::convex_polygon(
+                        shape.to_vec(),
+                        Color32::from_white_alpha(18),
+                        Stroke::NONE,
+                    ));
+                }
+            }
+            for z in [0., d] {
+                c.line([0., 0., z], [w, 0., z], 1.25, WHITE)
+            }
+            for x in [0., w] {
+                c.line([x, 0., 0.], [x, 0., d], 1.25, WHITE)
+            }
+            c.line([w / 2., 0., 0.], [w / 2., 0., d], 1.3, WHITE);
+            let ring = (0..48)
+                .map(|k| {
+                    let a = k as f64 * std::f64::consts::TAU / 48.;
+                    c.point([w / 2. + a.cos() * d * 0.14, 0., d / 2. + a.sin() * d * 0.14])
+                })
+                .collect();
+            c.p.add(Shape::closed_line(ring, Stroke::new(1.2, WHITE)));
+            c.p.circle_filled(c.point([w / 2., 0., d / 2.]), 2., WHITE);
             for x in [0., w] {
                 match r.field {
                     sports::Field::Basket { inset, height, .. } => {
@@ -265,12 +388,30 @@ pub(super) fn draw(
                             Stroke::new(2., GOLD),
                         );
                     }
-                    sports::Field::Soccer { half_goal, .. } => c.line(
-                        [x, 0., d / 2. - half_goal as f64],
-                        [x, 0., d / 2. + half_goal as f64],
-                        5.,
-                        WHITE,
-                    ),
+                    sports::Field::Soccer { half_goal, height } => {
+                        let dir = if x == 0. { 1. } else { -1. };
+                        let (lo, hi) = (d / 2. - half_goal as f64, d / 2. + half_goal as f64);
+                        let h = height as f64;
+                        let net = x - dir * w * 0.03;
+                        let line = mix(WHITE, NAVY, 0.33);
+                        for step in 0..=8 {
+                            let z = lo + (hi - lo) * step as f64 / 8.;
+                            c.line([net, 0., z], [x, h, z], 0.8, line);
+                        }
+                        c.line([net, 0., lo], [net, 0., hi], 1.5, line);
+                        for z in [lo, hi] {
+                            c.line([x, 0., z], [x, h, z], 2., WHITE)
+                        }
+                        c.line([x, h, lo], [x, h, hi], 3., WHITE);
+                        let penalty = x + dir * w * 0.15;
+                        let a = (lo - d * 0.12).max(0.);
+                        let b = (hi + d * 0.12).min(d);
+                        for z in [a, b] {
+                            c.line([x, 0., z], [penalty, 0., z], 1., WHITE)
+                        }
+                        c.line([penalty, 0., a], [penalty, 0., b], 1., WHITE);
+                        c.p.circle_filled(c.point([x + dir * w * 0.1, 0., d / 2.]), 1.7, WHITE);
+                    }
                 }
             }
             for a in &r.players {
@@ -319,7 +460,7 @@ pub(super) fn draw(
         }
         _ => {
             if let Ok((t, v)) = s.board() {
-                let response = ui.interact(rect, ui.id().with("play-board"), Sense::click());
+                let response = ui.interact(rect, ui.scope_id().with("play-board"), Sense::click());
                 let location = response
                     .interact_pointer_pos()
                     .filter(|_| response.clicked());
@@ -580,9 +721,29 @@ pub(super) fn draw(
                 c.p.circle_filled(pt, 4., NAVY);
             }
             ObjectKind::Ball => {
-                let pt = c.point(p.world);
-                c.p.circle_filled(pt, 6., GOLD);
-                c.p.circle_stroke(pt, 6., Stroke::new(1.5, WHITE));
+                let mut pt = c.point(p.world);
+                // 球权标识让开脚下号码。飞行时仍然严格落在权威位置的屏幕投影。
+                if let Frame::Sports(state) = f {
+                    match &state.ball {
+                        sports::Ball::Held(id) => {
+                            let side = if enemy.contains(id) { -1. } else { 1. };
+                            pt += vec2(side * 9., -10.);
+                        }
+                        sports::Ball::Flight { velocity, .. } => {
+                            let trail = std::array::from_fn(|k| p.world[k] - velocity[k] * 1.5);
+                            c.line(trail, p.world, 2.4, Color32::from_white_alpha(165));
+                            c.p.circle_filled(
+                                c.point([x, 0., z]),
+                                3.,
+                                Color32::from_black_alpha(50),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                c.p.circle_filled(pt + vec2(0., 1.4), 5.6, NAVY);
+                c.p.circle_filled(pt, 5.3, GOLD);
+                c.p.circle_stroke(pt, 5.2, Stroke::new(1.35, WHITE));
             }
             _ => {}
         }
