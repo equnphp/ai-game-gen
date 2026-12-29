@@ -8,6 +8,8 @@ mod ground;
 fn high_angle(r: Rect, s: &Session) -> bool {
     r.height() > r.width() && s.view() == View::Isometric && matches!(s.active().0, Rules::Arena(_))
 }
+#[path = "play_combat.rs"]
+mod combat;
 #[path = "play_land.rs"]
 mod land;
 pub(super) enum Pick {
@@ -807,7 +809,8 @@ pub(super) fn draw(
         }
     }
     if let (Rules::Platform(cfg), Frame::Platform(state)) = (r, f) {
-        c.challenges(cfg, state)
+        c.challenges(cfg, state);
+        c.sentries(cfg, state);
     }
     for p in poses {
         let [x, y, z] = p.world;
@@ -851,6 +854,7 @@ pub(super) fn draw(
                         None => gameplay::landing::guide(cfg, state),
                     };
                     c.runner(state, hint);
+                    c.strike(cfg, state);
                 } else if matches!(r, Rules::Assembly(_)) {
                     c.tile([x - 150., y, z - 120.], [300., 440., 240.], BLUE);
                     c.p.circle_filled(c.point([x, y + 540., z]), 5., GOLD);
@@ -1003,7 +1007,8 @@ pub(super) fn controls(
             pad.press = Some(k)
         }
         if k < 4 {
-            pad.held[k] = down
+            // 同一显示帧收到按下与抬起时，也要把同时出现的跳跃和攻击交给下一次物理步。
+            pad.held[k] = down || (pressed && matches!(s.active().1, Frame::Platform(_)))
         }
         if k == 0 || down {
             fill(ui, area, 12, if down { NAVY } else { BLUE })

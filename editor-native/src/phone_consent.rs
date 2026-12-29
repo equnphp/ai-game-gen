@@ -92,7 +92,15 @@ impl Editor {
         let producing = crate::project_dialogue::production::requested(message);
         let pairs =
             [
-                (s(1), s(if embedded { 5 } else { 13 })),
+                // check_prompt 这里只检验发送范围，不能从内容超限推断模型未配置。
+                (
+                    s(1),
+                    s(if embedded || (!is_pair && producing) {
+                        5
+                    } else {
+                        13
+                    }),
+                ),
                 (
                     s(2),
                     if producing {
@@ -200,6 +208,7 @@ impl Editor {
         ui.add_space(12.);
         let warning = match route {
             Route::Embedded => s(9),
+            Route::Invalid if producing => pc(c, 29),
             Route::Invalid => s(20),
             Route::Unconfirmed => s(15),
         };
@@ -283,7 +292,12 @@ impl Editor {
                 }
                 if self.phone.expanded {
                     paragraph(ui, pc(c, 33), 13., INK);
-                    paragraph(ui, &crate::project_dialogue::pair::model_label(), 13., MUTED);
+                    paragraph(
+                        ui,
+                        &crate::project_dialogue::pair::model_label(),
+                        13.,
+                        MUTED,
+                    );
                     paragraph(ui, p.input(), 14., INK);
                     for item in p.wire["items"].as_array().into_iter().flatten() {
                         ui.separator();
@@ -297,7 +311,14 @@ impl Editor {
             return;
         }
         if self.phone.expanded {
-            paragraph(ui, if embedded { s(21) } else { s(15) }, 13., MUTED);
+            let detail = if embedded {
+                s(21)
+            } else if producing {
+                pc(c, self.phone.pair.error.unwrap_or(29))
+            } else {
+                s(15)
+            };
+            paragraph(ui, detail, 13., MUTED);
             if embedded {
                 paragraph(ui, &crate::project_dialogue::pair::model_label(), 13., INK);
             }

@@ -59,6 +59,7 @@ pub(crate) fn guided(r: &Rules, s: &State, steps_left: &[Action]) -> Guide {
         stick: s.stick,
         jump: s.jump_held,
         drop: false,
+        strike: false,
     };
     for n in 1..=steps {
         if future
@@ -89,6 +90,7 @@ mod tests {
         stick: [0; 2],
         jump: true,
         drop: false,
+        strike: false,
     };
 
     fn deck(top: i32, kind: Kind) -> Block {
@@ -110,6 +112,7 @@ mod tests {
             pickups: 0,
             pendulums: 0,
             respawn_index: 0,
+            combat: None,
             depth: true,
             jump: 160,
             speed: 200,
@@ -213,6 +216,7 @@ mod tests {
             &Action {
                 jump: false,
                 drop: true,
+                strike: false,
                 stick: [0; 2],
             },
         )
@@ -270,6 +274,7 @@ mod tests {
                 stick: [1000, 0],
                 jump: false,
                 drop: false,
+                strike: false,
             },
         )
         .unwrap();

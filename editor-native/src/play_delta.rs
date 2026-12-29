@@ -152,6 +152,22 @@ fn read(r: &crate::gameplay::Rules, out: &mut Values) {
             }
         }
         Rules::Platform(r) => {
+            if let Some(c) = &r.combat {
+                for (k, v) in [
+                    ("guard_count", c.count),
+                    ("windup", c.windup),
+                    ("active_ticks", c.active_ticks),
+                    ("knockback", c.knockback),
+                    ("protection", c.protection),
+                    ("reach", c.reach),
+                    ("health", c.health),
+                    ("damage", c.damage),
+                    ("enemy_health", c.enemy_health),
+                    ("enemy_damage", c.enemy_damage),
+                ] {
+                    add(k, v);
+                }
+            }
             add("jump_buffer", r.buffer.into());
             add("pickups", r.pickups);
             add("pendulums", r.pendulums);
@@ -373,6 +389,12 @@ fn level_diff(
         top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
         platform_gap=>["Initial gap (mm)","初始净距（毫米）","初始淨距（毫米）","初期間隔 (mm)","초기 간격 (mm)","Separación inicial (mm)","Écart initial (mm)"],
         depth_shift=>["Depth offset (mm)","前后偏移（毫米）","前後偏移（毫米）","奥行きのずれ (mm)","깊이 오프셋 (mm)","Desfase de fondo (mm)","Décalage en profondeur (mm)"],
+        guard_count=>["Guards","守卫数","守衛數","番兵の数","경비 수","Guardias","Gardes"],
+        windup=>["Windup (ticks)","攻击前摇（帧）","攻擊前搖（幀）","攻撃予備動作 (F)","공격 준비 (틱)","Preparación (pasos)","Préparation (pas)"],
+        active_ticks=>["Active ticks","攻击有效帧","攻擊有效幀","攻撃判定 (F)","공격 판정 (틱)","Pasos activos","Durée active (pas)"],
+        knockback=>["Knockback","击退强度","擊退強度","ノックバック","넉백","Empuje","Recul"],
+        protection=>["Invulnerability (ticks)","受击保护（帧）","受擊保護（幀）","無敵時間 (F)","무적 시간 (틱)","Invulnerabilidad (pasos)","Invulnérabilité (pas)"],
+        reach=>["Reach (mm)","攻击距离（毫米）","攻擊距離（毫米）","攻撃範囲 (mm)","공격 거리 (mm)","Alcance (mm)","Portée (mm)"],
         pickups=>["Letters","信件数","信件數","手紙","편지","Cartas","Lettres"],
         checkpoint=>["Midway flag","中途复活旗","中途復活旗","中間フラグ","중간 깃발","Bandera intermedia","Drapeau intermédiaire"],
         jump_speed=>["Jump speed (mm/tick)","起跳初速（毫米/步）","起跳初速（毫米/步）","初速 (mm/フレーム)","점프 속도 (mm/틱)","Salto (mm/paso)","Saut (mm/pas)"],

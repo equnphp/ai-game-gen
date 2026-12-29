@@ -62,6 +62,8 @@ pub fn label(zh: &str, i: usize) -> &str {
         "向右" => ["Right", zh, "向右", "右", "오른쪽", "Derecha", "Droite"],
         "向左" => ["Left", zh, "向左", "左", "왼쪽", "Izquierda", "Gauche"],
         "跳跃" => ["Jump", zh, "跳躍", "ジャンプ", "점프", "Saltar", "Sauter"],
+        "攻击" => ["Attack", zh, "攻擊", "攻撃", "공격", "Atacar", "Attaquer"],
+        "击倒" => ["KO", zh, "擊倒", "撃破", "처치", "KO", "KO"],
         "下落" => ["Drop", zh, "落下", "降りる", "내려가기", "Bajar", "Descendre"],
         "射击" => ["Fire", zh, "射擊", "射撃", "사격", "Disparar", "Tirer"],
         "前进" => ["Forward", zh, "前進", "前進", "전진", "Avanzar", "Avancer"],

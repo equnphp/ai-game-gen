@@ -20,6 +20,7 @@ fn track() -> platform::Rules {
         pickups: 0,
         pendulums: 0,
         respawn_index: 0,
+        combat: None,
         depth: false,
         jump: 300,
         speed: 250,
@@ -34,6 +35,7 @@ fn input(x: i16, z: i16, jump: bool) -> Action {
         stick: [x, z],
         jump,
         drop: false,
+        strike: false,
     })
 }
 fn walk(s: &mut Session, x: i16, jump: bool) {
@@ -96,6 +98,7 @@ fn thin_wall_ceiling_and_dropping_through_a_one_way() {
             stick: [0, 0],
             jump: false,
             drop: true,
+            strike: false,
         }),
     );
     assert!(actor(&s).foot[1] < 500);

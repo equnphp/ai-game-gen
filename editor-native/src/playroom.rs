@@ -109,6 +109,8 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
                 }
             }
             named!(
+                guard_count=>["守卫数","守卫数量"],windup=>["攻击前摇","前摇","起手帧"],active_ticks=>["攻击有效帧","有效帧"],
+                knockback=>["击退","后退强度"],protection=>["受击保护","无敌帧"],reach=>["攻击距离","攻击范围"],
                 checkpoint=>["中途复活旗","复活点","复活旗","检查点","中途检查点"],jump_speed=>["跳跃速度","起跳初速","初速","起跳速度","跳跃初速"],
                 pickups=>["信件","收集数","收集品","收集信件"],pendulums=>["摆锤","摆动障碍"],
                 damage=>["伤害","玩家伤害","攻击力"],health=>["血量","生命值","玩家生命","玩家血量"],
@@ -427,6 +429,8 @@ struct Panel {
     clock: Instant,
     acc: f32,
     edge: Option<usize>,
+    // 平台允许跳跃与攻击独立触发，两个短按可能同时落在同一固定步之前。
+    pending_keys: [bool; 3],
     touch: HashMap<u64, Pos2>,
     confirm: Option<(&'static str, Instant)>,
     error: Option<&'static str>,
@@ -474,6 +478,76 @@ mod tests {
         assert!(check_chapter_edit(&input, &new).is_ok());
         new.parameters.damage = Some(45);
         assert!(check_chapter_edit(&input, &new).is_err());
+    }
+    #[test]
+    fn striking_during_a_tap_jump_preserves_its_trajectory_and_fast_inputs() {
+        let spec=blueprint::parse(r#"{"title":"云台","genre":4,"view":"Side","difficulty":1,"seed":5,"length":2,"parameters":{"guardCount":1}}"#).unwrap();
+        let project = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("playroom-{project}"));
+        std::fs::create_dir(&root).unwrap();
+        let mut p = Panel::new(
+            Book::open(&root, project, "main").unwrap(),
+            Some(Candidate {
+                project,
+                branch: "main".into(),
+                source: "s".into(),
+                base: 0,
+                comparison: None,
+                proposal: Uuid::new_v4(),
+                spec,
+            }),
+        )
+        .unwrap();
+        p.flight = Flight::begin(&p.session, 1);
+        assert!(p.flight.is_some());
+        p.input_step(Pad::default()).unwrap();
+        p.input_step(Pad {
+            press: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+        let gameplay::Frame::Platform(s) = p.session.active().1 else {
+            panic!()
+        };
+        assert_eq!(s.vertical, 166);
+        assert_eq!(s.battle.as_ref().unwrap().swing, 1);
+        assert!(p.flight.is_some());
+        for _ in 0..80 {
+            if p.flight.is_none() {
+                break;
+            }
+            p.input_step(Pad::default()).unwrap()
+        }
+        let gameplay::Frame::Platform(s) = p.session.active().1 else {
+            panic!()
+        };
+        assert_eq!(s.support, Some(1));
+        // 显示帧的推进量由测试固定，不依赖设备帧率。
+        p.running = true;
+        p.advance_by(
+            Pad {
+                press: Some(0),
+                ..Default::default()
+            },
+            0.,
+        );
+        p.advance_by(
+            Pad {
+                press: Some(2),
+                ..Default::default()
+            },
+            0.,
+        );
+        p.advance_by(Pad::default(), 1. / 60.);
+        let gameplay::Frame::Platform(s) = p.session.active().1 else {
+            panic!()
+        };
+        assert!(s.jump_held && s.vertical > 0);
+        assert_eq!(s.battle.as_ref().unwrap().swing, 1);
+        p.pause();
+        assert_eq!(p.pending_keys, [false; 3]);
+        drop(p);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn first_press_after_paused_finish_transitions_even_without_a_fixed_step() {
@@ -575,6 +649,7 @@ impl Panel {
             clock: Instant::now(),
             acc: 0.,
             edge: None,
+            pending_keys: [false; 3],
             touch: HashMap::new(),
             confirm: None,
             error: None,
@@ -589,6 +664,7 @@ impl Panel {
         self.running = false;
         self.acc = 0.;
         self.edge = None;
+        self.pending_keys = [false; 3];
         self.walk = None;
         self.flight = None;
         self.touch.clear()
@@ -639,21 +715,46 @@ impl Panel {
         self.error = None;
         Ok(())
     }
+    // 只有主动改变移动方式才抢占点跳。空中攻击沿用原路线，不能因松开合成跳跃键而截短飞行。
+    fn steer(&self, p: Pad) -> bool {
+        let takes_motion = p.axis != [0; 2]
+            || p.other != [0; 2]
+            || p.press.is_some_and(|n| n != 2)
+            || p.held[0]
+            || p.held[1]
+            || p.held[3];
+        takes_motion
+            || ((p.press == Some(2) || p.held[2])
+                && !matches!(self.session.active().0,gameplay::Rules::Platform(r) if r.combat.is_some()))
+    }
     // AI 回合和空转帧不算用户试玩，拒绝只靠流逝时间解锁采用。
     fn input_step(&mut self, p: Pad) -> Result<()> {
         let manual =
             p.press.is_some() || p.held.iter().any(|v| *v) || p.axis != [0; 2] || p.other != [0; 2];
         let available = !self.session.turn_based() || !self.session.commands().is_empty();
-        let jump = Flight::next(&mut self.flight, &self.session, manual);
+        let steer = self.steer(p);
+        let jump = Flight::next(&mut self.flight, &self.session, steer).map(|mut planned| {
+            planned.held[2] = p.press == Some(2) || p.held[2];
+            planned
+        });
         let pos = |session: &Session, walk: &Option<Walk>| match (session.active().1, walk) {
             (gameplay::Frame::Arena(v), Some(w)) => Some(w.from(v)),
             _ => None,
         };
         let before = pos(&self.session, &self.walk);
         let scene = self.session.scene_index();
+        let deaths = |session: &Session| match session.active().1 {
+            gameplay::Frame::Platform(s) if s.battle.is_some() => Some(s.failures),
+            _ => None,
+        };
+        let prior_deaths = deaths(&self.session);
         let was_retry = self.session.retry_scene();
         let changed = Walk::control(&mut self.walk, &mut self.session, jump.unwrap_or(p))?;
-        if changed && (scene != self.session.scene_index() || was_retry) {
+        if changed
+            && (scene != self.session.scene_index()
+                || was_retry
+                || deaths(&self.session) != prior_deaths)
+        {
             // 转场后先画一帧新场景。旧的补步、自动寻路、选区和双人触点均在此结束。
             self.pause();
             self.selection = None;
@@ -677,6 +778,9 @@ impl Panel {
     fn advance(&mut self, pad: Pad) {
         let dt = self.clock.elapsed().as_secs_f32();
         self.clock = Instant::now();
+        self.advance_by(pad, dt)
+    }
+    fn advance_by(&mut self, pad: Pad, dt: f32) {
         if !self.running {
             return;
         }
@@ -710,8 +814,13 @@ impl Panel {
             if pad.axis != [0; 2] {
                 self.walk = None;
             }
-            if pad.axis != [0; 2] || pad.press.is_some() || pad.held.iter().any(|x| *x) {
+            if self.steer(pad) {
                 self.flight = None;
+            }
+            if matches!(self.session.active().1, gameplay::Frame::Platform(_)) && !self.boundary() {
+                for (i, latched) in self.pending_keys.iter_mut().enumerate() {
+                    *latched |= pad.held[i] || pad.press == Some(i);
+                }
             }
             if let Some(i) = pad.press {
                 self.edge = Some(i)
@@ -719,13 +828,20 @@ impl Panel {
             self.acc = (self.acc + dt).min(0.1);
             while self.acc >= 1. / 60. {
                 self.acc -= 1. / 60.;
-                let p = Pad {
+                let mut p = Pad {
                     press: self.edge.take(),
                     ..pad
                 };
+                for (held, latched) in p.held.iter_mut().zip(&mut self.pending_keys) {
+                    *held |= std::mem::take(latched)
+                }
                 if let Err(e) = self.input_step(p) {
                     self.error = Some(e);
                     self.pause();
+                    break;
+                }
+                // 刚到出口不能把本帧剩下的按键解释为下一幕的前进。
+                if !self.running || self.boundary() || self.session.verdict().is_some() {
                     break;
                 }
             }
@@ -864,6 +980,10 @@ impl Panel {
                 Rules::Duel(r) => format!("HP {} · {}s", r.hp, r.round_ticks / 60),
                 Rules::Arena(r) => format!("HP {} · ATK {}", r.actors[0].hp, r.actors[0].power),
                 Rules::Sports(r) => format!("{}s", r.ticks / 60),
+                Rules::Platform(r) if r.combat.is_some() => {
+                    let c = r.combat.as_ref().unwrap();
+                    format!("ATK {}  ·  {} + {} F", c.damage, c.windup, c.active_ticks)
+                }
                 Rules::Platform(r) if level.genre == 5 && r.blocks.len() >= 2 => {
                     let a = &r.blocks[0];
                     let b = &r.blocks[1];

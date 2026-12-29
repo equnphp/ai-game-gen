@@ -28,6 +28,7 @@ fn level(target: Block) -> Rules {
         pickups: 0,
         pendulums: 0,
         respawn_index: 0,
+        combat: None,
         blocks: vec![start, target],
     }
 }
@@ -157,6 +158,7 @@ fn moving_platform_uses_its_landing_frame() {
                 stick: [0; 2],
                 jump: false,
                 drop: false,
+                strike: false,
             },
         )
         .unwrap();
@@ -190,6 +192,7 @@ fn bounded_wait_replays_idle_frames_on_moving_support_before_jump() {
                     stick: [1000, 0],
                     jump: false,
                     drop: false,
+                    strike: false,
                 },
             )
             .unwrap();
@@ -228,6 +231,7 @@ fn rejects_same_unknown_airborne_and_still_held() {
         stick: [0; 2],
         jump: true,
         drop: false,
+        strike: false,
     };
     s.apply(&r, &held).unwrap();
     assert!(s.support.is_none());
@@ -241,6 +245,7 @@ fn rejects_same_unknown_airborne_and_still_held() {
                 stick: [0; 2],
                 jump: false,
                 drop: false,
+                strike: false,
             },
         )
         .unwrap();

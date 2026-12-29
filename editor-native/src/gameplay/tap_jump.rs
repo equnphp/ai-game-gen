@@ -37,6 +37,7 @@ fn plan_with_wait(r: &Rules, s: &State, target: usize, allow_wait: bool) -> Opti
             stick: [0, 0],
             jump: false,
             drop: false,
+            strike: false,
         };
         budget -= 1;
         waiting.apply(r, &idle).ok()?;
@@ -122,6 +123,7 @@ fn jump_from(
                 stick: [dx, dz].map(|x| (x * gain).round() as i16),
                 jump: i == 0 || f.vertical > 0,
                 drop: false,
+                strike: false,
             };
             let old_velocity = f.vertical;
             f.apply(r, &a).ok()?;
@@ -275,6 +277,7 @@ mod pad_tests {
                             stick: [900, 0],
                             jump: i < 18,
                             drop: false,
+                            strike: false,
                         },
                     )
                     .unwrap();

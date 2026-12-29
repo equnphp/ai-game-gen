@@ -32,6 +32,8 @@ pub struct Block {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat: Option<super::deck::Combat>,
     pub spawn: P,
     pub radius: i32,
     pub height: i32,
@@ -58,9 +60,14 @@ pub struct Action {
     pub stick: [i16; 2],
     pub jump: bool,
     pub drop: bool,
+    // 关闭时保持旧回放的指令字节和链摘要。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strike: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct State {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battle: Option<super::deck::Battle>,
     pub tick: u32,
     pub foot: P,
     pub vertical: i32,
@@ -181,6 +188,9 @@ impl Rules {
                 return Err(BAD);
             }
         }
+        if self.combat.as_ref().is_some_and(|c| !c.valid(self)) {
+            return Err(BAD);
+        }
         Ok(())
     }
 }
@@ -188,6 +198,7 @@ impl State {
     pub(super) fn start(r: &Rules) -> Result<Self> {
         r.validate()?;
         let mut s = Self {
+            battle: r.combat.as_ref().map(|c| super::deck::Battle::start(c, r)),
             tick: 0,
             foot: r.spawn,
             vertical: 0,
@@ -230,6 +241,10 @@ impl State {
         Ok(s)
     }
     fn restore(&mut self, r: &Rules) -> Result<()> {
+        if let (Some(b), Some(c)) = (&mut self.battle, &r.combat) {
+            b.reset(c);
+            self.facing = 1;
+        }
         self.moving = false;
         self.stick = [0; 2];
         self.failures = self.failures.checked_add(1).ok_or(BAD)?;
@@ -309,7 +324,9 @@ impl State {
         self.air_used = false;
         match r.blocks[i].kind {
             // 历史关卡继续按接触点恢复。带中途旗时不能让终点覆盖尚未收齐信件的重生位置。
-            Kind::Checkpoint if r.respawn_index == 0 => self.checkpoint = self.foot,
+            Kind::Checkpoint if r.respawn_index == 0 && r.combat.is_none() => {
+                self.checkpoint = self.foot
+            }
             Kind::DoubleJump => self.double = true,
             Kind::Stomp => {
                 self.stomped.insert(i);
@@ -371,10 +388,20 @@ impl State {
         if input.stick.iter().any(|n| n.unsigned_abs() > 1000)
             || !r.depth && input.stick[1] != 0
             || input.jump && input.drop
+            || input.strike && r.combat.is_none()
         {
             return Err("PLATFORM_INPUT");
         }
         self.tick = self.tick.checked_add(1).ok_or(BAD)?;
+        let stunned = self.battle.as_ref().is_some_and(|b| b.stun != 0);
+        let push = self.battle.as_ref().map_or(0, |b| b.displacement());
+        let locked = Action {
+            stick: [0, 0],
+            jump: false,
+            drop: false,
+            strike: false,
+        };
+        let input = if stunned { &locked } else { input };
         if input.drop
             && self
                 .support
@@ -410,7 +437,7 @@ impl State {
         let v = input.stick.map(f64::from);
         let factor = f64::from(r.speed) / v[0].hypot(v[1]).max(1000.);
         self.vertical = (self.vertical - r.gravity).max(-3000);
-        if !self.horizontal(r, 0, carry[0] + (v[0] * factor).round() as i32)
+        if !self.horizontal(r, 0, carry[0] + push + (v[0] * factor).round() as i32)
             || !self.horizontal(r, 2, carry[2] + (v[1] * factor).round() as i32)
             || !self.vertical(r, if self.support.is_some() { carry[1] } else { 0 })
         {
@@ -437,6 +464,29 @@ impl State {
         if swing::hit(r, start, self.foot, self.tick) {
             return self.restore(r);
         }
+        if let (Some(mut b), Some(c)) = (self.battle.take(), &r.combat) {
+            if input.stick[0] != 0 {
+                self.facing = input.stick[0].signum() as i8;
+            }
+            let hurt = b.step(r, c, self, input.strike);
+            let dead = b.hp == 0;
+            if b.swing != 0 {
+                self.facing = b.direction;
+            }
+            self.battle = Some(b);
+            if dead {
+                return self.restore(r);
+            }
+            if hurt {
+                // 本步落地受击不激活新旗。下一步从当前真实脚点施加冲量并照常扫掠墙体。
+                self.support = None;
+                self.vertical = 54;
+                self.buffer = 0;
+                self.grace = 0;
+                self.moving = false;
+                return Ok(());
+            }
+        }
         if let Some(i) = self.support {
             // 落地且通过本步所有伤害判定才点亮旗帜，复位点固定在平台中央，走到边缘不改写它。
             if i != 0 && i == usize::from(r.respawn_index) {
@@ -456,7 +506,7 @@ impl State {
         // 站在移动台上不做踏步，被墙挡住也不累加步幅。
         let dx = self.foot[0] - start[0] - carry[0];
         let dz = self.foot[2] - start[2] - carry[2];
-        if input.stick[0] != 0 {
+        if input.stick[0] != 0 && r.combat.is_none() {
             self.facing = input.stick[0].signum() as i8;
         }
         self.moving = self.support.is_some() && input.stick != [0; 2] && (dx != 0 || dz != 0);
@@ -475,6 +525,7 @@ mod moving_contact_tests {
         stick: [0; 2],
         jump: false,
         drop: false,
+        strike: false,
     };
 
     fn solid(min: P, max: P) -> Block {
@@ -496,6 +547,7 @@ mod moving_contact_tests {
             pickups: 0,
             pendulums: 0,
             respawn_index: 0,
+            combat: None,
             depth,
             jump: 160,
             speed: 200,

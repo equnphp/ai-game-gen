@@ -107,6 +107,7 @@ impl Session {
         }
         let (r, f) = self.active();
         match f {
+            Frame::Platform(s) if s.battle.is_some() => vec!["跳跃", "下落", "攻击"],
             Frame::Platform(_) => vec!["跳跃", "下落"],
             Frame::Arena(_) => vec!["射击"],
             Frame::Campaign(_) | Frame::Tactics(_) => {
@@ -121,6 +122,19 @@ impl Session {
     pub fn readout_in(&self, i: usize) -> String {
         let (r, f) = self.active();
         match (r, f) {
+            (Rules::Platform(r), Frame::Platform(s)) if s.battle.is_some() => {
+                let b = s.battle.as_ref().unwrap();
+                format!(
+                    "{}/{}  HP {}  {} {}/{}  ×{}",
+                    s.support.unwrap_or(s.last_support) + 1,
+                    r.blocks.len(),
+                    b.hp,
+                    super::control_copy::label("击倒", i),
+                    b.defeated(),
+                    b.enemies.len(),
+                    s.failures
+                )
+            }
             (Rules::Platform(r), Frame::Platform(s)) => format!(
                 "{} / {}    × {}   {}{}",
                 s.support.unwrap_or(s.last_support) + 1,
@@ -191,7 +205,9 @@ impl Session {
                     Some(Action::Platform(platform::Action {
                         stick: [p.axis[0], if r.depth { p.axis[1] } else { 0 }],
                         jump: held(0),
-                        drop: held(1),
+                        // 多指同帧跳跃优先于下穿，攻击可以和跳跃同时进行。
+                        drop: held(1) && !held(0),
+                        strike: r.combat.is_some() && held(2),
                     }))
                 }
                 (Rules::Arena(r), Frame::Arena(s)) => Some(Action::Arena(arena::Action {

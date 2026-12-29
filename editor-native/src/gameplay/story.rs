@@ -38,6 +38,7 @@ pub enum Goal {
     ArenaClear,
     ArenaWin(u8),
     OnPlatform(u16),
+    ClearPlatform(u16),
     WithPickups { platform: u16, count: u16 },
     HasDoubleJump,
     MatchWin(u8),
@@ -92,6 +93,9 @@ impl Goal {
             (Self::WithPickups { platform: n, count }, Platform(p)) => {
                 *count > 0 && *count == p.pickups && Self::OnPlatform(*n).accepts(r)
             }
+            (Self::ClearPlatform(n), Platform(p)) => {
+                p.combat.is_some() && Self::OnPlatform(*n).accepts(r)
+            }
             (Self::OnPlatform(n), Platform(p)) => p
                 .blocks
                 .get(*n as usize)
@@ -120,6 +124,12 @@ impl Goal {
             (Self::ArenaWin(team), Frame::Arena(a)) => a.score_winner == Some(*team),
             (Self::WithPickups { platform: n, count }, Frame::Platform(p)) => {
                 p.support == Some(usize::from(*n)) && p.collected.len() == usize::from(*count)
+            }
+            (Self::ClearPlatform(n), Frame::Platform(p)) => {
+                p.support == Some(usize::from(*n))
+                    && p.battle
+                        .as_ref()
+                        .is_some_and(|b| b.defeated() == b.enemies.len())
             }
             (Self::OnPlatform(n), Frame::Platform(p)) => p.support == Some(*n as usize),
             (Self::HasDoubleJump, Frame::Platform(p)) => p.double,

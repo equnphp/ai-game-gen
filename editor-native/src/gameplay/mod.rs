@@ -18,6 +18,12 @@ mod controls;
 mod course_tests;
 #[cfg(test)]
 mod course_tuning_tests;
+pub(crate) mod deck;
+#[cfg(test)]
+mod deck_config_tests;
+#[cfg(test)]
+mod deck_flow_tests;
+pub(crate) mod deck_guard;
 mod drive;
 #[cfg(test)]
 mod platform_challenge_tests;

@@ -89,6 +89,7 @@ mod tests {
                 stick: [0, 0],
                 jump: false,
                 drop: false,
+                strike: false,
             };
             for phase in 0..144 {
                 let mut reckless = start.clone();
