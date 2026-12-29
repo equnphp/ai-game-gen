@@ -48,6 +48,9 @@ pub struct Rules {
     pub pickups: u16,
     #[serde(default, skip_serializing_if = "zero")]
     pub pendulums: u16,
+    // 0 保留历史检查点含义。中途旗须位于非首尾、静止且能容纳角色的台面。
+    #[serde(default, skip_serializing_if = "zero")]
+    pub respawn_index: u16,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +152,21 @@ impl Rules {
             || self.spawn.iter().any(|n| n.unsigned_abs() > 5_000_000)
         {
             return Err(BAD);
+        }
+        if self.respawn_index != 0 {
+            let i = usize::from(self.respawn_index);
+            if i + 1 >= self.blocks.len() {
+                return Err(BAD);
+            }
+            let b = &self.blocks[i];
+            if b.kind != Kind::Checkpoint
+                || b.max[1] <= self.kill_y
+                || [0, 2]
+                    .into_iter()
+                    .any(|a| i64::from(b.max[a]) - i64::from(b.min[a]) < i64::from(self.radius) * 2)
+            {
+                return Err(BAD);
+            }
         }
         for b in &self.blocks {
             if (0..3).any(|i| {
@@ -290,7 +308,8 @@ impl State {
         self.grace = r.grace;
         self.air_used = false;
         match r.blocks[i].kind {
-            Kind::Checkpoint => self.checkpoint = self.foot,
+            // 历史关卡继续按接触点恢复。带中途旗时不能让终点覆盖尚未收齐信件的重生位置。
+            Kind::Checkpoint if r.respawn_index == 0 => self.checkpoint = self.foot,
             Kind::DoubleJump => self.double = true,
             Kind::Stomp => {
                 self.stomped.insert(i);
@@ -419,6 +438,15 @@ impl State {
             return self.restore(r);
         }
         if let Some(i) = self.support {
+            // 落地且通过本步所有伤害判定才点亮旗帜，复位点固定在平台中央，走到边缘不改写它。
+            if i != 0 && i == usize::from(r.respawn_index) {
+                let b = &r.blocks[i];
+                self.checkpoint = [
+                    (b.min[0] + b.max[0]) / 2,
+                    b.max[1],
+                    (b.min[2] + b.max[2]) / 2,
+                ];
+            }
             // 信件属于台面。确认安全着陆才领取，回到检查点不重复计数。
             if i > 0 && i <= usize::from(r.pickups) {
                 self.collected.insert(i);
@@ -467,6 +495,7 @@ mod moving_contact_tests {
             kill_y: -1000,
             pickups: 0,
             pendulums: 0,
+            respawn_index: 0,
             depth,
             jump: 160,
             speed: 200,

@@ -786,7 +786,13 @@ pub(super) fn draw(
                     nearest = d;
                     pick = Some(Pick::Ledge(p.id as usize));
                 }
-                c.ledge(b, p.world)
+                let flag = if r.respawn_index != 0 && p.id as usize == usize::from(r.respawn_index)
+                {
+                    Some(matches!(f,Frame::Platform(v) if v.checkpoint!=r.spawn))
+                } else {
+                    None
+                };
+                c.ledge(b, p.world, flag)
             }
             (ObjectKind::Part, Rules::Assembly(r)) => {
                 if let Some(part) = r.parts.iter().find(|v| v.id == p.id) {

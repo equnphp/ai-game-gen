@@ -109,6 +109,7 @@ mod tests {
             kill_y: -1000,
             pickups: 0,
             pendulums: 0,
+            respawn_index: 0,
             depth: true,
             jump: 160,
             speed: 200,

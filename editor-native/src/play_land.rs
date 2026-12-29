@@ -125,7 +125,7 @@ impl Cam {
         }
         (nearest <= 15.).then_some(nearest)
     }
-    pub(super) fn ledge(&self, b: &Block, origin: P) {
+    pub(super) fn ledge(&self, b: &Block, origin: P, midway: Option<bool>) {
         let [x, y, z] = origin;
         let [w, h, d]: P = std::array::from_fn(|i| (b.max[i] - b.min[i]) as f64);
         let top = y + h;
@@ -135,6 +135,7 @@ impl Cam {
             Kind::Stomp => RED,
             Kind::DoubleJump => rgb(233, 162, 45),
             Kind::Spring => CYAN,
+            Kind::Checkpoint if midway == Some(false) => rgb(57, 116, 171),
             Kind::Checkpoint => rgb(25, 155, 126),
             _ if b.half > 0 => rgb(91, 107, 164),
             _ => PINE,
@@ -167,6 +168,48 @@ impl Cam {
         }
         let marker = self.point([x + w * 0.5, top, z + d * 0.5]);
         match b.kind {
+            Kind::Checkpoint if midway.is_some() => {
+                // 中途旗靠近台边，双尾形区别于终点三角旗；触发后升旗，同时显示勾号。
+                let lit = midway == Some(true);
+                let x = x + w * 0.16;
+                let foot = self.point([x, top, z + d * 0.5]);
+                let pole = self.point([x, top + if lit { 1100. } else { 760. }, z + d * 0.5]);
+                self.p.line_segment([foot, pole], Stroke::new(2.4, STONE));
+                let cloth = if lit { PINE } else { rgb(42, 99, 163) };
+                poly(
+                    &self.p,
+                    &[
+                        pole,
+                        pole + vec2(18., 0.),
+                        pole + vec2(13., 6.),
+                        pole + vec2(0., 6.),
+                    ],
+                    cloth,
+                );
+                poly(
+                    &self.p,
+                    &[
+                        pole + vec2(0., 6.),
+                        pole + vec2(13., 6.),
+                        pole + vec2(18., 12.),
+                        pole + vec2(0., 12.),
+                    ],
+                    cloth,
+                );
+                if lit {
+                    self.p.add(Shape::line(
+                        vec![
+                            pole + vec2(3., 6.),
+                            pole + vec2(6., 9.),
+                            pole + vec2(11., 3.),
+                        ],
+                        Stroke::new(1.8, WHITE),
+                    ));
+                } else {
+                    self.p
+                        .circle_stroke(pole + vec2(7., 6.), 3., Stroke::new(1.3, WHITE));
+                }
+            }
             Kind::Checkpoint => {
                 let pole = self.point([x + w * 0.5, top + 920., z + d * 0.5]);
                 self.p.line_segment([marker, pole], Stroke::new(2.2, STONE));

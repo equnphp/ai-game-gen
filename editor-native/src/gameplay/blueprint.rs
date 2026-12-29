@@ -7,14 +7,16 @@ type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "PLAY_SPEC_INVALID";
 // 第一版仅在原号回读时接受。新的发起一律使用当前版本的提示与摘要。
 pub const LEGACY: &str = "sha256:11cc86b05d35db58d9eb685deab0d3454fd64d3ec607be7841588e94034d0d39";
-pub const TASK: &str = r#"本轮只为原创可玩原型选参数。只返回一个 JSON 对象，例如 {"title":"云间走廊","genre":5,"view":"Side","seed":83,"difficulty":2,"length":4}。六个字段必填，可加parameters对象。不要解释或代码。title 只用中英文、数字或空格，1至24字符。genre 整数：1生活模拟，2物理探索，3城市驾驶，4动作平台，5跳跃闯关，6射击对战，7剧情射击，8队伍冒险，9生存探索，10双人合作，11即时冒险，12战棋，13篮球，14足球，15能力探索，16日历社交，17剧情战术，18格斗，19道具赛车。view 只能用 Side 横版、Top 俯视、Isometric 斜视或 Spatial 透视。seed 为0至65535整数，difficulty 难度1至5整数，length 规模2至6整数，生活模拟是订单件数，跳跃为中间台数，射击为守卫数，冒险为章节数。数量以用户明确要求为准。若提供当前设置则原样保留未要求修改的值。parameters按需填写整数，只能用对应类型的字段：1每件分钟batchMinutes 5至80；2体力stamina 40至300；3或19极速topSpeed 200至600；4或5或15跳跃缓冲帧jumpBuffer 1至12；仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；6或7或9或10或11玩家health 10至500、damage 1至200、cooldown 3至120帧、敌人enemyHealth 1至500和enemyDamage 1至80，其中6获胜分winScore 1至30，其余占点帧holdTicks 1至180；8或12或16或17我方teamHealth 10至300、teamDamage 1至100；13或14或18时长seconds 10至300，18双方health 10至500。多关时第一关写在顶层，后续关卡放顶层chapters数组，每项用同样六字段和可选parameters，不可嵌套。单关省略chapters。调整时完整返回所有关卡，禁止漏关。仅类型5可按要求设parameters.pickups（收集信件数量）、pendulums（摆锤数量），均为0至length+1整数。"#;
+pub const TASK: &str = r#"本轮只为原创可玩原型选参数。只返回一个 JSON 对象，例如 {"title":"云间走廊","genre":5,"view":"Side","seed":83,"difficulty":2,"length":4}。六个字段必填，可加parameters对象。不要解释或代码。title 只用中英文、数字或空格，1至24字符。genre 整数：1生活模拟，2物理探索，3城市驾驶，4动作平台，5跳跃闯关，6射击对战，7剧情射击，8队伍冒险，9生存探索，10双人合作，11即时冒险，12战棋，13篮球，14足球，15能力探索，16日历社交，17剧情战术，18格斗，19道具赛车。view 只能用 Side 横版、Top 俯视、Isometric 斜视或 Spatial 透视。seed 为0至65535整数，difficulty 难度1至5整数，length 规模2至6整数，生活模拟是订单件数，跳跃为中间台数，射击为守卫数，冒险为章节数。数量以用户明确要求为准。若提供当前设置则原样保留未要求修改的值。parameters按需填写整数，只能用对应类型的字段：1每件分钟batchMinutes 5至80；2体力stamina 40至300；3或19极速topSpeed 200至600；4或5或15跳跃缓冲帧jumpBuffer 1至12；仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；6或7或9或10或11玩家health 10至500、damage 1至200、cooldown 3至120帧、敌人enemyHealth 1至500和enemyDamage 1至80，其中6获胜分winScore 1至30，其余占点帧holdTicks 1至180；8或12或16或17我方teamHealth 10至300、teamDamage 1至100；13或14或18时长seconds 10至300，18双方health 10至500。多关时第一关写在顶层，后续关卡放顶层chapters数组，每项用同样六字段和可选parameters，不可嵌套。单关省略chapters。调整时完整返回所有关卡，禁止漏关。仅类型5可按要求设parameters.pickups（收集信件数量）、pendulums（摆锤数量），均为0至length+1整数。仅类型5可设parameters.jumpSpeed起跳初速170至210毫米/步（默认186）、checkpoint中途复活旗0至length（1为第一块中间台，0为关闭）。"#;
 pub fn schema() -> String {
     format!(
         "sha256:{:x}",
-        Sha256::digest(format!("gg-play-spec/4\n{TASK}"))
+        Sha256::digest(format!("gg-play-spec/5\n{TASK}"))
     )
 }
 // 只在核对历史任务时识别过去的确切摘要。每次新发起仍绑定当前完整的 TASK。
+const BEFORE_TUNING: &str =
+    "sha256:2afcc63a8476a8efd8d357ade9c2b1a7eac5f922d7f14ccb6006779974f96082";
 const BEFORE_HAZARDS: &str =
     "sha256:9b1085cd140185607916589fcc475136adbaf3537a45af036d1ddf546e13f7f1";
 const BEFORE_CHAPTERS: &str =
@@ -27,6 +29,7 @@ pub(crate) enum ReceiptSchema {
     Tunable,
     Single,
     Chapters,
+    Hazards,
     Current,
 }
 impl ReceiptSchema {
@@ -36,6 +39,7 @@ impl ReceiptSchema {
             BEFORE_DEPTH => Some(Self::Tunable),
             BEFORE_CHAPTERS => Some(Self::Single),
             BEFORE_HAZARDS => Some(Self::Chapters),
+            BEFORE_TUNING => Some(Self::Hazards),
             _ if hash == schema() => Some(Self::Current),
             _ => None,
         }
@@ -131,14 +135,19 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
         // 拒绝跨版本字段，即使值为 null 也不能从新版反向扩充旧回执。
         let obj: serde_json::Value = serde_json::from_str(raw).map_err(|_| BAD)?;
         let extra = |v: &serde_json::Value| {
-            v.get("parameters")
-                .is_some_and(|p| p.get("pickups").is_some() || p.get("pendulums").is_some())
+            v.get("parameters").is_some_and(|p| {
+                p.get("jumpSpeed").is_some()
+                    || p.get("checkpoint").is_some()
+                    || revision != ReceiptSchema::Hazards
+                        && (p.get("pickups").is_some() || p.get("pendulums").is_some())
+            })
         };
         if extra(&obj)
             || obj["chapters"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(extra))
-            || (revision != ReceiptSchema::Chapters && obj.get("chapters").is_some())
+            || (!matches!(revision, ReceiptSchema::Chapters | ReceiptSchema::Hazards)
+                && obj.get("chapters").is_some())
             || obj.get("parameters").is_some_and(|p| {
                 revision == ReceiptSchema::Original
                     || revision == ReceiptSchema::Tunable
@@ -170,6 +179,13 @@ impl Spec {
             return Err(BAD);
         }
         self.parameters.check(self.genre)?;
+        if self
+            .parameters
+            .checkpoint
+            .is_some_and(|p| p > u16::from(self.length))
+        {
+            return Err(BAD);
+        }
         if self
             .parameters
             .pickups
@@ -263,6 +279,7 @@ impl Spec {
 fn course(s: &Spec, view: View) -> Result<Rules> {
     use platform::{Block, Kind::*};
     let end = usize::from(s.length) + 1;
+    let respawn_index = s.parameters.checkpoint.unwrap_or_default();
     let mut blocks = vec![];
     let mut x = 0;
     let gap = s
@@ -278,7 +295,7 @@ fn course(s: &Spec, view: View) -> Result<Rules> {
         };
         let kind = if i == 0 {
             Solid
-        } else if i == end {
+        } else if i == end || i == usize::from(respawn_index) {
             Checkpoint
         } else if i == 1 && s.genre == 15 {
             DoubleJump
@@ -289,7 +306,7 @@ fn course(s: &Spec, view: View) -> Result<Rules> {
         } else {
             Solid
         };
-        let moving = i > 1 && i % 2 == 0 && i < end && kind != Stomp;
+        let moving = i > 1 && i % 2 == 0 && i < end && !matches!(kind, Stomp | Checkpoint);
         // 踩踏后只移除上层。反弹落回原地或失足复位后，仍有静态底座可供再次起跳。
         if kind == Stomp {
             blocks.push(Block {
@@ -330,7 +347,8 @@ fn course(s: &Spec, view: View) -> Result<Rules> {
             pickups: s.parameters.pickups.unwrap_or_default(),
             pendulums: s.parameters.pendulums.unwrap_or_default(),
             depth: view != View::Side,
-            jump: 186,
+            respawn_index,
+            jump: i32::from(s.parameters.jump_speed.unwrap_or(186)),
             speed: 105,
             gravity: 10,
             grace: 5,
@@ -453,6 +471,17 @@ mod tests {
     use super::*;
     #[test]
     fn only_exact_versions_can_read_their_own_fields() {
+        let v4 = TASK
+            .split_once("仅类型5可设parameters.jumpSpeed")
+            .unwrap()
+            .0;
+        assert_eq!(
+            BEFORE_TUNING,
+            format!(
+                "sha256:{:x}",
+                Sha256::digest(format!("gg-play-spec/4\n{v4}"))
+            )
+        );
         let v3 = TASK.split_once("仅类型5可按要求设").unwrap().0;
         assert_eq!(
             BEFORE_HAZARDS,
@@ -493,6 +522,21 @@ mod tests {
             plain.strip_suffix('}').unwrap()
         );
         assert!(parse_receipt(&multiple, current).is_ok());
+        let v4 = ReceiptSchema::identify(BEFORE_TUNING).unwrap();
+        assert_eq!(v4, ReceiptSchema::Hazards);
+        assert!(parse_receipt(&multiple, v4).is_ok());
+        for param in [
+            r#""jumpSpeed":186"#,
+            r#""checkpoint":2"#,
+            r#""checkpoint":null"#,
+        ] {
+            let new = tuned.replace(r#""jumpBuffer":6"#, param);
+            let nested = multiple.replace(&format!("[{plain}]"), &format!("[{new}]"));
+            for body in [new, nested] {
+                assert!(parse_receipt(&body, current).is_ok());
+                assert!(parse_receipt(&body, v4).is_err());
+            }
+        }
         let v3 = ReceiptSchema::identify(BEFORE_HAZARDS).unwrap();
         assert!(parse_receipt(&multiple, v3).is_ok());
         for key in ["pickups", "pendulums"] {
@@ -502,6 +546,7 @@ mod tests {
             assert!(parse_receipt(&nested, current).is_ok());
             assert!(parse_receipt(&new, v3).is_err());
             assert!(parse_receipt(&nested, v3).is_err());
+            assert!(parse_receipt(&nested, v4).is_ok());
         }
         for rev in [six, old, single] {
             assert!(parse_receipt(&multiple, rev).is_err());

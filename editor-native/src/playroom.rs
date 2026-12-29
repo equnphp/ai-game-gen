@@ -109,6 +109,7 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
                 }
             }
             named!(
+                checkpoint=>["中途复活旗","复活点","复活旗","检查点","中途检查点"],jump_speed=>["跳跃速度","起跳初速","初速","起跳速度","跳跃初速"],
                 pickups=>["信件","收集数","收集品","收集信件"],pendulums=>["摆锤","摆动障碍"],
                 damage=>["伤害","玩家伤害","攻击力"],health=>["血量","生命值","玩家生命","玩家血量"],
                 enemy_health=>["敌人血量","敌方血量","敌人生命"],enemy_damage=>["敌人伤害","敌方伤害"],

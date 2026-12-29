@@ -19,6 +19,7 @@ fn track() -> platform::Rules {
         kill_y: -2500,
         pickups: 0,
         pendulums: 0,
+        respawn_index: 0,
         depth: false,
         jump: 300,
         speed: 250,

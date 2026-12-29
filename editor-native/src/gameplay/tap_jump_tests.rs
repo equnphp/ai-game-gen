@@ -27,6 +27,7 @@ fn level(target: Block) -> Rules {
         buffer: 6,
         pickups: 0,
         pendulums: 0,
+        respawn_index: 0,
         blocks: vec![start, target],
     }
 }
@@ -83,6 +84,61 @@ fn depth_offset_requires_actual_z_movement() {
     let s = State::start(&r).unwrap();
     let end = replay(&r, &s, 1);
     assert!(end.foot[0] > s.foot[0] && end.foot[2] > s.foot[2]);
+}
+
+#[test]
+fn authored_jump_strength_gap_depth_and_static_checkpoints_replay() {
+    use crate::gameplay::{Rules as GameRules, blueprint::parse};
+    // 使用真实第 5 类平台生成规则，逐一将每个中间台替换为静态检查点。
+    for jump in [170, 180, 190, 200, 210] {
+        for gap in [350, 1000] {
+            for depth in [0, 900] {
+                for seed in [0, 1] {
+                    for checkpoint in 1..=4 {
+                        let spec = parse(&format!(
+                            r#"{{"title":"跳台","genre":5,"view":"Isometric","seed":{seed},"length":4,"difficulty":3,"parameters":{{"platformGap":{gap},"depthShift":{depth},"jumpSpeed":{jump},"checkpoint":{checkpoint}}}}}"#
+                        )).unwrap();
+                        let GameRules::Story(story) = spec.rules().unwrap() else {
+                            panic!("缺失跳台场景")
+                        };
+                        let GameRules::Platform(rules) = &story.scenes[0].rules else {
+                            panic!("缺失跳台规则")
+                        };
+                        assert_eq!(usize::from(rules.respawn_index), checkpoint);
+                        assert_eq!(rules.jump, jump);
+                        assert_eq!(rules.blocks[checkpoint].kind, Kind::Checkpoint);
+                        assert_eq!(rules.blocks[checkpoint].travel, [0; 3]);
+                        let mut state = State::start(&rules).unwrap();
+                        for target in 1..rules.blocks.len() {
+                            let actions = plan(&rules, &state, target).unwrap_or_else(|| {
+                                panic!("无路径: jump={jump}, gap={gap}, depth={depth}, seed={seed}, checkpoint={checkpoint}, target={target}")
+                            });
+                            assert!((1..=96).contains(&actions.len()));
+                            let prior_failures = state.failures;
+                            let prior_stomped = state.stomped.clone();
+                            for action in &actions {
+                                state.apply(&rules, action).unwrap();
+                                assert_eq!(state.failures, prior_failures);
+                                assert_eq!(state.stomped, prior_stomped);
+                            }
+                            assert_eq!(state.support, Some(target));
+                            if target == checkpoint {
+                                let b = &rules.blocks[target];
+                                assert_eq!(
+                                    state.checkpoint,
+                                    [
+                                        (b.min[0] + b.max[0]) / 2,
+                                        b.max[1],
+                                        (b.min[2] + b.max[2]) / 2
+                                    ]
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

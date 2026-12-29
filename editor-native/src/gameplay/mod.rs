@@ -16,6 +16,8 @@ pub mod control_copy;
 mod controls;
 #[cfg(test)]
 mod course_tests;
+#[cfg(test)]
+mod course_tuning_tests;
 mod drive;
 #[cfg(test)]
 mod platform_challenge_tests;

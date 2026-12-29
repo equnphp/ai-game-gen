@@ -619,6 +619,41 @@ mod tests {
             .1
     }
 
+    // 宿主决定工具栏、边距和触控尺寸；Android 平板不会因为横屏变成桌面宿主。
+    #[cfg(target_os = "android")]
+    fn android_form(width: f32, height: f32) -> (egui::Rect, egui::Rect) {
+        let (rects, intent) = render(egui::vec2(width, height), None);
+        assert_eq!(intent, None);
+        assert!(rects.iter().all(|(key, _)| *key != "bar"));
+        let form = rect(&rects, "panel.form");
+        assert!((form.left() - 8.).abs() < 0.6 && (form.top() - 8.).abs() < 0.6, "{form:?}");
+        for name in ["button.blank", "button.templates"] {
+            let button = rect(&rects, name);
+            assert!((button.height() - 44.).abs() < 0.6, "{name} {button:?}");
+        }
+        assert!((rect(&rects, "field.name").height() - 36.).abs() < 0.6);
+        (form, rect(&rects, "panel.continue"))
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_wide_layout_keeps_touch_controls_and_two_columns() {
+        let (form, more) = android_form(1440., 960.);
+        let inner = 1440. - 16. - 14.;
+        assert!((form.width() - inner * 0.6).abs() < 0.6, "{form:?}");
+        assert!((more.left() - form.right() - 14.).abs() < 0.6);
+        assert!((more.width() - inner * 0.4).abs() < 0.6, "{more:?}");
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_phone_layout_stacks_panels_with_mobile_insets() {
+        let (form, more) = android_form(390., 844.);
+        assert!((form.width() - (390. - 16.)).abs() < 0.6);
+        assert!(more.top() >= form.bottom(), "{form:?} {more:?}");
+    }
+
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn desktop_layout_follows_the_design_grid() {
         // 设计稿桌面画幅 1440×960：工作区栏 74 px，内边距 17 px，两栏 1.35 : 0.9、栏间 14 px。
@@ -644,6 +679,7 @@ mod tests {
         assert!((rect(&rects, "button.templates").height() - 36.).abs() < 0.6, "模板按钮高度");
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn narrow_layout_stacks_and_reports_intent() {
         // 设计稿在 525 px 以下合并为单栏；桌面窄窗保留 17 px 内边距，卡片占满栏宽。
