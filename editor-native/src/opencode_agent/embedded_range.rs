@@ -60,7 +60,8 @@ pub(crate) fn check_prompt(text: &str) -> Result<(), String> {
     } else {
         1024
     };
-    if text.trim().is_empty()
+    if !crate::gameplay::blueprint::append::check(text)
+        || text.trim().is_empty()
         || actual.len() > limit
         || text.contains(['@', '\\', '\0'])
         || text.contains("://")
@@ -118,7 +119,9 @@ impl AndroidAgentHost {
             .check_turn_installation(&installation)
             .map_err(denied)?;
         let binding = &installation.installed.binding;
-        let schema = if crate::gameplay::blueprint::requested(text) {
+        let schema = if let Some(q) = crate::gameplay::blueprint::append::mode(text) {
+            crate::gameplay::blueprint::append::schema(q)
+        } else if crate::gameplay::blueprint::requested(text) {
             crate::gameplay::blueprint::schema()
         } else if text.starts_with(crate::project_dialogue::actor::PREFIX) {
             crate::project_dialogue::actor::schema()

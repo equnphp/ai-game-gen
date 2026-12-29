@@ -12,7 +12,9 @@ pub fn schema() -> String {
     digest(format!("fps/1\n{TASK}").as_bytes())
 }
 pub fn instructions(text: &str) -> &'static str {
-    if crate::gameplay::blueprint::requested(text) {
+    if let Some(quest) = crate::gameplay::blueprint::append::mode(text) {
+        crate::gameplay::blueprint::append::instructions(quest)
+    } else if crate::gameplay::blueprint::requested(text) {
         crate::gameplay::blueprint::TASK
     } else if text.starts_with(super::actor::PREFIX) {
         super::actor::TASK
@@ -174,6 +176,7 @@ pub fn preflight(projects: &Path, project: Uuid, message: &str) -> Result<()> {
         requested(message) && message.trim() == message && !message.chars().any(char::is_control),
         "DIALOGUE_PRIVATE",
     )?;
+    need(crate::gameplay::blueprint::append::check(message), "DIALOGUE_UNAVAILABLE")?;
     pair::safe(message)?;
     let prompt = format!("{message}。{}", instructions(message));
     need(prompt.len() <= 4096, "DIALOGUE_SIZE")?;

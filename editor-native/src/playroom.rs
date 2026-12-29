@@ -14,8 +14,7 @@ mod delta;
 mod field;
 type Result<T> = std::result::Result<T, &'static str>;
 const STALE: &str = "PLAY_SCOPE_CHANGED";
-const MARK: &str = "。试玩基线 v";
-const PRIOR: &str = "。当前设置为";
+use blueprint::append::{MARK, PRIOR};
 fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> String {
     // 暂不发送会将完整确认正文交还草稿。再次确认时重新绑定，避免旧配置无限嵌套。
     let clean = text
@@ -27,7 +26,10 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
     let settings = prior
         .map(|s| {
             // 单关的委托也要保留结构化原案，才能验证“只改奖励”没有顺带改地图和敌人。
-            if s.parameters.quest_xp.is_some() || quest_edit(clean).is_some() {
+            if s.parameters.quest_xp.is_some()
+                || quest_edit(clean).is_some()
+                || blueprint::append::mode(clean).is_some()
+            {
                 serde_json::to_string(s).expect("validated play spec")
             } else {
                 s.describe()
@@ -329,7 +331,7 @@ impl Editor {
             })
             .ok_or(STALE)?
             .to_owned();
-        let spec = blueprint::parse_receipt(answer, revision)?;
+        let spec = blueprint::append::resolve(user, answer, revision)?;
         if matches!(
             revision,
             blueprint::ReceiptSchema::Current
@@ -536,6 +538,50 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn append_is_bound_to_the_authorized_edit_and_exact_prior() {
+        use blueprint::{ReceiptSchema, append};
+        let original = blueprint::parse(
+            r#"{"title":"守门","genre":6,"view":"Top","difficulty":2,"length":2,"seed":8}"#,
+        )
+        .unwrap();
+        let letter = r#"{"chapter":{"title":"飞信","genre":5,"view":"Isometric","seed":7,"difficulty":1,"length":2,"parameters":{"pickups":1}},"quest":{"kills":1,"letters":1,"xp":200}}"#;
+        let fight = r#"{"chapter":{"title":"登顶","genre":4,"view":"Spatial","seed":9,"difficulty":1,"length":2,"parameters":{"guardCount":1,"damage":30}}}"#;
+        let first = bind_prompt("追加关卡并新增委托：收信", Some(&original), 3, "2D");
+        let revision = ReceiptSchema::identify(&append::schema(true)).unwrap();
+        assert!(blueprint::requested(&first) && append::check(&first));
+        assert_eq!(bind_prompt(&first, Some(&original), 3, "2D"), first);
+        assert!(append::resolve(&first, letter, ReceiptSchema::Current).is_err());
+        assert!(
+            blueprint::parse_receipt(&serde_json::to_string(&original).unwrap(), revision).is_err()
+        );
+        assert!(append::resolve(&first, letter, ReceiptSchema::Append(false)).is_err());
+        let two = append::resolve(&first, letter, revision).unwrap();
+        assert_eq!(two.chapters.len(), 1);
+        assert!(!append::check(&bind_prompt(&first, Some(&two), 3, "2D")));
+        let second = bind_prompt("追加关卡：登顶", Some(&two), 3, "2D");
+        let regular = ReceiptSchema::identify(&append::schema(false)).unwrap();
+        let result = append::resolve(&second, fight, regular).unwrap();
+        assert_eq!(result.chapters.len(), 2);
+        assert_eq!(result.chapters[0], two.chapters[0]);
+        assert_eq!(result.parameters.quest_xp, Some(200));
+        assert_eq!(result.chapters[1].parameters.damage, Some(30));
+        assert!(!append::check(&bind_prompt(
+            "追加关卡：登顶",
+            None,
+            0,
+            "2D"
+        )));
+        assert!(!append::check(&second.replace("基线 v3", "基线 v03")));
+        assert!(!append::check(
+            &second.replace("当前设置为{", "当前设置为 {")
+        ));
+        for (t, q) in [(&first, true), (&second, false)] {
+            let rules = crate::project_dialogue::production::instructions(t);
+            assert_eq!(rules, append::instructions(q));
+            assert!(t.len() + rules.len() + 3 <= 4096);
+        }
+    }
     #[test]
     fn quest_only_adjustments_cannot_rewrite_a_sibling_or_hide_an_unchanged_response() {
         let mut first = blueprint::parse(
