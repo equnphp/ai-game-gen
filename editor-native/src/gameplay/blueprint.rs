@@ -1,0 +1,331 @@
+//! 对话只选合法规则与参数。稳定的种子负责重建本地关卡，不执行模型下发的脚本。
+use super::{Game, Rules, View, arena, platform, story};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+type Result<T> = std::result::Result<T, &'static str>;
+const BAD: &str = "PLAY_SPEC_INVALID";
+// 第一版仅在原号回读时接受。新的发起一律使用当前版本的提示与摘要。
+pub const LEGACY: &str = "sha256:11cc86b05d35db58d9eb685deab0d3454fd64d3ec607be7841588e94034d0d39";
+pub const TASK: &str = r#"本轮只为原创可玩原型选参数。只返回一个 JSON 对象，例如 {"title":"云间走廊","genre":5,"view":"Side","seed":83,"difficulty":2,"length":4}。六个字段必填，可加parameters对象。不要解释或代码。title 只用中英文、数字或空格，1至24字符。genre 整数：1生活模拟，2物理探索，3城市驾驶，4动作平台，5跳跃闯关，6射击对战，7剧情射击，8队伍冒险，9生存探索，10双人合作，11即时冒险，12战棋，13篮球，14足球，15能力探索，16日历社交，17剧情战术，18格斗，19道具赛车。view 只能用 Side 横版、Top 俯视、Isometric 斜视或 Spatial 透视。seed 为0至65535整数，difficulty 难度1至5整数，length 规模2至6整数，生活模拟是订单件数，跳跃为中间台数，射击为守卫数，冒险为章节数。数量以用户明确要求为准。若提供当前设置则原样保留未要求修改的值。parameters按需填写整数，只能用对应类型的字段：1每件分钟batchMinutes 5至80；2体力stamina 40至300；3或19极速topSpeed 200至600；4或5或15跳跃缓冲帧jumpBuffer 1至12；6或7或9或10或11玩家health 10至500、damage 1至200、cooldown 3至120帧、敌人enemyHealth 1至500和enemyDamage 1至80，其中6获胜分winScore 1至30，其余占点帧holdTicks 1至180；8或12或16或17我方teamHealth 10至300、teamDamage 1至100；13或14或18时长seconds 10至300，18双方health 10至500。"#;
+pub fn schema() -> String {
+    format!(
+        "sha256:{:x}",
+        Sha256::digest(format!("gg-play-spec/2\n{TASK}"))
+    )
+}
+pub fn requested(text: &str) -> bool {
+    [
+        "制作玩法：",
+        "制作玩法:",
+        "生成玩法：",
+        "调整玩法：",
+        "修改玩法：",
+        "制作试玩：",
+        "PLAY:",
+    ]
+    .iter()
+    .any(|p| {
+        text.strip_prefix(p)
+            .is_some_and(|rest| !rest.trim().is_empty())
+    })
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub title: String,
+    pub genre: u8,
+    pub view: View,
+    pub seed: u16,
+    pub difficulty: u8,
+    pub length: u8,
+    // 旧版没有此字段，空值序列化仍使用原预像，保护已有存档。
+    #[serde(default, skip_serializing_if = "super::parameters::Parameters::empty")]
+    pub parameters: super::parameters::Parameters,
+}
+pub fn parse(input: &str) -> Result<Spec> {
+    if input.len() > 2048 {
+        return Err(BAD);
+    }
+    let raw = input.trim();
+    let raw = if let Some(body) = raw.strip_prefix("```") {
+        let body = body.strip_suffix("```").ok_or(BAD)?;
+        body.strip_prefix("json").unwrap_or(body).trim()
+    } else {
+        raw
+    };
+    let spec: Spec = serde_json::from_str(raw).map_err(|_| BAD)?;
+    spec.validate()?;
+    Ok(spec)
+}
+impl Spec {
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=19).contains(&self.genre)
+            || !(1..=5).contains(&self.difficulty)
+            || !(2..=6).contains(&self.length)
+            || self.title.trim() != self.title
+            || !(1..=24).contains(&self.title.chars().count())
+            || !self
+                .title
+                .chars()
+                .all(|c| c.is_alphanumeric() || " -·".contains(c))
+            || !self.title.chars().any(char::is_alphanumeric)
+        {
+            return Err(BAD);
+        }
+        self.parameters.check(self.genre)
+    }
+    // 给模型的上下文只包含这份可见配置。历史正文、存档、目录与标识均不进入发包。
+    pub fn describe(&self) -> String {
+        let mut summary = format!(
+            "{}，类型{}，视角{:?}，种子{}，难度{}，规模{}",
+            self.title, self.genre, self.view, self.seed, self.difficulty, self.length
+        );
+        if let Ok(serde_json::Value::Object(values)) = serde_json::to_value(&self.parameters) {
+            for (name, value) in values {
+                summary.push_str(&format!("，{name}={value}"))
+            }
+        }
+        summary
+    }
+    pub fn game(&self, project: Uuid, snapshot: Uuid) -> Result<Game> {
+        self.validate()?;
+        // 平台必须保留高度，平面活动必须保留纵深，避免同一屏幕点代表不同落脚点。
+        let side = matches!(self.genre, 2 | 4 | 5 | 15 | 18);
+        let view = match (side, self.view) {
+            (true, View::Top) => View::Side,
+            (false, View::Side) => View::Top,
+            (_, v) => v,
+        };
+        let mut rules = match self.genre {
+            1 | 8 | 12 | 16 | 17 => super::activities::build(self)?,
+            2 | 3 | 13 | 14 | 18 | 19 => super::arcade::build(self)?,
+            4 | 5 | 15 => course(self, view)?,
+            6 | 7 | 9 | 10 | 11 => arena_rules(self),
+            _ => return Err(BAD),
+        };
+        self.parameters.apply(&mut rules);
+        Ok(Game {
+            project,
+            snapshot,
+            view,
+            rules,
+        })
+    }
+}
+fn course(s: &Spec, view: View) -> Result<Rules> {
+    use platform::{Block, Kind::*};
+    let end = usize::from(s.length) + 1;
+    let mut blocks = vec![];
+    let mut x = 0;
+    for i in 0..=end {
+        let y = if i == 0 {
+            0
+        } else {
+            ((usize::from(s.seed) + i) % 3) as i32 * 190
+        };
+        let kind = if i == 0 {
+            Solid
+        } else if i == end {
+            Checkpoint
+        } else if i == 1 && s.genre == 15 {
+            DoubleJump
+        } else if i == 2 && s.genre == 4 {
+            Stomp
+        } else if i % 3 == 0 {
+            OneWay
+        } else {
+            Solid
+        };
+        let moving = i > 1 && i % 2 == 0 && i < end && kind != Stomp;
+        // 踩踏后只移除上层。反弹落回原地或失足复位后，仍有静态底座可供再次起跳。
+        if kind == Stomp {
+            blocks.push(Block {
+                min: [x, y - 480, 0],
+                max: [x + 2200, y - 180, 2600],
+                kind: Solid,
+                travel: [0; 3],
+                half: 0,
+            });
+        }
+        let thickness = if kind == Stomp { 180 } else { 480 };
+        blocks.push(Block {
+            min: [x, y - thickness, 0],
+            max: [x + 2200, y, 2600],
+            kind,
+            travel: if moving { [250, 150, 0] } else { [0; 3] },
+            half: if moving { 70 } else { 0 },
+        });
+        x += 2600 + i32::from(s.difficulty) * 130;
+        if i == 1 && s.genre == 15 {
+            // 最短净距 5180。普通跳含 5 步离台宽限、39 步飞行与两端半径最多 4920。
+            // 最长净距含移动台偏移 5950，在首次下落初段再次起跳可以越过。
+            x += 4650
+        }
+    }
+    // 同一列可以有多个碰撞体，出口必须使用末平台的实际数组下标。
+    let finish = (blocks.len() - 1) as u16;
+    let mut scenes = vec![story::Scene {
+        view,
+        rules: Rules::Platform(platform::Rules {
+            spawn: [600, 0, 1300],
+            radius: 150,
+            height: 550,
+            kill_y: -2400,
+            depth: view != View::Side,
+            jump: 186,
+            speed: 105,
+            gravity: 10,
+            grace: 5,
+            buffer: 6,
+            blocks,
+        }),
+        exits: vec![story::Exit {
+            goal: story::Goal::OnPlatform(finish),
+            to: (s.genre == 4).then_some(1),
+            requires: None,
+            grant: Some(1),
+        }],
+    }];
+    if s.genre == 4 {
+        scenes.push(story::Scene {
+            view,
+            rules: super::arcade::build(&Spec {
+                genre: 18,
+                ..s.clone()
+            })?,
+            exits: vec![story::Exit {
+                goal: story::Goal::DuelWin(0),
+                to: None,
+                requires: Some(1),
+                grant: None,
+            }],
+        })
+    }
+    Ok(Rules::Story(story::Rules { scenes }))
+}
+fn arena_rules(s: &Spec) -> Rules {
+    use arena::{Actor, Role::*};
+    let width = 8 + usize::from(s.length);
+    let mut open = vec![true; width * 8];
+    // 掩体只放在中间两排，留出上、下和中央的贯通路径。
+    for i in (3..width - 3).step_by(3) {
+        open[i + width * (2 + ((usize::from(s.seed) + i) % 2) * 3)] = false
+    }
+    let d = u16::from(s.difficulty);
+    let coop = s.genre == 10;
+    let score = s.genre == 6;
+    let mut actors = vec![Actor {
+        id: 1,
+        team: 1,
+        role: Player { slot: 0 },
+        spawn: [1500, 3500],
+        hp: if s.genre == 9 { 82 } else { 150 },
+        sight: 6800,
+        hearing: 7000,
+        speed: 80,
+        power: 26,
+        cooldown: 11,
+    }];
+    if matches!(s.genre, 7 | 10 | 11) {
+        actors.push(Actor {
+            id: 2,
+            role: if coop {
+                Player { slot: 1 }
+            } else {
+                Partner { leader: 1 }
+            },
+            spawn: [1500, 5500],
+            ..actors[0].clone()
+        })
+    }
+    let x = width as i32 * 1000 - 1500;
+    for i in 0..s.length {
+        actors.push(Actor {
+            id: 10 + u16::from(i),
+            team: 2,
+            role: Guard,
+            spawn: [x, 1500 + i32::from(i) * 1000],
+            hp: 32 + d * 5,
+            sight: 3600 + d * 360,
+            hearing: 6500,
+            speed: 23 + 3 * d,
+            power: 4 + d,
+            cooldown: 57 - 4 * d,
+        })
+    }
+    let mut checkpoints = vec![];
+    if !score {
+        if matches!(s.genre, 7 | 9 | 11) {
+            checkpoints.push(arena::Checkpoint {
+                pads: vec![[x / 2, 1500]],
+                radius: 550,
+                hold: 24,
+                require_clear: false,
+            })
+        }
+        checkpoints.push(arena::Checkpoint {
+            pads: if coop {
+                vec![[x, 3500], [x, 5500]]
+            } else {
+                vec![[x, 4500]]
+            },
+            radius: 600,
+            hold: 22,
+            require_clear: !matches!(s.genre, 9 | 10),
+        })
+    }
+    Rules::Arena(arena::Rules {
+        width: width as u8,
+        open,
+        actors,
+        checkpoints,
+        memory: 140,
+        respawn: (score || coop).then_some(105),
+        score_limit: score.then_some(u16::from(s.length)),
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn strict_input() {
+        let text = r#"{"title":"小岛","genre":1,"view":"Top","difficulty":1,"length":2,"seed":0}"#;
+        assert_eq!(parse(text).unwrap().genre, 1);
+        for bad in [
+            text.replace("小岛", "../a"),
+            text.replace("1,", "21,"),
+            text.replace("0}", "0,\"seed\":9}"),
+            text.replace("0}", "0,\"js\":true}"),
+            format!("{text}{text}"),
+        ] {
+            assert!(parse(&bad).is_err())
+        }
+        assert!(!requested("讨论制作玩法：跳跃"));
+        assert!(requested("制作玩法：小岛"));
+    }
+    #[test]
+    fn all_genres_start_in_each_camera() {
+        for genre in 1..=19 {
+            for view in [View::Side, View::Top, View::Isometric, View::Spatial] {
+                for (difficulty, length, seed) in [(1, 2, 0), (5, 6, 65535)] {
+                    let s = Spec {
+                        title: "长夜".into(),
+                        parameters: Default::default(),
+                        genre,
+                        view,
+                        difficulty,
+                        length,
+                        seed,
+                    };
+                    let g = s.game(Uuid::new_v4(), Uuid::new_v4()).unwrap();
+                    let a = g
+                        .clone()
+                        .start(Uuid::new_v4())
+                        .unwrap_or_else(|e| panic!("{genre} {e}"));
+                    g.resume(a.cursor().run, &a.save().unwrap()).unwrap();
+                }
+            }
+        }
+    }
+}

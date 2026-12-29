@@ -5,10 +5,28 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod activities;
+#[cfg(test)]
+mod arena_pad_tests;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod board_pick;
+pub mod control_copy;
+mod controls;
+#[cfg(test)]
+mod course_tests;
+mod drive;
+#[cfg(test)]
+mod playable_tests;
+mod turns;
+pub use controls::Pad;
+mod arcade;
 pub mod arena;
 pub mod assembly;
+pub mod blueprint;
 pub mod campaign;
 pub mod duel;
+pub mod genre;
+pub mod parameters;
 pub mod platform;
 mod presentation;
 pub use presentation::{ObjectKind, Pose};
@@ -217,7 +235,7 @@ impl Session {
         }
     }
     // 查询始终绑定当前章节的规则，不能拿旧区域的地形或 AP 预算解释新帧。
-    fn active(&self) -> (&Rules, &Frame) {
+    pub(crate) fn active(&self) -> (&Rules, &Frame) {
         match (&self.game.rules, &self.frame) {
             (Rules::Story(r), Frame::Story(s)) => (&r.scenes[s.scene as usize].rules, &s.current),
             other => other,
@@ -312,7 +330,7 @@ impl Session {
         let checksum = digest(&replay)?;
         bytes(&Output { replay, checksum })
     }
-    fn board(&self) -> Result<(&tactics::Rules, &tactics::State)> {
+    pub(crate) fn board(&self) -> Result<(&tactics::Rules, &tactics::State)> {
         match self.active() {
             (Rules::Tactics(r), Frame::Tactics(s)) => Ok((r, s)),
             (Rules::Campaign(r), Frame::Campaign(s)) => {

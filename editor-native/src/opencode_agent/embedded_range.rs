@@ -118,7 +118,9 @@ impl AndroidAgentHost {
             .check_turn_installation(&installation)
             .map_err(denied)?;
         let binding = &installation.installed.binding;
-        let schema = if text.starts_with(crate::project_dialogue::actor::PREFIX) {
+        let schema = if crate::gameplay::blueprint::requested(text) {
+            crate::gameplay::blueprint::schema()
+        } else if text.starts_with(crate::project_dialogue::actor::PREFIX) {
             crate::project_dialogue::actor::schema()
         } else if crate::project_dialogue::production::tuning(text) { crate::project_dialogue::production::tune_schema() } else if crate::motion_snapshot::recipe::requested(text) {
             crate::motion_snapshot::recipe::schema_hash()

@@ -1,0 +1,554 @@
+//! 原生玩法的采用簿和进度。宿主负责提供受管目录与当前工程分支。
+//! 采用只追加版本，进度仅保存 Session 生成的输入回放，不接受外部帧或路径。
+use super::slot_store::SlotStore;
+use crate::gameplay::{Cursor, Session, blueprint::Spec};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+const INVALID: &str = "PLAY_BOOK_INVALID";
+const STALE: &str = "PLAY_BOOK_CHANGED";
+const CONFLICT: &str = "PLAY_PROPOSAL_CONFLICT";
+const OLD_RUN: &str = "PLAY_CHECKPOINT_STALE";
+const WRONG: &str = "PLAY_BINDING_MISMATCH";
+const EMPTY: &str = "PLAY_EDITION_REQUIRED";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Edition {
+    pub version: u64,
+    pub source: String,
+    pub proposal: Uuid,
+    pub spec: Spec,
+    pub snapshot: Uuid,
+}
+
+pub(crate) struct Book {
+    root: PathBuf,
+    project: Uuid,
+    key: String,
+    head: Option<Edition>,
+    // 同一 Book 最近一次成功打开的局才可保存。另一 Book 还须通过磁盘代次比较。
+    writer: Mutex<Option<Writer>>,
+}
+
+struct Writer {
+    run: Uuid,
+    binding: [u8; 32],
+    seen: Option<(u64, [u8; 32])>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    cursor: Cursor,
+    replay: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Slot<T> {
+    key: String,
+    generation: u64,
+    value: T,
+    checksum: [u8; 32],
+}
+
+fn json<T: Serialize>(value: &T) -> Result<Vec<u8>, &'static str> {
+    serde_json::to_vec(value).map_err(|_| INVALID)
+}
+
+fn key<T: Serialize>(value: &T) -> Result<String, &'static str> {
+    Ok(format!("{:x}", Sha256::digest(json(value)?)))
+}
+
+impl<T: Serialize> Slot<T> {
+    fn digest(key: &str, generation: u64, value: &T) -> Result<[u8; 32], &'static str> {
+        Ok(Sha256::digest(json(&(key, generation, value))?).into())
+    }
+
+    fn stamp(&self) -> (u64, [u8; 32]) {
+        (self.generation, self.checksum)
+    }
+
+    fn write(store: &SlotStore, key: &str, generation: u64, value: T) -> Result<Self, &'static str> {
+        let slot = Self {
+            key: key.into(),
+            generation,
+            checksum: Self::digest(key, generation, &value)?,
+            value,
+        };
+        let bytes = json(&slot)?;
+        let parity = (generation % 2) as usize;
+        // SlotStore 在临时文件同步后原子替换，超出单槽 4 MiB 时保留原有两槽。
+        store.replace(parity, &bytes)?;
+        if store.read(parity)?.as_deref() != Some(bytes.as_slice()) {
+            return Err(INVALID);
+        }
+        Ok(slot)
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> Slot<T> {
+    fn read(store: &SlotStore, key: &str) -> Result<Option<Self>, &'static str> {
+        let mut present = false;
+        let mut best: Option<Self> = None;
+        for parity in 0..2 {
+            let Some(bytes) = store.read(parity)? else {
+                continue;
+            };
+            present = true;
+            let Ok(slot) = serde_json::from_slice::<Self>(&bytes) else {
+                continue;
+            };
+            if slot.checksum != Self::digest(&slot.key, slot.generation, &slot.value)? {
+                continue;
+            }
+            // 损坏的槽可以回退。封印完好却来自另一工程、分支或版本时禁止串用。
+            if slot.key != key {
+                return Err(WRONG);
+            }
+            if slot.generation == 0 || slot.generation % 2 != parity as u64 {
+                return Err(INVALID);
+            }
+            if let Some(other) = &best {
+                if other.generation.abs_diff(slot.generation) != 1 {
+                    return Err(INVALID);
+                }
+                if other.generation > slot.generation {
+                    continue;
+                }
+            }
+            best = Some(slot);
+        }
+        if present && best.is_none() {
+            return Err(INVALID);
+        }
+        Ok(best)
+    }
+}
+
+fn history(store: &SlotStore, key: &str) -> Result<Vec<Edition>, &'static str> {
+    let Some(slot) = Slot::<Vec<Edition>>::read(store, key)? else {
+        return Ok(Vec::new());
+    };
+    let mut proposals = HashSet::new();
+    let mut snapshots = HashSet::new();
+    if slot.generation != slot.value.len() as u64 {
+        return Err(INVALID);
+    }
+    for (i, edition) in slot.value.iter().enumerate() {
+        if edition.version != i as u64 + 1
+            || edition.source.trim().is_empty()
+            || edition.proposal.is_nil()
+            || edition.snapshot.is_nil()
+            || !proposals.insert(edition.proposal)
+            || !snapshots.insert(edition.snapshot)
+        {
+            return Err(INVALID);
+        }
+        edition.spec.validate()?;
+    }
+    Ok(slot.value)
+}
+
+// 只读 gg-gameplay-replay/1 的绑定及游标前缀。完整校验与实际重放仍由 Game::resume 负责。
+// 不能仅比较步数，同一局恢复两次后，较长的分歧路线也可能覆盖已经提交的动作。
+#[derive(Deserialize)]
+struct Log {
+    replay: Replay,
+}
+
+#[derive(Deserialize)]
+struct Replay {
+    format: String,
+    binding: [u8; 32],
+    run: Uuid,
+    entries: Vec<Span>,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct Span {
+    count: u32,
+    #[serde(deserialize_with = "action_digest")]
+    action: [u8; 32],
+}
+
+// 两份长回放逐项解码，只保留动作摘要，避免在手机上同时展开两棵完整的 JSON 树。
+fn action_digest<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[u8; 32], D::Error> {
+    let action = crate::gameplay::Action::deserialize(input)?;
+    let bytes = serde_json::to_vec(&action).map_err(serde::de::Error::custom)?;
+    Ok(Sha256::digest(bytes).into())
+}
+
+impl Progress {
+    fn checked_entries(&self, writer: &Writer) -> Result<Vec<Span>, &'static str> {
+        let log = serde_json::from_str::<Log>(&self.replay)
+            .map_err(|_| INVALID)?
+            .replay;
+        if log.format != "gg-gameplay-replay/1"
+            || log.binding != writer.binding
+            || log.run != writer.run
+            || log.run != self.cursor.run
+        {
+            return Err(WRONG);
+        }
+        let steps = log.entries.iter().try_fold(0u32, |n, row| {
+            if row.count == 0 {
+                None
+            } else {
+                n.checked_add(row.count)
+            }
+        });
+        if steps != Some(self.cursor.sequence) {
+            return Err(INVALID);
+        }
+        Ok(log.entries)
+    }
+
+    fn check_extension(&self, writer: &Writer, prior: Option<&Self>) -> Result<(), &'static str> {
+        let entries = self.checked_entries(writer)?;
+        let Some(old) = prior.filter(|p| p.cursor.run == self.cursor.run) else {
+            // 只有显式 restart 或原先无进度时，才持有与旧存档不同的运行号。
+            return Ok(());
+        };
+        if old.cursor.sequence >= self.cursor.sequence {
+            return Err(OLD_RUN);
+        }
+        let previous = old.checked_entries(writer)?;
+        if let Some((last, prefix)) = previous.split_last() {
+            // 连续相同动作会合并计数，旧末项可增长，之前各项必须完全相同。
+            if !entries.starts_with(prefix)
+                || entries.get(prefix.len()).is_none_or(|row| {
+                    row.action != last.action || row.count < last.count
+                })
+            {
+                return Err(OLD_RUN);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Book {
+    pub(crate) fn open(root: &Path, project: Uuid, branch: &str) -> Result<Self, &'static str> {
+        if project.is_nil() || branch.trim().is_empty() {
+            return Err(INVALID);
+        }
+        let key = key(&("gg-play-book/1", project, branch))?;
+        let head = history(&SlotStore::open(root, &key)?, &key)?.pop();
+        Ok(Self {
+            root: root.to_owned(),
+            project,
+            key,
+            head,
+            writer: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn current(&self) -> Option<&Edition> {
+        self.head.as_ref()
+    }
+
+    pub(crate) fn adopt(
+        &mut self,
+        expected: u64,
+        source: &str,
+        proposal: Uuid,
+        spec: Spec,
+    ) -> Result<(), &'static str> {
+        if source.trim().is_empty() || proposal.is_nil() {
+            return Err(INVALID);
+        }
+        spec.validate()?;
+        let store = SlotStore::open(&self.root, &self.key)?;
+        let mut editions = history(&store, &self.key)?;
+        let version = expected.checked_add(1).ok_or(STALE)?;
+        if let Some(old) = editions.iter().find(|v| v.proposal == proposal) {
+            if old.source != source || old.spec != spec {
+                return Err(CONFLICT);
+            }
+            if old.version != version || editions.last() != Some(old) {
+                return Err(STALE);
+            }
+            // 同一请求在改名后丢失回执时，补同步即可。再次采用不能重置进行中的局。
+            store.sync_directory()?;
+            if self.current() != Some(old) {
+                self.head = Some(old.clone());
+                self.writer = Mutex::new(None);
+            }
+            return Ok(());
+        }
+        if expected != editions.len() as u64 || editions.last() != self.current() {
+            return Err(STALE);
+        }
+        let snapshot = Uuid::new_v4();
+        // 规则能生成且能真正开局，才允许替换当前采用版。
+        spec.game(self.project, snapshot)?.start(Uuid::new_v4())?;
+        editions.push(Edition {
+            version,
+            source: source.into(),
+            proposal,
+            spec,
+            snapshot,
+        });
+        let written = Slot::write(&store, &self.key, version, editions)?;
+        let mut check = history(&store, &self.key)?;
+        if check != written.value {
+            return Err(INVALID);
+        }
+        self.head = check.pop();
+        self.writer = Mutex::new(None);
+        Ok(())
+    }
+
+    // 持有版本簿锁直到进度操作完成，防止在核对版本和写入之间发生采用。
+    fn slots(&self) -> Result<(SlotStore, SlotStore, String), &'static str> {
+        let edition = self.current().ok_or(EMPTY)?;
+        let book = SlotStore::open(&self.root, &self.key)?;
+        if history(&book, &self.key)?.last() != Some(edition) {
+            return Err(STALE);
+        }
+        let key = key(&("gg-play-progress/1", &self.key, edition))?;
+        let saves = SlotStore::open(&self.root, &key)?;
+        Ok((book, saves, key))
+    }
+
+    fn begin(&self, restart: bool) -> Result<Session, &'static str> {
+        let edition = self.current().ok_or(EMPTY)?;
+        let (_book, saves, key) = self.slots()?;
+        let prior = Slot::<Progress>::read(&saves, &key)?;
+        let game = edition.spec.game(self.project, edition.snapshot)?;
+        // 与 Game::start 同源，校验时只读 Session::save，不在每次存档时重跑全部固定步。
+        let binding = Sha256::digest(json(&game)?).into();
+        let session = match prior.as_ref() {
+            Some(row) if !restart => {
+                let saved = &row.value;
+                let restored = game.resume(saved.cursor.run, saved.replay.as_bytes())?;
+                if restored.cursor() != saved.cursor {
+                    return Err(INVALID);
+                }
+                restored
+            }
+            _ => game.start(Uuid::new_v4())?,
+        };
+        *self.writer.lock().map_err(|_| INVALID)? = Some(Writer {
+            run: session.cursor().run,
+            binding,
+            seen: prior.as_ref().map(Slot::stamp),
+        });
+        Ok(session)
+    }
+
+    pub(crate) fn resume(&self) -> Result<Session, &'static str> {
+        self.begin(false)
+    }
+
+    pub(crate) fn restart(&self) -> Result<Session, &'static str> {
+        self.begin(true)
+    }
+
+    /// 请保留调用 resume 或 restart 的原 Book 实例。重开 Book 后需先重新恢复。
+    pub(crate) fn checkpoint(&self, session: &Session) -> Result<(), &'static str> {
+        let (_book, saves, key) = self.slots()?;
+        let mut guard = self.writer.lock().map_err(|_| INVALID)?;
+        let writer = guard.as_mut().ok_or(OLD_RUN)?;
+        if session.cursor().run != writer.run {
+            return Err(OLD_RUN);
+        }
+        let next = Progress {
+            cursor: session.cursor(),
+            replay: String::from_utf8(session.save()?).map_err(|_| INVALID)?,
+        };
+        let prior = Slot::<Progress>::read(&saves, &key)?;
+        let stamp = prior.as_ref().map(Slot::stamp);
+        let generation = writer
+            .seen
+            .map_or(0, |s| s.0)
+            .checked_add(1)
+            .ok_or(INVALID)?;
+        if let Some(row) = &prior
+            && row.value == next
+            && (stamp == writer.seen || row.generation == generation)
+        {
+            // 允许同一批字节补确认，不能借重试覆盖别人已提交的不同进度。
+            saves.sync_directory()?;
+            writer.seen = stamp;
+            return Ok(());
+        }
+        if stamp != writer.seen {
+            return Err(OLD_RUN);
+        }
+        next.check_extension(writer, prior.as_ref().map(|s| &s.value))?;
+        let saved = Slot::write(&saves, &key, generation, next)?;
+        writer.seen = Some(saved.stamp());
+        Ok(())
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests {
+    use super::*;
+    use crate::{
+        gameplay::{Action, Request, View, campaign},
+        motion_snapshot::resume_tests::TempRoot,
+    };
+
+    fn spec() -> Spec {
+        Spec {
+            title: "小工坊".into(), parameters: Default::default(),
+            genre: 1,
+            view: View::Top,
+            seed: 7,
+            difficulty: 2,
+            length: 3,
+        }
+    }
+
+    fn advance(session: &mut Session, minutes: u16) {
+        session
+            .advance(&Request {
+                expected: session.cursor(),
+                action: Action::Campaign(campaign::Action::Advance { minutes }),
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn adopt_is_bound_to_base_and_original_proposal() {
+        let root = TempRoot::new();
+        let project = Uuid::new_v4();
+        let open = || Book::open(&root.0, project, "main").unwrap();
+        let mut first = open();
+        let mut stale = open();
+        assert!(matches!(first.resume(), Err(EMPTY)));
+        let id = Uuid::new_v4();
+        assert_eq!(first.adopt(0, "", id, spec()), Err(INVALID));
+        assert_eq!(first.adopt(0, "s1", Uuid::nil(), spec()), Err(INVALID));
+        let mut bad = spec();
+        bad.difficulty = 0;
+        assert!(first.adopt(0, "s1", id, bad).is_err());
+        assert!(open().current().is_none());
+        first.adopt(0, "s1", id, spec()).unwrap();
+        let original = first.current().unwrap().clone();
+        let play = first.resume().unwrap();
+        first.adopt(0, "s1", id, spec()).unwrap();
+        first.checkpoint(&play).unwrap();
+        assert_eq!(first.current(), Some(&original));
+        assert_eq!(first.adopt(0, "s2", id, spec()), Err(CONFLICT));
+        let mut changed = spec();
+        changed.seed += 1;
+        assert_eq!(first.adopt(0, "s1", id, changed), Err(CONFLICT));
+        assert_eq!(stale.adopt(0, "s1", Uuid::new_v4(), spec()), Err(STALE));
+        stale.adopt(0, "s1", id, spec()).unwrap();
+        assert_eq!(stale.current(), Some(&original));
+        stale.adopt(1, "s2", Uuid::new_v4(), spec()).unwrap();
+        assert_eq!(first.checkpoint(&play), Err(STALE));
+        assert!(matches!(first.resume(), Err(STALE)));
+        assert_eq!(stale.adopt(2, "s1", id, spec()), Err(STALE));
+        let latest = open();
+        assert_eq!(latest.current().unwrap().version, 2);
+        assert_ne!(latest.current().unwrap().snapshot, original.snapshot);
+        assert_ne!(latest.resume().unwrap().cursor().run, play.cursor().run);
+    }
+
+    #[test]
+    fn branch_project_and_same_run_foreign_game_are_isolated() {
+        let root = TempRoot::new();
+        let project = Uuid::new_v4();
+        let mut a = Book::open(&root.0, project, "main").unwrap();
+        let proposal = Uuid::new_v4();
+        a.adopt(0, "same", proposal, spec()).unwrap();
+        let mut run = a.resume().unwrap();
+        advance(&mut run, 1);
+        a.checkpoint(&run).unwrap();
+        for (owner, branch) in [(project, "other"), (Uuid::new_v4(), "main")] {
+            let mut other = Book::open(&root.0, owner, branch).unwrap();
+            assert!(other.current().is_none());
+            other.adopt(0, "same", proposal, spec()).unwrap();
+            let local = other.resume().unwrap();
+            assert_eq!(local.cursor().sequence, 0);
+            assert_eq!(other.checkpoint(&run), Err(OLD_RUN));
+            let foreign = spec()
+                .game(owner, other.current().unwrap().snapshot)
+                .unwrap()
+                .start(run.cursor().run)
+                .unwrap();
+            assert_eq!(a.checkpoint(&foreign), Err(WRONG));
+            // 即便完整复制了另一分支的已封印文件，也不能用它恢复本分支。
+            let bytes = {
+                let (_lock, slots, _) = a.slots().unwrap();
+                slots.read(1).unwrap().unwrap()
+            };
+            {
+                let (_lock, slots, _) = other.slots().unwrap();
+                slots.replace(1, &bytes).unwrap();
+            }
+            assert!(matches!(other.resume(), Err(WRONG)));
+        }
+        assert_eq!(a.resume().unwrap().save().unwrap(), run.save().unwrap());
+    }
+
+    #[test]
+    fn restart_only_supersedes_saved_run_on_checkpoint() {
+        let root = TempRoot::new();
+        let project = Uuid::new_v4();
+        let open = || Book::open(&root.0, project, "main").unwrap();
+        let mut book = open();
+        book.adopt(0, "s", Uuid::new_v4(), spec()).unwrap();
+        let mut old = book.resume().unwrap();
+        advance(&mut old, 2);
+        book.checkpoint(&old).unwrap();
+        advance(&mut old, 2);
+        book.checkpoint(&old).unwrap();
+        book.checkpoint(&old).unwrap();
+        let replacement = book.restart().unwrap();
+        assert_ne!(replacement.cursor().run, old.cursor().run);
+        assert_eq!(replacement.cursor().sequence, 0);
+        assert_eq!(book.checkpoint(&old), Err(OLD_RUN));
+        let sibling = open();
+        let mut prior = sibling.resume().unwrap();
+        assert_eq!(prior.save().unwrap(), old.save().unwrap());
+        book.checkpoint(&replacement).unwrap();
+        advance(&mut prior, 1);
+        assert_eq!(sibling.checkpoint(&prior), Err(OLD_RUN));
+        assert_eq!(open().resume().unwrap().cursor(), replacement.cursor());
+    }
+
+    #[test]
+    fn rejects_longer_divergence_and_recovers_last_intact_slot() {
+        let root = TempRoot::new();
+        let project = Uuid::new_v4();
+        let open = || Book::open(&root.0, project, "main").unwrap();
+        let mut book = open();
+        book.adopt(0, "s", Uuid::new_v4(), spec()).unwrap();
+        let mut first = book.resume().unwrap();
+        advance(&mut first, 1);
+        book.checkpoint(&first).unwrap();
+        let mut fork = book.resume().unwrap();
+        let mut latest = book.resume().unwrap();
+        advance(&mut latest, 1);
+        book.checkpoint(&latest).unwrap();
+        advance(&mut fork, 2);
+        advance(&mut fork, 2);
+        assert_eq!(book.checkpoint(&fork), Err(OLD_RUN));
+        assert_eq!(book.checkpoint(&first), Err(OLD_RUN));
+        assert_eq!(open().resume().unwrap().cursor(), latest.cursor());
+        {
+            let (_lock, slots, _) = book.slots().unwrap();
+            slots.replace(0, b"damaged").unwrap();
+        }
+        assert_eq!(book.checkpoint(&latest), Err(OLD_RUN));
+        assert_eq!(open().resume().unwrap().cursor(), first.cursor());
+        {
+            let (_lock, slots, _) = book.slots().unwrap();
+            slots.replace(1, b"damaged").unwrap();
+        }
+        assert!(matches!(open().resume(), Err(INVALID)));
+    }
+}

@@ -12,7 +12,9 @@ pub fn schema() -> String {
     digest(format!("fps/1\n{TASK}").as_bytes())
 }
 pub fn instructions(text: &str) -> &'static str {
-    if text.starts_with(super::actor::PREFIX) {
+    if crate::gameplay::blueprint::requested(text) {
+        crate::gameplay::blueprint::TASK
+    } else if text.starts_with(super::actor::PREFIX) {
         super::actor::TASK
     } else if tuning(text) {
         TUNE
@@ -24,10 +26,32 @@ pub fn instructions(text: &str) -> &'static str {
 }
 const PREFIX: &str = "按对话制作3D射击试玩：";
 pub fn requested(text: &str) -> bool {
-    text.starts_with(PREFIX) || tuning(text)
+    text.starts_with(PREFIX) || tuning(text) || crate::gameplay::blueprint::requested(text)
 }
 fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// 非射击项目沿用同一轮授权，优先传达用户明确选择。未绑定的方案不能生成本机玩法。
+pub fn game_prompt(item: &Item) -> Option<String> {
+    if item.shell || item.pair.pending.is_some() || item.pair.has_questions() {
+        return None;
+    }
+    let plan = item.recent.iter().rev().find(|r| r.session == item.conversation
+        && r.delivery.as_ref().is_some_and(|v| v["kind"] == "plan"))?;
+    let mut message = format!("制作玩法：{}。{}",clean(&item.name),clean(&item.first));
+    let fits = |s: &str| s.len() + 568 + instructions(s).len() <= 4096;
+    for decision in item.recent.iter().rev().filter(|r| r.session == item.conversation && r.decision).take(4) {
+        let updated = format!("{message}。{}",clean(&decision.user));
+        if fits(&updated) { message = updated; }
+    }
+    let proposal=clean(&plan.answer);
+    if !fits(&message) { return None; }
+    message.push_str("。方案：");
+    for ch in proposal.chars() {
+        if !fits(&message) { break; }
+        message.push(ch);
+    }
+    Some(message)
 }
 pub fn prompt(item: &Item) -> Option<String> {
     if item.shell || item.pair.pending.is_some() || item.pair.has_questions() {

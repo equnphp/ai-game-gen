@@ -59,6 +59,9 @@ impl Editor {
         && self.view.documents.iter().any(|d| d["kind"]=="scene3d.fps_rules" && matches!(d["schemaVersion"].as_u64(),Some(2|4|5)))
     }
     pub(super) fn playable_scope(&self,text:&str)->bool{
+        if crate::gameplay::blueprint::requested(text) {
+            return self.view.range_context.is_some() && self.view.branch_id.is_some();
+        }
         if crate::project_dialogue::production::tuning(text){self.can_tune()}else{self.view.head=="0"}
     }
     pub(super) fn prepare_playable(&mut self, id: Uuid, text: String) {
@@ -67,6 +70,8 @@ impl Editor {
         }
         self.phone.pair.target = None;
         self.phone.pair.grant = None;
+        // 将本地采用版绑定到用户实际确认过的请求，旧消息回查不能覆盖新版本。
+        let text = self.bind_play_request(id, text);
         self.phone.pair.error =
             crate::project_dialogue::production::preflight(&self.projects_root, id, &text)
                 .err()
@@ -335,6 +340,16 @@ impl Editor {
             if button_row(ui, "send-first", pc(c, 59), true, idle) {
                 self.prepare_pair(id, true, true);
             }
+            return;
+        }
+        if !item.shell && !self.view.read_only && self.view.range_context.is_some()
+            && self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none()
+            && self.phone.input.is_empty() && !self.can_tune()
+            && !(self.view.head=="0" && self.view.documents.iter().any(|d| d["kind"]=="scene3d")
+                && crate::project_dialogue::production::prompt(item).is_some())
+            && let Some(text) = crate::project_dialogue::production::game_prompt(item)
+            && button_row(ui,"create-play",rt(c,5),true,idle && !self.busy) {
+            self.prepare_playable(id, text);
             return;
         }
         // 已建档 3D 项目可在最近一轮讨论后直接制作，不需要复制旧方案或向电脑手填命令。

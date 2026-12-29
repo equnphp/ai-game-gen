@@ -180,6 +180,37 @@ impl Editor {
         self.opencode_local_session = Some(pending.local_session_id);
         self.range_candidate = None;
         self.model_candidate = None;
+        // 旧版任务摘要不匹配时不得落入普通聊天并显示原始模型对象。
+        if page.first().is_some_and(|m|m.speaker==Speaker::User && crate::gameplay::blueprint::requested(&m.text))
+            && data["proposalSchema"] != crate::gameplay::blueprint::schema()
+            && data["proposalSchema"] != crate::gameplay::blueprint::LEGACY {
+            self.opencode_unconfirmed=None;
+            self.chat_messages=vec![page[0].clone()];
+            self.chat.set_phase(ChatPhase::Consult);
+            self.opencode_notice=Some(("PLAY_SCHEMA_CHANGED".into(),crate::adventure_copy::tr(self.map_copy.locale(),"stale").into()));
+            return
+        }
+        if data["proposalSchema"] == crate::gameplay::blueprint::schema()
+            || data["proposalSchema"] == crate::gameplay::blueprint::LEGACY {
+            let [user,assistant]=page.as_slice() else{return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())};
+            if user.speaker!=Speaker::User || assistant.speaker!=Speaker::Assistant
+                || !crate::gameplay::blueprint::requested(&user.text) {
+                return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())
+            }
+            self.opencode_unconfirmed=None;
+            self.opencode_notice=None;
+            self.chat.set_phase(ChatPhase::Consult);
+            self.chat_messages=vec![user.clone()];
+            let reply = self.receive_play(original,&user.text,&assistant.text,
+                data["proposalSchema"] == crate::gameplay::blueprint::LEGACY,
+                data["sourceBranch"].as_str(),data["sourceSnapshot"].as_str());
+            match reply {
+                Ok(text)=>self.chat_messages.push(ChatMessage{speaker:Speaker::Assistant,text}),
+                Err(code)=>self.opencode_notice=Some((code.into(),crate::adventure_copy::tr(self.map_copy.locale(),
+                    if code=="PLAY_SPEC_INVALID" {"invalid"}else{"stale"}).into())),
+            }
+            return
+        }
         if data["proposalSchema"] == crate::motion_snapshot::recipe::schema_hash(){
             // 只接收已按原启动号对账的当前分支，旧回执不得自动写入新版本。
             let [user,assistant]=page.as_slice() else{return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())};

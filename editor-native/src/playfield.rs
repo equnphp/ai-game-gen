@@ -1,0 +1,720 @@
+//! 轻量试玩视口。相机只读已提交的世界帧，按键只提交意图，透视缩放不影响规则碰撞。
+use super::*;
+use gameplay::{Frame, ObjectKind, Rules, View, platform, sports};
+type P = [f64; 3];
+const SKY: Color32 = Color32::from_rgb(231, 240, 251);
+const NAVY: Color32 = Color32::from_rgb(44, 70, 107);
+const CYAN: Color32 = Color32::from_rgb(55, 171, 167);
+const GOLD: Color32 = Color32::from_rgb(245, 176, 57);
+const RED: Color32 = Color32::from_rgb(207, 76, 89);
+const SLATE: Color32 = Color32::from_rgb(141, 161, 193);
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    Color32::from_rgb(
+        (a.r() as f32 * (1. - t) + b.r() as f32 * t) as u8,
+        (a.g() as f32 * (1. - t) + b.g() as f32 * t) as u8,
+        (a.b() as f32 * (1. - t) + b.b() as f32 * t) as u8,
+    )
+}
+struct Cam {
+    view: View,
+    p: egui::Painter,
+    base: P,
+    scale: f32,
+    span: f64,
+    mid: Pos2,
+}
+impl Cam {
+    fn new(ui: &Ui, r: Rect, view: View, lo: P, hi: P) -> Self {
+        let span = (hi[0] - lo[0])
+            .max(hi[1] - lo[1])
+            .max(hi[2] - lo[2])
+            .max(1.);
+        let mut c = Self {
+            view,
+            p: ui.painter().with_clip_rect(r),
+            base: std::array::from_fn(|i| (hi[i] + lo[i]) * 0.5),
+            scale: 1.,
+            span,
+            mid: Pos2::ZERO,
+        };
+        let mut bounds = Rect::NOTHING;
+        for x in [lo[0], hi[0]] {
+            for y in [lo[1], hi[1]] {
+                for z in [lo[2], hi[2]] {
+                    bounds.extend_with(c.point([x, y, z]))
+                }
+            }
+        }
+        c.scale = (r.width() * 0.89 / bounds.width().max(1.))
+            .min(r.height() * 0.85 / bounds.height().max(1.));
+        c.mid = r.center() - bounds.center().to_vec2() * c.scale;
+        c
+    }
+    fn point(&self, p: P) -> Pos2 {
+        let [x, y, z] = std::array::from_fn(|i| p[i] - self.base[i]);
+        let [a, b, _] = if self.view == View::Spatial {
+            // 俯斜观察，透视除数按场地尺度界定，视野内不越过相机近平面。
+            let d = (1. - (z * 0.78 + y * 0.625) / (self.span * 1.6)).max(0.2);
+            [x / d, (z * 0.625 - y * 0.78) / d, z]
+        } else {
+            self.view.project([x, y, z])
+        };
+        self.mid + vec2(a as f32, b as f32) * self.scale
+    }
+    fn line(&self, a: P, b: P, width: f32, color: Color32) {
+        self.p
+            .line_segment([self.point(a), self.point(b)], Stroke::new(width, color));
+    }
+    fn tile(&self, [x, y, z]: P, [w, h, d]: P, c: Color32) {
+        let points = [
+            [x, y, z],
+            [x + w, y, z],
+            [x + w, y + h, z],
+            [x, y + h, z],
+            [x, y, z + d],
+            [x + w, y, z + d],
+            [x + w, y + h, z + d],
+            [x, y + h, z + d],
+        ]
+        .map(|p| self.point(p));
+        for (face, t) in [
+            ([1, 5, 6, 2], 0.34),
+            ([4, 5, 6, 7], 0.17),
+            ([3, 2, 6, 7], 0.),
+        ] {
+            let v = face.map(|k| points[k]);
+            if (v[1] - v[0]).rot90().dot(v[2] - v[0]).abs() < 0.05 {
+                continue;
+            }
+            self.p.add(Shape::convex_polygon(
+                v.to_vec(),
+                mix(c, NAVY, t),
+                Stroke::new(0.65, mix(c, NAVY, 0.3)),
+            ));
+        }
+    }
+    fn badge(&self, at: P, id: u16, c: Color32, active: bool) {
+        let p = self.point(at);
+        let rad = (self.scale * 280.).clamp(6., 15.);
+        self.p
+            .circle_filled(p + vec2(0., 2.), rad, mix(c, INK, 0.4));
+        self.p.circle_filled(p, rad, c);
+        self.p.circle_stroke(
+            p,
+            rad + 1.,
+            Stroke::new(
+                if active { 2.5 } else { 1. },
+                if active { GOLD } else { WHITE },
+            ),
+        );
+        self.p.text(
+            p,
+            Align2::CENTER_CENTER,
+            id.to_string(),
+            font((rad * 1.3).clamp(9., 15.), true),
+            WHITE,
+        );
+    }
+}
+// 直接用投影后的顶面命中测试，高格优先，避免把透视画面当成等宽二维索引。
+fn inside(face: [Pos2; 4], p: Pos2) -> bool {
+    let sides: [f32; 4] =
+        std::array::from_fn(|i| (face[(i + 1) % 4] - face[i]).rot90().dot(p - face[i]));
+    sides.iter().all(|d| *d >= 0.) || sides.iter().all(|d| *d <= 0.)
+}
+pub(super) fn draw(
+    ui: &Ui,
+    rect: Rect,
+    s: &Session,
+    selection: Option<&gameplay::board_pick::Selection>,
+) -> Option<u16> {
+    let mut pick = None;
+    fill(ui, rect, 16, SKY);
+    let (r, f) = s.active();
+    let poses = s.poses();
+    let (lo, hi) = match (r, f) {
+        (Rules::Arena(r), _) => (
+            [0.; 3],
+            [
+                1000. * r.width as f64,
+                750.,
+                1000. * (r.open.len() / r.width as usize) as f64,
+            ],
+        ),
+        (Rules::Platform(r), Frame::Platform(v)) => {
+            let left = (v.foot[0] as f64 - 2700.)
+                .max(0.)
+                .min((r.blocks.last().unwrap().max[0] as f64 - 9000.).max(0.));
+            ([left, -1000., 0.], [left + 9000., 3750., 2600.])
+        }
+        (Rules::Sports(r), _) => (
+            [0.; 3],
+            [
+                r.length as f64,
+                if s.view() == View::Top { 0. } else { 3600. },
+                r.width as f64,
+            ],
+        ),
+        (Rules::Assembly(r), _) => ([0.; 3], r.world.map(f64::from)),
+        (Rules::Road(r), _) => {
+            let mut lo = [f64::MAX; 3];
+            let mut hi = [f64::MIN; 3];
+            for n in &r.nodes {
+                for j in 0..3 {
+                    lo[j] = lo[j].min(n.position[j] as f64);
+                    hi[j] = hi[j].max(n.position[j] as f64)
+                }
+            }
+            (lo, hi)
+        }
+        (Rules::Duel(r), _) => (
+            [0., -200., -500.],
+            [r.width as f64, 3. * f64::from(r.body_height), 500.],
+        ),
+        _ => {
+            if let Ok((t, _)) = s.board() {
+                (
+                    [0.; 3],
+                    [
+                        t.width as f64 * 1000.,
+                        1000.,
+                        (t.costs.len() / t.width as usize) as f64 * 1000.,
+                    ],
+                )
+            } else {
+                ([0.; 3], [6000., 2200., 4000.])
+            }
+        }
+    };
+    let c = Cam::new(ui, rect, s.view(), lo, hi);
+    let mut enemy = vec![];
+    let mut focus = None;
+    match (r, f) {
+        (Rules::Arena(r), Frame::Arena(v)) => {
+            c.tile(
+                [0., -80., 0.],
+                [hi[0], 80., hi[2]],
+                Color32::from_rgb(202, 220, 225),
+            );
+            for (k, open) in r.open.iter().enumerate() {
+                if !open {
+                    c.tile(
+                        [
+                            (k % r.width as usize) as f64 * 1000.,
+                            0.,
+                            (k / r.width as usize) as f64 * 1000.,
+                        ],
+                        [1000., 700., 1000.],
+                        SLATE,
+                    )
+                }
+            }
+            if let Some(goal) = r.checkpoints.get(v.stage) {
+                for &[x, z] in &goal.pads {
+                    let p = c.point([x as f64, 0., z as f64]);
+                    c.p.circle_stroke(
+                        p,
+                        (goal.radius as f32 * c.scale).max(7.),
+                        Stroke::new(3., GREEN),
+                    );
+                }
+            }
+            for a in &r.actors {
+                if a.team != 1 {
+                    enemy.push(a.id)
+                }
+            }
+            for (a, b, _) in &v.hits {
+                let p = |id: &u16| {
+                    let [x, z] = v.bodies[id].position;
+                    [x, 0., z]
+                };
+                c.line(p(a), p(b), 3., GOLD)
+            }
+        }
+        (Rules::Sports(r), _) => {
+            let (w, d) = (hi[0], hi[2]);
+            let basket = matches!(r.field, sports::Field::Basket { .. });
+            c.tile(
+                [0., -5., 0.],
+                [w, 5., d],
+                if basket {
+                    Color32::from_rgb(203, 144, 91)
+                } else {
+                    Color32::from_rgb(51, 151, 120)
+                },
+            );
+            c.line([w / 2., 0., 0.], [w / 2., 0., d], 1.5, WHITE);
+            c.p.circle_stroke(
+                c.point([w / 2., 0., d / 2.]),
+                d as f32 * c.scale * 0.14,
+                Stroke::new(1., WHITE),
+            );
+            for x in [0., w] {
+                match r.field {
+                    sports::Field::Basket { inset, height, .. } => {
+                        let x = if x == 0. {
+                            inset as f64
+                        } else {
+                            w - inset as f64
+                        };
+                        c.line([x, 0., d / 2.], [x, height as f64, d / 2.], 2., WHITE);
+                        c.p.circle_stroke(
+                            c.point([x, height as f64, d / 2.]),
+                            6.,
+                            Stroke::new(2., GOLD),
+                        );
+                    }
+                    sports::Field::Soccer { half_goal, .. } => c.line(
+                        [x, 0., d / 2. - half_goal as f64],
+                        [x, 0., d / 2. + half_goal as f64],
+                        5.,
+                        WHITE,
+                    ),
+                }
+            }
+            for a in &r.players {
+                if a.team != 0 {
+                    enemy.push(a.id)
+                }
+            }
+        }
+        (Rules::Road(r), Frame::Road(v)) => {
+            for (k, e) in r.edges.iter().enumerate() {
+                let a = r.nodes[e.from as usize].position.map(f64::from);
+                let b = r.nodes[e.to as usize].position.map(f64::from);
+                c.line(
+                    a,
+                    b,
+                    13.,
+                    if v.closed.contains(&(k as u16)) {
+                        RED
+                    } else {
+                        NAVY
+                    },
+                );
+                c.line(
+                    a,
+                    b,
+                    1.6,
+                    if v.route.contains(&(k as u16)) {
+                        GOLD
+                    } else {
+                        WHITE
+                    },
+                );
+            }
+            for (j, n) in r.nodes.iter().enumerate() {
+                c.badge(
+                    n.position.map(f64::from),
+                    j as u16,
+                    if n.boost.is_some() { CYAN } else { NAVY },
+                    v.node == j as u16,
+                )
+            }
+        }
+        (Rules::Duel(_), _) => {
+            c.line([0.; 3], [hi[0], 0., 0.], 6., NAVY);
+            enemy.push(1)
+        }
+        _ => {
+            if let Ok((t, v)) = s.board() {
+                let response = ui.interact(rect, ui.id().with("play-board"), Sense::click());
+                let location = response
+                    .interact_pointer_pos()
+                    .filter(|_| response.clicked());
+                let mut height = i16::MIN;
+                let reach = s.reachable(v.active).unwrap_or_default();
+                for (index, &cost) in t.costs.iter().enumerate() {
+                    let x = (index % t.width as usize) as f64;
+                    let z = (index / t.width as usize) as f64;
+                    let cell = index as u16;
+                    let y = t.elevation[index] as f64 * 1000.;
+                    if let Some(at) = location
+                        && t.elevation[index] >= height
+                    {
+                        let corners = [[x, z], [x + 1., z], [x + 1., z + 1.], [x, z + 1.]]
+                            .map(|[a, b]| c.point([a * 1000., y, b * 1000.]));
+                        if inside(corners, at) {
+                            pick = Some(cell);
+                            height = t.elevation[index]
+                        }
+                    }
+                    let color = if cost == 0 {
+                        NAVY
+                    } else if let Some(target) = selection
+                        && (target.cell == cell || target.path.contains(&cell))
+                    {
+                        if target.target.is_some() { RED } else { CYAN }
+                    } else if v.last_path.contains(&(index as u16)) {
+                        GOLD
+                    } else if (x + z) as i32 % 2 == 0 {
+                        Color32::from_rgb(202, 217, 238)
+                    } else {
+                        Color32::from_rgb(161, 190, 222)
+                    };
+                    c.tile(
+                        [
+                            x * 1000.,
+                            t.elevation[index] as f64 * 1000. - 60.,
+                            z * 1000.,
+                        ],
+                        [985., 60., 985.],
+                        color,
+                    );
+                }
+                for (cell, cost) in reach {
+                    let pt = c.point([
+                        (cell % t.width as u16) as f64 * 1000. + 500.,
+                        t.elevation[cell as usize] as f64 * 1000.,
+                        (cell / t.width as u16) as f64 * 1000. + 500.,
+                    ]);
+                    if c.scale > 0.021 {
+                        c.p.text(
+                            pt,
+                            Align2::CENTER_CENTER,
+                            cost.to_string(),
+                            font(11., true),
+                            LINK,
+                        );
+                    } else {
+                        c.p.circle_filled(pt, 2., BLUE);
+                    }
+                }
+                focus = Some(v.active);
+                for u in &v.roster {
+                    if u.team != 0 {
+                        enemy.push(u.id)
+                    }
+                }
+            } else if let Frame::Campaign(v) = f {
+                // 无战斗时显示当前场地和队列，资源量及行动位置直接取已提交状态。
+                let night = v.minute % 1440 >= 1140 || v.minute % 1440 < 360;
+                // 工坊的昼夜、灯窗、完成件数和待工队列均取自同一帧。读档时无需独立视觉存档。
+                if night {
+                    let bg = Color32::from_rgb(26, 44, 79);
+                    fill(ui, rect, 16, bg);
+                    for j in 1..=33 {
+                        let at = pos2(
+                            rect.left() + rect.width() * ((j * 47 % 97) as f32 / 100.),
+                            rect.top() + rect.height() * ((j * 73 % 89) as f32 / 100.),
+                        );
+                        c.p.circle_filled(
+                            at,
+                            if j % 5 == 0 { 1.6 } else { 0.8 },
+                            mix(bg, WHITE, if j % 4 == 0 { 0.9 } else { 0.42 }),
+                        );
+                    }
+                    if rect.height() > 290. {
+                        let moon = rect.left_top() + vec2(45., 84.);
+                        c.p.circle_filled(moon, 14., Color32::from_rgb(255, 227, 159));
+                        c.p.circle_filled(moon + vec2(6., -4.), 13., bg);
+                    }
+                }
+                c.tile(
+                    [0., -100., 0.],
+                    [6000., 100., 4000.],
+                    if night { SLATE } else { CYAN },
+                );
+                for k in 0..3 {
+                    let x = 300. + k as f64 * 1940.;
+                    let h = 900. + (k % 2) as f64 * 450.;
+                    let busy = v
+                        .stations
+                        .values()
+                        .any(|q| q.job.as_ref().is_some_and(|j| j.worker == k + 1));
+                    let light = if busy || Some(k + 1) == v.location {
+                        GOLD
+                    } else if night {
+                        NAVY
+                    } else {
+                        CYAN
+                    };
+                    c.tile(
+                        [x, 0., 500.],
+                        [1420., h, 1350.],
+                        if night {
+                            mix(SLATE, WHITE, 0.58)
+                        } else {
+                            WHITE
+                        },
+                    );
+                    for dx in [150., 1010.] {
+                        c.tile([x + dx, 0.4 * h, 1850.], [255., 0.37 * h, 35.], light);
+                    }
+                    c.tile([x + 505., 0., 1850.], [395., 0.62 * h, 45.], NAVY);
+                    c.tile([x + 1422., h * 0.3, 790.], [20., 0.38 * h, 405.], light);
+                    c.tile(
+                        [x - 50., h, 450.],
+                        [1520., 220., 1450.],
+                        if Some(k + 1) == v.location {
+                            GOLD
+                        } else {
+                            BLUE
+                        },
+                    );
+                    c.tile([x + 125., h + 220., 640.], [260., 275., 270.], NAVY);
+                    c.tile([x + 456., h + 225., 890.], [525., 32., 508.], light);
+                    if busy && night {
+                        let at = c.point([x + 720., h + 256., 1100.]);
+                        for radius in [14., 20., 26.] {
+                            c.p.circle_filled(
+                                at,
+                                radius,
+                                Color32::from_rgba_unmultiplied(255, 195, 80, 21),
+                            );
+                        }
+                    }
+                    c.badge(
+                        [x + 680., 0., 2950.],
+                        k + 1,
+                        if v.stations
+                            .values()
+                            .any(|q| q.job.as_ref().is_some_and(|j| j.worker == k + 1))
+                        {
+                            GREEN
+                        } else {
+                            NAVY
+                        },
+                        v.stations.values().any(|q| q.line.contains(&(k + 1))),
+                    )
+                }
+                let count = v.inventory.get(&2).copied().unwrap_or_default();
+                for j in 0..count.min(10) {
+                    c.tile(
+                        [1680. + j as f64 * 520., 0., 3650.],
+                        [360., 460., 300.],
+                        GOLD,
+                    )
+                }
+            }
+        }
+    }
+    for p in &poses {
+        match (p.kind, r) {
+            (ObjectKind::Platform, Rules::Platform(r)) => {
+                let b = &r.blocks[p.id as usize];
+                let color = match b.kind {
+                    platform::Kind::Checkpoint => CYAN,
+                    platform::Kind::DoubleJump => GOLD,
+                    platform::Kind::Stomp => RED,
+                    platform::Kind::OneWay => SLATE,
+                    _ => NAVY,
+                };
+                c.tile(
+                    p.world,
+                    std::array::from_fn(|i| (b.max[i] - b.min[i]) as f64),
+                    color,
+                )
+            }
+            (ObjectKind::Part, Rules::Assembly(r)) => {
+                if let Some(part) = r.parts.iter().find(|v| v.id == p.id) {
+                    c.tile(
+                        p.world,
+                        part.size.map(f64::from),
+                        if part.fixed { NAVY } else { GOLD },
+                    )
+                }
+            }
+            _ => {}
+        }
+    }
+    for p in poses {
+        let [x, y, z] = p.world;
+        let col = if enemy.contains(&p.id) { RED } else { BLUE };
+        match p.kind {
+            ObjectKind::Actor => {
+                if let Frame::Arena(v) = f {
+                    let hp = v.bodies[&p.id].hp;
+                    if hp == 0 {
+                        continue;
+                    }
+                    if let Rules::Arena(cfg) = r
+                        && let Some(a) = cfg.actors.iter().find(|a| a.id == p.id)
+                    {
+                        let point =
+                            c.point(p.world) - vec2(9., (c.scale * 280.).clamp(6., 15.) + 5.);
+                        c.p.line_segment([point, point + vec2(18., 0.)], Stroke::new(3., NAVY));
+                        c.p.line_segment(
+                            [point, point + vec2(18. * hp as f32 / a.hp as f32, 0.)],
+                            Stroke::new(3., if a.team == 1 { GREEN } else { RED }),
+                        );
+                    }
+                }
+                if let Rules::Duel(d) = r {
+                    let h = d.body_height as f64;
+                    let w = d.hurt_radius as f64;
+                    let Frame::Duel(v) = f else { continue };
+                    let fighter = &v.fighters[p.id as usize];
+                    let dir = fighter.facing as f64;
+                    c.tile([x - w, y, z - w], [2. * w, h * 0.76, w * 2.], col);
+                    c.p.circle_filled(
+                        c.point([x, y + h * 0.88, z]),
+                        (h as f32 * c.scale * 0.13).max(3.),
+                        NAVY,
+                    );
+                    c.line(
+                        [x, y + h * 0.58, z],
+                        [
+                            x + dir * w * if fighter.attack.is_some() { 3.5 } else { 1.3 },
+                            y + h * if fighter.guarding { 0.87 } else { 0.62 },
+                            z,
+                        ],
+                        6.,
+                        if fighter.attack.is_some() { GOLD } else { col },
+                    );
+                } else if matches!(r, Rules::Platform(_) | Rules::Assembly(_)) {
+                    c.tile([x - 150., y, z - 120.], [300., 440., 240.], BLUE);
+                    c.p.circle_filled(c.point([x, y + 540., z]), 5., GOLD);
+                } else if let Frame::Road(v) = f {
+                    if !v.driving {
+                        c.badge(p.world, p.id, BLUE, true)
+                    }
+                } else {
+                    c.badge(p.world, p.id, col, focus == Some(p.id))
+                }
+            }
+            ObjectKind::Vehicle => {
+                let pt = c.point(p.world);
+                c.p.rect_filled(Rect::from_center_size(pt, vec2(23., 13.)), 4, GOLD);
+                c.p.circle_filled(pt, 4., NAVY);
+            }
+            ObjectKind::Ball => {
+                let pt = c.point(p.world);
+                c.p.circle_filled(pt, 6., GOLD);
+                c.p.circle_stroke(pt, 6., Stroke::new(1.5, WHITE));
+            }
+            _ => {}
+        }
+    }
+    pick
+}
+pub(super) fn controls(
+    ui: &Ui,
+    r: Rect,
+    s: &Session,
+    lang: usize,
+    touches: &mut HashMap<u64, Pos2>,
+) -> Pad {
+    let keys = s.commands();
+    let mut pad = Pad::default();
+    let mut presses = vec![];
+    let mut held = vec![];
+    ui.input(|i| {
+        let touch = i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Touch { .. }))
+            || !touches.is_empty();
+        for event in &i.events {
+            if let egui::Event::Touch { id, phase, pos, .. } = *event {
+                match phase {
+                    egui::TouchPhase::Start | egui::TouchPhase::Move => {
+                        touches.insert(id.0, pos);
+                        if phase == egui::TouchPhase::Start {
+                            presses.push(pos)
+                        }
+                    }
+                    _ => {
+                        touches.remove(&id.0);
+                    }
+                }
+            }
+        }
+        if touch {
+            held.extend(touches.values().copied())
+        } else {
+            if let Some(pt) = i.pointer.interact_pos() {
+                if i.pointer.primary_pressed() {
+                    presses.push(pt)
+                }
+                if i.pointer.primary_down() {
+                    held.push(pt)
+                }
+            }
+        }
+    });
+    let d = r.height().min(r.width() * 0.32);
+    let turn = s.turn_based();
+    let coop = s.coop();
+    let stick = |p: Pos2| {
+        let rad = d * 0.45;
+        ui.painter().circle_filled(p, rad, PALE);
+        ui.painter().circle_stroke(p, rad, Stroke::new(1., BORDER));
+        let axis = held
+            .iter()
+            .find(|v| v.distance(p) < rad * 1.35)
+            .map_or(egui::Vec2::ZERO, |v| {
+                let stick = (*v - p) / (rad * 0.7);
+                stick / stick.length().max(1.)
+            });
+        ui.painter()
+            .circle_filled(p + axis * rad * 0.65, rad * 0.31, BLUE);
+        let mut x = axis.x;
+        let mut z = axis.y;
+        if s.view() == View::Isometric
+            && !matches!(
+                s.active().0,
+                Rules::Platform(_) | Rules::Assembly(_) | Rules::Duel(_) | Rules::Road(_)
+            )
+        {
+            (x, z) = (x * 0.577 + z, z - x * 0.577)
+        }
+        [x, z].map(|v| {
+            if v.abs() < 0.12 {
+                0
+            } else {
+                (1000. * v.clamp(-1., 1.)) as i16
+            }
+        })
+    };
+    if !turn {
+        pad.axis = stick(pos2(r.left() + d / 2., r.center().y))
+    }
+    if coop {
+        pad.other = stick(pos2(r.right() - d / 2., r.center().y))
+    }
+    let x = r.left() + if turn { 0. } else { d + 8. };
+    let w = r.right() - x - if coop { d + 8. } else { 0. };
+    let cols = if keys.len() <= 1 {
+        1
+    } else if keys.len() >= 5 {
+        3
+    } else {
+        2
+    };
+    let rows = keys.len().div_ceil(cols).max(1);
+    let cell = w / cols as f32;
+    let h = (r.height() / rows as f32).min(58.);
+    for (k, key) in keys.iter().enumerate() {
+        let area = super::rect(
+            x + (k % cols) as f32 * cell,
+            r.center().y - h * rows as f32 / 2. + (k / cols) as f32 * h,
+            cell,
+            h,
+        )
+        .shrink(3.);
+        let pressed = presses.iter().any(|p| area.contains(*p));
+        let down = held.iter().any(|p| area.contains(*p));
+        if pressed {
+            pad.press = Some(k)
+        }
+        if k < 4 {
+            pad.held[k] = down
+        }
+        if k == 0 || down {
+            fill(ui, area, 12, if down { NAVY } else { BLUE })
+        } else {
+            card(ui, area, 12, BORDER)
+        }
+        center(
+            ui,
+            area,
+            label(key, lang),
+            14.,
+            true,
+            if k == 0 || down { WHITE } else { LINK },
+        );
+    }
+    pad
+}

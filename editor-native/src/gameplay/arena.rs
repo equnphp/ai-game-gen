@@ -219,6 +219,28 @@ impl State {
     fn visible(&self, p: Point, q: Point, range: u16) -> bool {
         distance(p, q) <= f64::from(range) && self.space.clear(p, q, 50)
     }
+    // 手机自动瞄准只选有视线且未被队友挡住的目标。移动后仍由结算器重新验射线。
+    pub(super) fn target(&self, r: &Rules, actor: &Actor) -> Option<u16> {
+        let p = self.bodies.get(&actor.id)?.position;
+        r.actors
+            .iter()
+            .filter(|a| a.team != actor.team)
+            .filter_map(|a| {
+                let b = self.bodies.get(&a.id)?;
+                let q = b.position;
+                (b.hp > 0
+                    && self.visible(p, q, actor.sight)
+                    && !self.bodies.iter().any(|(&id, other)| {
+                        other.hp > 0
+                            && id != actor.id
+                            && id != a.id
+                            && intersects(p, q, other.position, f64::from(R))
+                    }))
+                .then_some((distance(p, q), a.id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|a| a.1)
+    }
     fn bot(&self, r: &Rules, a: &Actor, b: &mut Body) -> (Point, Option<u16>) {
         let p = b.position;
         let seen = r

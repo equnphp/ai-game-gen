@@ -13,6 +13,9 @@ use uuid::Uuid;
 #[cfg(any(target_os = "android", test))]
 #[path = "motion/adventure_book.rs"]
 pub(crate) mod adventure_book;
+#[cfg(any(target_os = "android", test))]
+#[path = "motion/play_book.rs"]
+pub(crate) mod play_book;
 #[path = "motion/encounter.rs"]
 mod encounter;
 #[cfg(test)]

@@ -41,6 +41,8 @@ fn sheet_text(c: CopyBook, key: usize) -> &'static str {
 mod projects;
 #[path = "phone_timeline.rs"]
 mod timeline;
+#[path = "playroom.rs"]
+mod playroom;
 
 pub(super) const INK: Color32 = Color32::from_rgb(23, 43, 77);
 const MUTED: Color32 = Color32::from_rgb(83, 105, 132);
@@ -73,6 +75,7 @@ enum Sheet {
 
 #[derive(Default)]
 pub(super) struct Phone {
+    playroom: playroom::State,
     pub(super) composing: bool,
     pub(super) opening: bool,
     sheet: Sheet,
@@ -115,6 +118,7 @@ impl Phone {
         self.expanded = false;
     }
     pub(super) fn back(&mut self) -> bool {
+        if self.playroom.back() { return true; }
         if self.sheet != Sheet::None {
             self.dismiss_sheet();
             return true;
@@ -144,6 +148,7 @@ impl Phone {
             || a.branch_id.is_none()
             || a.branch_id != b.branch_id
         {
+            self.playroom = Default::default();
             if a.project_id != b.project_id {
                 self.latest = None;
                 self.record_pending = false;
@@ -186,6 +191,7 @@ impl Phone {
         self.record_pending = true;
     }
     pub(in crate::window) fn submitting(&mut self) {
+        self.playroom.discard_preview();
         self.latest = None;
         self.record_pending = false;
     }

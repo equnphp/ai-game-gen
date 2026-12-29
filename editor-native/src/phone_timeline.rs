@@ -410,6 +410,7 @@ impl Editor {
                                     .and_then(|s| Uuid::parse_str(s).ok())
                                 {
                                     self.pair_cards(ui, id);
+                                    self.play_card(ui, id);
                                     self.queue_rows(ui, id);
                                 }
                                 if self
