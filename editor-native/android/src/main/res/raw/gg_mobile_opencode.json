@@ -1,5 +1,5 @@
 {
-  "model": "zhipuai-coding-plan/glm-5.3-flash",
+  "model": "zhipuai-coding-plan/glm-5.4",
   "enabled_providers": [
     "zhipuai-coding-plan"
   ],
@@ -56,7 +56,7 @@
         "GAMEGEN_CODING_PLAN_CALL_KEY"
       ],
       "whitelist": [
-        "glm-5.3-flash"
+        "glm-5.4"
       ],
       "options": {
         "baseURL": "https://open.bigmodel.cn/api/coding/paas/v4",
@@ -64,8 +64,8 @@
         "timeout": 60000
       },
       "models": {
-        "glm-5.3-flash": {
-          "id": "glm-5.3-flash",
+        "glm-5.4": {
+          "id": "glm-5.4",
           "tool_call": false,
           "reasoning": false,
           "attachment": false,

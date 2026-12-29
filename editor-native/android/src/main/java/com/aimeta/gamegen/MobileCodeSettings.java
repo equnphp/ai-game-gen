@@ -42,7 +42,7 @@ final class MobileCodeSettings {
         box.setPadding(gap,0,gap,0);
         box.addView(field);
         AlertDialog dialog=new AlertDialog.Builder(owner)
-            .setTitle("OpenCode · GLM-5.3-Flash")
+            .setTitle("OpenCode · " + MobileCode.MODEL.toUpperCase(java.util.Locale.ROOT))
             .setMessage("智谱 Coding Plan\nhttps://open.bigmodel.cn/api/coding/paas/v4")
             .setView(box)
             .setNegativeButton(android.R.string.cancel,null)

@@ -20,7 +20,9 @@ import static java.nio.charset.StandardCharsets.*;
  */
 final class MobileCode implements Runnable {
     private static final String TAG = "GameGenOpenCode";
-    private static final String MODEL = "glm-5.3-flash", PROVIDER = "zhipuai-coding-plan";
+    // 请求和回执必须指向同一个套餐模型。上游切换模型或回退时拒绝采用。
+    static final String MODEL = "glm-5.4";
+    private static final String PROVIDER = "zhipuai-coding-plan";
     private static final Pattern LISTEN = Pattern.compile("listening on http://127\\.0\\.0\\.1:(\\d{1,5})\\b");
     private static MobileCode current;
     private final Context app;
@@ -145,7 +147,14 @@ final class MobileCode implements Runnable {
         e.put("HTTPS_PROXY",proxy); e.put("https_proxy",proxy);
         e.put("NO_PROXY","127.0.0.1,localhost");
         try(InputStream cfg=app.getResources().openRawResource(R.raw.gg_mobile_opencode)) {
-            e.put("OPENCODE_CONFIG_CONTENT",new String(read(cfg,16384),UTF_8));
+            String config = new String(read(cfg,16384),UTF_8);
+            JSONObject plan = new JSONObject(config);
+            JSONObject provider = plan.getJSONObject("provider").getJSONObject(PROVIDER);
+            JSONArray allowed = provider.getJSONArray("whitelist");
+            check((PROVIDER + "/" + MODEL).equals(plan.getString("model"))
+                && allowed.length()==1 && MODEL.equals(allowed.getString(0))
+                && MODEL.equals(provider.getJSONObject("models").getJSONObject(MODEL).getString("id")));
+            e.put("OPENCODE_CONFIG_CONTENT",config);
         }
         ensureActive();
         e.put("GAMEGEN_CODING_PLAN_CALL_KEY",key);
@@ -255,7 +264,7 @@ final class MobileCode implements Runnable {
                             else check(sum==a+b && b>=r);
                         }
                         check(a>0 && a<=32768 && b>0 && b<=512 && (!t.has("total")||amount(t,"total")==a+b));
-                        Log.i(TAG,"official-cli android-arm64 completed deltas="+deltas+" input="+a+" output="+b);
+                        Log.i(TAG,"official-cli android-arm64 completed model="+MODEL+" deltas="+deltas+" input="+a+" output="+b);
                         return row("succeeded").put("providerId",response).put("inputTokens",a)
                                 .put("outputTokens",b).put("proposalJson",raw);
                     default: throw new IOException();

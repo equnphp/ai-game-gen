@@ -13,7 +13,12 @@ use uuid::Uuid;
 
 const PROTO: &str = "gg-project-dialogue-pair/1";
 const TASK: &str = include_str!("task.txt");
-pub(crate) const MODEL: &str = "zhipuai-coding-plan/glm-5.3-flash";
+// 本机授权和制作计划共享模型身份。历史回执继续按原请求号回读，不复用旧授权。
+pub(crate) const MODEL: &str = "zhipuai-coding-plan/glm-5.4";
+pub(crate) fn model_label() -> String {
+    let id=MODEL.split_once('/').unwrap().1;
+    format!("OpenCode · {} · 512 tokens",id.to_ascii_uppercase())
+}
 const BAD: &str = "DIALOGUE_RECEIPT";
 const EXPIRED: &str = "DIALOGUE_EXPIRED";
 const OFF: &str = "DIALOGUE_UNAVAILABLE";
@@ -689,6 +694,22 @@ pub fn visible(body: &Value) -> String {
 mod pair_tests {
     use super::*;
     use crate::project_dialogue::Record;
+    #[test]
+    fn coding_plan_offer_matches_mobile_config(){
+        let config:Value=serde_json::from_str(include_str!("../../android/src/main/res/raw/gg_mobile_opencode.json")).unwrap();
+        let (provider, model)=MODEL.split_once('/').unwrap();
+        let plan=&config["provider"][provider];
+        assert_eq!(config["model"],MODEL);
+        assert_eq!(config["enabled_providers"],json!([provider]));
+        assert_eq!(plan["whitelist"],json!([model]));
+        assert_eq!(plan["models"][model]["id"],model);
+        assert_eq!(plan["models"][model]["limit"]["output"],limit()["maxOutputTokens"]);
+        assert_eq!(plan["options"]["baseURL"],"https://open.bigmodel.cn/api/coding/paas/v4");
+        assert_eq!(model_label(),"OpenCode · GLM-5.4 · 512 tokens");
+        let mut outdated=super::offer(Path::new("unused")).unwrap();
+        outdated.model="zhipuai-coding-plan/glm-5.3-flash".into();
+        assert!(outdated.check(now()).is_err());
+    }
     fn item() -> Item {
         Item {
             project: Uuid::new_v4(),

@@ -283,7 +283,7 @@ impl Editor {
                 }
                 if self.phone.expanded {
                     paragraph(ui, pc(c, 33), 13., INK);
-                    paragraph(ui, "OpenCode · GLM-5.3-Flash · 512 tokens", 13., MUTED);
+                    paragraph(ui, &crate::project_dialogue::pair::model_label(), 13., MUTED);
                     paragraph(ui, p.input(), 14., INK);
                     for item in p.wire["items"].as_array().into_iter().flatten() {
                         ui.separator();
@@ -299,7 +299,7 @@ impl Editor {
         if self.phone.expanded {
             paragraph(ui, if embedded { s(21) } else { s(15) }, 13., MUTED);
             if embedded {
-                paragraph(ui, "OpenCode · GLM-5.3-Flash · 512 tokens", 13., INK);
+                paragraph(ui, &crate::project_dialogue::pair::model_label(), 13., INK);
             }
             if !message.is_empty() {
                 ui.add_space(8.);

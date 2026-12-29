@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 const UNAVAILABLE: &str = "OPENCODE_MODEL_UNAVAILABLE";
 const DENIED: &str = "OPENCODE_MODEL_GRANT_INVALID";
-const PROFILE: &str = "zhipuai-coding-plan/glm-5.3-flash";
+const PROFILE: &str = crate::project_dialogue::pair::MODEL;
 pub(super) const SCHEMA: &str =
     "sha256:a4d6111fb7c696fe4135f5562975da43ec935a9a5fcdfad1d1f99d42610144bd";
 
@@ -140,6 +140,7 @@ impl AndroidAgentHost {
             "pricingVersion":null,"currency":null,"maxMinorUnits":null,"payer":"self_managed"});
         let egress = digest(prompt(text).as_bytes());
         let plan_id = Uuid::new_v4().to_string();
+        let (provider, model) = PROFILE.split_once('/').ok_or_else(|| denied(DENIED.into()))?;
         let plan = json!({
             "schema":"gg-android-opencode-turn-plan/1","planId":plan_id,
             "binding":{"localPrincipalId":scope.local_principal_id,"projectId":scope.project_id,
@@ -150,7 +151,7 @@ impl AndroidAgentHost {
             "modelProfileHash":digest(PROFILE.as_bytes()),
             "endpoint":{"endpointProfileId":turns::stable_id("provider",PROFILE,"1"),
                 "endpointRevision":"1","endpointHash":digest(b"android/opencode-cli/1.17.13/zhipuai-coding-plan"),
-                "providerId":"zhipuai-coding-plan","modelId":"glm-5.3-flash",
+                "providerId":provider,"modelId":model,
                 "protocol":"chat_completions","egress":"external","credentialVersion":null},
             "context":{"snapshotHash":snapshot,"contextHash":digest(format!("{branch}/{revision}/{snapshot}").as_bytes()),
                 "schemaCatalogHash":catalog,"skillVersions":[],"egressScopeHash":egress,"proposalSchemaHash":schema},
