@@ -23,7 +23,8 @@ mod platform {
         dir: File,
         key: String,
         // 锁文件始终保留，避免删除重建后两个写者各自持有不同 inode。
-        _lock: File,
+        lock: File,
+        owner: u32,
         serial: Mutex<()>,
     }
 
@@ -84,7 +85,22 @@ mod platform {
         }
     }
 
+    impl Drop for SlotStore {
+        fn drop(&mut self) {
+            // 子进程从 fork 到 exec 之间可能仍持有同一打开文件的副本。
+            // 在原写者结束时主动解锁，避免立即重开误报占用。继承者不能替写者解锁。
+            if self.owner == std::process::id() {
+                let _ = self.lock.unlock();
+            }
+        }
+    }
+
     impl SlotStore {
+        #[cfg(test)]
+        pub(super) fn inherited_handle(&self) -> File {
+            self.lock.try_clone().unwrap()
+        }
+
         pub(in super::super) fn open(root: &Path, key: &str) -> Result<Self, &'static str> {
             if key.len() != 64
                 || !key
@@ -135,7 +151,8 @@ mod platform {
             Ok(Self {
                 dir,
                 key: key.to_owned(),
-                _lock: lock,
+                lock,
+                owner: std::process::id(),
                 serial: Mutex::new(()),
             })
         }
@@ -267,6 +284,22 @@ mod tests {
         let reopened = SlotStore::open(&root.0, KEY).unwrap();
         assert_eq!(reopened.read(0).unwrap(), Some(b"first".to_vec()));
         assert_eq!(reopened.read(1).unwrap(), Some(b"second".to_vec()));
+    }
+
+    #[test]
+    #[ignore = "需要 GG_MOTION_SAMPLES 指向当次样本"]
+    fn inherited_descriptor_does_not_extend_the_writer_lifetime() {
+        let root = TestRoot::new();
+        let store = SlotStore::open(&root.0, KEY).unwrap();
+        // 同一个打开文件的第二份描述符模拟并发命令启动，排除调度时机干扰。
+        let inherited = store.inherited_handle();
+        assert!(SlotStore::open(&root.0, KEY).is_err());
+        store.replace(0, b"saved").unwrap();
+        drop(store);
+        let next = SlotStore::open(&root.0, KEY).unwrap();
+        drop(inherited);
+        assert_eq!(next.read(0).unwrap(), Some(b"saved".to_vec()));
+        assert!(SlotStore::open(&root.0, KEY).is_err());
     }
 
     #[test]

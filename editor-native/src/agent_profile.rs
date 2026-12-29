@@ -307,6 +307,26 @@ fn reparse(metadata: &fs::Metadata) -> bool {
     }
 }
 
+// 交叉编译时 CARGO_MANIFEST_DIR 指向构建机。夹具必须在运行设备上独占创建并在退出时清理。
+#[cfg(test)]
+pub(crate) struct ProfileTestRoot(pub(crate) PathBuf);
+
+#[cfg(test)]
+impl ProfileTestRoot {
+    pub(crate) fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("gg-profile-{}", Uuid::new_v4()));
+        fs::create_dir(&root).expect("独占创建配置测试目录");
+        Self(root)
+    }
+}
+
+#[cfg(test)]
+impl Drop for ProfileTestRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,10 +350,8 @@ mod tests {
 
     #[test]
     fn profile_save_is_revisioned_and_rejects_secret_fields() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("out")
-            .join(format!("agent-profile-{}", Uuid::new_v4()));
-        let store = ProfileStore::open(&root).unwrap();
+        let root = ProfileTestRoot::new();
+        let store = ProfileStore::open(&root.0).unwrap();
         assert_eq!(store.load().unwrap(), (0, Vec::new()));
         let mut value = profile();
         value.profile_id = Uuid::new_v4().to_string();

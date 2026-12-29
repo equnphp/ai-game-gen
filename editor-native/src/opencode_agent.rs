@@ -319,10 +319,8 @@ mod tests {
     }
     #[test]
     fn default_host_returns_not_submitted_without_model_or_ipc() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("out")
-            .join(format!("opencode-agent-discovery-{}", Uuid::new_v4()));
-        let mut controller = Controller::start(root, None);
+        let root = crate::agent_profile::ProfileTestRoot::new();
+        let mut controller = Controller::start(root.0.clone(), None);
         let request = Request {
             request_id: Uuid::new_v4(),
             project_id: Uuid::new_v4(),
@@ -380,10 +378,8 @@ mod tests {
 
     #[test]
     fn native_profile_executor_saves_without_secrets() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("out")
-            .join(format!("opencode-agent-profile-{}", Uuid::new_v4()));
-        let mut controller = Controller::start(root, None);
+        let root = crate::agent_profile::ProfileTestRoot::new();
+        let mut controller = Controller::start(root.0.clone(), None);
         let profile = model_profile();
         let request = Request {
             request_id: Uuid::new_v4(),
