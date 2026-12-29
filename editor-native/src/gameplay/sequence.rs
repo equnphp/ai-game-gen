@@ -31,6 +31,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
     // 整份作品共享同一运行日志。仅凭必须打满的赛时和出口就超额的组合不可开局。
     let mut minimum_steps = 0u64;
     let mut levels = levels.peekable();
+    let mut chain = levels.peek().and_then(|s| s.parameters.quest_chain.clone());
     let quest = levels.peek().and_then(|spec| spec.parameters.quest());
     while let Some(spec) = levels.next() {
         let mut segment = match spec.single_rules()? {
@@ -100,9 +101,31 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
     }
     if starts.len() < 2
         && quest.is_none()
+        && chain.is_none()
         && !matches!(scenes.as_slice(),[Scene{rules:Rules::Arena(a),..}] if a.arena_xp.is_some())
     {
         return Err(BAD);
     }
-    Ok((Rules::Story(story::Rules { scenes, quest }), starts))
+    // 一关可能展开为多幕。动作目标在首幕，交信与通关只能由末幕的有效出口触发。
+    if let Some(steps) = &mut chain {
+        use super::chain::Goal;
+        for step in steps {
+            let i = usize::from(step.chapter.checked_sub(1).ok_or(BAD)?);
+            let start = *starts.get(i).ok_or(BAD)?;
+            let end = starts.get(i + 1).copied().unwrap_or(scenes.len());
+            step.chapter = if matches!(step.goal, Goal::Clear | Goal::Deliver) {
+                end as u16
+            } else {
+                (start + 1) as u16
+            };
+        }
+    }
+    Ok((
+        Rules::Story(story::Rules {
+            scenes,
+            quest,
+            chain,
+        }),
+        starts,
+    ))
 }

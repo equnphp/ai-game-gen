@@ -62,10 +62,16 @@ impl Session {
             _ => None,
         }
     }
-    // 仅已结算的失败、平局可重试。中途倒地、等待复活和对方行动不等于终局。
+    // 失败、平局，或计分已结束但还缺不同守卫的击倒记录时允许重试。复生的同一人不能冒充新目标。
     pub(crate) fn retry_scene(&self) -> bool {
         matches!(self.frame(),Frame::Story(st) if !st.complete && st.available.is_empty())
             && match self.active().1 {
+                Frame::Arena(a)
+                    if a.complete
+                        && matches!(self.frame(),Frame::Story(st) if st.chain.is_some()) =>
+                {
+                    true
+                }
                 Frame::Duel(d) => matches!(
                     d.outcome,
                     Some(super::duel::Outcome::Win(1) | super::duel::Outcome::Draw)

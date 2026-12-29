@@ -49,7 +49,7 @@ pub(crate) fn prior(text: &str, quest: bool) -> Result<Spec> {
     let old: Spec = serde_json::from_str(raw).map_err(|_| BAD)?;
     old.validate()?;
     if old.chapters.len() >= 31
-        || (quest && old.parameters.has_quest())
+        || (quest && (old.parameters.has_quest() || old.parameters.quest_chain.is_some()))
         || serde_json::to_string(&old).map_err(|_| BAD)? != raw
     {
         return Err(BAD);
@@ -81,13 +81,14 @@ fn merge(prior: &Spec, answer: &str, with_quest: bool) -> Result<Spec> {
     if quest.is_some() != with_quest
         || !chapter.chapters.is_empty()
         || chapter.parameters.has_quest()
+        || chapter.parameters.quest_chain.is_some()
     {
         return Err(BAD);
     }
     let mut next = prior.clone();
     next.chapters.push(chapter);
     if let Some(q) = quest {
-        if next.parameters.has_quest() {
+        if next.parameters.has_quest() || next.parameters.quest_chain.is_some() {
             return Err(BAD);
         }
         next.parameters.quest_kills = (q.kills > 0).then_some(q.kills);
@@ -100,12 +101,30 @@ fn merge(prior: &Spec, answer: &str, with_quest: bool) -> Result<Spec> {
 }
 
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<Spec> {
+    if super::chain_edit::mode(text).is_some() || matches!(revision, ReceiptSchema::Chain(_)) {
+        return super::chain_edit::resolve(text, answer, revision);
+    }
     match (mode(text), revision) {
         (Some(q), ReceiptSchema::Append(granted)) if q == granted => {
             merge(&prior(text, q)?, answer, q)
         }
         (Some(_), _) | (_, ReceiptSchema::Append(_)) => Err(BAD),
-        _ => super::parse_receipt(answer, revision),
+        _ => {
+            let mut spec = super::parse_receipt(answer, revision)?;
+            // 旧协议只允许模型调整关卡，不允许它删链。按请求发出时的设置恢复原链并复核容量。
+            if revision == ReceiptSchema::Current
+                && let Some((body, _)) = text.rsplit_once(MARK)
+                && let Some((_, raw)) = body.rsplit_once(PRIOR)
+                && raw.starts_with('{')
+            {
+                let prior: Spec = serde_json::from_str(raw).map_err(|_| BAD)?;
+                if let Some(steps) = prior.parameters.quest_chain {
+                    spec.parameters.quest_chain = Some(steps);
+                    spec.validate()?;
+                }
+            }
+            Ok(spec)
+        }
     }
 }
 

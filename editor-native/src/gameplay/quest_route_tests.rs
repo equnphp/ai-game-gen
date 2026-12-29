@@ -77,6 +77,7 @@ fn game(scenes: Vec<Scene>, kills: u16, letters: u16) -> Game {
         view: View::Side,
         rules: Rules::Story(story::Rules {
             scenes,
+            chain: None,
             quest: Some(quest::Plan {
                 kills,
                 letters,

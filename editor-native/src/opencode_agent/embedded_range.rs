@@ -60,7 +60,8 @@ pub(crate) fn check_prompt(text: &str) -> Result<(), String> {
     } else {
         1024
     };
-    if !crate::gameplay::blueprint::append::check(text)
+    if !crate::gameplay::blueprint::chain_edit::check(text)
+        || !crate::gameplay::blueprint::append::check(text)
         || text.trim().is_empty()
         || actual.len() > limit
         || text.contains(['@', '\\', '\0'])
@@ -119,7 +120,9 @@ impl AndroidAgentHost {
             .check_turn_installation(&installation)
             .map_err(denied)?;
         let binding = &installation.installed.binding;
-        let schema = if let Some(q) = crate::gameplay::blueprint::append::mode(text) {
+        let schema = if let Some(m) = crate::gameplay::blueprint::chain_edit::mode(text) {
+            crate::gameplay::blueprint::chain_edit::schema(m)
+        } else if let Some(q) = crate::gameplay::blueprint::append::mode(text) {
             crate::gameplay::blueprint::append::schema(q)
         } else if crate::gameplay::blueprint::requested(text) {
             crate::gameplay::blueprint::schema()

@@ -8,11 +8,19 @@ type Result<T> = std::result::Result<T, &'static str>;
 fn supplied<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<u16>, D::Error> {
     u16::deserialize(d).map(Some)
 }
+// 旧作品没有任务链，缺省时保留原序列化字节；显式 null 不等于移除。
+fn steps<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Vec<super::chain::Step>>, D::Error> {
+    Vec::deserialize(d).map(Some)
+}
 macro_rules! fields {
  ($($field:ident),+)=> {
  #[derive(Clone,Debug,Default,Serialize,Deserialize,PartialEq,Eq)]
  #[serde(default,deny_unknown_fields,rename_all="camelCase")]
  pub struct Parameters{
+    #[serde(default,deserialize_with="steps",skip_serializing_if="Option::is_none")]
+    pub quest_chain:Option<Vec<super::chain::Step>>,
     #[serde(default,deserialize_with="supplied",skip_serializing_if="Option::is_none")]
     pub quest_kills:Option<u16>,
     #[serde(default,deserialize_with="supplied",skip_serializing_if="Option::is_none")]
@@ -21,7 +29,7 @@ macro_rules! fields {
     pub quest_xp:Option<u16>,
     $(#[serde(skip_serializing_if="Option::is_none")] pub $field:Option<u16>),+}
  impl Parameters{
- pub fn empty(&self)->bool{!self.has_quest() $(&&self.$field.is_none())+}
+ pub fn empty(&self)->bool{!self.has_quest() && self.quest_chain.is_none() $(&&self.$field.is_none())+}
  }
  }
 }
@@ -71,7 +79,8 @@ impl Parameters {
     }
     pub fn check(&self, g: u8) -> Result<()> {
         if self.has_quest()
-            && (self.quest_kills == Some(0)
+            && (self.quest_chain.is_some()
+                || self.quest_kills == Some(0)
                 || self.quest_letters == Some(0)
                 || !self.quest().is_some_and(|plan| plan.valid(192, 224)))
         {

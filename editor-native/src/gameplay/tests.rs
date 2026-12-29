@@ -11,6 +11,7 @@ fn score_limit_is_not_a_victory_for_the_losing_team_or_a_tie() {
         last.exits[0].to = None;
         last.exits[0].requires = None;
         let mut s = start(Rules::Story(story::Rules {
+            chain: None,
             quest: None,
             scenes: vec![last],
         }));
@@ -31,6 +32,7 @@ fn chapters() -> story::Rules {
     let mut a = arena_rules();
     a.score_limit = Some(1);
     story::Rules {
+        chain: None,
         quest: None,
         scenes: vec![
             Scene {

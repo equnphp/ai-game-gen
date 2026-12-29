@@ -18,6 +18,8 @@ pub const TASK: &str = concat!(
 );
 #[path = "blueprint/append.rs"]
 pub(crate) mod append;
+#[path = "blueprint/chain_edit.rs"]
+pub(crate) mod chain_edit;
 #[cfg(test)]
 const LONG_TASK: &str = r#"本轮只为原创可玩原型选参数。只返回一个 JSON 对象，例如 {"title":"云间走廊","genre":5,"view":"Side","seed":83,"difficulty":2,"length":4}。六个字段必填，可加parameters对象。不要解释或代码。title 只用中英文、数字或空格，1至24字符。genre 整数：1生活模拟，2物理探索，3城市驾驶，4动作平台，5跳跃闯关，6射击对战，7剧情射击，8队伍冒险，9生存探索，10双人合作，11即时冒险，12战棋，13篮球，14足球，15能力探索，16日历社交，17剧情战术，18格斗，19道具赛车。view 只能用 Side 横版、Top 俯视、Isometric 斜视或 Spatial 透视。seed 为0至65535整数，difficulty 难度1至5整数，length 规模2至6整数，生活模拟是订单件数，跳跃为中间台数，射击为守卫数，冒险为章节数。数量以用户明确要求为准。若提供当前设置则原样保留未要求修改的值。parameters按需填写整数，只能用对应类型的字段：1每件分钟batchMinutes 5至80；2体力stamina 40至300；3或19极速topSpeed 200至600；4或5或15跳跃缓冲帧jumpBuffer 1至12；仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；6或7或9或10或11玩家health 10至500、damage 1至200、cooldown 3至120帧、敌人enemyHealth 1至500和enemyDamage 1至80，其中6获胜分winScore 1至30，其余占点帧holdTicks 1至180；8或12或16或17我方teamHealth 10至300、teamDamage 1至100；13或14或18时长seconds 10至300，18双方health 10至500。多关时第一关写在顶层，后续关卡放顶层chapters数组，每项用同样六字段和可选parameters，不可嵌套。单关省略chapters。调整时完整返回所有关卡，禁止漏关。仅类型5可按要求设parameters.pickups（收集信件数量）、pendulums（摆锤数量），均为0至length+1整数。仅类型5可设parameters.jumpSpeed起跳初速170至210毫米/步（默认186）、checkpoint中途复活旗0至length（1为第一块中间台，0为关闭）。类型4要在台上近战须设parameters.guardCount守卫数1至length，清敌后到终点。开启后可设攻击前摇windup 1至24、有效帧activeTicks 1至12、击退knockback 20至160、受击保护protection 12至120帧、攻击距离reach 500至1500毫米，可用类型5的跳速、复活旗、净距、交错偏移及类型6的双方生命和伤害。"#;
 pub fn schema() -> String {
@@ -50,6 +52,7 @@ pub(crate) enum ReceiptSchema {
     Squad,
     Current,
     Append(bool),
+    Chain(chain_edit::Mode),
 }
 impl ReceiptSchema {
     pub(crate) fn identify(hash: &str) -> Option<Self> {
@@ -76,12 +79,13 @@ impl ReceiptSchema {
             _ if hash == schema() => Some(Self::Current),
             _ if hash == append::schema(false) => Some(Self::Append(false)),
             _ if hash == append::schema(true) => Some(Self::Append(true)),
-            _ => None,
+            _ => chain_edit::identify(hash).map(Self::Chain),
         }
     }
 }
 pub fn requested(text: &str) -> bool {
-    append::mode(text).is_some()
+    chain_edit::mode(text).is_some()
+        || append::mode(text).is_some()
         || [
             "制作玩法：",
             "制作玩法:",
@@ -157,7 +161,7 @@ pub fn parse(input: &str) -> Result<Spec> {
 }
 pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec> {
     // 追加回执必须与确认时的原案合并，绝不能按一份全新的完整游戏处理。
-    if matches!(revision, ReceiptSchema::Append(_)) {
+    if matches!(revision, ReceiptSchema::Append(_) | ReceiptSchema::Chain(_)) {
         return Err(BAD);
     }
     if input.len() > 2048 {
@@ -171,6 +175,10 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
         raw
     };
     let spec: Spec = serde_json::from_str(raw).map_err(|_| BAD)?;
+    // 历史全案的授权不包括任务链；只有独立的原案增量能改变它。
+    if spec.parameters.quest_chain.is_some() {
+        return Err(BAD);
+    }
     if revision != ReceiptSchema::Current {
         // 拒绝跨版本字段，即使值为 null 也不能从新版反向扩充旧回执。
         let obj: serde_json::Value = serde_json::from_str(raw).map_err(|_| BAD)?;
@@ -241,7 +249,23 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
     spec.validate()?;
     Ok(spec)
 }
+#[cfg(test)]
+pub(super) fn parse_current_chain_fixture(input: &str) -> Result<Spec> {
+    let s: Spec = serde_json::from_str(input).map_err(|_| BAD)?;
+    s.validate()?;
+    Ok(s)
+}
 impl Spec {
+    fn capacity(&self) -> (u16, u16) {
+        let n = u16::from(self.length);
+        match self.genre {
+            4 => (self.parameters.guard_count.unwrap_or_default(), 0),
+            5 => (0, self.parameters.pickups.unwrap_or_default()),
+            6 => (n.min(self.parameters.win_score.unwrap_or(n)), 0),
+            7 | 9 | 10 | 11 => (n, 0),
+            _ => (0, 0),
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         if !(1..=19).contains(&self.genre)
             || !(1..=5).contains(&self.difficulty)
@@ -288,7 +312,7 @@ impl Spec {
         let mut count = 0;
         for c in self.chapters.iter() {
             // 委托绑定整份作品，子关不能在重试或回访时覆盖全局奖励。
-            if c.parameters.has_quest() {
+            if c.parameters.has_quest() || c.parameters.quest_chain.is_some() {
                 return Err(BAD);
             }
             c.validate()?;
@@ -303,20 +327,17 @@ impl Spec {
         if count > 32 {
             return Err(BAD);
         }
-        if let Some(plan) = self.parameters.quest() {
-            // 先拒绝作者层已知不可能的目标，实际运行还要按展开后的规则再核一次。
-            let mut kills = 0u16;
-            let mut letters = 0u16;
-            for l in self.levels() {
-                let n = u16::from(l.length);
-                match l.genre {
-                    4 => kills += l.parameters.guard_count.unwrap_or_default(),
-                    5 => letters += l.parameters.pickups.unwrap_or_default(),
-                    6 => kills += n.min(l.parameters.win_score.unwrap_or(n)),
-                    7 | 9 | 10 | 11 => kills += n,
-                    _ => {}
-                }
+        if let Some(steps) = &self.parameters.quest_chain {
+            let capacity = self.levels().map(Self::capacity).collect::<Vec<_>>();
+            if !super::chain_validation::validate(steps, &capacity) {
+                return Err(BAD);
             }
+        }
+        if let Some(plan) = self.parameters.quest() {
+            let (kills, letters) = self
+                .levels()
+                .map(Self::capacity)
+                .fold((0, 0), |(k, l), (a, b)| (k + a, l + b));
             if !plan.valid(kills, letters) {
                 return Err(BAD);
             }
@@ -368,6 +389,7 @@ impl Spec {
         if !self.chapters.is_empty()
             || self.parameters.arena_xp.is_some()
             || self.parameters.has_quest()
+            || self.parameters.quest_chain.is_some()
         {
             return Ok(super::sequence::compile(self.levels())?.0);
         }
@@ -512,6 +534,7 @@ fn course(s: &Spec, view: View) -> Result<Rules> {
     Ok(Rules::Story(story::Rules {
         scenes,
         quest: None,
+        chain: None,
     }))
 }
 fn arena_rules(s: &Spec) -> Rules {

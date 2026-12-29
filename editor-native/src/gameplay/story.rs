@@ -1,6 +1,6 @@
 //! 跨玩法章节。出口只能查询已提交的目标事实，客户端不能上报“已通关”。
 //! 同一工程可从探索转到战斗再回到原地，已访问区域按本局快照保留。
-use super::{Frame, View, arena, duel, platform, quest, sports};
+use super::{Frame, View, arena, chain, duel, platform, quest, sports};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -41,6 +41,9 @@ pub struct Rules {
     pub scenes: Vec<Scene>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quest: Option<quest::Plan>,
+    // 此处的步骤编号已映射到一开始的运行幕序。无链作品保持原有摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<Vec<chain::Step>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +108,8 @@ pub struct State {
     pub expedition: Option<super::expedition::Expedition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quest: Option<quest::Progress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<chain::Progress>,
     // 外部只能看当前区域。存档重放同一串指令重建休眠帧，不接受客户端替换。
     #[serde(skip)]
     archive: BTreeMap<u16, Arc<Frame>>,
@@ -214,7 +219,7 @@ impl Rules {
     }
 
     // 再按展开后的实体核验，不信任作者侧数量。复生不能增加可用身份，计分关可能提前结束。
-    fn quest_capacity(&self, plan: quest::Plan) -> Result<()> {
+    fn capacities(&self, check_guards: bool) -> Result<[(u16, u16); 32]> {
         let mut capacity = [(0u16, 0u16); 32];
         for (i, scene) in self.scenes.iter().enumerate() {
             let (kills, letters) = &mut capacity[i];
@@ -228,7 +233,7 @@ impl Rules {
                         *kills = c.count;
                     }
                 }
-                super::Rules::Arena(a) if plan.kills > 0 => {
+                super::Rules::Arena(a) if check_guards => {
                     let eligible = arena_guard_ids(a).len();
                     if eligible > 6
                         || a.actors.iter().any(|v| match v.role {
@@ -244,6 +249,26 @@ impl Rules {
                 _ => {}
             }
         }
+        Ok(capacity)
+    }
+    fn chain_capacity(&self, steps: &[chain::Step]) -> Result<()> {
+        // 只有单一路径才能按幕号分配强制步骤；旧可选委托仍使用下方的分支可达性算法。
+        if self.quest.is_some()
+            || self.scenes.iter().enumerate().any(|(i, s)| {
+                let next = (i + 1 < self.scenes.len()).then_some((i + 1) as u16);
+                s.exits.len() != 1 || s.exits[0].to != next
+            })
+        {
+            return Err(INVALID);
+        }
+        let capacity = self.capacities(true)?;
+        if !super::chain_validation::validate(steps, &capacity[..self.scenes.len()]) {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+    fn quest_capacity(&self, plan: quest::Plan) -> Result<()> {
+        let capacity = self.capacities(plan.kills > 0)?;
         let (total_kills, total_letters) = capacity
             .iter()
             .fold((0, 0), |(k, l), &(a, b)| (k + a, l + b));
@@ -326,6 +351,9 @@ impl Rules {
             }
             s.rules.start()?;
         }
+        if let Some(steps) = &self.chain {
+            self.chain_capacity(steps)?
+        }
         if let Some(plan) = self.quest {
             self.quest_capacity(plan)?;
         }
@@ -379,7 +407,9 @@ impl State {
             complete: false,
             transitions: 0,
             quest: r.quest.map(|_| quest::Progress::default()),
+            chain: r.chain.as_ref().map(|_| Default::default()),
             expedition: (r.quest.is_some()
+                || r.chain.is_some()
                 || r.scenes.iter().any(|s| match &s.rules {
                     super::Rules::Platform(p) => {
                         p.combat.as_ref().is_some_and(|c| c.guard_xp.is_some())
@@ -414,6 +444,13 @@ impl State {
                         }
                     }
                 }
+                if let (Some(q), Some(steps)) = (&mut self.chain, &r.chain) {
+                    for &platform in &state.collected {
+                        if (1..=usize::from(p.pickups)).contains(&platform) {
+                            q.letter(steps, self.scene, (platform - 1) as u16);
+                        }
+                    }
+                }
                 if let Some(b) = &state.battle {
                     for (index, enemy) in b.enemies.iter().enumerate() {
                         if living_before & (1 << index) != 0 && enemy.guard.hp == 0 {
@@ -428,7 +465,8 @@ impl State {
             }
             (super::Rules::Arena(a), Frame::Arena(state)) => {
                 let mut has_guards = false;
-                if a.arena_xp.is_some() || r.quest.is_some_and(|p| p.kills > 0) {
+                if a.arena_xp.is_some() || r.quest.is_some_and(|p| p.kills > 0) || r.chain.is_some()
+                {
                     let ids = arena_guard_ids(a);
                     has_guards = !ids.is_empty();
                     for (index, id) in ids.into_iter().take(6).enumerate() {
@@ -457,12 +495,16 @@ impl State {
             }
             _ => return,
         };
-        let participates = has_guards && r.quest.is_some_and(|p| p.kills > 0);
+        let participates =
+            has_guards && (r.quest.is_some_and(|p| p.kills > 0) || r.chain.is_some());
         while defeated != 0 {
             let index = defeated.trailing_zeros() as u16;
             defeated &= defeated - 1;
             if let Some(xp) = individual {
                 log.record(self.scene, index, xp);
+            }
+            if let (Some(q), Some(steps)) = (&mut self.chain, &r.chain) {
+                q.kill(steps, self.scene, index);
             }
             if participates && let Some(progress) = self.quest.as_mut() {
                 progress.kill(self.scene, index);
@@ -472,6 +514,9 @@ impl State {
             && q.settle(plan)
         {
             log.settle_quest(q);
+        }
+        if let Some(q) = &self.chain {
+            log.settle_chain(q)
         }
         // 同一固定步先结算所有命中，下一次起手才使用奖励；无逐敌奖励的参与关只吃委托经验。
         let bonus = log.applied_bonus(individual.is_some(), participates);
@@ -487,7 +532,13 @@ impl State {
     }
     fn refresh(&mut self, r: &Rules) {
         self.available.clear();
-        if self.complete {
+        if self.complete
+            || self
+                .chain
+                .as_ref()
+                .zip(r.chain.as_ref())
+                .is_some_and(|(q, steps)| !q.can_exit(steps, self.scene))
+        {
             return;
         }
         for (i, e) in r.scenes[self.scene as usize].exits.iter().enumerate() {
@@ -519,7 +570,9 @@ impl State {
                 if self.expedition.is_some()
                     && let (super::Rules::Arena(rule), Frame::Arena(state)) =
                         (&s.rules, self.current.as_ref())
-                    && (rule.arena_xp.is_some() || r.quest.is_some_and(|p| p.kills > 0))
+                    && (rule.arena_xp.is_some()
+                        || r.quest.is_some_and(|p| p.kills > 0)
+                        || r.chain.is_some())
                 {
                     living_before = arena_living(rule, state);
                 }
@@ -529,6 +582,13 @@ impl State {
                 if *scene == self.scene && self.available.contains(index) =>
             {
                 let e = &s.exits[*index as usize];
+                // 仅在真实可用出口的候选帧消费信件。切到下一幕前入账，才能正确计算下一战攻击力。
+                if let (Some(q), Some(steps)) = (&mut self.chain, &r.chain) {
+                    if !q.exit(steps, self.scene) {
+                        return Err(LOCKED);
+                    }
+                    self.expedition.as_mut().ok_or(INVALID)?.settle_chain(q);
+                }
                 if let Some(to) = e.to {
                     let next = match self.archive.remove(&to) {
                         Some(cached) => Arc::unwrap_or_clone(cached),
@@ -580,6 +640,7 @@ mod arena_reward_tests {
         arena.actors.reverse();
         Rules {
             quest: None,
+            chain: None,
             scenes: vec![Scene {
                 view: View::Top,
                 rules: GameRules::Arena(arena),

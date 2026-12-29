@@ -27,6 +27,8 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
         .map(|s| {
             // 单关的委托也要保留结构化原案，才能验证“只改奖励”没有顺带改地图和敌人。
             if s.parameters.quest_xp.is_some()
+                || s.parameters.quest_chain.is_some()
+                || blueprint::chain_edit::mode(clean).is_some()
                 || quest_edit(clean).is_some()
                 || blueprint::append::mode(clean).is_some()
             {
@@ -363,11 +365,19 @@ impl Editor {
             .map(|c| format!("{} · {}", c.title, gameplay::genre::label(c.genre, lang)))
             .collect::<Vec<_>>()
             .join(" → ");
-        let msg = format!(
+        let mut msg = format!(
             "{} · {}",
             titles,
             label(if adopted { "已采用" } else { "试玩候选" }, lang)
         );
+        if let Some(steps) = &spec.parameters.quest_chain {
+            msg.push_str(" · ");
+            msg.push_str(&gameplay::chain_copy::summary(
+                lang,
+                steps.len(),
+                steps.iter().map(|s| s.xp).sum(),
+            ));
+        }
         if adopted {
             self.phone.playroom.candidate = None;
         } else {
@@ -541,6 +551,71 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chain_commands_are_scoped_to_the_original_game_and_edit_type() {
+        use blueprint::{ReceiptSchema, append, chain_edit as edit};
+        let orig=blueprint::parse(r#"{"title":"岗亭","genre":6,"view":"Top","seed":1,"difficulty":1,"length":2,"parameters":{"questKills":1,"questLetters":1,"questXp":200},"chapters":[{"title":"码头","genre":5,"view":"Side","seed":2,"difficulty":1,"length":2,"parameters":{"pickups":1}}]}"#).unwrap();
+        let text = bind_prompt("替换委托为任务链：守卫、收信、交信", Some(&orig), 1, "2D");
+        let response = r#"{"steps":[{"chapter":1,"goal":"kill","count":1,"xp":50},{"chapter":2,"goal":"collect","count":1,"xp":50},{"chapter":2,"goal":"deliver","count":1,"xp":100}]}"#;
+        let rev = |m| ReceiptSchema::identify(&edit::schema(m)).unwrap();
+        assert!(blueprint::requested(&text) && edit::check(&text));
+        assert!(
+            text.len() + crate::project_dialogue::production::instructions(&text).len() + 3 <= 4096
+        );
+        for m in [edit::Mode::Create, edit::Mode::Remove, edit::Mode::Update] {
+            assert!(append::resolve(&text, response, rev(m)).is_err());
+        }
+        let replace = rev(edit::Mode::ReplaceQuest);
+        let next = append::resolve(&text, response, replace).unwrap();
+        assert_eq!(next.chapters, orig.chapters);
+        assert_eq!(next.parameters.quest_xp, None);
+        assert_eq!(next.parameters.quest_chain.as_ref().unwrap().len(), 3);
+        assert!(blueprint::parse(&serde_json::to_string(&next).unwrap()).is_err());
+        assert!(append::resolve(&text, response, ReceiptSchema::Current).is_err());
+        assert!(!edit::check(&bind_prompt(
+            "设置任务链：收信",
+            Some(&orig),
+            0,
+            "2D"
+        )));
+        assert!(!edit::check(&bind_prompt(
+            "设置任务链：收信",
+            None,
+            0,
+            "2D"
+        )));
+        for bad in [
+            response.replace("collect", "kill"),
+            response.replace("steps", "tasks"),
+            response.replacen("50", "0", 1),
+            response.replace("steps", "title\":\"换名\",\"steps"),
+            response.replace("deliver", "Deliver"),
+            response.replace("\"kill\"", "{\"kill\":null}"),
+            response.replace(
+                r#"{"chapter":1,"goal":"kill","count":1,"xp":50}"#,
+                r#"[1,"kill",1,50]"#,
+            ),
+        ] {
+            assert!(append::resolve(&text, &bad, replace).is_err());
+        }
+        let update = bind_prompt("调整任务链：最后一步经验为150", Some(&next), 1, "2D");
+        let changed = append::resolve(
+            &update,
+            &response.replace("100", "150"),
+            rev(edit::Mode::Update),
+        )
+        .unwrap();
+        assert_eq!(changed.parameters.quest_chain.as_ref().unwrap()[2].xp, 150);
+        let remove = bind_prompt("移除任务链：保留关卡", Some(&next), 1, "2D");
+        let clear =
+            append::resolve(&remove, r#"{"remove":true}"#, rev(edit::Mode::Remove)).unwrap();
+        assert!(clear.parameters.quest_chain.is_none());
+        let add = bind_prompt("设置任务链：收信", Some(&clear), 1, "2D");
+        assert_eq!(
+            append::resolve(&add, response, rev(edit::Mode::Create)).unwrap(),
+            next
+        );
+    }
     #[test]
     fn append_is_bound_to_the_authorized_edit_and_exact_prior() {
         use blueprint::{ReceiptSchema, append};
@@ -1159,7 +1234,9 @@ impl Panel {
                 Rules::Duel(r) => format!("HP {} · {}s", r.hp, r.round_ticks / 60),
                 Rules::Arena(r) => {
                     let a = &r.actors[0];
-                    if (r.arena_xp.is_some() || global.quest_kills.is_some())
+                    if (r.arena_xp.is_some()
+                        || global.quest_kills.is_some()
+                        || global.quest_chain.is_some())
                         && let gameplay::Frame::Arena(actual) = current
                         && let gameplay::Frame::Story(s) = self.session.frame()
                         && let Some(log) = &s.expedition
@@ -1178,7 +1255,9 @@ impl Panel {
                     let c = r.combat.as_ref().unwrap();
                     if let gameplay::Frame::Story(st) = self.session.frame()
                         && let Some(xp) = &st.expedition
-                        && (c.guard_xp.is_some() || global.quest_kills.is_some())
+                        && (c.guard_xp.is_some()
+                            || global.quest_kills.is_some()
+                            || global.quest_chain.is_some())
                         && let gameplay::Frame::Platform(actual) = current
                         && let Some(battle) = &actual.battle
                     {
@@ -1215,10 +1294,28 @@ impl Panel {
             card(ui, stripe, 10, LINE);
             center(ui, stripe, &detail, 13., true, INK);
             // 委托进度跟随已提交的故事帧，局部攻击取当前战斗的实值；通用参数条仍显示累计经验。
-            if let (Some(xp), gameplay::Frame::Story(st)) = (global.quest_xp, self.session.frame())
+            let task = if let (Some(steps), gameplay::Frame::Story(st)) =
+                (&global.quest_chain, self.session.frame())
+                && let Some(q) = &st.chain
+            {
+                let active = steps.get(q.done());
+                let (chapter, goal, target) =
+                    active.map_or((0, "", 0), |s| (s.chapter, s.goal.label(), s.count));
+                Some(gameplay::chain_copy::progress(
+                    i,
+                    q.done(),
+                    steps.len(),
+                    chapter,
+                    goal,
+                    q.count(),
+                    target,
+                    q.xp(),
+                ))
+            } else if let (Some(xp), gameplay::Frame::Story(st)) =
+                (global.quest_xp, self.session.frame())
                 && let Some(q) = st.quest.as_ref()
             {
-                let msg = gameplay::quest_copy::progress(
+                Some(gameplay::quest_copy::progress(
                     i,
                     q.kills(),
                     global.quest_kills.unwrap_or(0),
@@ -1226,7 +1323,11 @@ impl Panel {
                     global.quest_letters.unwrap_or(0),
                     xp,
                     q.reward() > 0,
-                );
+                ))
+            } else {
+                None
+            };
+            if let Some(msg) = task {
                 let status = rect(stripe.left(), stripe.bottom() + 4., stripe.width(), 25.);
                 card(ui, status, 9, LINE);
                 center(ui, status.shrink2(egui::vec2(6., 0.)), &msg, 12., true, INK);

@@ -20,6 +20,10 @@ impl Expedition {
         // 从同一候选帧的已兑现奖励派生，重访、回放和重试不会累加。
         self.quest_xp = progress.reward();
     }
+    // 新任务链和旧委托互斥，重放总额覆盖写入，出关和重试不能重复加经验。
+    pub(super) fn settle_chain(&mut self, progress: &super::chain::Progress) {
+        self.quest_xp = progress.xp();
+    }
     pub(super) fn applied_bonus(&self, individual: bool, participating: bool) -> u16 {
         if individual {
             self.bonus()

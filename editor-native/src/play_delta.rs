@@ -202,6 +202,46 @@ fn describe(saved: &Edition, proposed: &Spec, i: usize) -> String {
 }
 pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: usize) -> String {
     let mut rows = vec![];
+    // 仅比较步数和奖励总额会漏掉交付关、顺序、目标或单步奖励的改变。
+    let old = saved
+        .spec
+        .parameters
+        .quest_chain
+        .as_deref()
+        .unwrap_or_default();
+    let new = proposed
+        .parameters
+        .quest_chain
+        .as_deref()
+        .unwrap_or_default();
+    if old != new {
+        let step_line = |entry: Option<&crate::gameplay::chain::Step>, n: usize, total: usize| {
+            entry.map_or_else(
+                || "—".into(),
+                |s| {
+                    crate::gameplay::chain_copy::progress(
+                        i,
+                        n,
+                        total,
+                        s.chapter,
+                        s.goal.label(),
+                        0,
+                        s.count,
+                        s.xp,
+                    )
+                },
+            )
+        };
+        for n in 0..old.len().max(new.len()) {
+            if old.get(n) != new.get(n) {
+                rows.push(format!(
+                    "{} → {}",
+                    step_line(old.get(n), n, old.len()),
+                    step_line(new.get(n), n, new.len())
+                ));
+            }
+        }
+    }
     let total = values.0.len().max(values.1.len());
     for n in 0..total {
         let section = if total > 1 {
@@ -382,7 +422,8 @@ fn level_diff(
     // 完整解构使新增可调参数必须同步补充对比。留空表示交由规则计算，不等价于零。
     macro_rules! compare {
         ($($field:ident => $names:expr),+ $(,)?)=>{
-            let Parameters { $($field),+ }=before.parameters;
+            // 链是整案的有序步骤，在 summary 中逐项比较，其余参数仍须完整列举。
+            let Parameters { quest_chain: _, $($field),+ }=before.parameters;
             $(if (scene==0 && $field!=proposed.parameters.$field) || values.0.get(stringify!($field))!=values.1.get(stringify!($field)) {
                 diff($names,value(stringify!($field),if scene==0{$field}else{None},values.0),value(stringify!($field),if scene==0{proposed.parameters.$field}else{None},values.1));
             })+

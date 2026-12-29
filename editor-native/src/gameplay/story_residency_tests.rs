@@ -57,6 +57,7 @@ fn tick(state: &State) -> u32 {
 
 fn cyclic() -> Rules {
     Rules {
+        chain: None,
         quest: None,
         scenes: vec![
             // 可选择不领取或领取事实后前往同一幕，检查返程的真实条件。
@@ -76,6 +77,7 @@ fn cyclic() -> Rules {
 #[test]
 fn linear_32_scenes_release_every_departed_frame() {
     let rules = Rules {
+        chain: None,
         quest: None,
         scenes: (0..32)
             .map(|i| {
