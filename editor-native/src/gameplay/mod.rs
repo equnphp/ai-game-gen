@@ -51,11 +51,17 @@ pub mod assembly;
 pub mod blueprint;
 pub mod campaign;
 pub mod duel;
+pub(crate) mod field_motion;
+#[cfg(test)]
+mod field_motion_tests;
+pub(crate) mod field_pose;
 pub mod genre;
 pub mod landing;
 pub mod parameters;
 pub mod platform;
 mod presentation;
+#[cfg(test)]
+mod squad_tests;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod tap_jump;
 pub use presentation::{ObjectKind, Pose};

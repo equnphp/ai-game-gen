@@ -7,8 +7,11 @@ type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "ARENA_INVALID";
 const INPUT: &str = "ARENA_INPUT";
 const R: u32 = 200;
+#[path = "squad.rs"]
+mod squad;
 #[path = "autowalk.rs"]
 pub mod walk;
+use super::field_motion::Motion;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,6 +46,10 @@ pub struct Checkpoint {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squad: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arena_xp: Option<u16>,
     pub width: u8,
     pub open: Vec<bool>,
     pub actors: Vec<Actor>,
@@ -83,9 +90,16 @@ pub struct Body {
     pub ready: u32,
     pub last_known: Option<(Point, u32)>,
     pub return_at: Option<u32>,
+    // 两种缓存都能随固定指令重建，不进入旧帧的序列化或接受外部覆盖。
+    #[serde(skip)]
+    pub(crate) motion: Motion,
+    #[serde(skip)]
+    order: Option<squad::Order>,
 }
 #[derive(Clone, Serialize)]
 pub struct State {
+    #[serde(skip_serializing_if = "zero")]
+    pub bonus: u16,
     pub tick: u32,
     pub bodies: BTreeMap<u16, Body>,
     pub scores: BTreeMap<u8, u16>,
@@ -99,6 +113,9 @@ pub struct State {
     // 地图只读，克隆候选帧不重复构建宽相位。读档从同一规则重建。
     #[serde(skip)]
     space: Arc<Space>,
+}
+fn zero(n: &u16) -> bool {
+    *n == 0
 }
 fn distance(a: Point, b: Point) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
@@ -117,6 +134,8 @@ impl Body {
             ready: 0,
             last_known: None,
             return_at: None,
+            order: None,
+            motion: Motion::default(),
         }
     }
 }
@@ -132,6 +151,24 @@ impl State {
             || r.respawn == Some(0)
             || r.score_limit == Some(0)
             || r.checkpoints.len() > 64
+        {
+            return Err(BAD);
+        }
+        // 经验使用每幕六个稳定守卫槽位。旧的自由对战阵营限制不能被反向改变。
+        if r.squad.is_some_and(|s| !(1..=2).contains(&s))
+            || r.arena_xp.is_some_and(|xp| {
+                !(1..=100).contains(&xp)
+                    || !(1..=6).contains(
+                        &r.actors
+                            .iter()
+                            .filter(|a| matches!(a.role, Role::Guard))
+                            .count(),
+                    )
+                    || r.actors.iter().any(|a| match a.role {
+                        Role::Guard => a.team != 2,
+                        Role::Player { .. } | Role::Partner { .. } => a.team != 1,
+                    })
+            })
         {
             return Err(BAD);
         }
@@ -185,6 +222,7 @@ impl State {
         }
         Ok(Self {
             tick: 0,
+            bonus: 0,
             bodies,
             scores: BTreeMap::new(),
             stage: 0,
@@ -339,7 +377,11 @@ impl State {
                     ([0.; 2], None)
                 }
             } else {
-                self.bot(r, a, &mut b)
+                if let Some(style) = r.squad {
+                    self.squad_bot(r, a, &mut b, style)
+                } else {
+                    self.bot(r, a, &mut b)
+                }
             };
             let p = b.position;
             let q = [p[0] + d[0], p[1] + d[1]];
@@ -352,6 +394,13 @@ impl State {
                         .all(|(&id, v)| id == a.id || v.hp == 0 || !overlaps(p, end, v.position))
                 {
                     b.position = end;
+                }
+            }
+            if r.squad.is_some()
+                && let Some(q) = b.order.as_ref().and_then(|o| o.aim)
+            {
+                if distance(b.position, q) > 1. {
+                    b.heading = toward(b.position, q);
                 }
             }
             if let Some(target) = shoot {
@@ -390,7 +439,13 @@ impl State {
             if !hit {
                 continue;
             }
-            let power = u32::from(a.power);
+            // 本步统一使用步首已持有的加成，击倒经验到下一步才生效。
+            let power = u32::from(a.power)
+                + if a.team == 1 && r.arena_xp.is_some() {
+                    u32::from(self.bonus)
+                } else {
+                    0
+                };
             let value = power
                 + if side > 0.7 {
                     power / 2
@@ -458,8 +513,30 @@ impl State {
             .checked_add(1)
             .filter(|&t| t < 1_000_000_000)
             .ok_or(BAD)?;
+        // 先截取真实起点；被墙和其他角色挡住时没有步幅，重生也不会把传送算作跑动。
+        let animate = r.squad.is_some() || r.arena_xp.is_some();
+        let mut from = [([0.; 2], false); 16];
+        if animate {
+            for (slot, a) in from.iter_mut().zip(&r.actors) {
+                let b = &self.bodies[&a.id];
+                *slot = (b.position, b.hp > 0);
+            }
+        }
         let fire = self.move_all(r, &inputs)?;
         self.resolve(r, fire)?;
+        if animate {
+            for ((p, was_alive), a) in from.into_iter().zip(&r.actors) {
+                if !was_alive {
+                    continue;
+                }
+                let b = self.bodies.get_mut(&a.id).ok_or(INPUT)?;
+                let delta = [b.position[0] - p[0], b.position[1] - p[1]];
+                let shot = b.ready == self.tick + u32::from(a.cooldown);
+                let hurt = self.hits.iter().any(|(_, id, _)| *id == a.id);
+                let covered = b.order.as_ref().is_some_and(|o| o.covered(b.position));
+                b.motion.step(delta, shot, hurt, covered, b.hp == 0);
+            }
+        }
         if self.complete {
             // 所有同帧命中都结算后才分胜负，同分终局不能触发任何一队的胜利出口。
             if let Some(best) = self.scores.values().max() {

@@ -111,7 +111,14 @@ impl Cam {
             WHITE,
         );
     }
-    pub(super) fn marker(&self, world: P, actor: &Actor, body: &Body, active: bool) {
+    pub(super) fn marker(
+        &self,
+        world: P,
+        actor: &Actor,
+        body: &Body,
+        active: bool,
+        articulated: bool,
+    ) {
         let p = &self.p;
         let pt = self.point(world);
         let rad = (self.scale * 380.).clamp(7.5, 14.);
@@ -140,24 +147,107 @@ impl Cam {
             rad + 2.,
             Stroke::new(if active { 2.4 } else { 1.25 }, edge),
         );
-        let tip = pt + toward * (rad + 2.);
-        p.add(Shape::convex_polygon(
-            vec![tip + side * 4., tip + toward * 6., tip - side * 4.],
-            edge,
-            Stroke::new(0.75, DEEP),
-        ));
-        for dir in [-1., 1.] {
-            p.circle_filled(pt + side * dir * (rad * 0.8), rad * 0.36, DEEP);
+        if articulated {
+            // 先按真实世界朝向转换步幅，再投到镜头坐标，避免侧移或镜头旋转时脚步向前滑。
+            let m = &body.motion;
+            let pose = gameplay::field_pose::sample(
+                m.stride,
+                m.local(body.heading),
+                m.shot_age,
+                m.hurt_age,
+                m.crouched,
+            );
+            let joint = |[f, s]: [f32; 2]| pt + (toward * f + side * s) * rad;
+            let tint = if m.phase == gameplay::field_motion::Phase::Hurt {
+                mix(suit, WHITE, 0.72 * (1. - f32::from(m.hurt_age) / 12.))
+            } else {
+                suit
+            };
+            let rig = if m.crouched {
+                mix(tint, DEEP, 0.46)
+            } else {
+                tint
+            };
+            let helmet = joint(pose.head);
+            for foot in pose.feet {
+                let heel = joint(foot) - toward * (0.48 * rad);
+                p.line_segment([pt, heel], Stroke::new(rad * 0.48, DEEP));
+                p.line_segment(
+                    [heel, heel + toward * rad * 0.27],
+                    Stroke::new(rad * 0.30, mix(DEEP, WHITE, 0.32)),
+                );
+            }
+            let shoulders = pose.shoulders.map(joint);
+            p.line_segment(shoulders, Stroke::new(rad * 0.90, DEEP));
+            p.line_segment(shoulders, Stroke::new(rad * 0.71, rig));
+            for (i, shoulder) in shoulders.into_iter().enumerate() {
+                let hand = joint(pose.hands[i]);
+                p.line_segment([shoulder, hand], Stroke::new(rad * 0.4, DEEP));
+                p.line_segment([shoulder, hand], Stroke::new(rad * 0.26, rig));
+                p.circle_filled(hand, rad * 0.19, mix(rig, WHITE, 0.38));
+            }
+            let muzzle = joint(pose.muzzle);
+            p.line_segment([helmet, muzzle], Stroke::new(0.33 * rad, DEEP));
+            p.line_segment(
+                [helmet, muzzle - toward * rad * 0.34],
+                Stroke::new(0.13 * rad, mix(WHITE, DEEP, 0.39)),
+            );
+            p.circle_filled(helmet, rad * 0.61, DEEP);
+            p.circle_filled(helmet, rad * 0.51, mix(rig, WHITE, 0.19));
+            p.line_segment(
+                [
+                    helmet + toward * rad * 0.27 - side * rad * 0.35,
+                    helmet + toward * rad * 0.27 + side * rad * 0.35,
+                ],
+                Stroke::new(rad * 0.18, DEEP),
+            );
+            if pose.flash > 0. {
+                let f = rad * pose.flash;
+                p.circle_filled(
+                    muzzle,
+                    f * 0.88,
+                    Color32::from_rgba_unmultiplied(255, 182, 52, 96),
+                );
+                p.add(Shape::convex_polygon(
+                    vec![
+                        muzzle - side * f * 0.35,
+                        muzzle + toward * f * 1.13,
+                        muzzle + side * f * 0.35,
+                    ],
+                    GOLD,
+                    Stroke::NONE,
+                ));
+                p.circle_filled(muzzle, 0.25 * f, WHITE);
+            }
+            let badge = pt + vec2(-rad - 3., -rad * 0.65);
+            p.circle_filled(badge, 6.3, DEEP);
+            p.text(
+                badge,
+                egui::Align2::CENTER_CENTER,
+                actor.id.to_string(),
+                font(if actor.id < 10 { 9. } else { 7. }, true),
+                edge,
+            );
+        } else {
+            let tip = pt + toward * (rad + 2.);
+            p.add(Shape::convex_polygon(
+                vec![tip + side * 4., tip + toward * 6., tip - side * 4.],
+                edge,
+                Stroke::new(0.75, DEEP),
+            ));
+            for dir in [-1., 1.] {
+                p.circle_filled(pt + side * dir * (rad * 0.8), rad * 0.36, DEEP);
+            }
+            p.circle_filled(pt + vec2(0., 1.5), rad, mix(suit, DEEP, 0.64));
+            p.circle_filled(pt, rad * 0.91, suit);
+            p.text(
+                pt,
+                egui::Align2::CENTER_CENTER,
+                actor.id.to_string(),
+                font(if actor.id < 10 { 10. } else { 8.5 }, true),
+                WHITE,
+            );
         }
-        p.circle_filled(pt + vec2(0., 1.5), rad, mix(suit, DEEP, 0.64));
-        p.circle_filled(pt, rad * 0.91, suit);
-        p.text(
-            pt,
-            egui::Align2::CENTER_CENTER,
-            actor.id.to_string(),
-            font(if actor.id < 10 { 10. } else { 8.5 }, true),
-            WHITE,
-        );
         let bar = pt - vec2(10., rad + 9.);
         p.rect_filled(
             Rect::from_min_size(bar - vec2(1., 1.), vec2(22., 5.)),

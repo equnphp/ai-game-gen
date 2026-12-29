@@ -130,6 +130,8 @@ fn read(r: &crate::gameplay::Rules, out: &mut Values) {
             add("health", r.hp);
         }
         Rules::Arena(r) => {
+            add("squad", r.squad.unwrap_or(0));
+            add("arena_xp", r.arena_xp.unwrap_or(0));
             for a in &r.actors {
                 match a.role {
                     Role::Guard => {
@@ -392,6 +394,8 @@ fn level_diff(
         top_speed=>["Speed (mm/tick)","极速 (毫米/步)","極速 (毫米/步)","最高速 (mm/刻み)","최고 속도 (mm/틱)","Velocidad (mm/paso)","Vitesse (mm/pas)"],
         platform_gap=>["Initial gap (mm)","初始净距（毫米）","初始淨距（毫米）","初期間隔 (mm)","초기 간격 (mm)","Separación inicial (mm)","Écart initial (mm)"],
         depth_shift=>["Depth offset (mm)","前后偏移（毫米）","前後偏移（毫米）","奥行きのずれ (mm)","깊이 오프셋 (mm)","Desfase de fondo (mm)","Décalage en profondeur (mm)"],
+        squad=>["Squad tactics","小队战术","小隊戰術","部隊戦術","분대 전술","Tácticas de equipo","Tactique d’équipe"],
+        arena_xp=>["Arena XP per guard","战场守卫经验","戰場守衛經驗","戦場の番兵経験値","전장 경비 경험치","EXP por guardia en combate","EXP par garde en combat"],
         guard_xp=>["XP per guard","每名守卫经验","每名守衛經驗","番兵ごとの経験値","경비당 경험치","EXP por guardia","EXP par garde"],
         guard_tactic=>["Guard tactics","守卫战术","守衛戰術","番兵の戦術","경비 전술","Táctica de guardia","Tactique de garde"],
         combo=>["Combo length","连击段数","連擊段數","連撃数","연속 공격 수","Golpes por combo","Coups par combo"],

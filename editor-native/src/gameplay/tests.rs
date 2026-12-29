@@ -549,6 +549,8 @@ fn arena_rules() -> arena::Rules {
         memory: 4,
         respawn: Some(2),
         score_limit: None,
+        squad: None,
+        arena_xp: None,
     }
 }
 fn stick(id: u16, shoot: Option<u16>) -> Input {

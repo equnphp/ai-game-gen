@@ -233,6 +233,8 @@ mod tests {
                 memory: 5,
                 respawn: None,
                 score_limit: None,
+                squad: None,
+                arena_xp: None,
             }),
         }
     }

@@ -97,7 +97,9 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
         }
         scenes.extend(segment);
     }
-    if starts.len() < 2 {
+    if starts.len() < 2
+        && !matches!(scenes.as_slice(),[Scene{rules:Rules::Arena(a),..}] if a.arena_xp.is_some())
+    {
         return Err(BAD);
     }
     Ok((Rules::Story(story::Rules { scenes }), starts))

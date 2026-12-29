@@ -822,7 +822,13 @@ pub(super) fn draw(
                     if b.hp != 0
                         && let Some(a) = cfg.actors.iter().find(|a| a.id == p.id)
                     {
-                        c.marker(p.world, a, b, focus == Some(p.id));
+                        c.marker(
+                            p.world,
+                            a,
+                            b,
+                            focus == Some(p.id),
+                            cfg.squad.is_some() || cfg.arena_xp.is_some(),
+                        );
                     }
                     continue;
                 }

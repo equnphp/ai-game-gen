@@ -1,6 +1,6 @@
 //! 跨玩法章节。出口只能查询已提交的目标事实，客户端不能上报“已通关”。
 //! 同一工程可从探索转到战斗再回到原地，已访问区域按本局快照保留。
-use super::{Frame, View, duel, platform, sports};
+use super::{Frame, View, arena, duel, platform, sports};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,6 +9,32 @@ use std::{
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "STORY_RULES";
 const LOCKED: &str = "STORY_LOCKED";
+
+// 归档使用幕号与守卫 ID 的稳定排序，不依赖规则里角色的排列顺序。
+fn arena_guard_ids(r: &arena::Rules) -> Vec<u16> {
+    let mut ids: Vec<_> = r
+        .actors
+        .iter()
+        .filter(|a| a.team == 2 && matches!(a.role, arena::Role::Guard))
+        .map(|a| a.id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn arena_living(r: &arena::Rules, s: &arena::State) -> u8 {
+    arena_guard_ids(r)
+        .iter()
+        .take(6)
+        .enumerate()
+        .fold(0, |mask, (i, id)| {
+            if s.bodies.get(id).is_some_and(|b| b.hp > 0) {
+                mask | (1 << i)
+            } else {
+                mask
+            }
+        })
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
@@ -233,9 +259,12 @@ impl State {
             expedition: r
                 .scenes
                 .iter()
-                .any(|s| {
-                    matches!(&s.rules, super::Rules::Platform(p)
-              if p.combat.as_ref().is_some_and(|c|c.guard_xp.is_some()))
+                .any(|s| match &s.rules {
+                    super::Rules::Platform(p) => {
+                        p.combat.as_ref().is_some_and(|c| c.guard_xp.is_some())
+                    }
+                    super::Rules::Arena(a) => a.arena_xp.is_some(),
+                    _ => false,
                 })
                 .then(Default::default),
             archive: BTreeMap::new(),
@@ -248,22 +277,50 @@ impl State {
         let Some(log) = &mut self.expedition else {
             return;
         };
-        let (super::Rules::Platform(rule), Frame::Platform(state)) =
-            (&r.scenes[self.scene as usize].rules, self.current.as_mut())
-        else {
-            return;
-        };
-        let Some(xp) = rule.combat.as_ref().and_then(|c| c.guard_xp) else {
-            return;
-        };
-        let Some(b) = &mut state.battle else { return };
-        for (index, enemy) in b.enemies.iter().enumerate() {
-            if living_before & (1 << index) != 0 && enemy.guard.hp == 0 {
-                // 重试/回访同一幕同一对象不会二次领取；新收益从下一次起手生效。
-                log.record(self.scene, index as u16, xp);
+        match (&r.scenes[self.scene as usize].rules, self.current.as_mut()) {
+            (super::Rules::Platform(rule), Frame::Platform(state)) => {
+                let Some(xp) = rule.combat.as_ref().and_then(|c| c.guard_xp) else {
+                    return;
+                };
+                let Some(b) = &mut state.battle else { return };
+                for (index, enemy) in b.enemies.iter().enumerate() {
+                    if living_before & (1 << index) != 0 && enemy.guard.hp == 0 {
+                        // 重试/回访同一幕同一对象不会二次领取；新收益从下一次起手生效。
+                        log.record(self.scene, index as u16, xp);
+                    }
+                }
+                b.bonus = log.bonus();
             }
+            (super::Rules::Arena(rule), Frame::Arena(state)) => {
+                let Some(xp) = rule.arena_xp else { return };
+                for (index, id) in arena_guard_ids(rule).into_iter().take(6).enumerate() {
+                    if living_before & (1 << index) == 0
+                        || !state.bodies.get(&id).is_some_and(|body| body.hp == 0)
+                    {
+                        continue;
+                    }
+                    // 命中必须是本步真实射线，且来自合法的一队玩家或伙伴。
+                    let owned = state.hits.iter().any(|&(attacker, victim, damage)| {
+                        victim == id
+                            && damage > 0
+                            && rule.actors.iter().any(|actor| {
+                                actor.id == attacker
+                                    && actor.team == 1
+                                    && matches!(
+                                        actor.role,
+                                        arena::Role::Player { .. } | arena::Role::Partner { .. }
+                                    )
+                            })
+                    });
+                    if owned {
+                        log.record(self.scene, index as u16, xp);
+                    }
+                }
+                // 本步命中已结算，更新只对后续固定步生效。
+                state.bonus = log.bonus();
+            }
+            _ => {}
         }
-        b.bonus = log.bonus();
     }
     fn refresh(&mut self, r: &Rules) {
         self.available.clear();
@@ -295,6 +352,13 @@ impl State {
                             living_before |= 1 << n
                         }
                     }
+                }
+                if self.expedition.is_some()
+                    && let (super::Rules::Arena(rule), Frame::Arena(state)) =
+                        (&s.rules, self.current.as_ref())
+                    && rule.arena_xp.is_some()
+                {
+                    living_before = arena_living(rule, state);
                 }
                 s.rules.perform(&mut self.current, input)?
             }
@@ -328,5 +392,101 @@ impl State {
         self.settle(r, living_before);
         self.refresh(r);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod arena_reward_tests {
+    use super::*;
+    use crate::gameplay::{Rules as GameRules, blueprint};
+
+    fn fixture() -> Rules {
+        let spec = blueprint::parse(
+            r#"{"title":"同场","genre":6,"view":"Top","seed":1,"difficulty":2,"length":3}"#,
+        )
+        .unwrap();
+        let GameRules::Arena(mut arena) = spec.single_rules().unwrap() else {
+            panic!()
+        };
+        arena.arena_xp = Some(100);
+        // 打乱角色输入顺序，奖励身份仍必须由守卫 ID 排序决定。
+        arena.actors.reverse();
+        Rules {
+            scenes: vec![Scene {
+                view: View::Top,
+                rules: GameRules::Arena(arena),
+                exits: vec![Exit {
+                    goal: Goal::ArenaWin(1),
+                    to: None,
+                    requires: None,
+                    grant: None,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn synthetic_hit_requires_team_one_and_only_rewards_once_across_retry() {
+        let rules = fixture();
+        let GameRules::Arena(arena) = &rules.scenes[0].rules else {
+            panic!()
+        };
+        let guards = arena_guard_ids(arena);
+        assert!(guards.len() >= 2 && guards.windows(2).all(|w| w[0] < w[1]));
+        let player = arena
+            .actors
+            .iter()
+            .find(|a| a.team == 1 && matches!(a.role, arena::Role::Player { .. }))
+            .unwrap()
+            .id;
+        let mut story = State::start(&rules).unwrap();
+        let Frame::Arena(frame) = story.current.as_mut() else {
+            panic!()
+        };
+        let before = arena_living(arena, frame);
+        // 合成击倒帧只验证结算边界；真实射线归属由 Arena 执行器负责。
+        frame.bodies.get_mut(&guards[0]).unwrap().hp = 0;
+        frame.hits = vec![(guards[1], guards[0], 10)];
+        story.settle(&rules, before);
+        assert_eq!(story.expedition.as_ref().unwrap().xp(), 0);
+
+        let Frame::Arena(frame) = story.current.as_mut() else {
+            panic!()
+        };
+        frame.hits = vec![(player, guards[0], 10)];
+        story.settle(&rules, before);
+        assert_eq!(story.expedition.as_ref().unwrap().xp(), 100);
+        let Frame::Arena(frame) = story.current.as_ref() else {
+            panic!()
+        };
+        assert_eq!(frame.bonus, 5);
+
+        story.apply(&rules, &Action::Retry { scene: 0 }).unwrap();
+        let Frame::Arena(frame) = story.current.as_mut() else {
+            panic!()
+        };
+        assert_eq!(frame.bonus, 5);
+        let before_retry = arena_living(arena, frame);
+        frame.bodies.get_mut(&guards[0]).unwrap().hp = 0;
+        frame.hits = vec![(player, guards[0], 10)];
+        story.settle(&rules, before_retry);
+        assert_eq!(story.expedition.as_ref().unwrap().defeats(), 1);
+    }
+
+    #[test]
+    fn disabled_arena_preserves_but_does_not_apply_existing_growth() {
+        let mut rules = fixture();
+        let mut story = State::start(&rules).unwrap();
+        assert!(story.expedition.as_mut().unwrap().record(0, 0, 100));
+        let GameRules::Arena(arena) = &mut rules.scenes[0].rules else {
+            panic!()
+        };
+        arena.arena_xp = None;
+        story.settle(&rules, 0);
+        assert_eq!(story.expedition.as_ref().unwrap().xp(), 100);
+        let Frame::Arena(frame) = story.current.as_ref() else {
+            panic!()
+        };
+        assert_eq!(frame.bonus, 0);
     }
 }

@@ -102,26 +102,43 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
             // 仅复制用户点名的数值。其余字段须和被确认的有序配置逐项相同。
             let a = &mut dst.parameters;
             let b = &result.parameters;
+            // 战场和平台的奖励互斥；用被修改关卡的类别解释同一个中文字段。
+            let arena = matches!(result.genre, 6 | 7 | 9 | 10 | 11);
             macro_rules! named {
                 ($($f:ident=>[$($name:literal),+]),+) => {
                     $(if [$($name),+].iter().any(|pattern|key.starts_with(pattern)) {a.$f=b.$f;}else)+
                     {return Err(STALE)}
                 }
             }
-            named!(
-                guard_xp=>["每名守卫经验","守卫经验","击倒经验","击杀经验"],guard_tactic=>["守卫战术","守卫策略"],combo=>["连击","连招"],
-                guard_count=>["守卫数","守卫数量"],windup=>["攻击前摇","前摇","起手帧"],active_ticks=>["攻击有效帧","有效帧"],
-                knockback=>["击退","后退强度"],protection=>["受击保护","无敌帧"],reach=>["攻击距离","攻击范围"],
-                checkpoint=>["中途复活旗","复活点","复活旗","检查点","中途检查点"],jump_speed=>["跳跃速度","起跳初速","初速","起跳速度","跳跃初速"],
-                pickups=>["信件","收集数","收集品","收集信件"],pendulums=>["摆锤","摆动障碍"],
-                damage=>["伤害","玩家伤害","攻击力"],health=>["血量","生命值","玩家生命","玩家血量"],
-                enemy_health=>["敌人血量","敌方血量","敌人生命"],enemy_damage=>["敌人伤害","敌方伤害"],
-                jump_buffer=>["跳跃缓冲","起跳缓冲"],platform_gap=>["平台净距","初始净距","台间距"],
-                depth_shift=>["前后偏移","纵深偏移"],stamina=>["体力"],seconds=>["时长","比赛时间"],
-                top_speed=>["极速","最高速度"],win_score=>["获胜分","获胜目标"],cooldown=>["冷却","射击间隔"],
-                hold_ticks=>["占点帧","占领时间"],team_health=>["队员生命","我方生命"],
-                team_damage=>["队员伤害","我方伤害"],batch_minutes=>["每件时间","每件分钟","工时"]
-            );
+            if arena
+                && [
+                    "每名守卫经验",
+                    "守卫经验",
+                    "战场守卫经验",
+                    "击倒经验",
+                    "击杀经验",
+                ]
+                .iter()
+                .any(|n| key.starts_with(n))
+            {
+                a.arena_xp = b.arena_xp;
+            } else {
+                named!(
+                    squad=>["小队战术","小队策略","协同战术"],
+                    guard_xp=>["每名守卫经验","守卫经验","击倒经验","击杀经验"],guard_tactic=>["守卫战术","守卫策略"],combo=>["连击","连招"],
+                    guard_count=>["守卫数","守卫数量"],windup=>["攻击前摇","前摇","起手帧"],active_ticks=>["攻击有效帧","有效帧"],
+                    knockback=>["击退","后退强度"],protection=>["受击保护","无敌帧"],reach=>["攻击距离","攻击范围"],
+                    checkpoint=>["中途复活旗","复活点","复活旗","检查点","中途检查点"],jump_speed=>["跳跃速度","起跳初速","初速","起跳速度","跳跃初速"],
+                    pickups=>["信件","收集数","收集品","收集信件"],pendulums=>["摆锤","摆动障碍"],
+                    damage=>["伤害","玩家伤害","攻击力"],health=>["血量","生命值","玩家生命","玩家血量"],
+                    enemy_health=>["敌人血量","敌方血量","敌人生命"],enemy_damage=>["敌人伤害","敌方伤害"],
+                    jump_buffer=>["跳跃缓冲","起跳缓冲"],platform_gap=>["平台净距","初始净距","台间距"],
+                    depth_shift=>["前后偏移","纵深偏移"],stamina=>["体力"],seconds=>["时长","比赛时间"],
+                    top_speed=>["极速","最高速度"],win_score=>["获胜分","获胜目标"],cooldown=>["冷却","射击间隔"],
+                    hold_ticks=>["占点帧","占领时间"],team_health=>["队员生命","我方生命"],
+                    team_damage=>["队员伤害","我方伤害"],batch_minutes=>["每件时间","每件分钟","工时"]
+                );
+            }
         }
         if allowed != *next {
             return Err(STALE);
@@ -244,6 +261,7 @@ impl Editor {
         if matches!(
             revision,
             blueprint::ReceiptSchema::Current
+                | blueprint::ReceiptSchema::Expedition
                 | blueprint::ReceiptSchema::Combat
                 | blueprint::ReceiptSchema::Chapters
         ) {
@@ -981,7 +999,21 @@ impl Panel {
                     format!("{} min × {}", r.stations[0].duration, level.length)
                 }
                 Rules::Duel(r) => format!("HP {} · {}s", r.hp, r.round_ticks / 60),
-                Rules::Arena(r) => format!("HP {} · ATK {}", r.actors[0].hp, r.actors[0].power),
+                Rules::Arena(r) => {
+                    let a = &r.actors[0];
+                    if r.arena_xp.is_some()
+                        && let gameplay::Frame::Story(s) = self.session.frame()
+                        && let Some(log) = &s.expedition
+                    {
+                        format!(
+                            "ATK {} · XP {}",
+                            u32::from(a.power) + u32::from(log.bonus()),
+                            log.xp()
+                        )
+                    } else {
+                        format!("HP {} · ATK {}", a.hp, a.power)
+                    }
+                }
                 Rules::Sports(r) => format!("{}s", r.ticks / 60),
                 Rules::Platform(r) if r.combat.is_some() => {
                     let c = r.combat.as_ref().unwrap();
