@@ -7,6 +7,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "ARENA_INVALID";
 const INPUT: &str = "ARENA_INPUT";
 const R: u32 = 200;
+const MAX_ACTORS: usize = 16;
 #[path = "squad.rs"]
 mod squad;
 #[path = "autowalk.rs"]
@@ -146,7 +147,7 @@ impl State {
             || w > 64
             || r.open.len() % w != 0
             || r.open.len() / w > 64
-            || !(1..=16).contains(&r.actors.len())
+            || !(1..=MAX_ACTORS).contains(&r.actors.len())
             || r.memory == 0
             || r.respawn == Some(0)
             || r.score_limit == Some(0)
@@ -259,27 +260,9 @@ impl State {
     fn visible(&self, p: Point, q: Point, range: u16) -> bool {
         distance(p, q) <= f64::from(range) && self.space.clear(p, q, 50)
     }
-    // 手机自动瞄准只选有视线且未被队友挡住的目标。移动后仍由结算器重新验射线。
+    // 屏幕辅助瞄准使用调用时的真实位置，不能复用上一步的目击结果。
     pub(super) fn target(&self, r: &Rules, actor: &Actor) -> Option<u16> {
-        let p = self.bodies.get(&actor.id)?.position;
-        r.actors
-            .iter()
-            .filter(|a| a.team != actor.team)
-            .filter_map(|a| {
-                let b = self.bodies.get(&a.id)?;
-                let q = b.position;
-                (b.hp > 0
-                    && self.visible(p, q, actor.sight)
-                    && !self.bodies.iter().any(|(&id, other)| {
-                        other.hp > 0
-                            && id != actor.id
-                            && id != a.id
-                            && intersects(p, q, other.position, f64::from(R))
-                    }))
-                .then_some((distance(p, q), a.id))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-            .map(|a| a.1)
+        self.observe(r, actor, true).aim
     }
     fn bot(&self, r: &Rules, a: &Actor, b: &mut Body) -> (Point, Option<u16>) {
         let p = b.position;
@@ -354,9 +337,13 @@ impl State {
         let mut next = self.bodies.clone();
         let mut fire = BTreeMap::new();
         // 感知统一读前帧，窄口冲突以稳定 ID 排队；禁止交换穿过另一人的扫掠圆。
-        let mut actors: Vec<_> = r.actors.iter().collect();
-        actors.sort_by_key(|a| a.id);
-        for a in actors {
+        let vision = r.squad.map(|style| squad::Vision::new(self, r, style));
+        // 感知表按规则中的原始槽位索引，移动仍按角色 ID 顺序处理。
+        let mut slots = std::array::from_fn::<_, MAX_ACTORS, _>(|i| i);
+        let actors = slots.get_mut(..r.actors.len()).ok_or(BAD)?;
+        actors.sort_unstable_by_key(|&i| r.actors[i].id);
+        for &index in actors.iter() {
+            let a = &r.actors[index];
             let mut b = self.bodies[&a.id].clone();
             if b.hp == 0 {
                 if b.return_at.is_some_and(|t| t <= self.tick)
@@ -376,12 +363,10 @@ impl State {
                 } else {
                     ([0.; 2], None)
                 }
+            } else if let Some(vision) = &vision {
+                self.squad_bot(vision, index, &mut b)
             } else {
-                if let Some(style) = r.squad {
-                    self.squad_bot(r, a, &mut b, style)
-                } else {
-                    self.bot(r, a, &mut b)
-                }
+                self.bot(r, a, &mut b)
             };
             let p = b.position;
             let q = [p[0] + d[0], p[1] + d[1]];
@@ -515,7 +500,7 @@ impl State {
             .ok_or(BAD)?;
         // 先截取真实起点；被墙和其他角色挡住时没有步幅，重生也不会把传送算作跑动。
         let animate = r.squad.is_some() || r.arena_xp.is_some();
-        let mut from = [([0.; 2], false); 16];
+        let mut from = [([0.; 2], false); MAX_ACTORS];
         if animate {
             for (slot, a) in from.iter_mut().zip(&r.actors) {
                 let b = &self.bodies[&a.id];
@@ -574,3 +559,7 @@ fn overlaps(p: Point, q: Point, b: Point) -> bool {
 #[cfg(test)]
 #[path = "squad_obstruction_tests.rs"]
 mod squad_obstruction_tests;
+
+#[cfg(test)]
+#[path = "squad_perception_tests.rs"]
+mod squad_perception_tests;

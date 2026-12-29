@@ -36,30 +36,47 @@ fn shift([x, z]: Point, dir: Point, length: f64) -> Point {
     [x + dir[0] * length, z + dir[1] * length]
 }
 
-impl State {
-    fn sighting(&self, r: &Rules, a: &Actor) -> Option<(u16, Point)> {
-        let p = self.bodies[&a.id].position;
-        r.actors
-            .iter()
-            .filter(|e| e.team != a.team)
-            .filter_map(|e| {
-                let b = &self.bodies[&e.id];
-                (b.hp > 0 && self.visible(p, b.position, a.sight)).then_some((e.id, b.position))
-            })
-            .min_by(|a, b| {
-                distance(p, a.1)
-                    .total_cmp(&distance(p, b.1))
-                    .then(a.0.cmp(&b.0))
-            })
+#[derive(Clone, Copy, Default)]
+pub(super) struct Observation {
+    seen: Option<(u16, Point)>,
+    pub(super) aim: Option<u16>,
+}
+
+// 表只活在一次 move_all 内，借用同一份移动前状态。未参与汇报的玩家不用扫描。
+// 明确缓存“未看见”，否则全员失去视野时每个调查者都会重查所有同伴。
+pub(super) struct Vision<'a> {
+    state: &'a State,
+    rules: &'a Rules,
+    style: u16,
+    rows: [std::cell::OnceCell<Observation>; MAX_ACTORS],
+}
+impl<'a> Vision<'a> {
+    pub(super) fn new(state: &'a State, rules: &'a Rules, style: u16) -> Self {
+        Self {
+            state,
+            rules,
+            style,
+            rows: [const { std::cell::OnceCell::new() }; MAX_ACTORS],
+        }
     }
 
-    fn report(&self, r: &Rules, a: &Actor, p: Point) -> Option<Report> {
-        // 只接受本次真实视线。不得从同伴的 last_known 推导新观测或延长有效期。
-        let seen = self.tick.saturating_sub(1);
-        r.actors
+    fn row(&self, i: usize) -> Observation {
+        *self.rows[i].get_or_init(|| {
+            let a = &self.rules.actors[i];
+            self.state
+                .observe(self.rules, a, !matches!(a.role, Role::Player { .. }))
+        })
+    }
+
+    fn report(&self, a: &Actor, p: Point) -> Option<Report> {
+        // 队友只能上报当步亲眼看见的位置，不传射击目标，不续期历史记忆。
+        let seen = self.state.tick.saturating_sub(1);
+        self.rules
+            .actors
             .iter()
-            .filter(|v| v.team == a.team && v.id != a.id && self.bodies[&v.id].hp > 0)
-            .filter_map(|v| self.sighting(r, v).map(|(_, q)| (v.id, q)))
+            .enumerate()
+            .filter(|(_, v)| v.team == a.team && v.id != a.id && self.state.bodies[&v.id].hp > 0)
+            .filter_map(|(i, v)| self.row(i).seen.map(|(_, q)| (v.id, q)))
             .min_by(|a, b| {
                 distance(p, a.1)
                     .total_cmp(&distance(p, b.1))
@@ -68,26 +85,77 @@ impl State {
             .map(|(_, position)| Report {
                 position,
                 seen,
-                expires: seen + u32::from(r.memory),
+                expires: seen + u32::from(self.rules.memory),
             })
     }
+}
 
-    fn investigate(&self, r: &Rules, a: &Actor, b: &mut Body, share: bool) -> Option<Point> {
+impl State {
+    // 最近的地形可见者和最近能打到的目标可能不同。共用一次地形查询，
+    // 仅当候选有机会成为首选射击目标时，再检查沿线实体。移动后仍由 resolve 复核。
+    pub(super) fn observe(&self, r: &Rules, actor: &Actor, need_aim: bool) -> Observation {
+        let Some(observer) = self.bodies.get(&actor.id) else {
+            return Observation::default();
+        };
+        let p = observer.position;
+        let mut result = Observation::default();
+        let mut nearest = (f64::INFINITY, 0u16);
+        let mut clear = nearest;
+        for other in r.actors.iter().filter(|e| e.team != actor.team) {
+            let Some(body) = self.bodies.get(&other.id).filter(|b| b.hp > 0) else {
+                continue;
+            };
+            let q = body.position;
+            let key = (distance(p, q), other.id);
+            if key.0 > f64::from(actor.sight)
+                || (key >= nearest && (!need_aim || key >= clear))
+                || !self.space.clear(p, q, 50)
+            {
+                continue;
+            }
+            if key < nearest {
+                nearest = key;
+                result.seen = Some((other.id, q));
+            }
+            if need_aim
+                && key < clear
+                && !self.bodies.iter().any(|(&id, b)| {
+                    b.hp > 0
+                        && id != actor.id
+                        && id != other.id
+                        && intersects(p, q, b.position, f64::from(R))
+                })
+            {
+                clear = key;
+                result.aim = Some(other.id);
+            }
+        }
+        result
+    }
+
+    fn investigate(&self, vision: &Vision<'_>, a: &Actor, b: &mut Body) -> Option<Point> {
+        let r = vision.rules;
         let p = b.position;
-        let heard = self
-            .noise
-            .iter()
-            .filter(|(team, q)| {
-                let damping = if self.space.clear(p, *q, 50) { 1. } else { 0.5 };
-                *team != a.team && distance(p, *q) <= f64::from(a.hearing) * damping
-            })
-            .min_by(|x, y| distance(p, x.1).total_cmp(&distance(p, y.1)));
-        if let Some(info) = share.then(|| self.report(r, a, p)).flatten()
+        if vision.style == 2
+            && let Some(info) = vision.report(a, p)
             && info.seen < self.tick
             && info.expires > self.tick
         {
             b.last_known = Some((info.position, info.expires));
-        } else if let Some((_, q)) = heard {
+        } else if let Some((_, q)) = self
+            .noise
+            .iter()
+            .filter(|(team, q)| {
+                if *team == a.team {
+                    return false;
+                }
+                let d = distance(p, *q);
+                let range = f64::from(a.hearing);
+                // 半径一半以内隔墙也能听到，外圈才需要地形衰减检查。
+                d <= range * 0.5 || (d <= range && self.space.clear(p, *q, 50))
+            })
+            .min_by(|x, y| distance(p, x.1).total_cmp(&distance(p, y.1)))
+        {
             b.last_known = Some((*q, self.tick.saturating_sub(1) + u32::from(r.memory)));
         }
         b.last_known = b
@@ -203,21 +271,21 @@ impl State {
 
     pub(super) fn squad_bot(
         &self,
-        r: &Rules,
-        a: &Actor,
+        vision: &Vision<'_>,
+        index: usize,
         b: &mut Body,
-        style: u16,
     ) -> (Point, Option<u16>) {
+        let r = vision.rules;
+        let a = &r.actors[index];
         let p = b.position;
-        let visible = self.sighting(r, a);
+        let Observation { seen: visible, aim } = vision.row(index);
         let seen = visible.map(|(_, q)| q);
-        let aim = self.target(r, a);
         let shot = aim.filter(|_| b.ready <= self.tick);
         if let Some(q) = seen {
             b.last_known = Some((q, self.tick.saturating_sub(1) + u32::from(r.memory)));
         }
         let memory = if seen.is_none() {
-            self.investigate(r, a, b, style == 2)
+            self.investigate(vision, a, b)
         } else {
             None
         };
@@ -264,7 +332,7 @@ impl State {
                 {
                     (Task::Flank, lane)
                 } else {
-                    self.course(r, a, p, q, style == 2)
+                    self.course(r, a, p, q, vision.style == 2)
                 }
             } else if let Some(q) = memory {
                 if cover_valid {
@@ -353,6 +421,67 @@ mod tests {
     fn idle(s: &mut State, r: &Rules) {
         s.apply(r, &Action { inputs: vec![] }).unwrap();
     }
+    #[test]
+    fn observations_match_independent_scans_and_expire_with_the_step() {
+        let mut r = field();
+        // 三个阵营，同时覆盖等距目标、射线遮挡、视野边界、倒地与换序。
+        r.actors[3].team = 3;
+        for mask in 0..32u8 {
+            r.actors.rotate_left(1);
+            r.open[3 * 8 + 3] = mask & 1 == 0;
+            let mut state = State::start(&r).unwrap();
+            for a in &r.actors {
+                if mask & (2 << (a.id % 4)) != 0 {
+                    state.bodies.get_mut(&a.id).unwrap().hp = 0;
+                }
+            }
+            for range in [1, 1000, 3000, 6000] {
+                for a in &mut r.actors {
+                    a.sight = range;
+                }
+                let vision = Vision::new(&state, &r, 2);
+                assert!(vision.rows.iter().all(|v| v.get().is_none()));
+                for (i, a) in r.actors.iter().enumerate() {
+                    let p = state.bodies[&a.id].position;
+                    let mut all: Vec<_> = r
+                        .actors
+                        .iter()
+                        .filter_map(|e| {
+                            let b = &state.bodies[&e.id];
+                            (e.team != a.team && b.hp > 0 && state.visible(p, b.position, range))
+                                .then_some((e.id, b.position))
+                        })
+                        .collect();
+                    all.sort_by(|x, y| {
+                        distance(p, x.1)
+                            .total_cmp(&distance(p, y.1))
+                            .then(x.0.cmp(&y.0))
+                    });
+                    let aim = all
+                        .iter()
+                        .find(|(id, q)| {
+                            !state.bodies.iter().any(|(&k, b)| {
+                                k != a.id
+                                    && k != *id
+                                    && b.hp > 0
+                                    && intersects(p, *q, b.position, f64::from(R))
+                            })
+                        })
+                        .map(|v| v.0);
+                    assert_eq!(vision.row(i).seen, all.first().copied());
+                    assert_eq!(state.target(&r, a), aim);
+                    if !matches!(a.role, Role::Player { .. }) {
+                        assert_eq!(vision.row(i).aim, aim);
+                    }
+                }
+                assert_eq!(
+                    vision.rows.iter().filter(|v| v.get().is_some()).count(),
+                    r.actors.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn flank_lanes_are_stable_and_motion_uses_effective_displacement() {
         let r = field();
