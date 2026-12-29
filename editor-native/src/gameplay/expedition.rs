@@ -6,9 +6,29 @@ pub struct Expedition {
     claimed: [u8; 24],
     xp: u16,
     defeats: u16,
+    // 逐敌经验与委托经验不能混作同一笔；未启用委托的历史序列化不变。
+    #[serde(skip_serializing_if = "zero")]
+    quest_xp: u16,
+}
+
+fn zero(n: &u16) -> bool {
+    *n == 0
 }
 
 impl Expedition {
+    pub(super) fn settle_quest(&mut self, progress: &super::quest::Progress) {
+        // 从同一候选帧的已兑现奖励派生，重访、回放和重试不会累加。
+        self.quest_xp = progress.reward();
+    }
+    pub(super) fn applied_bonus(&self, individual: bool, participating: bool) -> u16 {
+        if individual {
+            self.bonus()
+        } else if participating {
+            (self.quest_xp / 100).min(10) * 5
+        } else {
+            0
+        }
+    }
     /// 调用方必须先确认该幕对应目标实际已被击倒；账本只负责边界与幂等。
     pub fn record(&mut self, scene: u16, target: u16, xp: u16) -> bool {
         if scene >= 32 || target >= 6 || !(1..=100).contains(&xp) {
@@ -28,7 +48,7 @@ impl Expedition {
     }
 
     pub fn xp(&self) -> u16 {
-        self.xp
+        self.xp + self.quest_xp
     }
     pub fn defeats(&self) -> u16 {
         self.defeats
@@ -36,7 +56,7 @@ impl Expedition {
 
     /// 每完整 100 经验增加 5 点，上限 50 点。
     pub fn bonus(&self) -> u16 {
-        (self.xp / 100).min(10) * 5
+        (self.xp() / 100).min(10) * 5
     }
 }
 

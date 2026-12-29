@@ -1,6 +1,6 @@
 //! 跨玩法章节。出口只能查询已提交的目标事实，客户端不能上报“已通关”。
 //! 同一工程可从探索转到战斗再回到原地，已访问区域按本局快照保留。
-use super::{Frame, View, arena, duel, platform, sports};
+use super::{Frame, View, arena, duel, platform, quest, sports};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -39,6 +39,8 @@ fn arena_living(r: &arena::Rules, s: &arena::State) -> u8 {
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     pub scenes: Vec<Scene>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest: Option<quest::Plan>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +103,8 @@ pub struct State {
     // 只在有奖励的作品中建立账本。历史作品的帧与回放继续沿用原字节表示。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expedition: Option<super::expedition::Expedition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quest: Option<quest::Progress>,
     // 外部只能看当前区域。存档重放同一串指令重建休眠帧，不接受客户端替换。
     #[serde(skip)]
     archive: BTreeMap<u16, Arc<Frame>>,
@@ -209,6 +213,98 @@ impl Rules {
         Arc::new(masks)
     }
 
+    // 再按展开后的实体核验，不信任作者侧数量。复生不能增加可用身份，计分关可能提前结束。
+    fn quest_capacity(&self, plan: quest::Plan) -> Result<()> {
+        let mut capacity = [(0u16, 0u16); 32];
+        for (i, scene) in self.scenes.iter().enumerate() {
+            let (kills, letters) = &mut capacity[i];
+            match &scene.rules {
+                super::Rules::Platform(p) => {
+                    if p.pickups > 7 {
+                        return Err(INVALID);
+                    }
+                    *letters = p.pickups;
+                    if let Some(c) = &p.combat {
+                        *kills = c.count;
+                    }
+                }
+                super::Rules::Arena(a) if plan.kills > 0 => {
+                    let eligible = arena_guard_ids(a).len();
+                    if eligible > 6
+                        || a.actors.iter().any(|v| match v.role {
+                            arena::Role::Guard => v.team != 2,
+                            _ => v.team != 1,
+                        })
+                    {
+                        return Err(INVALID);
+                    }
+                    let available = eligible as u16;
+                    *kills = available.min(a.score_limit.unwrap_or(available));
+                }
+                _ => {}
+            }
+        }
+        let (total_kills, total_letters) = capacity
+            .iter()
+            .fold((0, 0), |(k, l), &(a, b)| (k + a, l + b));
+        if !plan.valid(total_kills, total_letters) {
+            return Err(INVALID);
+        }
+        // 归档可达图故意忽略条件，不能用来证明委托可完成。只压缩出口真正依赖的事实号，
+        // 32 幕各 32 个出口最多对应 1024 个条件，原始 u16 编号不参与位移。
+        let needed: BTreeMap<u16, usize> = self
+            .scenes
+            .iter()
+            .flat_map(|s| &s.exits)
+            .filter_map(|e| e.requires)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        let start = (0u16, 1u32, [0u64; 16]);
+        let mut seen = BTreeSet::from([start]);
+        let mut pending = std::collections::VecDeque::from([start]);
+        while let Some((scene, visited, facts)) = pending.pop_front() {
+            let mut kills = 0;
+            let mut letters = 0;
+            let mut bits = visited;
+            while bits != 0 {
+                let (a, b) = capacity[bits.trailing_zeros() as usize];
+                kills += a;
+                letters += b;
+                bits &= bits - 1;
+            }
+            for exit in &self.scenes[usize::from(scene)].exits {
+                // 必须先持有钥匙。当前出口的授予不能反向替自己解锁。
+                if let Some(id) = exit.requires {
+                    let slot = needed[&id];
+                    if facts[slot / 64] & (1u64 << (slot % 64)) == 0 {
+                        continue;
+                    }
+                }
+                let Some(next) = exit.to else {
+                    if plan.valid(kills, letters) {
+                        return Ok(());
+                    }
+                    continue;
+                };
+                let mut earned = facts;
+                if let Some(&slot) = exit.grant.and_then(|id| needed.get(&id)) {
+                    earned[slot / 64] |= 1u64 << (slot % 64);
+                }
+                // 走回同一幕，目标容量仍只计一次；拿到新钥匙后仍可再走原路线。
+                let node = (next, visited | (1u32 << next), earned);
+                if seen.insert(node) {
+                    if seen.len() > 8192 {
+                        return Err("GAMEPLAY_LIMIT");
+                    }
+                    pending.push_back(node);
+                }
+            }
+        }
+        Err(INVALID)
+    }
     fn validate(&self) -> Result<()> {
         if !(1..=32).contains(&self.scenes.len()) {
             return Err(INVALID);
@@ -229,6 +325,9 @@ impl Rules {
                 }
             }
             s.rules.start()?;
+        }
+        if let Some(plan) = self.quest {
+            self.quest_capacity(plan)?;
         }
         // 只验证结构可达性。地形上是否能真实达成目标由运行时裁定。
         let mut end = false;
@@ -279,17 +378,16 @@ impl State {
             available: vec![],
             complete: false,
             transitions: 0,
-            expedition: r
-                .scenes
-                .iter()
-                .any(|s| match &s.rules {
+            quest: r.quest.map(|_| quest::Progress::default()),
+            expedition: (r.quest.is_some()
+                || r.scenes.iter().any(|s| match &s.rules {
                     super::Rules::Platform(p) => {
                         p.combat.as_ref().is_some_and(|c| c.guard_xp.is_some())
                     }
                     super::Rules::Arena(a) => a.arena_xp.is_some(),
                     _ => false,
-                })
-                .then(Default::default),
+                }))
+            .then(Default::default),
             archive: BTreeMap::new(),
             reachable: r.reachability(),
         };
@@ -301,48 +399,89 @@ impl State {
         let Some(log) = &mut self.expedition else {
             return;
         };
-        match (&r.scenes[self.scene as usize].rules, self.current.as_mut()) {
-            (super::Rules::Platform(rule), Frame::Platform(state)) => {
-                let Some(xp) = rule.combat.as_ref().and_then(|c| c.guard_xp) else {
-                    return;
-                };
-                let Some(b) = &mut state.battle else { return };
-                for (index, enemy) in b.enemies.iter().enumerate() {
-                    if living_before & (1 << index) != 0 && enemy.guard.hp == 0 {
-                        // 重试/回访同一幕同一对象不会二次领取；新收益从下一次起手生效。
-                        log.record(self.scene, index as u16, xp);
+        let rule = &r.scenes[self.scene as usize].rules;
+        // 只有已提交的击倒和安全着陆可推进支线，不以比分、收集数量差或客户端汇总值替代真实身份。
+        let mut defeated = 0u8;
+        let (individual, has_guards) = match (rule, self.current.as_ref()) {
+            (super::Rules::Platform(p), Frame::Platform(state)) => {
+                if let Some(q) = self.quest.as_mut()
+                    && r.quest.is_some_and(|plan| plan.letters > 0)
+                {
+                    for &platform in &state.collected {
+                        // 平台从 1 号开始放信。账本使用零起算且每幕独立的槽位。
+                        if (1..=usize::from(p.pickups)).contains(&platform) {
+                            q.letter(self.scene, (platform - 1) as u16);
+                        }
                     }
                 }
-                b.bonus = log.bonus();
-            }
-            (super::Rules::Arena(rule), Frame::Arena(state)) => {
-                let Some(xp) = rule.arena_xp else { return };
-                for (index, id) in arena_guard_ids(rule).into_iter().take(6).enumerate() {
-                    if living_before & (1 << index) == 0
-                        || !state.bodies.get(&id).is_some_and(|body| body.hp == 0)
-                    {
-                        continue;
-                    }
-                    // 命中必须是本步真实射线，且来自合法的一队玩家或伙伴。
-                    let owned = state.hits.iter().any(|&(attacker, victim, damage)| {
-                        victim == id
-                            && damage > 0
-                            && rule.actors.iter().any(|actor| {
-                                actor.id == attacker
-                                    && actor.team == 1
-                                    && matches!(
-                                        actor.role,
-                                        arena::Role::Player { .. } | arena::Role::Partner { .. }
-                                    )
-                            })
-                    });
-                    if owned {
-                        log.record(self.scene, index as u16, xp);
+                if let Some(b) = &state.battle {
+                    for (index, enemy) in b.enemies.iter().enumerate() {
+                        if living_before & (1 << index) != 0 && enemy.guard.hp == 0 {
+                            defeated |= 1 << index;
+                        }
                     }
                 }
-                // 本步命中已结算，更新只对后续固定步生效。
-                state.bonus = log.bonus();
+                (
+                    p.combat.as_ref().and_then(|c| c.guard_xp),
+                    p.combat.is_some(),
+                )
             }
+            (super::Rules::Arena(a), Frame::Arena(state)) => {
+                let mut has_guards = false;
+                if a.arena_xp.is_some() || r.quest.is_some_and(|p| p.kills > 0) {
+                    let ids = arena_guard_ids(a);
+                    has_guards = !ids.is_empty();
+                    for (index, id) in ids.into_iter().take(6).enumerate() {
+                        if living_before & (1 << index) == 0 || state.bodies[&id].hp != 0 {
+                            continue;
+                        }
+                        let ours = state.hits.iter().any(|&(attacker, victim, damage)| {
+                            victim == id
+                                && damage > 0
+                                && a.actors.iter().any(|actor| {
+                                    actor.id == attacker
+                                        && actor.team == 1
+                                        && matches!(
+                                            actor.role,
+                                            arena::Role::Player { .. }
+                                                | arena::Role::Partner { .. }
+                                        )
+                                })
+                        });
+                        if ours {
+                            defeated |= 1 << index;
+                        }
+                    }
+                }
+                (a.arena_xp, has_guards)
+            }
+            _ => return,
+        };
+        let participates = has_guards && r.quest.is_some_and(|p| p.kills > 0);
+        while defeated != 0 {
+            let index = defeated.trailing_zeros() as u16;
+            defeated &= defeated - 1;
+            if let Some(xp) = individual {
+                log.record(self.scene, index, xp);
+            }
+            if participates && let Some(progress) = self.quest.as_mut() {
+                progress.kill(self.scene, index);
+            }
+        }
+        if let (Some(q), Some(plan)) = (self.quest.as_mut(), r.quest.as_ref())
+            && q.settle(plan)
+        {
+            log.settle_quest(q);
+        }
+        // 同一固定步先结算所有命中，下一次起手才使用奖励；无逐敌奖励的参与关只吃委托经验。
+        let bonus = log.applied_bonus(individual.is_some(), participates);
+        match self.current.as_mut() {
+            Frame::Platform(p) => {
+                if let Some(b) = &mut p.battle {
+                    b.bonus = bonus;
+                }
+            }
+            Frame::Arena(a) => a.bonus = bonus,
             _ => {}
         }
     }
@@ -380,7 +519,7 @@ impl State {
                 if self.expedition.is_some()
                     && let (super::Rules::Arena(rule), Frame::Arena(state)) =
                         (&s.rules, self.current.as_ref())
-                    && rule.arena_xp.is_some()
+                    && (rule.arena_xp.is_some() || r.quest.is_some_and(|p| p.kills > 0))
                 {
                     living_before = arena_living(rule, state);
                 }
@@ -440,6 +579,7 @@ mod arena_reward_tests {
         // 打乱角色输入顺序，奖励身份仍必须由守卫 ID 排序决定。
         arena.actors.reverse();
         Rules {
+            quest: None,
             scenes: vec![Scene {
                 view: View::Top,
                 rules: GameRules::Arena(arena),

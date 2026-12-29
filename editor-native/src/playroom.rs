@@ -25,9 +25,60 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
             body.rsplit_once(PRIOR).map_or(body, |v| v.0)
         });
     let settings = prior
-        .map(Spec::describe)
+        .map(|s| {
+            // 单关的委托也要保留结构化原案，才能验证“只改奖励”没有顺带改地图和敌人。
+            if s.parameters.quest_xp.is_some() || quest_edit(clean).is_some() {
+                serde_json::to_string(s).expect("validated play spec")
+            } else {
+                s.describe()
+            }
+        })
         .unwrap_or_else(|| camera.to_string());
     format!("{clean}{PRIOR}{settings}{MARK}{version}")
+}
+// 仅识别明确限定范围的编辑。一般讨论和同时修改多个玩法的请求仍沿用原有规则。
+#[derive(Clone, Copy)]
+enum QuestEdit {
+    All,
+    Kills,
+    Letters,
+    Reward,
+}
+fn quest_edit(text: &str) -> Option<QuestEdit> {
+    let instruction = text.split_once(['：', ':']).map_or(text, |(_, v)| v).trim();
+    let rest = [
+        "只修改",
+        "仅修改",
+        "只调整",
+        "仅调整",
+        "只改",
+        "仅改",
+        "只增加",
+        "仅增加",
+        "只新增",
+        "仅新增",
+        "只删除",
+        "仅删除",
+        "只把",
+        "仅把",
+        "只将",
+        "仅将",
+    ]
+    .into_iter()
+    .find_map(|p| instruction.split_once(p).map(|(_, v)| v.trim_start()))?;
+    let key = ["跨关委托", "支线委托", "委托"]
+        .into_iter()
+        .find_map(|p| rest.strip_prefix(p))?
+        .trim_start_matches(['的', ' ']);
+    Some(if key.starts_with("击倒") {
+        QuestEdit::Kills
+    } else if key.starts_with("信件") || key.starts_with("收信") {
+        QuestEdit::Letters
+    } else if key.starts_with("经验") || key.starts_with("奖励") {
+        QuestEdit::Reward
+    } else {
+        QuestEdit::All
+    })
 }
 // 直接读发起时确认过的整案。后续回复不能自行缩关，或把“只改第 N 关”扩成整案改写。
 fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
@@ -46,6 +97,24 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
         .split_once(['：', ':'])
         .map_or(request, |(_, text)| text)
         .trim();
+    if let Some(edit) = quest_edit(instruction) {
+        let mut allowed = old.clone();
+        let p = &mut allowed.parameters;
+        let result = &next.parameters;
+        if matches!(edit, QuestEdit::Kills | QuestEdit::All) {
+            p.quest_kills = result.quest_kills;
+        }
+        if matches!(edit, QuestEdit::Letters | QuestEdit::All) {
+            p.quest_letters = result.quest_letters;
+        }
+        if matches!(edit, QuestEdit::Reward | QuestEdit::All) {
+            p.quest_xp = result.quest_xp;
+        }
+        if allowed != *next || allowed == old {
+            return Err(STALE);
+        }
+        return next.validate();
+    }
     let target = [
         "只把第",
         "仅把第",
@@ -124,6 +193,9 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
                 a.arena_xp = b.arena_xp;
             } else {
                 named!(
+                    quest_kills=>["委托击倒数","任务击倒数","委托击倒目标"],
+                    quest_letters=>["委托信件数","任务信件数","委托收信数"],
+                    quest_xp=>["委托经验","任务经验","委托奖励"],
                     squad=>["小队战术","小队策略","协同战术"],
                     guard_xp=>["每名守卫经验","守卫经验","击倒经验","击杀经验"],guard_tactic=>["守卫战术","守卫策略"],combo=>["连击","连招"],
                     guard_count=>["守卫数","守卫数量"],windup=>["攻击前摇","前摇","起手帧"],active_ticks=>["攻击有效帧","有效帧"],
@@ -464,6 +536,42 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quest_only_adjustments_cannot_rewrite_a_sibling_or_hide_an_unchanged_response() {
+        let mut first = blueprint::parse(
+            r#"{"title":"过桥","genre":6,"view":"Top","difficulty":2,"length":2,"seed":8}"#,
+        )
+        .unwrap();
+        for count in 0..2 {
+            if count == 1 {
+                first.chapters.push(first.clone());
+            }
+            let bound = bind_prompt(
+                "调整玩法：只增加跨关委托，击倒一名守卫奖励100经验",
+                Some(&first),
+                0,
+                "2D",
+            );
+            let mut quest = first.clone();
+            quest.parameters.quest_kills = Some(1);
+            quest.parameters.quest_xp = Some(100);
+            assert!(check_chapter_edit(&bound, &quest).is_ok());
+            assert_eq!(check_chapter_edit(&bound, &first), Err(STALE));
+            let adjust = bind_prompt("调整玩法：只改委托奖励为200经验", Some(&quest), 1, "2D");
+            let mut changed = quest.clone();
+            changed.parameters.quest_xp = Some(200);
+            assert!(check_chapter_edit(&adjust, &changed).is_ok());
+            changed.parameters.quest_kills = Some(2);
+            assert_eq!(check_chapter_edit(&adjust, &changed), Err(STALE));
+            changed.parameters.quest_kills = Some(1);
+            if count == 1 {
+                changed.chapters[0].seed += 1;
+            } else {
+                changed.parameters.damage = Some(44);
+            }
+            assert_eq!(check_chapter_edit(&adjust, &changed), Err(STALE));
+        }
+    }
     #[test]
     fn chapter_edits_keep_the_confirmed_order_and_other_settings() {
         let mut prior = blueprint::parse(
@@ -992,7 +1100,8 @@ impl Panel {
                 ["Size", "规模", "規模", "規模", "규모", "Tamaño", "Taille"][i],
                 level.length
             );
-            let (rules, _) = self.session.active();
+            let (rules, current) = self.session.active();
+            let global = &self.spec.parameters;
             use gameplay::Rules;
             let suffix = match rules {
                 Rules::Campaign(r) if !r.stations.is_empty() => {
@@ -1001,13 +1110,14 @@ impl Panel {
                 Rules::Duel(r) => format!("HP {} · {}s", r.hp, r.round_ticks / 60),
                 Rules::Arena(r) => {
                     let a = &r.actors[0];
-                    if r.arena_xp.is_some()
+                    if (r.arena_xp.is_some() || global.quest_kills.is_some())
+                        && let gameplay::Frame::Arena(actual) = current
                         && let gameplay::Frame::Story(s) = self.session.frame()
                         && let Some(log) = &s.expedition
                     {
                         format!(
                             "ATK {} · XP {}",
-                            u32::from(a.power) + u32::from(log.bonus()),
+                            u32::from(a.power) + u32::from(actual.bonus),
                             log.xp()
                         )
                     } else {
@@ -1019,9 +1129,11 @@ impl Panel {
                     let c = r.combat.as_ref().unwrap();
                     if let gameplay::Frame::Story(st) = self.session.frame()
                         && let Some(xp) = &st.expedition
-                        && c.guard_xp.is_some()
+                        && (c.guard_xp.is_some() || global.quest_kills.is_some())
+                        && let gameplay::Frame::Platform(actual) = current
+                        && let Some(battle) = &actual.battle
                     {
-                        format!("ATK {}  ·  XP {}", c.damage + xp.bonus(), xp.xp())
+                        format!("ATK {}  ·  XP {}", c.damage + battle.bonus, xp.xp())
                     } else {
                         format!("ATK {}  ·  {} + {} F", c.damage, c.windup, c.active_ticks)
                     }
@@ -1053,6 +1165,23 @@ impl Panel {
             );
             card(ui, stripe, 10, LINE);
             center(ui, stripe, &detail, 13., true, INK);
+            // 委托进度跟随已提交的故事帧，局部攻击取当前战斗的实值；通用参数条仍显示累计经验。
+            if let (Some(xp), gameplay::Frame::Story(st)) = (global.quest_xp, self.session.frame())
+                && let Some(q) = st.quest.as_ref()
+            {
+                let msg = gameplay::quest_copy::progress(
+                    i,
+                    q.kills(),
+                    global.quest_kills.unwrap_or(0),
+                    q.letters(),
+                    global.quest_letters.unwrap_or(0),
+                    xp,
+                    q.reward() > 0,
+                );
+                let status = rect(stripe.left(), stripe.bottom() + 4., stripe.width(), 25.);
+                card(ui, status, 9, LINE);
+                center(ui, status.shrink2(egui::vec2(6., 0.)), &msg, 12., true, INK);
+            }
         }
         if button(
             ui,

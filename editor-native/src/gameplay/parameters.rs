@@ -4,13 +4,24 @@ use serde::{Deserialize, Serialize};
 const BAD: &str = "PLAY_SPEC_INVALID";
 type Result<T> = std::result::Result<T, &'static str>;
 
+// 新字段允许省略，但显式 null 无法表达有效目标。沿用老字段原有的缺省处理。
+fn supplied<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<u16>, D::Error> {
+    u16::deserialize(d).map(Some)
+}
 macro_rules! fields {
  ($($field:ident),+)=> {
  #[derive(Clone,Debug,Default,Serialize,Deserialize,PartialEq,Eq)]
  #[serde(default,deny_unknown_fields,rename_all="camelCase")]
- pub struct Parameters{$(#[serde(skip_serializing_if="Option::is_none")] pub $field:Option<u16>),+}
+ pub struct Parameters{
+    #[serde(default,deserialize_with="supplied",skip_serializing_if="Option::is_none")]
+    pub quest_kills:Option<u16>,
+    #[serde(default,deserialize_with="supplied",skip_serializing_if="Option::is_none")]
+    pub quest_letters:Option<u16>,
+    #[serde(default,deserialize_with="supplied",skip_serializing_if="Option::is_none")]
+    pub quest_xp:Option<u16>,
+    $(#[serde(skip_serializing_if="Option::is_none")] pub $field:Option<u16>),+}
  impl Parameters{
- pub fn empty(&self)->bool{true $(&&self.$field.is_none())+}
+ pub fn empty(&self)->bool{!self.has_quest() $(&&self.$field.is_none())+}
  }
  }
 }
@@ -48,7 +59,24 @@ fields!(
     seconds
 );
 impl Parameters {
+    pub(super) fn has_quest(&self) -> bool {
+        self.quest_kills.is_some() || self.quest_letters.is_some() || self.quest_xp.is_some()
+    }
+    pub(super) fn quest(&self) -> Option<super::quest::Plan> {
+        Some(super::quest::Plan {
+            kills: self.quest_kills.unwrap_or_default(),
+            letters: self.quest_letters.unwrap_or_default(),
+            xp: self.quest_xp?,
+        })
+    }
     pub fn check(&self, g: u8) -> Result<()> {
+        if self.has_quest()
+            && (self.quest_kills == Some(0)
+                || self.quest_letters == Some(0)
+                || !self.quest().is_some_and(|plan| plan.valid(192, 224)))
+        {
+            return Err(BAD);
+        }
         let shoot = matches!(g, 6 | 7 | 9 | 10 | 11);
         let fight = g == 4 && self.guard_count.is_some();
         let turn = matches!(g, 8 | 12 | 16 | 17);

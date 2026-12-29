@@ -439,9 +439,9 @@ impl State {
             if !hit {
                 continue;
             }
-            // 本步统一使用步首已持有的加成，击倒经验到下一步才生效。
+            // 逐敌/委托的适用范围由 Story 结算。独立场地初始加成为零，新增奖励从下一步生效。
             let power = u32::from(a.power)
-                + if a.team == 1 && r.arena_xp.is_some() {
+                + if a.team == 1 {
                     u32::from(self.bonus)
                 } else {
                     0

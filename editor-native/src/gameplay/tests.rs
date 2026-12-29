@@ -10,7 +10,10 @@ fn score_limit_is_not_a_victory_for_the_losing_team_or_a_tie() {
         let mut last = rules.scenes.pop().unwrap();
         last.exits[0].to = None;
         last.exits[0].requires = None;
-        let mut s = start(Rules::Story(story::Rules { scenes: vec![last] }));
+        let mut s = start(Rules::Story(story::Rules {
+            quest: None,
+            scenes: vec![last],
+        }));
         run(&mut s, play(0, tick(inputs)));
         let mut s = reopen(&s);
         rejected(&mut s, leave(0, 0), "STORY_LOCKED");
@@ -28,6 +31,7 @@ fn chapters() -> story::Rules {
     let mut a = arena_rules();
     a.score_limit = Some(1);
     story::Rules {
+        quest: None,
         scenes: vec![
             Scene {
                 view: View::Top,

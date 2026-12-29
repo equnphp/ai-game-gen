@@ -31,6 +31,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
     // 整份作品共享同一运行日志。仅凭必须打满的赛时和出口就超额的组合不可开局。
     let mut minimum_steps = 0u64;
     let mut levels = levels.peekable();
+    let quest = levels.peek().and_then(|spec| spec.parameters.quest());
     while let Some(spec) = levels.next() {
         let mut segment = match spec.single_rules()? {
             Rules::Story(s) => s.scenes,
@@ -98,9 +99,10 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
         scenes.extend(segment);
     }
     if starts.len() < 2
+        && quest.is_none()
         && !matches!(scenes.as_slice(),[Scene{rules:Rules::Arena(a),..}] if a.arena_xp.is_some())
     {
         return Err(BAD);
     }
-    Ok((Rules::Story(story::Rules { scenes }), starts))
+    Ok((Rules::Story(story::Rules { scenes, quest }), starts))
 }

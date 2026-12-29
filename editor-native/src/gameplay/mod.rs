@@ -37,6 +37,14 @@ mod platform_challenge_tests;
 mod playable_tests;
 #[cfg(test)]
 mod playbook_regression;
+pub(crate) mod quest;
+pub(crate) mod quest_copy;
+#[cfg(test)]
+mod quest_flow_tests;
+#[cfg(test)]
+mod quest_route_tests;
+#[cfg(test)]
+mod quest_spec_tests;
 #[cfg(test)]
 mod replay_batch_tests;
 mod sequence;
