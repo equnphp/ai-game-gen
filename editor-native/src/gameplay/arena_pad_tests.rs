@@ -27,8 +27,9 @@ fn start(genre: u8, view: View) -> (Game, Session) {
     (game, session)
 }
 
-fn arena(s: &Session) -> &arena::State {
-    let Frame::Arena(state) = s.frame() else {
+pub(super) fn arena(s: &Session) -> &arena::State {
+    // 单关和多关均读取实际活动场地，多关最外层为 Story。
+    let Frame::Arena(state) = s.active().1 else {
         panic!("应进入原生场地");
     };
     state
@@ -48,7 +49,7 @@ fn steps(s: &mut Session, count: u16, axis: [i16; 2], other: [i16; 2], shoot: bo
     }
 }
 
-fn reopen(game: &Game, s: &Session) -> Session {
+pub(super) fn reopen(game: &Game, s: &Session) -> Session {
     let bytes = s.save().unwrap();
     let restored = game.clone().resume(s.cursor().run, &bytes).unwrap();
     assert_eq!(restored.cursor(), s.cursor());

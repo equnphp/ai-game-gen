@@ -359,7 +359,7 @@ impl Editor {
             .or_else(|| book.current().map(|e| &e.spec));
         // 对话可编辑尚未采用的作品。已有作品仅附加 UI 修订号，不更换原玩法快照。
         let clean = chat_request(&text);
-        if ui_edit::mode(clean).is_some() {
+        if ui_edit::mode(clean).is_some() || blueprint::structure_edit::mode(clean).is_some() {
             let Some(spec) = prior else {
                 return clean.to_owned();
             };
@@ -428,7 +428,12 @@ impl Editor {
             })
             .ok_or(STALE)?
             .to_owned();
-        let (spec, interface) = if matches!(revision, blueprint::ReceiptSchema::Ui(_))
+        let (spec, interface) = if matches!(revision, blueprint::ReceiptSchema::Structure(_))
+            || blueprint::structure_edit::mode(user).is_some()
+        {
+            let (s, u) = blueprint::structure_edit::resolve(user, answer, revision)?;
+            (s, u.definition.is_some().then_some(u))
+        } else if matches!(revision, blueprint::ReceiptSchema::Ui(_))
             || ui_edit::mode(user).is_some()
         {
             let (s, u) = ui_edit::resolve(user, answer, revision)?;
@@ -632,7 +637,9 @@ impl Editor {
                     },
                 );
                 timeline::paragraph(ui, &description, 14., INK);
-            } else if let (Some((_, _, Some(saved))), Some(values)) =
+            }
+            // 联合候选同时展示界面和玩法差异，避免界面信息遮掉关卡变化。
+            if let (Some((_, _, Some(saved))), Some(values)) =
                 (&self.phone.playroom.cache, &c.comparison)
                 && saved.version == c.base
             {

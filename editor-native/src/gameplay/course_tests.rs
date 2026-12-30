@@ -30,7 +30,7 @@ fn pad(s: &mut Session, right: bool, jump: bool) {
 }
 
 // 在平台边缘前约三步起跳。一次性踩踏块和其底座共用一列，反弹后仍落回本列。
-fn next_column(s: &mut Session) {
+pub(super) fn next_column(s: &mut Session) {
     let (r, f) = stage(s);
     let source = f.support.unwrap();
     let from = &r.blocks[source];
@@ -110,7 +110,7 @@ fn advance_scene(s: &mut Session) {
     );
 }
 
-fn win_duel(s: &mut Session) {
+pub(super) fn win_duel(s: &mut Session) {
     // 从已看到的防住、收招与命中状态决定反击。对手已经不再按旧固定周期出招。
     let mut blocked = false;
     let mut followed = false;

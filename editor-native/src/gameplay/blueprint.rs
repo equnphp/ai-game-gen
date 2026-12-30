@@ -16,6 +16,8 @@ pub const TASK: &str = concat!(
     chapter_fields!(),
     r#"跨关委托可选，仅首关parameters设questKills(击倒不同守卫数)或questLetters(收信数)或两者，正整数不超总量，必填questXp1-500，全部达成一次领奖。"#
 );
+#[path = "blueprint/structure_edit.rs"]
+pub(crate) mod structure_edit;
 #[path = "blueprint/append.rs"]
 pub(crate) mod append;
 #[path = "blueprint/chain_edit.rs"]
@@ -60,6 +62,7 @@ pub(crate) enum ReceiptSchema {
     Squad,
     Current,
     Append(bool),
+    Structure(structure_edit::Mode),
     Chain(chain_edit::Mode),
     Encounter(encounter_edit::Mode),
     Guide(guide_edit::Mode),
@@ -96,12 +99,13 @@ impl ReceiptSchema {
                 .or_else(|| encounter_edit::identify(hash).map(Self::Encounter))
                 .or_else(|| guide_edit::identify(hash).map(Self::Guide))
                 .or_else(|| resident_edit::identify(hash).map(Self::Resident))
+                .or_else(|| structure_edit::identify(hash).map(Self::Structure))
                 .or_else(|| ui_edit::identify(hash).map(Self::Ui)),
         }
     }
 }
 pub fn requested(text: &str) -> bool {
-    ui_edit::mode(text).is_some() || resident_edit::mode(text).is_some() || guide_edit::mode(text).is_some()
+    structure_edit::mode(text).is_some() || ui_edit::mode(text).is_some() || resident_edit::mode(text).is_some() || guide_edit::mode(text).is_some()
         || encounter_edit::mode(text).is_some()
         || chain_edit::mode(text).is_some()
         || append::mode(text).is_some()
@@ -182,7 +186,7 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
     // 追加回执必须与确认时的原案合并，绝不能按一份全新的完整游戏处理。
     if matches!(
         revision,
-        ReceiptSchema::Append(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_) | ReceiptSchema::Resident(_) | ReceiptSchema::Ui(_)
+        ReceiptSchema::Structure(_) | ReceiptSchema::Append(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_) | ReceiptSchema::Resident(_) | ReceiptSchema::Ui(_)
     ) {
         return Err(BAD);
     }

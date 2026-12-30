@@ -484,3 +484,11 @@ impl Session {
 
 #[cfg(test)]
 mod genre_series_tests;
+#[cfg(test)]
+mod structure_tests;
+#[cfg(test)]
+mod series_play_tests;
+#[cfg(test)]
+mod series_strategy_tests;
+#[cfg(test)]
+mod series_action_tests;

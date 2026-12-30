@@ -59,9 +59,9 @@ pub(crate) struct Draft {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Context {
-    spec: Spec,
-    ui: Draft,
+pub(super) struct Context {
+    pub(super) spec: Spec,
+    pub(super) ui: Draft,
 }
 pub(crate) fn bind(text: &str, spec: &Spec, ui: Draft, version: u64) -> String {
     let raw = serde_json::to_string(&Context {
@@ -71,11 +71,11 @@ pub(crate) fn bind(text: &str, spec: &Spec, ui: Draft, version: u64) -> String {
     .expect("UI context");
     format!("{text}{PRIOR}{raw}{MARK}{version}")
 }
-fn base(text: &str, m: Mode) -> Result<Context> {
+pub(super) fn bound_context(text: &str) -> Result<(&str, Context)> {
     let (body, v) = text.rsplit_once(MARK).ok_or(BAD)?;
     let (request, raw) = body.rsplit_once(PRIOR).ok_or(BAD)?;
     let n = v.parse::<u64>().map_err(|_| BAD)?;
-    if n.to_string() != v || mode(request) != Some(m) {
+    if n.to_string() != v {
         return Err(BAD);
     }
     let ctx: Context = serde_json::from_str(raw).map_err(|_| BAD)?;
@@ -83,11 +83,17 @@ fn base(text: &str, m: Mode) -> Result<Context> {
     if let Some(u) = &ctx.ui.definition {
         u.check(&ctx.spec)?
     }
-    if (m != Mode::Design && ctx.ui.definition.is_none())
-        || (!ctx.ui.joint && n == 0)
+    if (!ctx.ui.joint && n == 0)
         || (ctx.ui.joint && ctx.ui.revision != 0)
         || serde_json::to_string(&ctx).map_err(|_| BAD)? != raw
     {
+        return Err(BAD);
+    }
+    Ok((request, ctx))
+}
+fn base(text: &str, m: Mode) -> Result<Context> {
+    let (request, ctx) = bound_context(text)?;
+    if mode(request) != Some(m) || (m != Mode::Design && ctx.ui.definition.is_none()) {
         return Err(BAD);
     }
     Ok(ctx)

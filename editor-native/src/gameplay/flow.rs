@@ -1,5 +1,7 @@
 //! 游戏作者关工作流。对话、试玩和版本簿共用 Spec 这个无损的存储形式。
 //! 控制边归属于作出选择的关，不能把内部展开幕号写回作者关号。
+#[path = "chapter_structure.rs"]
+pub(crate) mod structure;
 use super::{Rules, blueprint::Spec, chain::Step, encounter::Encounter, guide::Guide};
 type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "PLAY_FLOW_INVALID";

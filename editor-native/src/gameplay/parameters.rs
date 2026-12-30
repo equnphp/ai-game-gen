@@ -45,6 +45,10 @@ macro_rules! fields {
     pub quest_xp:Option<u16>,
     $(#[serde(skip_serializing_if="Option::is_none")] pub $field:Option<u16>),+}
  impl Parameters{
+ // 对话只覆盖作者关自身明确给出的数值，未指定的局部值和作品级关系一律保留。
+ pub(crate) fn overlay_numbers(&mut self, patch: &Self) {
+    $(if patch.$field.is_some(){self.$field = patch.$field;})+
+ }
  pub fn empty(&self)->bool{!self.has_quest() && self.quest_chain.is_none() && self.encounters.is_none() && self.guides.is_none() $(&&self.$field.is_none())+}
  }
  }

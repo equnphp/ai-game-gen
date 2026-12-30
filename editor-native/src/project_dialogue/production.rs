@@ -14,6 +14,8 @@ pub fn schema() -> String {
 pub fn instructions(text: &str) -> &'static str {
     if crate::gameplay::resident_chat::requested(text) {
         crate::gameplay::resident_chat::TASK
+    } else if let Some(m) = crate::gameplay::blueprint::structure_edit::mode(text) {
+        crate::gameplay::blueprint::structure_edit::instructions(m)
     } else if let Some(m) = crate::gameplay::blueprint::ui_edit::mode(text) {
         crate::gameplay::blueprint::ui_edit::instructions(m)
     } else if let Some(m) = crate::gameplay::blueprint::resident_edit::mode(text) {
@@ -188,7 +190,8 @@ pub fn preflight(projects: &Path, project: Uuid, message: &str) -> Result<()> {
         requested(message) && message.trim() == message && !message.chars().any(char::is_control),
         "DIALOGUE_PRIVATE",
     )?;
-    need(crate::gameplay::blueprint::ui_edit::check(message) && crate::gameplay::blueprint::resident_edit::check(message) && crate::gameplay::blueprint::guide_edit::check(message) && crate::gameplay::blueprint::encounter_edit::check(message) && crate::gameplay::blueprint::chain_edit::check(message) && crate::gameplay::blueprint::append::check(message), "DIALOGUE_UNAVAILABLE")?;
+    need(crate::gameplay::blueprint::structure_edit::check(message)
+        && crate::gameplay::blueprint::ui_edit::check(message) && crate::gameplay::blueprint::resident_edit::check(message) && crate::gameplay::blueprint::guide_edit::check(message) && crate::gameplay::blueprint::encounter_edit::check(message) && crate::gameplay::blueprint::chain_edit::check(message) && crate::gameplay::blueprint::append::check(message), "DIALOGUE_UNAVAILABLE")?;
     pair::safe(message)?;
     let prompt = format!("{message}。{}", instructions(message));
     need(prompt.len() <= 4096, "DIALOGUE_SIZE")?;
