@@ -109,8 +109,8 @@ public final class GameGenActivity extends GameActivity {
         return EditorInputActions.commitKey(mSurfaceView, code);
     }
 
-    void applyText(State value, boolean newField, boolean multiline) {
-        EditorInputActions.apply(this, mSurfaceView, value, newField, multiline);
+    void applyText(State value, boolean newField, boolean multiline,boolean secret) {
+        EditorInputActions.apply(this, mSurfaceView, value, newField, multiline,secret);
     }
 
     @Override

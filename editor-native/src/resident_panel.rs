@@ -28,8 +28,8 @@ pub(super) fn hud(ui: &Ui, scene: Rect, session: &Session, i: usize) {
     }
     let top = scene.top() + 76.;
     let rep = s.social.as_ref().map_or(0, |v| v.reputation(&life.faction));
-    let bond = s.social.as_ref().map_or(0, |v| v.affinity(s.scene));
-    let duty = tr(i, social::phase(life, p.tick));
+    let bond = s.social.as_ref().map_or(0, |v| v.affinity(g.chapter - 1));
+    let duty = tr(i, social::phase(life, s.resident_tick(p.tick)));
     let line = if s.guide_open {
         format!(
             "{} · {} · {} {:+} · {} {:+}",
@@ -41,7 +41,16 @@ pub(super) fn hud(ui: &Ui, scene: Rect, session: &Session, i: usize) {
             rep
         )
     } else {
-        format!("{} · {} · {}", g.speaker, life.job, duty)
+        if g.chapter - 1 == s.scene {
+            format!("{} · {} · {}", g.speaker, life.job, duty)
+        } else {
+            format!(
+                "{} · {} · {}",
+                g.speaker,
+                life.job,
+                gameplay::flow_copy::tr(i, "visiting")
+            )
+        }
     };
     let r = rect(scene.left() + 10., top, scene.width() - 20., 24.);
     card(ui, r, 8, LINE);
@@ -97,7 +106,11 @@ pub(super) fn choices(
             half,
         )
     };
-    let seen = s.guide_read.get(&s.scene).copied().unwrap_or_default();
+    let seen = s
+        .guide_read
+        .get(&(g.chapter - 1))
+        .copied()
+        .unwrap_or_default();
     for (k, t) in g.topics.iter().enumerate() {
         let area = cell(0, k, n + 1);
         let title = if seen & (1 << k) != 0 {
@@ -339,13 +352,13 @@ impl Editor {
         );
         column.shrink_clip_rect(history);
         egui::ScrollArea::vertical()
-            .id_salt(("npc-history", s.scene))
+            .id_salt(("npc-history", s.scene, g.chapter))
             .stick_to_bottom(true)
             .show(&mut column, |u| {
                 u.set_width(history.width() - 8.);
                 timeline::paragraph(u, &g.greeting, 15., INK);
                 if let Some(social) = &s.social {
-                    for (q, a) in social.memory(s.scene) {
+                    for (q, a) in social.memory(g.chapter - 1) {
                         u.add_space(12.);
                         timeline::bubble(u, q);
                         u.add_space(8.);

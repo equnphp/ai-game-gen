@@ -14,6 +14,10 @@ mod delta;
 mod field;
 #[path = "resident_panel.rs"]
 mod resident_panel;
+#[path = "play_flow.rs"]
+mod flow_panel;
+#[path = "play_online.rs"]
+mod online_panel;
 type Result<T> = std::result::Result<T, &'static str>;
 const STALE: &str = "PLAY_SCOPE_CHANGED";
 use blueprint::append::{MARK, PRIOR};
@@ -46,6 +50,16 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
         })
         .unwrap_or_else(|| camera.to_string());
     format!("{clean}{PRIOR}{settings}{MARK}{version}")
+}
+// 仅缩短聊天列表的显示。授权页、历史详情、原号核对和下轮绑定都保留原始正文。
+pub(super) fn chat_request(text: &str) -> &str {
+    let Some((body, version)) = text.rsplit_once(MARK) else { return text };
+    if !version.parse::<u64>().is_ok_and(|n| n.to_string() == version) {
+        return text;
+    }
+    body.rsplit_once(PRIOR)
+        .filter(|(request, data)| blueprint::requested(request) && !data.is_empty())
+        .map_or(text, |(request, _)| request)
 }
 // 仅识别明确限定范围的编辑。一般讨论和同时修改多个玩法的请求仍沿用原有规则。
 #[derive(Clone, Copy)]
@@ -266,7 +280,14 @@ impl State {
                 // 系统返回和页面按钮都不能在原号回读前丢失本次交谈绑定。
                 return true;
             }
-            if panel.conversation.take().is_some() {
+            // 与社交页的返回按钮一致，等待本次请求结束，避免丢掉回执。
+            if let Some(online) = &panel.online {
+                if !online.busy() {
+                    panel.online = None;
+                }
+                return true;
+            }
+            if panel.sheet.take().is_some() || panel.conversation.take().is_some() {
                 return true;
             }
             if panel.leave() {
@@ -483,13 +504,9 @@ impl Editor {
         let idle =
             !self.busy && self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none();
         let mut open = None;
-        if let Some(c) = self
-            .phone
-            .playroom
-            .candidate
-            .as_ref()
-            .filter(|p| p.project == id && p.branch == *branch)
-        {
+        let candidate = self.phone.playroom.candidate.as_ref()
+            .filter(|p| p.project == id && p.branch == *branch);
+        if let Some(c) = candidate {
             if let (Some((_, _, Some(saved))), Some(values)) =
                 (&self.phone.playroom.cache, &c.comparison)
                 && saved.version == c.base
@@ -517,6 +534,15 @@ impl Editor {
                 open = Some(None)
             }
         }
+        // 直接从对话打开相同的试玩会话与工作流。候选和已采用版本并存时明确标出目标。
+        let flow_target = candidate.map(|c| c.spec.title.as_str())
+            .or_else(|| self.phone.playroom.cache.as_ref()?.2.as_ref().map(|e| e.spec.title.as_str()));
+        let goto_flow = flow_target.is_some_and(|title| {
+            let source = if candidate.is_some() { "试玩候选" } else { "已采用" };
+            let name = format!("{} · {} · {}", gameplay::flow_copy::tr(i, "flow"), label(source, i), title);
+            timeline::button_row(ui, "open-play-flow", &name, false, idle)
+        });
+        if goto_flow { open = Some(candidate.cloned()); }
         if let Some(err) = self.phone.playroom.error {
             timeline::paragraph(ui, &format!("{} · {err}", label("暂不可用", i)), 13., AMBER)
         }
@@ -524,6 +550,10 @@ impl Editor {
             match self
                 .play_book(id)
                 .and_then(|book| Panel::new(book, preview))
+                .and_then(|mut panel| {
+                    if goto_flow { panel.open_flow()?; }
+                    Ok(panel)
+                })
             {
                 Ok(p) => {
                     self.phone.playroom.panel = Some(p);
@@ -536,6 +566,14 @@ impl Editor {
     }
     pub(in crate::window) fn show_playroom(&mut self, ui: &mut Ui) -> bool {
         if self.phone.playroom.panel.is_some() {
+            // 试玩占用整帧，窗口末尾的返回处理不会执行。先交给当前子页，避免退出后再误退项目。
+            let nav = crate::android_entry::take_back();
+            let key = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
+            if nav || key {
+                self.phone.back();
+                ui.ctx().request_repaint();
+                return true;
+            }
             if self.show_resident_chat(ui) {
                 return true;
             }
@@ -557,6 +595,23 @@ impl Editor {
                     .and_then(|s| Uuid::parse_str(s).ok())
                     == Some(p.project)
         });
+        if let Some(connection)=&mut panel.online{
+            if !valid || connection.draw(ui,self.map_copy.locale()){panel.online=None;}
+            return true;
+        }
+        if panel.sheet.is_some(){
+            let scope=self.view.project_id.as_deref().and_then(|id|Uuid::parse_str(id).ok())
+                .zip(self.view.branch_id.as_ref()).zip(self.view.range_context.as_ref())
+                .filter(|((id,branch),_)| valid && panel.book.matches_scope(*id,branch)
+                    && !self.view.read_only && !self.busy && (panel.preview.is_some()||play.candidate.is_none()))
+                .map(|((id,b),v)|(id,b.clone(),v.0.clone()));
+            panel.draw_flow(ui,self.map_copy.locale(),scope);
+            if let Some(c)=&panel.preview && play.candidate.as_ref().is_none_or(|old|old.proposal!=c.proposal){
+                // 从手改后的同一份草稿继续对话。离开试玩不会偷偷采用。
+                play.candidate=Some(c.clone());
+            }
+            return true;
+        }
         let preview = panel.preview.is_some();
         let leave = panel.draw(
             ui,
@@ -580,6 +635,8 @@ struct Panel {
     spec: Spec,
     starts: Vec<usize>,
     session: Session,
+    online:Option<online_panel::Online>,
+    sheet: Option<flow_panel::Sheet>,
     conversation: Option<resident_panel::Conversation>,
     running: bool,
     clock: Instant,
@@ -599,6 +656,16 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_bubble_keeps_user_text_and_only_folds_bound_gameplay() {
+        let command = "设置第1关场景向导：风桥问路。当前设置为旧村";
+        let full = bind_prompt(command, None, 7, "2D");
+        assert_eq!(chat_request(&full), command);
+        assert_eq!(chat_request(command), command);
+        for plain in ["询问。当前设置为2D。试玩基线 v7", "制作玩法：风桥。当前设置为2D。试玩基线 v7a"] {
+            assert_eq!(chat_request(plain), plain);
+        }
+    }
     #[test]
     fn resident_roundtrip_keeps_old_guide_permissions_and_separates_real_text() {
         use blueprint::{ReceiptSchema, append, guide_edit, resident_edit};
@@ -1180,6 +1247,8 @@ impl Panel {
             acc: 0.,
             edge: None,
             pending_keys: [false; 3],
+            online:None,
+            sheet: None,
             conversation: None,
             touch: HashMap::new(),
             confirm: None,
@@ -1383,6 +1452,15 @@ impl Panel {
             self.pause()
         }
     }
+    fn chapter_index(&self) -> usize {
+        self.starts.partition_point(|&start| start <= self.session.scene_index()) - 1
+    }
+    fn open_flow(&mut self) -> Result<()> {
+        self.pause();
+        self.confirm = None;
+        self.sheet = Some(flow_panel::Sheet::open(&self.spec, self.chapter_index() + 1)?);
+        Ok(())
+    }
     fn draw(&mut self, ui: &mut Ui, i: usize, writable: bool) -> bool {
         let a = ui.max_rect();
         fill(ui, a, 0, BG);
@@ -1391,10 +1469,7 @@ impl Panel {
         let x = a.left();
         let y = a.top();
         let l = |k: &'static str| label(k, i);
-        let stage = self
-            .starts
-            .partition_point(|&start| start <= self.session.scene_index())
-            - 1;
+        let stage = self.chapter_index();
         let level = self.spec.level(stage);
         let heading = format!(
             "{}{} · {}",
@@ -1406,7 +1481,12 @@ impl Panel {
             level.title,
             gameplay::genre::label(level.genre, i)
         );
-        text(ui, rect(x, y, w - 84., 34.), &heading, 16., true, INK);
+        let flow_width=(w*0.28).clamp(80.,116.);
+        text(ui, rect(x, y, w - flow_width-94., 37.), &heading, 16., true, INK);
+        if button(ui,rect(a.right()-86.-flow_width,y,flow_width,44.),"play-flow",gameplay::flow_copy::tr(i,"flow"),false,true) {
+            if let Err(e) = self.open_flow() { self.error = Some(e); }
+            return false;
+        }
         let mut note = if self.preview.is_some() {
             if !self.played {
                 "试玩后可采用"
@@ -1437,7 +1517,7 @@ impl Panel {
         };
         text(
             ui,
-            rect(x, y + 36., w, 26.),
+            rect(x, y + 44., w, 22.),
             &msg,
             13.,
             false,
@@ -1619,7 +1699,7 @@ impl Panel {
         }
         if button(
             ui,
-            rect(a.right() - 80., y, 80., 34.),
+            rect(a.right() - 80., y, 80., 44.),
             "play-exit",
             if self.confirm.is_some_and(|v| v.0 == "退出试玩") {
                 l("再点确认")
@@ -1911,7 +1991,7 @@ fn guide_pad(
     let width = (ctrl.width() - 8. * (count - 1) as f32) / count as f32;
     let height = (ctrl.height() - 46.).clamp(44., 62.);
     let top = ctrl.center().y - (height + 46.) * 0.5;
-    let asked = state.guide_read.get(&state.scene).copied().unwrap_or(0);
+    let asked = state.guide_read.get(&state.actor_home()).copied().unwrap_or(0);
     for (k, topic) in guide.topics.iter().enumerate() {
         let area = rect(ctrl.left() + k as f32 * (width + 8.), top, width, height);
         let active = state.guide_topic == Some(k as u8);

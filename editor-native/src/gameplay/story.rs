@@ -89,6 +89,8 @@ pub enum Goal {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Action {
+    // 只有启用新日程的首条有效移动记此标志。旧日志重放保持原位置和原任务。
+    WorldPlay { scene:u16, input:Box<super::Action> },
     Play {
         scene: u16,
         input: Box<super::Action>,
@@ -109,6 +111,8 @@ pub enum Action {
 #[derive(Clone, Serialize)]
 pub struct State {
     pub scene: u16,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub(crate) community:Option<super::community::Community>,
     pub current: Box<Frame>,
     pub facts: BTreeSet<u16>,
     pub available: Vec<u16>,
@@ -483,6 +487,7 @@ impl State {
         r.validate()?;
         let mut state = Self {
             scene: 0,
+            community:None,
             current: Box::new(r.scenes[0].rules.start()?),
             facts: BTreeSet::new(),
             available: vec![],
@@ -665,7 +670,11 @@ impl State {
         let s = &r.scenes[self.scene as usize];
         let mut living_before = 0u8;
         match a {
-            Action::Play { scene, input } if *scene == self.scene => {
+            Action::Play { scene, input } | Action::WorldPlay {scene,input} if *scene == self.scene => {
+                if matches!(a, Action::WorldPlay{..}) {
+                    if self.community.is_some(){return Err(LOCKED)}
+                    self.community=Some(super::community::Community::new(r).ok_or(LOCKED)?);
+                }
                 // 只结算一次真实的存活到击倒。读档、切幕、重试本身都不能触发发奖。
                 if self.expedition.is_some()
                     && let Frame::Platform(p) = self.current.as_ref()
@@ -687,6 +696,7 @@ impl State {
                     living_before = arena_living(rule, state);
                 }
                 s.rules.perform(&mut self.current, input)?;
+                if let Some(world)=&mut self.community{world.tick+=1;}
                 self.progress_resident(r,living_before);
             }
             Action::Exit { scene, index }

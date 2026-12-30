@@ -150,6 +150,8 @@ pub(super) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
                     rival: row.rival,
                     job: row.job,
                     pace: row.pace,
+                    // 修改职业时，保留作者在工作流设置的本区人口。
+                    residents: guide.life.as_ref().map_or(1, |l| l.residents),
                 });
             }
         }

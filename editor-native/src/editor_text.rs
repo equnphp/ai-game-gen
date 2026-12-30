@@ -9,13 +9,26 @@ pub(crate) fn show(ui: &mut Ui, edit: TextEdit<'_>, multiline: bool) -> TextEdit
     #[cfg(target_os = "android")]
     {
         let (mut output, buffer) = edit.show_returning_text(ui);
-        android::synchronize(ui, buffer, &mut output, multiline);
+        android::synchronize(ui, buffer, &mut output, multiline,false);
         output
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = multiline;
         edit.show(ui)
+    }
+}
+
+// 口令字段从绘制到系统输入法都使用密码模式，不复用普通对话输入的候选词和自动学习。
+pub(crate) fn secret(edit:TextEdit<'_>)->impl Widget + '_ {
+    move |ui:&mut Ui|{
+        let edit=edit.password(true);
+        #[cfg(target_os="android")]{
+            let (mut output,buffer)=edit.show_returning_text(ui);
+            android::synchronize(ui,buffer,&mut output,false,true);
+            output.response.response
+        }
+        #[cfg(not(target_os="android"))]{edit.show(ui).response.response}
     }
 }
 
@@ -37,6 +50,7 @@ pub(crate) mod android {
         text: String,
         selection: (usize, usize),
         multiline: bool,
+        secret:bool,
         viewport_height: f32,
         ime: Option<egui::output::IMEOutput>,
     }
@@ -70,7 +84,7 @@ pub(crate) mod android {
                 .sum::<usize>()
         };
         let _ = edit_text(
-            &json!({"op":"bind","id":focus.token,"text":focus.text,"multiline":focus.multiline,
+            &json!({"op":"bind","id":focus.token,"text":focus.text,"multiline":focus.multiline,"secret":focus.secret,
             "start":units(focus.selection.0),"end":units(focus.selection.1)})
             .to_string(),
         );
@@ -100,6 +114,7 @@ pub(crate) mod android {
         buffer: &mut dyn TextBuffer,
         output: &mut TextEditOutput,
         multiline: bool,
+        secret:bool,
     ) {
         let response = &mut output.response.response;
         if !response.enabled()
@@ -127,6 +142,7 @@ pub(crate) mod android {
                         text: buffer.as_str().into(),
                         selection,
                         multiline,
+                        secret,
                         viewport_height: ui.ctx().viewport_rect().height(),
                         ime: ui.output(|o| o.ime),
                     };

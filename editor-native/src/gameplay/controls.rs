@@ -88,6 +88,9 @@ impl Session {
     }
     pub(super) fn scene_action(&self, input: Action) -> Action {
         match self.frame() {
+            Frame::Story(s) if s.community.is_none()
+                && matches!(&self.game.rules, Rules::Story(r) if super::community::enabled(r)) =>
+                Action::Story(story::Action::WorldPlay{scene:s.scene,input:Box::new(input)}),
             Frame::Story(s) => Action::Story(story::Action::Play {
                 scene: s.scene,
                 input: Box::new(input),

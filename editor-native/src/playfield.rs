@@ -915,7 +915,7 @@ pub(super) fn draw(
             let pose = guide
                 .life
                 .as_ref()
-                .map(|life| gameplay::resident::sample(life, state.tick.into()));
+                .map(|life| gameplay::resident::sample(life, s.resident_tick(state.tick).into()));
             c.guide(pos.map(f64::from), &guide.speaker, near, state.tick, pose);
         }
         c.sentries(cfg, state);

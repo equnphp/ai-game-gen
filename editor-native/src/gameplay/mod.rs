@@ -68,6 +68,18 @@ mod quest_spec_tests;
 #[cfg(test)]
 mod replay_batch_tests;
 mod sequence;
+pub(crate) mod flow;
+pub(crate) mod flow_copy;
+pub(crate) mod online_copy;
+pub(crate) mod flow_goal;
+mod population;
+mod community;
+#[cfg(test)]
+mod community_tests;
+mod relations;
+mod recollections;
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod sequence_gameplay_tests;
 #[cfg(test)]

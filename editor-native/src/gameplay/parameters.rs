@@ -86,7 +86,7 @@ impl Parameters {
     pub(super) fn has_quest(&self) -> bool {
         self.quest_kills.is_some() || self.quest_letters.is_some() || self.quest_xp.is_some()
     }
-    pub(super) fn quest(&self) -> Option<super::quest::Plan> {
+    pub(crate) fn quest(&self) -> Option<super::quest::Plan> {
         Some(super::quest::Plan {
             kills: self.quest_kills.unwrap_or_default(),
             letters: self.quest_letters.unwrap_or_default(),

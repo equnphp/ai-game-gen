@@ -52,6 +52,7 @@ final class EditorTextInput {
                     return "";
                 case "bind":
                     boolean fieldChanged = !owner.equals(id);
+                    boolean secret=command.optBoolean("secret",false);
                     boolean multiline = command.getBoolean("multiline");
                     // 同一字段已有未读输入时，旧的编辑器镜像不得覆盖它。
                     if (!fieldChanged && incoming != null) return "";
@@ -66,20 +67,20 @@ final class EditorTextInput {
                     }
                     State state = new State(command.getString("text"), command.getInt("start"),
                             command.getInt("end"), -1, -1);
-                    activity.runOnUiThread(() -> apply(current, revision, state, newField, multiline));
+                    activity.runOnUiThread(() -> apply(current, revision, state, newField, multiline,secret));
                     return "";
                 default: return "";
             }
         } catch (JSONException invalid) { return ""; }
     }
 
-    private synchronized void apply(long current, long revision, State value, boolean newField, boolean multiline) {
+    private synchronized void apply(long current, long revision, State value, boolean newField, boolean multiline,boolean secret) {
         if (current != generation || activity.isDestroyed()) return;
         // 排队期间即使输入已被读取，也不能再应用先于该输入的旧镜像。
         if (!newField && revision != inputRevision) return;
         receiving = false;
         try {
-            activity.applyText(value, newField, multiline);
+            activity.applyText(value, newField, multiline,secret);
             // 只有当前代次实际完成初始化，后续同字段绑定才可走普通更新。
             if (current == generation && newField) initializationPending = false;
         } finally {

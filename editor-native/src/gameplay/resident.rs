@@ -8,8 +8,17 @@ pub struct Life {
     pub rival: String,
     pub job: String,
     pub pace: u16,
+    // 区域背景人口包括这位命名居民。省略时不为旧工程凭空添加路人。
+    #[serde(skip_serializing_if = "single")]
+    pub residents: u16,
 }
 
+fn single(n: &u16) -> bool {
+    *n == 1
+}
+fn one() -> u16 {
+    1
+}
 impl<'de> Deserialize<'de> for Life {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -19,6 +28,8 @@ impl<'de> Deserialize<'de> for Life {
             rival: String,
             job: String,
             pace: u16,
+            #[serde(default = "one")]
+            residents: u16,
         }
         // 复用地图对象解析器，禁止位置数组与重复字段。
         let fields: Fields = object(deserializer)?;
@@ -27,6 +38,7 @@ impl<'de> Deserialize<'de> for Life {
             rival: fields.rival,
             job: fields.job,
             pace: fields.pace,
+            residents: fields.residents,
         };
         if !valid_life(&life) {
             return Err(serde::de::Error::custom("居民生活配置无效"));
@@ -41,6 +53,7 @@ fn valid_life(life: &Life) -> bool {
         && text(&life.job, 8)
         && life.faction != life.rival
         && (10..=60).contains(&life.pace)
+        && (1..=1024).contains(&life.residents)
 }
 
 /// 核对已配置居民的阵营一致性；未出场的敌对阵营允许暂缺。
@@ -160,6 +173,7 @@ mod tests {
             rival: rival.into(),
             job: job.into(),
             pace,
+            residents: 1,
         }
     }
     fn guide(chapter: u16, value: Option<Life>) -> Guide {

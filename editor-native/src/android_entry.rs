@@ -137,6 +137,39 @@ thread_local! {
     static ACTIVE: RefCell<Option<AndroidApp>> = const { RefCell::new(None) };
 }
 
+// 网络线程只持有类引用。事件线程不等待 HTTPS，也不把 Activity、模型凭据或工程发给社交服务。
+pub(crate) fn player_post(endpoint:String,token:String,body:String)->Option<std::sync::mpsc::Receiver<String>> {
+    use jni::{JValue,jni_sig,jni_str,objects::{JClass,JObject,JString},refs::Global};
+    ACTIVE.with_borrow(|active|{
+        let app=active.as_ref()?;
+        let vm=unsafe{jni::JavaVM::from_raw(app.vm_as_ptr().cast())};
+        let class=vm.attach_current_thread(|env|->jni::errors::Result<_>{
+            let raw=app.activity_as_ptr().cast();
+            let activity=unsafe{env.as_cast_raw::<Global<JObject>>(&raw)?};
+            let loader=env.call_method(activity.as_ref(),jni_str!("getClassLoader"),jni_sig!("()Ljava/lang/ClassLoader;"),&[])?.l()?;
+            let name=env.new_string("com.aimeta.gamegen.PlayerSocialTransport")?;
+            let class=env.call_method(&loader,jni_str!("loadClass"),jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),&[JValue::Object(&name)])?.l()?;
+            env.new_global_ref(&env.cast_local::<JClass>(class)?)
+        }).ok()?;
+        let (tx,rx)=std::sync::mpsc::sync_channel(1);
+        let epoch=pause_epoch();
+        std::thread::Builder::new().name("player-social".into()).spawn(move||{
+            if epoch!=pause_epoch(){return}
+            let reply=vm.attach_current_thread(|env|->jni::errors::Result<String>{
+                let url=env.new_string(endpoint)?;
+                let credential=env.new_string(token)?;
+                let msg=env.new_string(body)?;
+                let raw=env.call_static_method(&class,jni_str!("post"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                    &[JValue::Object(&url),JValue::Object(&credential),JValue::Object(&msg)])?.l()?;
+                env.cast_local::<JString>(raw)?.try_to_string(env)
+            });
+            if let Ok(value)=reply && epoch==pause_epoch(){let _=tx.send(value);}
+        }).ok()?;
+        Some(rx)
+    })
+}
+
 pub(crate) enum PickerCall {
     Begin,
     Poll,

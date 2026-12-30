@@ -105,7 +105,7 @@ public final class EditorInputActions {
     }
 
     public static void apply(GameActivity owner, GameActivity.InputEnabledSurfaceView surface,
-                             State value, boolean newField, boolean multiline) {
+                             State value, boolean newField, boolean multiline,boolean secret) {
         if (surface == null) return;
         InputConnection connection = surface.mInputConnection;
         if (newField) {
@@ -113,6 +113,11 @@ public final class EditorInputActions {
             info.inputType = InputType.TYPE_CLASS_TEXT | (multiline ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0);
             info.imeOptions = (info.imeOptions & ~EditorInfo.IME_MASK_ACTION) |
                     (multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE);
+            // 社交凭据禁用候选学习和全屏明文提取，普通字段切回原有输入类型。
+            if(secret) {
+                info.inputType=InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                info.imeOptions|=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING|EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            }
             connection.setEditorInfo(info);
         } else if (value.text.contentEquals(connection.getEditable())) {
             connection.finishComposingText();

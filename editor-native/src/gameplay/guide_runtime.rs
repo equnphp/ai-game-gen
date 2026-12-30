@@ -29,7 +29,7 @@ impl story::State {
             .guides
             .as_deref()?
             .iter()
-            .find(|g| g.chapter == self.scene + 1)?;
+            .find(|g| g.chapter == self.actor_home() + 1)?;
         let (Rules::Platform(p), Frame::Platform(body)) =
             (&r.scenes[self.scene as usize].rules, self.current.as_ref())
         else {
@@ -39,7 +39,9 @@ impl story::State {
         if let Some(life) = &guide.life {
             let block = p.blocks.first()?;
             pos[0] = pos[0]
-                .saturating_add(super::resident::sample(life, body.tick.into()).offset)
+                .saturating_add(
+                    super::resident::sample(life, self.resident_tick(body.tick).into()).offset,
+                )
                 .clamp(block.min[0], block.max[0] - 1);
         }
         let dx = i64::from(body.foot[0]) - i64::from(pos[0]);
@@ -63,11 +65,12 @@ impl story::State {
             }
             Command::Ask(id) if self.guide_open && usize::from(id) < guide.topics.len() => {
                 self.guide_topic = Some(id);
-                let read = self.guide_read.entry(self.scene).or_default();
+                let home = guide.chapter - 1;
+                let read = self.guide_read.entry(home).or_default();
                 if guide.life.is_some() && *read & (1 << id) == 0 {
                     self.social
                         .get_or_insert_with(Default::default)
-                        .heard(self.scene);
+                        .heard(r, home, self.scene);
                 }
                 *read |= 1 << id;
             }

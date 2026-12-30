@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 const BAD: &str = "PLAY_SPEC_INVALID";
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn leaf(r: &Rules) -> Result<Goal> {
+pub(super) fn leaf(r: &Rules) -> Result<Goal> {
     Ok(match r {
         Rules::Campaign(_) => Goal::CampaignStage(activities::COMPLETE),
         Rules::Tactics(_) => Goal::TacticsWin(0),

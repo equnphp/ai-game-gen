@@ -4,7 +4,16 @@
 
 /// 语言数：英、简中、繁中、日、韩、西、法。
 const LANGS: usize = 7;
-pub(crate) const SCOPE:[&str;7]=["Question, role, quest and up to 3 exchanges","问题、角色状态、委托和最近至多三轮问答","問題、角色狀態、委託及最近至多三輪問答","質問・人物・依頼と直近最大3往復","질문, 역할, 임무와 최근 대화 최대 3회","Pregunta, rol, misión y hasta 3 turnos","Question, rôle, quête et 3 échanges au plus"];
+// 短摘要仅用于授权卡；展开后仍可逐项核对本轮实际发送的完整正文。
+pub(crate) const SCOPE: [&str; 7] = [
+    "Question, role, quest, memory, news and up to 3 turns",
+    "问题、角色、委托、长期记忆、近况和至多三轮问答",
+    "問題、角色、委託、長期記憶、近況和至多三輪問答",
+    "質問、人物、依頼、記憶、近況と直近最大3往復",
+    "질문, 역할, 임무, 기억, 소식과 최근 대화 최대 3회",
+    "Pregunta, rol, misión, memoria, noticias y hasta 3 turnos",
+    "Question, rôle, quête, mémoire, nouvelles et 3 échanges max.",
+];
 
 #[derive(Clone, Copy)]
 struct Entry {

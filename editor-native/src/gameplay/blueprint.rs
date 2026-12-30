@@ -422,6 +422,9 @@ impl Spec {
         }
     }
     pub(crate) fn rules(&self) -> Result<Rules> {
+        super::flow::Program::read(self)?.compile()
+    }
+    pub(super) fn lower_rules(&self) -> Result<Rules> {
         self.validate()?;
         // 单个成长战场同样走 Story，重试、重放和跨类型切幕只有一份账本。
         if !self.chapters.is_empty()

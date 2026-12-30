@@ -324,6 +324,10 @@ impl Editor {
                 s(15)
             };
             paragraph(ui, detail, 13., MUTED);
+            if resident {
+                // 窄屏和长译文会在表格的两行内省略，详情不裁掉记忆与邻里近况。
+                paragraph(ui, crate::gameplay::social_copy::SCOPE[c.locale()], 13., INK);
+            }
             if embedded {
                 paragraph(ui, &crate::project_dialogue::pair::model_label(), 13., INK);
             }

@@ -320,7 +320,7 @@ impl Editor {
                                 if !shown_latest {
                                     for ChatMessage { speaker, text: msg } in &self.chat_messages {
                                         match speaker {
-                                            Speaker::User => bubble(ui, msg),
+                                            Speaker::User => bubble(ui, playroom::chat_request(msg)),
                                             Speaker::Assistant => {
                                                 if assistant(ui, c, msg, true) {
                                                     self.phone.sheet = Sheet::Detail;
@@ -341,7 +341,7 @@ impl Editor {
                                     }
                                 }
                                 if let Some(draft) = self.phone.pending_text.as_deref() {
-                                    bubble(ui, draft);
+                                    bubble(ui, playroom::chat_request(draft));
                                 }
                                 if running || unknown {
                                     egui::Frame::NONE
@@ -723,7 +723,7 @@ impl Editor {
     ) {
         ui.push_id(row.request, |u| {
             u.set_width(u.available_width());
-            bubble(u, &row.user);
+            bubble(u, playroom::chat_request(&row.user));
             if let Some(body) = row.delivery.as_ref() {
                 // 完整选项和阶段仍保留在原文和详情，避免对话中重复整张底板。
                 assistant(u, c, body["text"].as_str().unwrap_or(&row.answer), false);

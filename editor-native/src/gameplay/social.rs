@@ -25,6 +25,7 @@ pub(crate) enum Status {
 }
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Task {
+    pub region: u16,
     pub goal: Goal,
     // 锁住接取时尚未完成的实际目标。重试后同一编号也只能算一次。
     targets: Vec<usize>,
@@ -62,10 +63,15 @@ struct Contact {
     affinity: i16,
     task: Option<Task>,
     memory: Vec<(String, String)>,
+    // 仅从已接受的对话日志派生，不允许外部直接改索引。移动帧共享，只在交谈时分离。
+    #[serde(skip)]
+    recall: std::sync::Arc<super::recollections::Recollections>,
 }
 #[derive(Clone, Default, Serialize)]
 pub struct Social {
+    // 键永远是居民的常驻幕号，与委托发生地分离。
     by_scene: BTreeMap<u16, Contact>,
+    pub(crate) links: super::relations::Relations,
     factions: BTreeMap<String, i16>,
     rewards: u16,
 }
@@ -82,9 +88,9 @@ impl Social {
     }
     // 与驻留帧使用同一可达集合。不可回访的支线自然失效，不扣关系、不发奖。
     pub(super) fn retire(&mut self, reachable: u32) {
-        for (&scene, c) in &mut self.by_scene {
-            if reachable & (1u32 << scene) == 0
-                && let Some(t) = &mut c.task
+        for c in self.by_scene.values_mut() {
+            if let Some(t) = &mut c.task
+                && reachable & (1u32 << t.region) == 0
                 && t.status == Status::Active
             {
                 t.status = Status::Expired;
@@ -99,8 +105,21 @@ impl Social {
             .get(&scene)
             .map_or(&[], |c| c.memory.as_slice())
     }
-    pub(super) fn heard(&mut self, scene: u16) {
-        self.by_scene.entry(scene).or_default().affinity += 1;
+    pub(super) fn heard(&mut self, r: &story::Rules, home: u16, region: u16) {
+        let c = self.by_scene.entry(home).or_default();
+        c.affinity += 1;
+        if c.affinity == 1 {
+            self.observe(r, home, region, 1);
+        }
+    }
+    fn observe(&mut self, r: &story::Rules, home: u16, region: u16, delta: i16) {
+        if let Some(guides) = &r.guides {
+            self.links.observe(guides, home, region, delta);
+        }
+    }
+    pub(crate) fn recall(&self, home: u16, q: &str) -> Option<serde_json::Value> {
+        let facts = self.by_scene.get(&home)?.recall.recall(q, 320);
+        serde_json::from_str(&facts).ok()
     }
     fn shift(&mut self, life: &Life, amount: i16) {
         for (f, n) in [(&life.faction, amount), (&life.rival, -amount)] {
@@ -126,14 +145,15 @@ pub(crate) fn standing(score: i16) -> &'static str {
 }
 impl story::State {
     pub(crate) fn task(&self, r: &story::Rules, guide: &Guide) -> Option<Task> {
-        if guide.chapter != self.scene + 1 {
+        let home = self.actor_home();
+        if guide.chapter != home + 1 {
             return None;
         }
         let life = guide.life.as_ref()?;
         if let Some(t) = self
             .social
             .as_ref()
-            .and_then(|s| s.by_scene.get(&self.scene))
+            .and_then(|s| s.by_scene.get(&home))
             .and_then(|c| c.task.as_ref())
         {
             return Some(t.clone());
@@ -144,10 +164,15 @@ impl story::State {
         ) else {
             return None;
         };
-        let trust = self
-            .social
-            .as_ref()
-            .map_or(0, |s| s.affinity(self.scene) + s.reputation(&life.faction));
+        let trust = self.social.as_ref().map_or(0, |s| {
+            s.affinity(home)
+                + s.reputation(&life.faction)
+                + if self.community.is_some() {
+                    s.links.influence(home)
+                } else {
+                    0
+                }
+        });
         let enemies: Vec<usize> = body
             .battle
             .iter()
@@ -159,7 +184,10 @@ impl story::State {
             .collect();
         // 巡逻优先清敌，工作优先收集。外出、休息或关系恶化时改为让玩家先抵达终点。
         let (goal, targets) = if trust < 0
-            || matches!(phase(life, body.tick), "travel" | "rest")
+            || matches!(
+                phase(life, self.resident_tick(body.tick)),
+                "travel" | "rest"
+            )
             || (enemies.is_empty() && items.is_empty())
         {
             let last = cfg.blocks.len().checked_sub(1)?;
@@ -167,7 +195,9 @@ impl story::State {
                 return None;
             }
             (Goal::Arrive, vec![last])
-        } else if !items.is_empty() && (enemies.is_empty() || phase(life, body.tick) == "work") {
+        } else if !items.is_empty()
+            && (enemies.is_empty() || phase(life, self.resident_tick(body.tick)) == "work")
+        {
             (Goal::Collect, items)
         } else {
             (Goal::Defeat, enemies)
@@ -181,6 +211,7 @@ impl story::State {
             100
         };
         Some(Task {
+            region: self.scene,
             goal,
             targets,
             required,
@@ -196,15 +227,17 @@ impl story::State {
         if task.status != Status::Offered {
             return None;
         }
+        let home = guide.chapter - 1;
         let social = self.social.get_or_insert_with(Default::default);
         if accept {
             task.status = Status::Active;
         } else {
             task.status = Status::Declined;
             social.shift(life, -1);
-            social.by_scene.entry(self.scene).or_default().affinity -= 1;
+            social.by_scene.entry(home).or_default().affinity -= 1;
+            social.observe(r, home, self.scene, -1);
         }
-        social.by_scene.entry(self.scene).or_default().task = Some(task);
+        social.by_scene.entry(home).or_default().task = Some(task);
         Some(())
     }
     pub(super) fn progress_resident(&mut self, r: &story::Rules, alive: u8) {
@@ -212,45 +245,46 @@ impl story::State {
             return;
         };
         let Some(s) = &mut self.social else { return };
-        let Some(c) = s.by_scene.get_mut(&self.scene) else {
-            return;
-        };
-        let Some(t) = c.task.as_mut().filter(|t| t.status == Status::Active) else {
-            return;
-        };
-        let Some(life) = r
-            .guides
-            .iter()
-            .flatten()
-            .find(|g| g.chapter == self.scene + 1)
-            .and_then(|g| g.life.as_ref())
-        else {
-            return;
-        };
-        t.targets.retain(|&i| {
-            let reached = match t.goal {
-                Goal::Defeat => {
-                    i < 8
-                        && alive & (1 << i) != 0
-                        && body
-                            .battle
-                            .as_ref()
-                            .and_then(|b| b.enemies.get(i))
-                            .is_some_and(|e| e.guard.hp == 0)
-                }
-                Goal::Collect => body.collected.contains(&i),
-                Goal::Arrive => body.support == Some(i),
+        // 居民离开后仍核对原地的目标。访客的委托不能使用故乡恰好同号的击杀或物品。
+        for guide in r.guides.iter().flatten() {
+            let Some(life) = &guide.life else { continue };
+            let home = guide.chapter - 1;
+            let Some(c) = s.by_scene.get_mut(&home) else {
+                continue;
             };
-            if reached {
-                t.count = (t.count + 1).min(t.required)
+            let Some(t) = c
+                .task
+                .as_mut()
+                .filter(|t| t.status == Status::Active && t.region == self.scene)
+            else {
+                continue;
+            };
+            t.targets.retain(|&i| {
+                let reached = match t.goal {
+                    Goal::Defeat => {
+                        i < 8
+                            && alive & (1 << i) != 0
+                            && body
+                                .battle
+                                .as_ref()
+                                .and_then(|b| b.enemies.get(i))
+                                .is_some_and(|e| e.guard.hp == 0)
+                    }
+                    Goal::Collect => body.collected.contains(&i),
+                    Goal::Arrive => body.support == Some(i),
+                };
+                if reached {
+                    t.count = (t.count + 1).min(t.required)
+                }
+                !reached
+            });
+            if t.count == t.required {
+                t.status = Status::Done;
+                c.affinity += 3;
+                s.rewards += t.reward;
+                s.shift(life, 2);
+                s.observe(r, home, self.scene, 3);
             }
-            !reached
-        });
-        if t.count == t.required {
-            t.status = Status::Done;
-            c.affinity += 3;
-            s.rewards += t.reward;
-            s.shift(life, 2);
         }
     }
     pub(super) fn remember(
@@ -274,8 +308,9 @@ impl story::State {
             .social
             .get_or_insert_with(Default::default)
             .by_scene
-            .entry(self.scene)
+            .entry(guide.chapter - 1)
             .or_default();
+        std::sync::Arc::make_mut(&mut c.recall).record(question, answer);
         if c.memory.len() == 3 {
             c.memory.remove(0);
         }
