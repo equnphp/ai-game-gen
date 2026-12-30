@@ -213,7 +213,11 @@ pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: us
                     .map(|t| format!("{} → {}", t.label, t.reply))
                     .collect::<Vec<_>>()
                     .join(" / ");
-                format!("{} · {}  〔{}〕", g.speaker, g.greeting, topics)
+                let mut line = format!("{} · {}  〔{}〕", g.speaker, g.greeting, topics);
+                if let Some(life)=&g.life {
+                    line.push_str(&format!(" · {} · {} ↔ {} · {} mm/t",life.job,life.faction,life.rival,life.pace));
+                }
+                line
             },
         )
     };

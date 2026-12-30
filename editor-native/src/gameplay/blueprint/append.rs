@@ -107,6 +107,9 @@ fn merge(prior: &Spec, answer: &str, with_quest: bool) -> Result<Spec> {
 }
 
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<Spec> {
+    if super::resident_edit::mode(text).is_some() || matches!(revision,ReceiptSchema::Resident(_)) {
+        return super::resident_edit::resolve(text,answer,revision);
+    }
     if super::guide_edit::mode(text).is_some() || matches!(revision, ReceiptSchema::Guide(_)) {
         return super::guide_edit::resolve(text, answer, revision);
     }

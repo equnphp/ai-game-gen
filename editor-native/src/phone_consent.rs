@@ -90,6 +90,7 @@ impl Editor {
             egui::StrokeKind::Middle,
         );
         let producing = crate::project_dialogue::production::requested(message);
+        let resident = crate::gameplay::resident_chat::requested(message);
         let pairs =
             [
                 // check_prompt 这里只检验发送范围，不能从内容超限推断模型未配置。
@@ -103,7 +104,9 @@ impl Editor {
                 ),
                 (
                     s(2),
-                    if producing {
+                    if resident {
+                        crate::gameplay::social_copy::tr(c.locale(),"chat")
+                    } else if producing {
                         rt(c, 5)
                     } else if is_pair && self.phone.pair.grant.as_ref().is_some_and(|p| !p.first) {
                         pc(c, 68)
@@ -113,7 +116,9 @@ impl Editor {
                 ),
                 (
                     t(c, 31),
-                    if producing {
+                    if resident {
+                        crate::gameplay::social_copy::SCOPE[c.locale()]
+                    } else if producing {
                         rt(c, 14)
                     } else if is_pair
                         && self.phone.pair.grant.as_ref().is_some_and(|p| {
@@ -397,7 +402,9 @@ impl Editor {
             ui,
             defer,
             "defer",
-            if production { rt(c, 11) } else { t(c, 32) },
+            if crate::gameplay::resident_chat::requested(message) {
+                crate::gameplay::social_copy::tr(c.locale(),"back")
+            } else if production { rt(c, 11) } else { t(c, 32) },
             false,
             true,
         ) {
@@ -413,10 +420,12 @@ impl Editor {
             enabled,
         ) {
             if let Some(msg) = self.phone.pending_text.take() {
-                self.phone.input.clear();
+                // 居民问答的草稿由试玩层持有，不能抹掉项目聊天里尚未发送的文字。
+                let resident=crate::gameplay::resident_chat::requested(&msg);
+                if !resident {self.phone.input.clear();}
                 self.start_opencode_turn(msg);
                 // 仅对本次已受理的发送清草稿，查旧回执绝不能清除新写的下一轮文字。
-                if self.opencode_pending.is_some()
+                if !resident && self.opencode_pending.is_some()
                     && let Some(id) = self
                         .view
                         .project_id

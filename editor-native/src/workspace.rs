@@ -922,11 +922,15 @@ impl Editor {
         }
         #[cfg(target_os="android")]
         {
-            self.range_candidate=None;
-            self.model_candidate=None;
-            self.chat.set_phase(chat_panel::ChatPhase::Consult);
-            self.phone.submitting();
-            self.chat_messages=vec![ChatMessage{speaker:Speaker::User,text:text.clone()}];
+            if crate::gameplay::resident_chat::requested(&text) {
+                if !self.resident_scope(&text) {return;}
+            } else {
+                self.range_candidate=None;
+                self.model_candidate=None;
+                self.chat.set_phase(chat_panel::ChatPhase::Consult);
+                self.phone.submitting();
+                self.chat_messages=vec![ChatMessage{speaker:Speaker::User,text:text.clone()}];
+            }
         }
         let local_session_id = self.opencode_local_session.unwrap_or_else(Uuid::new_v4);
         self.submit_opencode(local_session_id, Some(text), self.opencode_local_session.is_none());
@@ -970,7 +974,13 @@ impl Editor {
         };
         let submitted = self.opencode.as_ref().map(|controller| controller.submit(request));
         match submitted {
-            Some(Ok(())) => self.opencode_pending = Some(pending),
+            Some(Ok(())) => {
+                #[cfg(target_os="android")]
+                if !creating && let Some(msg)=pending.text.as_deref().filter(|m|crate::gameplay::resident_chat::requested(m)) {
+                    self.bind_resident_turn(msg,request_id);
+                }
+                self.opencode_pending = Some(pending)
+            },
             Some(Err(failure)) => {
                 self.chat.set_input(pending.text.unwrap_or_default());
                 self.show_opencode_failure(&failure);
@@ -1053,7 +1063,12 @@ impl Editor {
                         }
                         let known=pending.original_request_id.and_then(|original|{
                             if pending.creating{return None;}
-                            let hash=result.as_ref().ok()?["data"]["resultHash"].as_str()?.to_owned();
+                            let data=&result.as_ref().ok()?["data"];
+                            // 居民对话留在本局，不写入项目制作主对话。
+                            if data["proposalSchema"]==crate::gameplay::resident_chat::schema()
+                                || data["proposalSchema"].as_str().is_some_and(crate::gameplay::resident_chat::previous)
+                                || pending.text.as_deref().is_some_and(crate::gameplay::resident_chat::requested) {return None;}
+                            let hash=data["resultHash"].as_str()?.to_owned();
                             Some((original,pending.local_session_id,hash))
                         });
                         self.finish_android_chat(pending,result);

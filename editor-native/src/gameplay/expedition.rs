@@ -9,6 +9,8 @@ pub struct Expedition {
     // 逐敌经验与委托经验不能混作同一笔；未启用委托的历史序列化不变。
     #[serde(skip_serializing_if = "zero")]
     quest_xp: u16,
+    #[serde(skip_serializing_if = "zero")]
+    social_xp: u16,
 }
 
 fn zero(n: &u16) -> bool {
@@ -24,13 +26,17 @@ impl Expedition {
     pub(super) fn settle_chain(&mut self, progress: &super::chain::Progress) {
         self.quest_xp = progress.xp();
     }
+    // 只投影已完成的居民账本，不覆盖旧任务链，重放时不做累加。
+    pub(super) fn settle_social(&mut self, xp: u16) {
+        self.social_xp = xp;
+    }
     pub(super) fn applied_bonus(&self, individual: bool, participating: bool) -> u16 {
         if individual {
             self.bonus()
         } else if participating {
-            (self.quest_xp / 100).min(10) * 5
+            ((self.quest_xp + self.social_xp) / 100).min(10) * 5
         } else {
-            0
+            (self.social_xp / 100).min(10) * 5
         }
     }
     /// 调用方必须先确认该幕对应目标实际已被击倒；账本只负责边界与幂等。
@@ -52,7 +58,7 @@ impl Expedition {
     }
 
     pub fn xp(&self) -> u16 {
-        self.xp + self.quest_xp
+        self.xp + self.quest_xp + self.social_xp
     }
     pub fn defeats(&self) -> u16 {
         self.defeats

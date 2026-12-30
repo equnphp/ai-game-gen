@@ -109,7 +109,11 @@ impl Session {
             return vec![];
         }
         if self.talking() && let Some((guide, _, _)) = self.local_guide() {
-            return guide.topics.iter().map(|t| t.label.as_str()).chain(["告辞"]).collect();
+            let mut actions:Vec<_>=guide.topics.iter().map(|t| t.label.as_str()).chain(["告辞"]).collect();
+            if self.resident_task().is_some_and(|t|t.status==super::social::Status::Offered) {
+                actions.extend(["接取","谢绝"]);
+            }
+            return actions;
         }
         if let Frame::Story(s) = self.frame() {
             if !s.available.is_empty() {

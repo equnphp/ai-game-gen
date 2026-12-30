@@ -91,32 +91,91 @@ impl Cam {
             .line_segment([self.point(a), self.point(b)], Stroke::new(width, color));
     }
     // 向导不是敌军，不生成判伤体。脚底、手杖与身躯用同一世界锚点，按固定步呼吸和招手。
-    fn guide(&self, [x, y, z]: P, name: &str, near: bool, tick: u32) {
+    fn guide(
+        &self,
+        [x, y, z]: P,
+        name: &str,
+        near: bool,
+        tick: u32,
+        pose: Option<gameplay::resident::Pose>,
+    ) {
         let phase = f64::from(tick % 180) * std::f64::consts::TAU / 180.;
-        let lift = 10. * phase.sin();
-        let coat = Color32::from_rgb(18, 117, 99);
+        // 位移和动作都采样当前物理步，暂停、读档、切回前台不补动画时钟。
+        let direction = pose.map_or(-1., |v| f64::from(v.facing));
+        let sitting = pose.is_some_and(|v| v.phase == 3);
+        let working = pose.is_some_and(|v| v.phase == 1);
+        let stride = if pose.is_some_and(|v| v.moving) {
+            (phase * 6.).sin()
+        } else {
+            0.
+        };
+        let lift = 10. * phase.sin() + stride.abs() * 14. - if sitting { 110. } else { 0. };
+        // 保持居民在深绿色斜视平台上的轮廓可辨，静态向导沿用原配色。
+        let coat = if pose.is_some() {
+            Color32::from_rgb(172, 74, 23)
+        } else {
+            Color32::from_rgb(18, 117, 99)
+        };
         let skin = Color32::from_rgb(252, 199, 143);
         let foot = self.point([x, y, z]);
         let head = self.point([x, y + 520. + lift, z]);
         let unit = (foot.distance(head) / 18.).clamp(0.6, 3.);
         let neck = [x, y + 395. + lift, z];
         let hip = [x, y + 223. + lift, z];
-        for dx in [-72., 72.] {
-            self.line(hip, [x + dx, y + 32., z], 3.0 * unit, NAVY);
+        for side in [-1., 1.] {
+            let dx = side * (72. + stride * 95.);
+            let raised = (stride * side).max(0.) * 48.;
+            let knee = [
+                x + dx * 0.55 + direction * if sitting { 115. } else { 18. + raised },
+                y + 125. + lift * 0.4 + raised,
+                z,
+            ];
+            let toe = [
+                x + dx + direction * if sitting { 82. } else { 0. },
+                y + 32. + raised,
+                z,
+            ];
+            self.line(hip, knee, 3. * unit, NAVY);
+            self.line(knee, toe, 3. * unit, NAVY);
         }
         self.line(hip, neck, 7.5 * unit, coat);
-        self.line(neck, [x + 132., y + 270. + lift, z], 3. * unit, coat);
-        self.line([x + 135., y, z], [x + 135., y + 430., z], 1.6 * unit, NAVY);
-        let elbow = [x - 125., y + 317. + lift, z];
-        let hand = [x - 194. + (phase * 3.).sin() * 44., y + 465. + lift, z];
+        let elbow = [x + direction * 125., y + 317. + lift, z];
+        let hand = if working {
+            let h = y + 340. + (phase * 4.).sin() * 78.;
+            let tool = [x + direction * 230., h, z];
+            self.line(tool, [x + direction * 270., h + 100., z], 2.5 * unit, NAVY);
+            self.line(
+                [x + direction * 190., y + 216., z],
+                [x + direction * 314., y + 216., z],
+                3. * unit,
+                GOLD,
+            );
+            tool
+        } else if sitting || pose.is_some_and(|v| v.moving) {
+            [x + direction * (136. + stride * 105.), y + 205. + lift, z]
+        } else {
+            [
+                x + direction * (194. - (phase * 3.).sin() * 44.),
+                y + 465. + lift,
+                z,
+            ]
+        };
+        let other = [x - direction * (132. + stride * 105.), y + 270. + lift, z];
+        self.line(neck, other, 3. * unit, coat);
+        if pose.is_none() {
+            self.line([x + 135., y, z], [x + 135., y + 430., z], 1.6 * unit, NAVY);
+        }
         self.line(neck, elbow, 3. * unit, coat);
         self.line(elbow, hand, 2.2 * unit, coat);
         self.p.circle_filled(self.point(hand), 1.7 * unit, skin);
         self.p.circle_filled(head, 4.6 * unit, NAVY);
         self.p
             .circle_filled(head + vec2(-0.6, 0.5) * unit, 3.6 * unit, skin);
-        self.p
-            .circle_filled(head + vec2(-2., 0.) * unit, 0.75 * unit, NAVY);
+        self.p.circle_filled(
+            head + vec2(2. * direction as f32, 0.) * unit,
+            0.75 * unit,
+            NAVY,
+        );
         self.p.line_segment(
             [head - vec2(5.8, 3.0) * unit, head + vec2(4.6, -3.) * unit],
             Stroke::new(2.9 * unit, GOLD),
@@ -853,7 +912,11 @@ pub(super) fn draw(
     if let (Rules::Platform(cfg), Frame::Platform(state)) = (r, f) {
         c.challenges(cfg, state);
         if let Some((guide, pos, near)) = s.local_guide() {
-            c.guide(pos.map(f64::from), &guide.speaker, near, state.tick);
+            let pose = guide
+                .life
+                .as_ref()
+                .map(|life| gameplay::resident::sample(life, state.tick.into()));
+            c.guide(pos.map(f64::from), &guide.speaker, near, state.tick, pose);
         }
         c.sentries(cfg, state);
     }

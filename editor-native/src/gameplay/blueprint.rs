@@ -24,6 +24,8 @@ pub(crate) mod chain_edit;
 pub(crate) mod encounter_edit;
 #[path = "blueprint/guide_edit.rs"]
 pub(crate) mod guide_edit;
+#[path = "blueprint/resident_edit.rs"]
+pub(crate) mod resident_edit;
 #[cfg(test)]
 const LONG_TASK: &str = r#"本轮只为原创可玩原型选参数。只返回一个 JSON 对象，例如 {"title":"云间走廊","genre":5,"view":"Side","seed":83,"difficulty":2,"length":4}。六个字段必填，可加parameters对象。不要解释或代码。title 只用中英文、数字或空格，1至24字符。genre 整数：1生活模拟，2物理探索，3城市驾驶，4动作平台，5跳跃闯关，6射击对战，7剧情射击，8队伍冒险，9生存探索，10双人合作，11即时冒险，12战棋，13篮球，14足球，15能力探索，16日历社交，17剧情战术，18格斗，19道具赛车。view 只能用 Side 横版、Top 俯视、Isometric 斜视或 Spatial 透视。seed 为0至65535整数，difficulty 难度1至5整数，length 规模2至6整数，生活模拟是订单件数，跳跃为中间台数，射击为守卫数，冒险为章节数。数量以用户明确要求为准。若提供当前设置则原样保留未要求修改的值。parameters按需填写整数，只能用对应类型的字段：1每件分钟batchMinutes 5至80；2体力stamina 40至300；3或19极速topSpeed 200至600；4或5或15跳跃缓冲帧jumpBuffer 1至12；仅5可设平台初始净距platformGap 350至1000毫米，仅5的Isometric或Spatial可设前后交错偏移depthShift 0至900毫米（0为全宽）；6或7或9或10或11玩家health 10至500、damage 1至200、cooldown 3至120帧、敌人enemyHealth 1至500和enemyDamage 1至80，其中6获胜分winScore 1至30，其余占点帧holdTicks 1至180；8或12或16或17我方teamHealth 10至300、teamDamage 1至100；13或14或18时长seconds 10至300，18双方health 10至500。多关时第一关写在顶层，后续关卡放顶层chapters数组，每项用同样六字段和可选parameters，不可嵌套。单关省略chapters。调整时完整返回所有关卡，禁止漏关。仅类型5可按要求设parameters.pickups（收集信件数量）、pendulums（摆锤数量），均为0至length+1整数。仅类型5可设parameters.jumpSpeed起跳初速170至210毫米/步（默认186）、checkpoint中途复活旗0至length（1为第一块中间台，0为关闭）。类型4要在台上近战须设parameters.guardCount守卫数1至length，清敌后到终点。开启后可设攻击前摇windup 1至24、有效帧activeTicks 1至12、击退knockback 20至160、受击保护protection 12至120帧、攻击距离reach 500至1500毫米，可用类型5的跳速、复活旗、净距、交错偏移及类型6的双方生命和伤害。"#;
 pub fn schema() -> String {
@@ -59,6 +61,7 @@ pub(crate) enum ReceiptSchema {
     Chain(chain_edit::Mode),
     Encounter(encounter_edit::Mode),
     Guide(guide_edit::Mode),
+    Resident(resident_edit::Mode),
 }
 impl ReceiptSchema {
     pub(crate) fn identify(hash: &str) -> Option<Self> {
@@ -88,12 +91,13 @@ impl ReceiptSchema {
             _ => chain_edit::identify(hash)
                 .map(Self::Chain)
                 .or_else(|| encounter_edit::identify(hash).map(Self::Encounter))
-                .or_else(|| guide_edit::identify(hash).map(Self::Guide)),
+                .or_else(|| guide_edit::identify(hash).map(Self::Guide))
+                .or_else(|| resident_edit::identify(hash).map(Self::Resident)),
         }
     }
 }
 pub fn requested(text: &str) -> bool {
-    guide_edit::mode(text).is_some()
+    resident_edit::mode(text).is_some() || guide_edit::mode(text).is_some()
         || encounter_edit::mode(text).is_some()
         || chain_edit::mode(text).is_some()
         || append::mode(text).is_some()
@@ -174,7 +178,7 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
     // 追加回执必须与确认时的原案合并，绝不能按一份全新的完整游戏处理。
     if matches!(
         revision,
-        ReceiptSchema::Append(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_)
+        ReceiptSchema::Append(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_) | ReceiptSchema::Resident(_)
     ) {
         return Err(BAD);
     }

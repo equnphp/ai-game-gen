@@ -111,7 +111,7 @@ impl Phone {
         if self.sheet == Sheet::Confirm
             && let Some(msg) = self.pending_text.take()
         {
-            self.input = msg;
+            if !crate::gameplay::resident_chat::requested(&msg) { self.input = msg; }
         }
         self.pair.target = None;
         self.pair.grant = None;
@@ -120,7 +120,7 @@ impl Phone {
         self.expanded = false;
     }
     pub(super) fn back(&mut self) -> bool {
-        if self.playroom.back() { return true; }
+        if self.sheet==Sheet::None && self.playroom.back() { return true; }
         if self.sheet != Sheet::None {
             self.dismiss_sheet();
             return true;

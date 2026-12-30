@@ -180,6 +180,34 @@ impl Editor {
             return self.keep_original(pending, "OPENCODE_REPLY_INVALID".into());
         };
         self.opencode_local_session = Some(pending.local_session_id);
+        if pending.text.is_none() && data["proposalSchema"].as_str().is_some_and(crate::gameplay::resident_chat::previous)
+            && page.first().is_some_and(|m|m.speaker==Speaker::User && crate::gameplay::resident_chat::requested(&m.text)){
+            self.opencode_unconfirmed=None;
+            self.opencode_notice=None;
+            self.chat.set_phase(ChatPhase::Consult);
+            self.recover_previous_play(original);
+            return;
+        }
+        if data["proposalSchema"]==crate::gameplay::resident_chat::schema()
+            || pending.text.as_deref().is_some_and(crate::gameplay::resident_chat::requested) {
+            let [user,assistant]=page.as_slice() else {return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into())};
+            if user.speaker!=Speaker::User || assistant.speaker!=Speaker::Assistant
+                || !crate::gameplay::resident_chat::requested(&user.text)
+                || data["proposalSchema"]!=crate::gameplay::resident_chat::schema() {
+                return self.keep_original(pending,"OPENCODE_REPLY_INVALID".into());
+            }
+            self.opencode_unconfirmed=None;
+            self.opencode_notice=None;
+            self.chat.set_phase(ChatPhase::Consult);
+            // 冷启动只找回此前的制作候选，不把旧居民回答写到新开的一局。
+            if pending.text.is_none() {
+                self.recover_previous_play(original);
+            } else if self.view.branch_id.as_deref()==data["sourceBranch"].as_str()
+                && self.view.range_context.as_ref().is_some_and(|(h,_)|data["sourceSnapshot"]==h.as_str()) {
+                self.receive_resident(original,&user.text,&assistant.text);
+            }
+            return
+        }
         self.range_candidate = None;
         self.model_candidate = None;
         // 旧版任务摘要不匹配时不得落入普通聊天并显示原始模型对象。

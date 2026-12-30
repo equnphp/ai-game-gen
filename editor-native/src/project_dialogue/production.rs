@@ -12,7 +12,11 @@ pub fn schema() -> String {
     digest(format!("fps/1\n{TASK}").as_bytes())
 }
 pub fn instructions(text: &str) -> &'static str {
-    if let Some(m) = crate::gameplay::blueprint::guide_edit::mode(text) {
+    if crate::gameplay::resident_chat::requested(text) {
+        crate::gameplay::resident_chat::TASK
+    } else if let Some(m) = crate::gameplay::blueprint::resident_edit::mode(text) {
+        crate::gameplay::blueprint::resident_edit::instructions(m)
+    } else if let Some(m) = crate::gameplay::blueprint::guide_edit::mode(text) {
         crate::gameplay::blueprint::guide_edit::instructions(m)
     } else if let Some(m) = crate::gameplay::blueprint::encounter_edit::mode(text) {
         crate::gameplay::blueprint::encounter_edit::instructions(m)
@@ -34,7 +38,7 @@ pub fn instructions(text: &str) -> &'static str {
 }
 const PREFIX: &str = "按对话制作3D射击试玩：";
 pub fn requested(text: &str) -> bool {
-    text.starts_with(PREFIX) || tuning(text) || crate::gameplay::blueprint::requested(text)
+    crate::gameplay::resident_chat::requested(text) || text.starts_with(PREFIX) || tuning(text) || crate::gameplay::blueprint::requested(text)
 }
 fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -182,7 +186,7 @@ pub fn preflight(projects: &Path, project: Uuid, message: &str) -> Result<()> {
         requested(message) && message.trim() == message && !message.chars().any(char::is_control),
         "DIALOGUE_PRIVATE",
     )?;
-    need(crate::gameplay::blueprint::guide_edit::check(message) && crate::gameplay::blueprint::encounter_edit::check(message) && crate::gameplay::blueprint::chain_edit::check(message) && crate::gameplay::blueprint::append::check(message), "DIALOGUE_UNAVAILABLE")?;
+    need(crate::gameplay::blueprint::resident_edit::check(message) && crate::gameplay::blueprint::guide_edit::check(message) && crate::gameplay::blueprint::encounter_edit::check(message) && crate::gameplay::blueprint::chain_edit::check(message) && crate::gameplay::blueprint::append::check(message), "DIALOGUE_UNAVAILABLE")?;
     pair::safe(message)?;
     let prompt = format!("{message}。{}", instructions(message));
     need(prompt.len() <= 4096, "DIALOGUE_SIZE")?;

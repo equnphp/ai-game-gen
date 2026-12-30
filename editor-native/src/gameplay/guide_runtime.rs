@@ -18,7 +18,10 @@ pub(super) fn anchor(p: &platform::Rules) -> Option<[i32; 3]> {
 }
 
 impl story::State {
-    fn local_guide<'a>(&self, r: &'a story::Rules) -> Option<(&'a Guide, [i32; 3], bool)> {
+    pub(super) fn local_guide<'a>(
+        &self,
+        r: &'a story::Rules,
+    ) -> Option<(&'a Guide, [i32; 3], bool)> {
         if self.complete {
             return None;
         }
@@ -32,7 +35,13 @@ impl story::State {
         else {
             return None;
         };
-        let pos = anchor(p)?;
+        let mut pos = anchor(p)?;
+        if let Some(life) = &guide.life {
+            let block = p.blocks.first()?;
+            pos[0] = pos[0]
+                .saturating_add(super::resident::sample(life, body.tick.into()).offset)
+                .clamp(block.min[0], block.max[0] - 1);
+        }
         let dx = i64::from(body.foot[0]) - i64::from(pos[0]);
         let dz = i64::from(body.foot[2]) - i64::from(pos[2]);
         // 邻台、空中或已开放出口都没有对话优先权。限深视角必须同时满足纵深距离。
@@ -54,7 +63,16 @@ impl story::State {
             }
             Command::Ask(id) if self.guide_open && usize::from(id) < guide.topics.len() => {
                 self.guide_topic = Some(id);
-                *self.guide_read.entry(self.scene).or_default() |= 1 << id;
+                let read = self.guide_read.entry(self.scene).or_default();
+                if guide.life.is_some() && *read & (1 << id) == 0 {
+                    self.social
+                        .get_or_insert_with(Default::default)
+                        .heard(self.scene);
+                }
+                *read |= 1 << id;
+            }
+            Command::Accept | Command::Decline if self.guide_open => {
+                self.choose(r, guide, matches!(command, Command::Accept))?;
             }
             Command::Leave if self.guide_open => {
                 self.guide_open = false;
@@ -104,6 +122,8 @@ impl Session {
             match index.cmp(&count) {
                 std::cmp::Ordering::Less => Command::Ask(index as u8),
                 std::cmp::Ordering::Equal => Command::Leave,
+                _ if index == count + 1 => Command::Accept,
+                _ if index == count + 2 => Command::Decline,
                 _ => return None,
             }
         } else if self.talk_slot() == Some(index) {

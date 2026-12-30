@@ -59,6 +59,10 @@ impl Editor {
         && self.view.documents.iter().any(|d| d["kind"]=="scene3d.fps_rules" && matches!(d["schemaVersion"].as_u64(),Some(2|4|5)))
     }
     pub(super) fn playable_scope(&self,text:&str)->bool{
+        if crate::gameplay::resident_chat::requested(text) {
+            return self.view.range_context.is_some() && self.view.branch_id.is_some()
+                && self.resident_scope(text);
+        }
         if crate::gameplay::blueprint::requested(text) {
             return self.view.range_context.is_some() && self.view.branch_id.is_some();
         }

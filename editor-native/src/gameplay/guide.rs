@@ -7,6 +7,8 @@ pub enum Command {
     Open,
     Ask(u8),
     Leave,
+    Accept,
+    Decline,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -15,6 +17,9 @@ pub struct Guide {
     pub speaker: String,
     pub greeting: String,
     pub topics: Vec<Topic>,
+    // 不开启居民生活时保留向导原有的序列化形式与回放身份。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub life: Option<super::resident::Life>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -24,6 +29,9 @@ pub struct Topic {
 }
 
 // 必须是闭合对象，不能通过位置数组、重复键或未知字段改变含义。
+fn life<'de, D: Deserializer<'de>>(d: D) -> Result<Option<super::resident::Life>, D::Error> {
+    super::resident::Life::deserialize(d).map(Some)
+}
 impl<'de> Deserialize<'de> for Guide {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -33,6 +41,8 @@ impl<'de> Deserialize<'de> for Guide {
             speaker: String,
             greeting: String,
             topics: Vec<Topic>,
+            #[serde(default, deserialize_with = "life")]
+            life: Option<super::resident::Life>,
         }
         let row: Fields = object(deserializer)?;
         Ok(Self {
@@ -40,6 +50,7 @@ impl<'de> Deserialize<'de> for Guide {
             speaker: row.speaker,
             greeting: row.greeting,
             topics: row.topics,
+            life: row.life,
         })
     }
 }
@@ -85,7 +96,7 @@ pub(super) fn validate(rows: &[Guide], chapters: usize) -> bool {
         }
         previous = row.chapter;
     }
-    true
+    super::resident::validate(rows)
 }
 
 #[cfg(test)]
@@ -95,6 +106,7 @@ mod tests {
     fn guide(chapter: u16) -> Guide {
         Guide {
             chapter,
+            life: None,
             speaker: "林舟".into(),
             greeting: "准备好了吗？".into(),
             topics: vec![Topic {

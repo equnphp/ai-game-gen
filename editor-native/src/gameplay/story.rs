@@ -100,6 +100,7 @@ pub enum Action {
     Retry {
         scene: u16,
     },
+    Chat { scene:u16, question:String, answer:String },
     Guide {
         scene: u16,
         command: super::guide::Command,
@@ -123,6 +124,8 @@ pub struct State {
     pub guide_topic: Option<u8>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub guide_read: BTreeMap<u16, u8>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub social: Option<super::social::Social>,
     // 只在有奖励的作品中建立账本。历史作品的帧与回放继续沿用原字节表示。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expedition: Option<super::expedition::Expedition>,
@@ -489,9 +492,11 @@ impl State {
             guide_open: false,
             guide_topic: None,
             guide_read: BTreeMap::new(),
+            social: None,
             quest: r.quest.map(|_| quest::Progress::default()),
             chain: r.chain.as_ref().map(|_| Default::default()),
-            expedition: (r.quest.is_some()
+            expedition: (r.guides.iter().flatten().any(|g|g.life.is_some())
+                || r.quest.is_some()
                 || r.chain.is_some()
                 || r.scenes.iter().any(|s| match &s.rules {
                     super::Rules::Platform(p) => {
@@ -602,6 +607,7 @@ impl State {
             log.settle_chain(q)
         }
         // 同一固定步先结算所有命中，下一次起手才使用奖励；无逐敌奖励的参与关只吃委托经验。
+        if let Some(social)=&self.social {log.settle_social(social.xp());}
         let bonus = log.applied_bonus(individual.is_some(), participates);
         match self.current.as_mut() {
             Frame::Platform(p) => {
@@ -636,6 +642,10 @@ impl State {
             return Err("STORY_COMPLETE");
         }
         // 对话不推进物理时钟，不走击杀/交信结算。回放与手机都要逐次复核当前位置和话题。
+        if let Action::Chat { scene,question,answer }=a {
+            if *scene!=self.scene{return Err(LOCKED)}
+            return self.remember(r,question,answer).ok_or(LOCKED);
+        }
         if let Action::Guide { scene, command } = a {
             if *scene != self.scene {
                 return Err(LOCKED);
@@ -676,7 +686,8 @@ impl State {
                 {
                     living_before = arena_living(rule, state);
                 }
-                s.rules.perform(&mut self.current, input)?
+                s.rules.perform(&mut self.current, input)?;
+                self.progress_resident(r,living_before);
             }
             Action::Exit { scene, index }
                 if *scene == self.scene && self.available.contains(index) =>
@@ -705,6 +716,9 @@ impl State {
                 } else {
                     self.archive.clear();
                     self.complete = true
+                }
+                if let Some(social)=&mut self.social {
+                    social.retire(e.to.map_or(0,|to|self.reachable[to as usize]));
                 }
                 if r.encounter(*scene).is_some() {
                     self.answers.insert(*scene, *index);

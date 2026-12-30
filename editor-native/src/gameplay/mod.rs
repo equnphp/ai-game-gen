@@ -40,6 +40,12 @@ mod playbook_regression;
 pub(crate) mod encounter;
 pub(crate) mod encounter_copy;
 pub(crate) mod guide;
+pub(crate) mod resident;
+pub(crate) mod resident_chat;
+pub(crate) mod social;
+pub(crate) mod social_copy;
+#[cfg(test)]
+mod resident_flow_tests;
 mod guide_runtime;
 pub(crate) mod guide_copy;
 #[cfg(test)]

@@ -258,6 +258,10 @@ impl Book {
         })
     }
 
+    // 试玩中的模型回合不能跨工程或分支复用，已采用版本也要检查。
+    pub(crate) fn matches_scope(&self, project:Uuid,branch:&str)->bool{
+        project==self.project && key(&("gg-play-book/1",project,branch)).is_ok_and(|k|k==self.key)
+    }
     pub(crate) fn current(&self) -> Option<&Edition> {
         self.head.as_ref()
     }

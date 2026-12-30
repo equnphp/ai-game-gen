@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 mod delta;
 #[path = "playfield.rs"]
 mod field;
+#[path = "resident_panel.rs"]
+mod resident_panel;
 type Result<T> = std::result::Result<T, &'static str>;
 const STALE: &str = "PLAY_SCOPE_CHANGED";
 use blueprint::append::{MARK, PRIOR};
@@ -30,6 +32,7 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
                 || s.parameters.quest_chain.is_some()
                 || s.parameters.encounters.is_some()
                 || s.parameters.guides.is_some()
+                || blueprint::resident_edit::mode(clean).is_some()
                 || blueprint::guide_edit::mode(clean).is_some()
                 || blueprint::encounter_edit::mode(clean).is_some()
                 || blueprint::chain_edit::mode(clean).is_some()
@@ -255,6 +258,17 @@ impl State {
     }
     pub(super) fn back(&mut self) -> bool {
         if let Some(panel) = &mut self.panel {
+            if panel
+                .conversation
+                .as_ref()
+                .is_some_and(|c| c.pending.is_some())
+            {
+                // 系统返回和页面按钮都不能在原号回读前丢失本次交谈绑定。
+                return true;
+            }
+            if panel.conversation.take().is_some() {
+                return true;
+            }
             if panel.leave() {
                 self.panel = None
             }
@@ -390,6 +404,14 @@ impl Editor {
                 rows.iter().map(|row| row.topics.len()).sum(),
             ));
         }
+        for g in spec.parameters.guides.iter().flatten() {
+            if let Some(life) = &g.life {
+                msg.push_str(&format!(
+                    " · {} {} · {} ↔ {} ({} mm/t)",
+                    g.speaker, life.job, life.faction, life.rival, life.pace
+                ));
+            }
+        }
         if let Some(rows) = &spec.parameters.encounters {
             msg.push_str(" · ");
             msg.push_str(&gameplay::encounter_copy::summary(
@@ -513,6 +535,11 @@ impl Editor {
         }
     }
     pub(in crate::window) fn show_playroom(&mut self, ui: &mut Ui) -> bool {
+        if self.phone.playroom.panel.is_some() {
+            if self.show_resident_chat(ui) {
+                return true;
+            }
+        }
         let play = &mut self.phone.playroom;
         let Some(panel) = &mut play.panel else {
             return false;
@@ -553,6 +580,7 @@ struct Panel {
     spec: Spec,
     starts: Vec<usize>,
     session: Session,
+    conversation: Option<resident_panel::Conversation>,
     running: bool,
     clock: Instant,
     acc: f32,
@@ -571,6 +599,77 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resident_roundtrip_keeps_old_guide_permissions_and_separates_real_text() {
+        use blueprint::{ReceiptSchema, append, guide_edit, resident_edit};
+        for view in ["Side", "Isometric", "Spatial"] {
+            let raw = format!(
+                r#"{{"title":"晨风","genre":5,"view":"{view}","seed":1,"difficulty":1,"length":2}}"#
+            );
+            let prior = blueprint::parse(&raw).unwrap();
+            let bind = |command: &str, spec: &Spec| bind_prompt(command, Some(spec), 0, view);
+            let guide = bind("设置第1关场景向导：问路", &prior);
+            let old = ReceiptSchema::Guide(guide_edit::Mode::SetOne);
+            let answer = r#"{"guides":[{"chapter":1,"speaker":"小羽","greeting":"你好","topics":[{"label":"方向","reply":"向东"}]}]}"#;
+            let original = append::resolve(&guide, answer, old).unwrap();
+            let msg = bind("设置居民生活：第一关巡守", &original);
+            let revision =
+                ReceiptSchema::identify(&resident_edit::schema(resident_edit::Mode::Set)).unwrap();
+            assert_eq!(
+                crate::project_dialogue::production::instructions(&msg),
+                resident_edit::instructions(resident_edit::Mode::Set)
+            );
+            assert!(blueprint::requested(&msg) && resident_edit::check(&msg));
+            let answer_life = r#"{"residents":[{"chapter":1,"faction":"守桥队","rival":"山盟","job":"巡守","pace":20}]}"#;
+            let updated = append::resolve(&msg, answer_life, revision).unwrap();
+            let forged = serde_json::json!({"guides":updated.parameters.guides}).to_string();
+            assert!(append::resolve(&guide, &forged, old).is_err());
+            let rename = bind("调整第1关场景向导：修改问候", &updated);
+            let changed = append::resolve(&rename, &answer.replace("你好", "你来了"), old).unwrap();
+            assert_eq!(
+                changed.parameters.guides.as_ref().unwrap()[0].life,
+                updated.parameters.guides.as_ref().unwrap()[0].life
+            );
+            let game = changed.game(Uuid::new_v4(), Uuid::new_v4()).unwrap();
+            let mut s = game.start(Uuid::new_v4()).unwrap();
+            let q = "这座桥上有谁？";
+            assert!(s.resident_prompt(q).is_none());
+            let press = s.talk_slot();
+            assert!(
+                s.control(Pad {
+                    press,
+                    ..Default::default()
+                })
+                .unwrap()
+            );
+            let prompt = s.resident_prompt(q).unwrap();
+            assert!(prompt.contains(q) && prompt.contains("巡守"));
+            assert!(!blueprint::requested(&prompt));
+            assert_eq!(
+                crate::project_dialogue::production::instructions(&prompt),
+                gameplay::resident_chat::TASK
+            );
+            assert!(crate::opencode_agent::android::check_prompt(&prompt).is_ok());
+            assert!(ReceiptSchema::identify(&gameplay::resident_chat::schema()).is_none());
+            let expected = s.cursor();
+            let request = gameplay::Request {
+                expected,
+                action: gameplay::Action::Story(gameplay::story::Action::Chat {
+                    scene: 0,
+                    question: q.into(),
+                    answer: "还有个守夜人。".into(),
+                }),
+            };
+            assert!(s.advance(&request).is_ok());
+            assert!(
+                s.resident_prompt("谁？")
+                    .unwrap()
+                    .contains("还有个守夜人。")
+            );
+            assert!(s.resident_prompt("https://invalid").is_none());
+        }
+    }
+
     #[test]
     fn guide_edit_is_bound_and_does_not_take_over_the_covering_chapter() {
         use blueprint::{ReceiptSchema, append, guide_edit};
@@ -1081,6 +1180,7 @@ impl Panel {
             acc: 0.,
             edge: None,
             pending_keys: [false; 3],
+            conversation: None,
             touch: HashMap::new(),
             confirm: None,
             error: None,
@@ -1418,7 +1518,8 @@ impl Panel {
                     let a = &r.actors[0];
                     if (r.arena_xp.is_some()
                         || global.quest_kills.is_some()
-                        || global.quest_chain.is_some())
+                        || global.quest_chain.is_some()
+                        || global.guides.iter().flatten().any(|g| g.life.is_some()))
                         && let gameplay::Frame::Arena(actual) = current
                         && let gameplay::Frame::Story(s) = self.session.frame()
                         && let Some(log) = &s.expedition
@@ -1439,6 +1540,7 @@ impl Panel {
                         && let Some(xp) = &st.expedition
                         && (c.guard_xp.is_some()
                             || global.quest_kills.is_some()
+                            || st.social.is_some()
                             || global.quest_chain.is_some())
                         && let gameplay::Frame::Platform(actual) = current
                         && let Some(battle) = &actual.battle
@@ -1531,6 +1633,7 @@ impl Panel {
             return true;
         }
         let done = self.session.verdict();
+        resident_panel::hud(ui, scene, &self.session, i);
         let bw = (w - 16.) / 3.;
         if button(
             ui,
@@ -1607,7 +1710,18 @@ impl Panel {
             (self.session.local_guide(), self.session.frame())
             && st.guide_open
         {
-            guide_pad(ui, scene, ctrl, guide, st, i)
+            if let Some(life) = &guide.life {
+                let (pad, chat) =
+                    resident_panel::choices(ui, scene, ctrl, &self.session, guide, life, st, i);
+                if chat {
+                    self.conversation = Some(Default::default());
+                    self.pause();
+                    ui.ctx().request_repaint();
+                }
+                pad
+            } else {
+                guide_pad(ui, scene, ctrl, guide, st, i)
+            }
         } else if let Some(row) = encounter {
             encounter_pad(ui, scene, ctrl, row, i)
         } else if let Some(selected) = self.selection.as_ref() {

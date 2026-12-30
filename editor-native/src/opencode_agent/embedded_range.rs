@@ -60,7 +60,8 @@ pub(crate) fn check_prompt(text: &str) -> Result<(), String> {
     } else {
         1024
     };
-    if !crate::gameplay::blueprint::guide_edit::check(text)
+    if !crate::gameplay::blueprint::resident_edit::check(text)
+        || !crate::gameplay::blueprint::guide_edit::check(text)
         || !crate::gameplay::blueprint::encounter_edit::check(text)
         || !crate::gameplay::blueprint::chain_edit::check(text)
         || !crate::gameplay::blueprint::append::check(text)
@@ -122,7 +123,11 @@ impl AndroidAgentHost {
             .check_turn_installation(&installation)
             .map_err(denied)?;
         let binding = &installation.installed.binding;
-        let schema = if let Some(m) = crate::gameplay::blueprint::guide_edit::mode(text) {
+        let schema = if crate::gameplay::resident_chat::requested(text) {
+            crate::gameplay::resident_chat::schema()
+        } else if let Some(m) = crate::gameplay::blueprint::resident_edit::mode(text) {
+        crate::gameplay::blueprint::resident_edit::schema(m)
+    } else if let Some(m) = crate::gameplay::blueprint::guide_edit::mode(text) {
             crate::gameplay::blueprint::guide_edit::schema(m)
         } else if let Some(m) = crate::gameplay::blueprint::encounter_edit::mode(text) {
             crate::gameplay::blueprint::encounter_edit::schema(m)

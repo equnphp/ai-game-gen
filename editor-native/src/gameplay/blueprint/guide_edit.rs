@@ -166,10 +166,17 @@ pub(super) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
             if guides.len() != 1 || guides[0].chapter != chapter {
                 return Err(BAD);
             }
-            let row = guides.pop().ok_or(BAD)?;
+            let mut row = guides.pop().ok_or(BAD)?;
+            // 修改台词不能借机创建、清空或替换阵营。
+            if row.life.is_some() {
+                return Err(BAD);
+            }
             let mut rows = spec.parameters.guides.clone().unwrap_or_default();
             match rows.binary_search_by_key(&chapter, |item| item.chapter) {
-                Ok(pos) => rows[pos] = row,
+                Ok(pos) => {
+                    row.life = rows[pos].life.clone();
+                    rows[pos] = row
+                }
                 Err(pos) => rows.insert(pos, row),
             }
             if spec.parameters.guides.as_ref() == Some(&rows) {

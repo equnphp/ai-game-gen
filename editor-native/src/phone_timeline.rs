@@ -116,7 +116,8 @@ impl Editor {
         self.poll_opencode();
         let c = self.map_copy;
         let recovered = self.chat.take_input();
-        if !recovered.is_empty() {
+        // 未提交的居民问题仅保留在试玩输入框，不能混入下一次编辑工程的草稿。
+        if !recovered.is_empty() && !crate::gameplay::resident_chat::requested(&recovered) {
             // 未受理时宿主退回的正文也是草稿，不能只恢复到本帧的输入框。
             if !self.view.read_only
                 && let Some(id) = self
@@ -707,7 +708,7 @@ impl Editor {
                 .phone
                 .pending_text
                 .as_deref()
-                .is_some_and(crate::project_dialogue::production::requested);
+                .is_some_and(|v| !crate::gameplay::resident_chat::requested(v) && crate::project_dialogue::production::requested(v));
             self.phone.dismiss_sheet();
             if deferred && let Some(id) = self.active_pair_id() {
                 self.phone.edited(id, &ctx);
