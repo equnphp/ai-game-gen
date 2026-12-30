@@ -48,6 +48,8 @@ fn standalone_rules(rules: &Value) -> Value {
     out
 }
 fn export(level: &Level, combat: bool, locale: usize) -> Result<String, String> {
+    // 导出入口也独立检查正式快照。草稿摘要和独立播放器均无发包权限。
+    if level.source!=super::Source::Committed || level.consumer.is_empty() {return Err(INVALID.into())}
     let payload = Package {
         format: "gg-fps-player/1".into(),
         snapshot: level.snapshot.clone(),
@@ -271,6 +273,7 @@ pub(crate) fn standalone(bytes: Vec<u8>, options: eframe::NativeOptions) -> Resu
     let p = Package::decode(&bytes)?;
     let locale = p.locale;
     let level = Level {
+        source: super::Source::Standalone,
         actor:None,
         consumer: String::new(),
         snapshot: p.snapshot,

@@ -322,7 +322,7 @@ pub(crate) fn playable(raw: &str) -> Result<Value, String> {
 pub(crate) fn validate(raw: &str) -> Result<Value, String> {
     validate_layout(raw, false)
 }
-fn validate_layout(raw: &str, from_conversation: bool) -> Result<Value, String> {
+pub(crate) fn validate_layout(raw: &str, from_conversation: bool) -> Result<Value, String> {
     let mut v = wire::parse(raw.as_bytes(), 65536).map_err(|_| "FPS_JSON_INVALID")?;
     if v["format"] == "ops/1" {
         v = expand_ops(&v)?;

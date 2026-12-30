@@ -68,7 +68,12 @@ fn base(text: &str, expected: Mode) -> Result<Spec> {
         return Err(BAD);
     }
     let guides = spec.parameters.guides.as_deref().ok_or(BAD)?;
-    if guides.is_empty() || (expected == Mode::Remove && !guides.iter().any(|g| g.life.is_some())) {
+    // 移除生活不能隐式移除具名同伴。先明确清空轮班，再执行原有命令。
+    if guides.is_empty()
+        || (expected == Mode::Remove
+            && (!guides.iter().any(|g| g.life.is_some())
+                || guides.iter().any(|g| !g.shifts.is_empty())))
+    {
         return Err(BAD);
     }
     Ok(spec)
@@ -133,7 +138,7 @@ pub(super) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
     match mode {
         Mode::Set => {
             let Reply { residents } = serde_json::from_str(answer).map_err(|_| BAD)?;
-            if residents.is_empty() || residents.len() > 8 {
+            if residents.is_empty() || residents.len() > 32 {
                 return Err(BAD);
             }
             let mut seen = BTreeSet::new();

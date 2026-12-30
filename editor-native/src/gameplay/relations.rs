@@ -2,7 +2,8 @@
 use serde::Serialize;
 
 // 故事最多 32 幕，事件只有三种取值，因此去重记录有固定上界。
-const SCENES: u16 = 32;
+const SCENES: u16 = super::guide::REGION_COUNT;
+const PERSON_IDS: u16 = SCENES * super::guide::MAX_SHIFTS as u16;
 const MAX_NEWS: usize = 3;
 const LIMIT: i16 = 100;
 
@@ -52,7 +53,7 @@ impl Relations {
         region: u16,
         delta: i16,
     ) {
-        if actor >= SCENES || region >= SCENES || !matches!(delta, -1 | 1 | 3) {
+        if actor >= PERSON_IDS || region >= SCENES || !matches!(delta, -1 | 1 | 3) {
             return;
         }
         let Some(people) = people(guides) else { return };
@@ -100,7 +101,7 @@ impl Relations {
         self.seen.push(event);
 
         // 访问当地相关居民形成额外熟识；敌对关系仍保持负向。
-        if actor != region {
+        if actor % SCENES != region {
             let (a, b) = if actor < region {
                 (actor, region)
             } else {
@@ -178,11 +179,11 @@ fn people(guides: &[super::guide::Guide]) -> Option<Vec<Person>> {
     if guides.len() > usize::from(SCENES) {
         return None;
     }
-    let mut ids = [false; SCENES as usize];
+    let mut ids = [false; PERSON_IDS as usize];
     let mut result = Vec::new();
-    for guide in guides {
+    for guide in guides.iter().flat_map(|g| g.members()) {
         let id = guide.chapter.checked_sub(1)?;
-        if id >= SCENES || ids[usize::from(id)] {
+        if id >= PERSON_IDS || ids[usize::from(id)] || result.len() >= super::guide::MAX_CAST {
             return None;
         }
         ids[usize::from(id)] = true;
@@ -228,6 +229,7 @@ mod tests {
 
     fn guide(chapter: u16, faction: &str, rival: &str, job: &str) -> Guide {
         Guide {
+            shifts: Vec::new(),
             chapter,
             speaker: "居民".into(),
             greeting: "你好".into(),

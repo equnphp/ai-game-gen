@@ -127,7 +127,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
     // 同一作者关可以展开成平台和决斗两幕，向导只在该关首幕出现。
     for row in guides.iter_mut().flatten() {
         let i = usize::from(row.chapter.checked_sub(1).ok_or(BAD)?);
-        row.chapter = (*starts.get(i).ok_or(BAD)? + 1) as u16;
+        row.rebind((*starts.get(i).ok_or(BAD)? + 1) as u16);
     }
     // 出口对话属于作者关最后一幕。目的地必须从目标关第一幕进入，不能跳过前置战斗。
     if let Some(rows) = &mut encounters {

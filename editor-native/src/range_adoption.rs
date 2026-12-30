@@ -23,6 +23,9 @@ pub(crate) struct Review {
     pub validated: String,
     pub count: usize,
     preserved: Option<(Value, Value)>,
+    pub(crate) version: u32,
+    #[cfg(gg_android_fps)]
+    pub(crate) trial: (Value,Value),
 }
 
 // 版本与正文必须同时匹配，不能把旧版回读当成新版采用成功。
@@ -59,11 +62,50 @@ fn update_rules(old: &Value, patch: &Value) -> Result<Value, String> {
     cfg["enemyWeapons"] = Value::Array(guns.iter().cycle().take(n).cloned().collect());
     Ok(result)
 }
+// 只从当前快照重建允许的规则字段，禁止借工作流替换地图、目标身份或角色资源。
+pub(crate) fn flow_patch(old:&Value, patch:&Value, version:u64) -> Result<Value,String> {
+    let fail="FPS_FLOW_INVALID";
+    if patch["format"]!="local-fps-flow/1" || patch.as_object().map(|v|v.len())!=Some(2)
+        || !(1..=5).contains(&version) {return Err(fail.into())}
+    let data=&patch["rules"];
+    let mut draft=old.clone();
+    let yaw=data["yawCdeg"].as_i64().filter(|x|(-18000..18000).contains(x)).ok_or(fail)?;
+    draft["yawCdeg"]=json!(yaw);
+    if version>=2 {
+        let c=&data["combat"];
+        if !matches!(c["weapon"].as_str(),Some("rail"|"mp5"|"pulse"))
+            && !(version>=4 && c["weapon"]=="ak47" && c["ak47"]==true){return Err(fail.into())}
+        if !matches!(c["recoil"].as_str(),Some("standard"|"light"|"strong")){return Err(fail.into())}
+        draft["combat"]["weapon"]=c["weapon"].clone();
+        draft["combat"]["recoil"]=c["recoil"].clone();
+    }
+    if version==3 {
+        let obj=&data["objective"];
+        if !matches!(obj["plan"].as_str(),Some("rush"|"split"|"flank"))
+           || !matches!(obj["roundsToWin"].as_u64(),Some(1..=5))
+           || !matches!(obj["fuseSeconds"].as_u64(),Some(20..=60)){return Err(fail.into())}
+        for k in ["plan","roundsToWin","fuseSeconds"] { draft["objective"][k]=obj[k].clone() }
+    }
+    if version>=4 {
+        let c=&data["combat"];
+        for k in ["squad","shotAudio","ak47","playerGrenades","enemyGrenades"] {
+            if !c[k].is_boolean(){return Err(fail.into())}
+            draft["combat"][k]=c[k].clone();
+        }
+        let guns=c["enemyWeapons"].as_array().ok_or(fail)?;
+        if Some(guns.len())!=old["targetObjectIds"].as_array().map(Vec::len)
+            || !guns.iter().all(|v|matches!(v.as_str(),Some("rail"|"mp5"|"pulse"|"ak47"))){return Err(fail.into())}
+        draft["combat"]["enemyWeapons"]=c["enemyWeapons"].clone();
+    }
+    if draft!=*data || draft==*old {return Err(fail.into())}
+    Ok(draft)
+}
+
 impl Candidate {
     pub(crate) fn tuning(&self) -> bool {
         matches!(
             self.data["format"].as_str(),
-            Some("fps-tune/1" | "fps-actor/1")
+            Some("fps-tune/1" | "fps-actor/1" | "local-fps-flow/1")
         )
     }
     fn document_id(&self) -> String {
@@ -114,7 +156,8 @@ impl Candidate {
                     == 1
                     && view.documents.iter().any(|d| {
                         d["kind"] == "scene3d.fps_rules"
-                            && matches!(d["schemaVersion"].as_u64(), Some(2 | 4 | 5))
+                            && (matches!(d["schemaVersion"].as_u64(), Some(2 | 4 | 5))
+                            || (self.data["format"]=="local-fps-flow/1" && matches!(d["schemaVersion"].as_u64(),Some(1|3))))
                     })
             } else {
                 !view
@@ -176,7 +219,10 @@ impl Candidate {
             {
                 return Err("REVISION_CONFLICT".into());
             }
-            let rules = if self.data["format"] == "fps-actor/1" {
+            let local = self.data["format"]=="local-fps-flow/1";
+            let rules = if local {
+                flow_patch(&old["body"], &self.data, rule["schemaVersion"].as_u64().ok_or("FPS_EMPTY")?)?
+            } else if self.data["format"] == "fps-actor/1" {
                 #[cfg(gg_android_fps)]
                 {
                     let rules = update_actor(&old["body"], &self.data, |name, ext| {
@@ -191,7 +237,9 @@ impl Candidate {
             } else {
                 update_rules(&old["body"], &self.data)?
             };
-            let version = if rules["combat"].get("actor").is_some() {
+            let version = if local {
+                rule["schemaVersion"].as_u64().ok_or("FPS_EMPTY")? as u32
+            } else if rules["combat"].get("actor").is_some() {
                 5
             } else {
                 4
@@ -207,6 +255,11 @@ impl Candidate {
         } else {
             if doc["body"]["objects"] != json!([]) || doc["body"]["resources"] != json!([]) {
                 return Err("FPS_EMPTY_SCENE_REQUIRED".into());
+            }
+            // 不能信任控件层，一切可编辑布局在 Core 提案前再过一次封闭字段与可达性检查。
+            #[cfg(gg_android_fps)]
+            if crate::opencode_session::android_fps::validate(&self.data.to_string())? != self.data {
+                return Err("FPS_PROPOSAL_MISMATCH".into())
             }
             let (body, rules) = range_objects::convert(&self.data, scene, self.start)?;
             for key in ["name", "gravity", "moveSpeed", "objects"] {
@@ -248,6 +301,9 @@ impl Candidate {
             return Err("FPS_VALIDATION_MISMATCH".into());
         }
         Ok(Review {
+            version,
+            #[cfg(gg_android_fps)]
+            trial:(body.clone(), rules),
             preserved,
             candidate: self.clone(),
             scene: scene.into(),
@@ -309,11 +365,7 @@ impl Review {
                 || scene["contentHash"] != *digest
                 || !rules_readback_matches(
                     &rules,
-                    if expected["combat"].get("actor").is_some() {
-                        5
-                    } else {
-                        4
-                    },
+                    self.version,
                     expected,
                 )
             {

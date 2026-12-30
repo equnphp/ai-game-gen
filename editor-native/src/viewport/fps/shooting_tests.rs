@@ -21,6 +21,7 @@ fn level_with(combat: Option<Value>) -> Level {
     .unwrap();
     Level {
         actor:None,
+        source: super::Source::Committed,
         consumer: "test".into(),
         snapshot: format!("sha256:{}", "1".repeat(64)),
         rules,

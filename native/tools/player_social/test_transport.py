@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 import service
@@ -62,7 +63,7 @@ public final class SocialTransportHarness {
 """
 
 
-class JavaTlsTransportTest(unittest.TestCase):
+class TlsFixture(unittest.TestCase):
     def setUp(self):
         java_home = os.environ.get("JAVA_HOME")
         openssl = os.environ.get("OPENSSL_EXE")
@@ -92,8 +93,10 @@ class JavaTlsTransportTest(unittest.TestCase):
         self.run_tool([str(javac), "-encoding", "UTF-8", "-d", str(root), str(production), str(source)])
 
         self.db = str(root / "social.sqlite")
-        self.game = "a" * 64
+        spec = getattr(self,"spec",b'{"title":"Bridge","genre":5,"view":"Side","seed":0,"difficulty":1,"length":2,"parameters":{"platformGap":400,"pickups":2}}')
+        self.game = service.hashlib.sha256(spec).hexdigest()
         service.initialize(self.db, self.game)
+        service.bind(self.db, spec)
         self.tokens = {name: service.issue(self.db, name) for name in ("alice", "bob", "carol")}
         self.serial = 0
         server = service.SocialHTTPServer(("127.0.0.1", 0), service.Handler)
@@ -107,12 +110,17 @@ class JavaTlsTransportTest(unittest.TestCase):
         thread.start()
         self.addCleanup(self.close_server, server, thread)
         self.endpoint = f"https://localhost:{server.server_address[1]}/v1/social"
-        self.proc = subprocess.Popen(
-            [str(java), "-cp", str(root), "com.aimeta.gamegen.SocialTransportHarness",
-             str(cert), str(root / "trust.jks")],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="ascii", bufsize=1)
-        self.addCleanup(self.close_java)
+        self.clients = {}
+        def start(user):
+            # 各进程各自建立 HTTPS 会话与信任库，只有服务端数据库共享。
+            proc = subprocess.Popen(
+                [str(java), "-cp", str(root), "com.aimeta.gamegen.SocialTransportHarness",
+                 str(cert), str(root / (user + ".jks"))],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="ascii", bufsize=1)
+            self.addCleanup(self.close_java, proc)
+            self.clients[user] = proc
+        self.start_client = start
 
     @staticmethod
     def run_tool(args):
@@ -128,30 +136,35 @@ class JavaTlsTransportTest(unittest.TestCase):
         server.shutdown()
         thread.join(timeout=10)
 
-    def close_java(self):
-        if self.proc.stdin:
-            self.proc.stdin.close()
+    @staticmethod
+    def close_java(proc):
+        if proc.stdin:
+            proc.stdin.close()
         try:
-            self.proc.wait(timeout=10)
+            proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait(timeout=10)
-        if self.proc.stdout:
-            self.proc.stdout.close()
+            proc.kill()
+            proc.wait(timeout=10)
+        if proc.stdout:
+            proc.stdout.close()
 
-    def call(self, user, op, target=None, text=None, rid=None):
+    def call(self, user, op, target=None, text=None, rid=None, **extra):
         self.serial += 1
         body = {"game": self.game, "id": rid or f"{self.serial:032x}", "op": op}
         if target is not None:
             body["target"] = target
         if text is not None:
             body["text"] = text
+        body.update(extra)
         raw = json.dumps(body, ensure_ascii=True, separators=(",", ":"))
         parts = (self.endpoint, self.tokens[user], raw)
         line = "\t".join(base64.b64encode(p.encode("utf-8")).decode("ascii") for p in parts)
-        self.proc.stdin.write(line + "\n")
-        self.proc.stdin.flush()
-        result = self.proc.stdout.readline().strip()
+        if user not in self.clients:
+            self.start_client(user)
+        proc = self.clients[user]
+        proc.stdin.write(line + "\n")
+        proc.stdin.flush()
+        result = proc.stdout.readline().strip()
         if not result or result == "ERROR":
             self.fail("Java 测试程序未返回有效响应")
         try:
@@ -168,6 +181,9 @@ class JavaTlsTransportTest(unittest.TestCase):
         self.ok(a, "request", b)
         self.ok(b, "accept", a)
 
+
+
+class JavaTlsTransportTest(TlsFixture):
     def test_three_players_friend_party_privacy_and_idempotency_over_tls(self):
         # 三名玩家由服务本地签发，各请求均经过真实 Java HTTPS 实现。
         denied = self.call("carol", "direct", "bob", "未授权消息")
@@ -189,6 +205,16 @@ class JavaTlsTransportTest(unittest.TestCase):
         joined = self.ok("carol", "join", "alice")
         self.assertEqual(joined["party"], ["alice", "bob", "carol"])
         self.assertNotIn("加入之前", [m["text"] for m in joined["messages"]])
+        # 通过产品 Java 传输创建房间，验证真实 TLS 回执、发令和越权拒绝。
+        levels = [[2, 0, 400, 0, 186, 2, 0, 6]]
+        rooms = [self.call(name, "world_enter", levels=levels) for name in ("alice","bob","carol")]
+        self.assertEqual(len({w["room"] for w in rooms}), 1)
+        self.assertEqual(len({w["lease"] for w in rooms}), 3)
+        inputs = dict(room=rooms[0]["room"], lease=rooms[0]["lease"], seq=1, level=0, axis=1, jump=True)
+        motion = self.call("alice", "world_step", **inputs)
+        self.assertEqual(motion["seq"], 1)
+        self.assertTrue(all(p["online"] for p in motion["players"]))
+        self.assertEqual(self.call("bob", "world_step", **inputs)["code"], "ROOM_CHANGED")
         party_id = "d" * 32
         first = self.ok("bob", "party", text="队伍消息", rid=party_id)
         self.assertEqual(first, self.ok("bob", "party", text="队伍消息", rid=party_id))
@@ -203,6 +229,43 @@ class JavaTlsTransportTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             for message in ("只给鲍勃", "队伍消息"):
                 self.assertEqual(db.execute("SELECT count(*) FROM messages WHERE text=?", (message,)).fetchone()[0], 1)
+
+
+class ExploreTransportTest(TlsFixture):
+    # 与原生 Spec 的规范序列化相同，不预先写入房间或玩家坐标。
+    spec = b'{"format":"gg-world-player/1","mode":"explore","world":{"goal":8,"name":"Port","radius":512,"seed":5,"view":"3d"}}'
+
+    def test_two_processes_move_rejoin_and_invalidate_previous_lease(self):
+        self.friends("alice", "bob")
+        self.ok("alice", "invite", "bob")
+        self.ok("bob", "join", "alice")
+        self.assertNotEqual(self.clients["alice"].pid, self.clients["bob"].pid)
+        def enter(who):
+            reply = self.call(who, "explore_enter", map=[5, 512, 8])
+            self.assertTrue(reply.get("ok"), reply.get("code"))
+            return reply
+        def step(who, frame, x=0):
+            return self.call(who, "explore_step", room=frame["room"], lease=frame["lease"],
+                             seq=frame["seq"]+1, dx=x, dz=0)
+        a, b = enter("alice"), enter("bob")
+        self.assertEqual(a["room"], b["room"])
+        self.assertNotEqual(a["lease"], b["lease"])
+        first = step("alice", a, 1000)
+        time.sleep(0.1)
+        observed = step("bob", b)
+        self.assertGreater(observed["tick"], first["tick"])
+        self.assertGreater(observed["players"][0]["x"], 0)
+        self.assertEqual(observed["players"][1]["x"], 0)
+        stopped = step("alice", first)
+        self.assertEqual(step("bob", observed)["players"][0]["x"], stopped["players"][0]["x"])
+        # 同一玩家重新连入只替换租约，旧进程在途输入不再有写入权。
+        self.start_client("alice")
+        renewed = enter("alice")
+        self.assertEqual(renewed["room"], a["room"])
+        self.assertEqual(renewed["players"][0]["x"], stopped["players"][0]["x"])
+        self.assertNotEqual(renewed["lease"], a["lease"])
+        self.assertEqual(step("alice", stopped, 1000).get("code"), "ROOM_CHANGED")
+        self.assertTrue(step("alice", renewed).get("ok"))
 
 
 if __name__ == "__main__":

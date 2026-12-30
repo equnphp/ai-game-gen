@@ -41,7 +41,7 @@ pub(super) fn hud(ui: &Ui, scene: Rect, session: &Session, i: usize) {
             rep
         )
     } else {
-        if g.chapter - 1 == s.scene {
+        if g.home() == s.scene {
             format!("{} · {} · {}", g.speaker, life.job, duty)
         } else {
             format!(
@@ -380,12 +380,14 @@ impl Editor {
         } else {
             text(ui, bottom.shrink(8.), &c.draft, 14., false, MUTED);
         }
+        // 更正、遗忘和回放回执都只进入当前会话，不进入创作模型请求。
+        let local = panel.session.resident_memory_request(c.draft.trim(),i);
         let prompt = panel.session.resident_prompt(c.draft.trim());
         let status = if busy {
             tr(i, "waiting")
         } else if unknown || c.failed {
             tr(i, "failed")
-        } else if prompt.is_none() && !c.draft.trim().is_empty() {
+        } else if prompt.is_none() && local.is_none() && !c.draft.trim().is_empty() {
             label("暂不可用", i)
         } else {
             ""
@@ -405,7 +407,7 @@ impl Editor {
             "npc-send",
             tr(i, if unknown { "retry" } else { "ask" }),
             true,
-            !busy && !sheet && (unknown || prompt.is_some()),
+            !busy && !sheet && (unknown || local.is_some() || prompt.is_some()),
         );
         if send {
             c.failed = false;
@@ -414,6 +416,10 @@ impl Editor {
             self.phone_sheet(ui);
         } else if send && unknown {
             self.check_original();
+        } else if send && let Some(request)=local {
+            c.failed=panel.session.advance(&request).is_err();
+            if !c.failed { c.draft.clear(); }
+            ui.ctx().request_repaint();
         } else if send
             && let Some(prompt) = prompt
             && let Some(id) = self.active_pair_id()

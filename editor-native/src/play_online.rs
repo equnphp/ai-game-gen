@@ -1,6 +1,10 @@
 //! 手动连接单作品社交服务。凭据只在独立面板和一次请求中存活。
-//! 服务端只收到作品摘要和本次玩家意图，不发送玩法配置、居民记忆或模型上下文。
+//! 玩家明确选择合作模式才发送赛道数字和操作意图。居民记忆、模型上下文和本地存档不出设备。
 use super::*;
+#[path = "play_sync.rs"]
+mod live;
+#[path = "play_world_sync.rs"]
+pub(crate) mod explore;
 use gameplay::online_copy::tr;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -93,14 +97,18 @@ struct Call {
     body: String,
     op: &'static str,
 }
-pub(super) struct Online {
+pub(crate) struct Online {
+    expedition: Option<explore::Expedition>,
     game: String,
+    relay: Option<live::Relay>,
     endpoint: String,
     token: String,
     target: String,
     text: String,
     pending: Option<(Call, Receiver<String>)>,
     uncertain: Option<Call>,
+    retries:u8,
+    retry_at:Option<Instant>,
     state: Option<View>,
     status: Option<String>,
     refresh: Instant,
@@ -110,11 +118,11 @@ pub(super) struct Online {
 }
 impl Online {
     pub(super) fn new(spec: &Spec) -> Self {
+        Self::base(format!("{:x}",Sha256::digest(serde_json::to_vec(spec).expect("validated spec"))),live::Relay::course(spec))
+    }
+    fn base(game:String,relay:Option<live::Relay>)->Self{
         Self {
-            game: format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(spec).expect("validated spec"))
-            ),
+            game, relay, expedition:None,
             endpoint: String::new(),
             token: String::new(),
             target: String::new(),
@@ -123,6 +131,8 @@ impl Online {
             status: None,
             pending: None,
             uncertain: None,
+            retries:0,
+            retry_at:None,
             refresh: Instant::now(),
             confirm: None,
             #[cfg(target_os = "android")]
@@ -133,6 +143,8 @@ impl Online {
         if self.pending.is_some() {
             return;
         }
+        self.retry_at=None;
+        if op!="retry" { self.retries=0; }
         if op == "retry" {
             if let Some(c) = self.uncertain.take() {
                 self.dispatch(c)
@@ -140,6 +152,20 @@ impl Online {
             return;
         }
         if self.uncertain.is_some() {
+            return;
+        }
+        if matches!(op, "explore_enter" | "explore_step") {
+            if let Some(e)=&mut self.expedition {
+                let call=e.next(&self.game);
+                self.dispatch(call);
+            }
+            return;
+        }
+        if matches!(op, "world_enter" | "world_step") {
+            if let Some(r) = &mut self.relay {
+                let call = r.next(&self.game);
+                self.dispatch(call);
+            }
             return;
         }
         let id = Uuid::new_v4().simple().to_string();
@@ -179,6 +205,11 @@ impl Online {
         }
     }
     fn unknown(&mut self, c: Call) {
+        // 实时通道只重试原序号和原正文，不给消息、邀请等普通社交操作增加自动重发。
+        if matches!(c.op,"world_step"|"world_enter"|"explore_step"|"explore_enter") && self.retries<3 {
+            self.retry_at=Some(Instant::now()+Duration::from_millis(500_u64<<self.retries));
+            self.retries+=1;
+        }
         self.status = Some(String::new());
         // 写调用结果不明时只允许对原正文和原请求号对账，不自动新建重复消息。
         if c.op != "sync" {
@@ -186,6 +217,10 @@ impl Online {
         }
     }
     fn poll(&mut self) {
+        if self.retry_at.is_some_and(|at|Instant::now()>=at) {
+            self.call("retry");
+            return;
+        }
         if let Some((c, rx)) = self.pending.take() {
             let raw = match rx.try_recv() {
                 Err(TryRecvError::Empty) => {
@@ -198,7 +233,19 @@ impl Online {
                 }
                 Ok(reply) => reply,
             };
-            if let Some(state) = View::read(
+            if matches!(c.op,"explore_enter" | "explore_step") {
+                if let (Some(e), Some(view))=(&mut self.expedition,&self.state)
+                    && e.accept(&raw,&c,&self.game,view) {
+                    self.refresh=Instant::now()+Duration::from_secs(5);
+                    return;
+                }
+            } else if matches!(c.op,"world_enter" | "world_step") {
+                if let (Some(r), Some(view))=(&mut self.relay,&self.state)
+                    && r.accept(&raw,&c,&self.game,view) {
+                    self.refresh=Instant::now()+Duration::from_secs(5);
+                    return;
+                }
+            } else if let Some(state) = View::read(
                 &raw,
                 &self.game,
                 &c.id,
@@ -228,6 +275,15 @@ impl Online {
                     self.state = None;
                     self.token.clear();
                 }
+                if matches!(e.code.as_str(),"WORLD_RATE"|"SERVICE_UNAVAILABLE") {
+                    self.unknown(c);
+                    return;
+                }
+                if let Some(e)=&mut self.expedition{e.close();}
+                if let Some(r) = &mut self.relay {r.close();}
+                if matches!(e.code.as_str(),"NOT_IN_PARTY" | "ROOM_CHANGED" | "NEED_TEAM"){
+                    self.state=None;
+                }
                 self.status = Some(e.code);
             } else {
                 self.unknown(c)
@@ -237,7 +293,7 @@ impl Online {
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some()
     }
-    pub(super) fn draw(&mut self, ui: &mut Ui, i: usize) -> bool {
+    pub(crate) fn draw(&mut self, ui: &mut Ui, i: usize) -> bool {
         #[cfg(target_os = "android")]
         if self.epoch != crate::android_entry::pause_epoch() {
             return true;
@@ -249,6 +305,21 @@ impl Online {
         let l = |k| tr(i, k);
         let busy = self.busy();
         let blocked = self.uncertain.is_some();
+        if let Some(when)=self.retry_at{ui.ctx().request_repaint_after(when.saturating_duration_since(Instant::now()));}
+        if !blocked && let Some(relay)=&mut self.relay && relay.active() {
+            match relay.draw(ui,i,busy) {
+                Some("close") => {
+                    // 离开实时页只丢弃临时操作，服务端会在心跳超时后暂停。绝不重发旧移动。
+                    relay.close();
+                    debug_assert!(!busy);
+                    self.refresh=Instant::now();
+                    ui.ctx().request_repaint();
+                }
+                Some("world_step") => self.call("world_step"),
+                _=>{}
+            }
+            return false;
+        }
         let has_view = self.state.is_some();
         text(
             ui,
@@ -313,6 +384,12 @@ impl Online {
                     return;
                 }
                 if let Some(view) = &self.state {
+                    if (self.relay.is_some() || self.expedition.is_some()) && view.party.len()>=2 {
+                        timeline::paragraph(u, l(if self.expedition.is_some(){"exploreShare"}else{"share"}), 13., MUTED);
+                        if row(u,"world-enter",l(if self.expedition.is_some(){"explore"}else{"together"}),true,!busy) {
+                            action=Some(if self.expedition.is_some() {"explore_enter"}else{"world_enter"});
+                        }
+                    }
                     for (key, ids) in [
                         ("party", &view.party),
                         ("friends", &view.friends),
@@ -476,7 +553,8 @@ impl Online {
         if let Some(op) = action {
             self.call(op)
         }
-        if self.state.is_some() && self.pending.is_none() && self.status.is_none() {
+        if self.state.is_some() && self.pending.is_none() && self.status.is_none()
+            && !self.expedition.as_ref().is_some_and(|e|e.active()) {
             if self.refresh <= Instant::now() {
                 self.call("sync")
             } else {

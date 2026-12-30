@@ -55,6 +55,8 @@ pub(crate) fn open(
 #[cfg(target_os="android")]
 #[path = "phone_dialogue.rs"]
 mod phone_dialogue;
+#[cfg(all(target_os="android",gg_android_fps))]
+pub(crate) use phone_dialogue::playroom::online_panel::Online;
 #[path = "project_home.rs"]
 mod project_home;
 #[path = "project_create.rs"]

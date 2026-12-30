@@ -16,7 +16,8 @@ use egui::{Align2, Color32 as C, FontId, Pos2, Rect, Stroke, Vec2};
 use std::time::Instant;
 pub(super) struct Game {
     sim: Sim,
-    slot: Slot,
+    slot: Option<Slot>,
+    party: Option<team::Party>,
     land: Landscape,
     ambience: crate::weather_sound::Ambience,
     clock: Clock,
@@ -36,6 +37,16 @@ impl Game {
     pub fn new(id: &str, spec: Spec) -> Result<Self> {
         let root = crate::android_entry::world_slot(false)?;
         let (slot, sim) = Slot::open(&root, id, spec)?;
+        Ok(Self::from_sim(sim,Some(slot),None,&root))
+    }
+    pub fn cooperative(spec:Spec)->Result<Self>{
+        // 探索联机建立独立运行代，连 Slot::open 都不调用，不产生、读入或覆盖任何单人进度。
+        let sim=Sim::new(spec,State::default())?;
+        let root=crate::android_entry::world_slot(false)?;
+        let party=team::Party::new(&sim.spec);
+        Ok(Self::from_sim(sim,None,Some(party),&root))
+    }
+    fn from_sim(sim:Sim,slot:Option<Slot>,party:Option<team::Party>,root:&std::path::Path)->Self{
         let yaw = if sim.spec.view == View::Iso {
             std::f32::consts::FRAC_PI_4
         } else {
@@ -46,10 +57,12 @@ impl Game {
         if last_save > 0 {
             clock.pause();
         }
-        Ok(Self {
+        let land = Landscape::streaming(&sim.spec, root);
+        Self {
             sim,
             slot,
-            land: Default::default(),
+            party,
+            land,
             ambience: Default::default(),
             clock,
             last: Instant::now(),
@@ -60,10 +73,19 @@ impl Game {
             error: None,
             rect: None,
             navigate: false,
-        })
+        }
+    }
+    fn finish(&mut self,ui:&egui::Ui)->bool{
+        if let Some(team)=&mut self.party{
+            team.exit();
+            ui.ctx().request_repaint();
+            return false;
+        }
+        self.save()
     }
     pub fn save(&mut self) -> bool {
-        match self.slot.save(&self.sim) {
+        let Some(slot)=&mut self.slot else {return self.party.is_some();};
+        match slot.save(&self.sim) {
             Ok(()) => {
                 self.last_save = self.sim.state.tick;
                 self.error = None;
@@ -104,14 +126,8 @@ impl Game {
                     1. - 2. * (screen.y - r.top()) / r.height(),
                 ];
                 let ray = math::unproject(&vp.inverse()?, ndc)?;
-                // 点地只认射线第一次落在实际地表的位置，不能把天空映射成远处地面。
-                for i in 0..600 {
-                    let [x, h, z] = ray.point(i as f32 * 0.1);
-                    if h <= land::y(&self.sim.spec, x, z) {
-                        return Some([x, z]);
-                    }
-                }
-                None
+                // 只认已绘制地块的实际地表首交点，不能把天空映射成远处的导航目的地。
+                self.land.hit_ground(&ray)
             })
         };
         if let Some(dest) = target.and_then(|p| sim::ground_target(&self.sim.spec, p)) {
@@ -140,7 +156,14 @@ impl Game {
         // 冷启动时 Android 会先给无焦点帧，首个游戏步之前不写入暂停存档。
         let waiting_for_focus = self.sim.state.tick == 0 && !focused;
         let interruption = self.sim.state.tick > 0 && (epoch != self.epoch || !focused);
+        // Android 生命周期切换后丢弃内存凭据和旧接收端，重新进入时服务端恢复同队角色。
+        if self.party.is_some() && epoch!=self.epoch {
+            if self.rect.is_some(){return Ok(true);}
+            // 首帧横屏切换可能已经触发过暂停，尚未出现登录页时用新代次初始化。
+            self.party=Some(team::Party::new(&self.sim.spec));
+        }
         self.epoch = epoch;
+        let playing=self.party.as_ref().is_none_or(|team|team.entered && !team.quitting);
         let resized = self.rect.replace(r).is_some_and(|v| v != r);
         if interruption && !self.clock.paused() {
             self.clock.pause();
@@ -150,14 +173,14 @@ impl Game {
             self.control = Input::default()
         }
         let back = crate::android_entry::take_back();
-        if back {
+        if back && playing {
             if editor && self.clock.paused() {
-                return Ok(self.save());
+                return Ok(self.finish(ui));
             }
             self.clock.pause();
             self.save();
         }
-        if !waiting_for_focus
+        if playing && !waiting_for_focus
             && !interruption
             && !resized
             && !self.clock.paused()
@@ -178,7 +201,7 @@ impl Game {
                             self.control = Input::default();
                             self.save();
                             if exit.contains(at) && self.error.is_none() {
-                                return Ok(true);
+                                return Ok(if self.party.is_some(){self.finish(ui)}else{true});
                             }
                             break;
                         }
@@ -215,19 +238,47 @@ impl Game {
         if self.control.motion.length() > 0.08 {
             self.navigate = false
         }
-        let steps = if waiting_for_focus {
+        if let Some(team)=&mut self.party{
+            if !focused {
+                self.control=Input::default();
+                self.land.set_suspended(true);
+            } else if playing && !self.clock.paused() {
+                team.steer(&mut self.sim, manual, &mut self.navigate);
+            }
+            let old_count=self.sim.state.collected.len();
+            if let Some(close)=team.sync(ui,locale,&mut self.sim,self.clock.paused() || !focused,back)? {
+                self.control=Input::default();
+                self.land.set_suspended(true);
+                self.navigate=false;
+                self.ambience.update(self.sim.spec.weather.unwrap_or_default(),self.sim.state.tick,self.sim.spec.seed,0,false,false);
+                return Ok(close);
+            }
+            if old_count!=self.sim.state.collected.len() && self.navigate {
+                // 队友已拿走当前目标时重新寻路，绝不继续追逐已从服务端消失的拾取物。
+                self.sim.route.clear();
+                self.navigate=self.sim.nearest().is_some_and(|target|self.sim.plan(target));
+            }
+        }
+        // 服务端帧已经给出人物坐标与收集状态，联机时不能再运行本地固定步。
+        let steps = if waiting_for_focus || self.party.is_some() {
             0
         } else {
             self.clock.advance(dt, focused, self.sim.state.completed)
         };
+        // 出生和读档先装入活动圈。单步不足一格，跨区时目标邻域也已在旧 5×5 圈内。
+        // 在下一步和保存前更新窗口，碰撞与导航仍由同一全局整数格规则权威判定。
+        self.land.set_suspended(!focused || self.clock.paused() || self.sim.state.completed);
+        if self.land.loaded == 0 { self.land.prepare(&self.sim); }
         for _ in 0..steps {
             let old = sim::chunk(self.sim.state.pos);
             let got = self.sim.step(manual);
             if got {
                 self.navigate = false;
             }
+            let crossed = sim::chunk(self.sim.state.pos) != old;
+            if crossed { self.land.prepare(&self.sim); }
             if got
-                || sim::chunk(self.sim.state.pos) != old
+                || crossed
                 || self.sim.state.tick.saturating_sub(self.last_save) >= 600
             {
                 if !self.save() {
@@ -244,10 +295,12 @@ impl Game {
         let weather = world_weather(&s.spec, s.state.tick);
         let sky = weather.apply(world_sky(s.state.tick));
         if s.spec.view == View::Flat {
-            flat(s, r, painter, weather, sky);
+            self.land.prepare(s);
+            flat(s, &self.land, r, painter, weather, sky);
             crate::weather_paint::paint(painter, r, weather, s.state.tick, s.spec.seed);
         } else {
             self.land.pose(s);
+            if let Some(team)=&self.party{self.land.pose_peers(s,&team.peers);}
             self.land.scene.presentation.sky = Some(sky);
             self.land.scene.presentation.weather = weather;
             self.land.scene.presentation.weather_tick = s.state.tick;
@@ -317,6 +370,7 @@ impl Game {
                 text.push_str(&format!("{:.0} m", d.length()))
             }
             label(hud.center(), &text, 16., gold);
+            if let Some(team)=&self.party {team.markers(s,r,painter,self.yaw,scale(r),locale);}
             if editor {
                 painter.rect_filled(exit, 14, panel);
                 label(exit.center(), "×", 26., C::WHITE);
@@ -402,9 +456,15 @@ impl Game {
             if !completed && button(ui, -19., resume) && self.save() {
                 self.clock.resume();
             }
-            if button(ui, if completed { -12. } else { 30. }, restart) {
+            if let Some(slot)=&mut self.slot
+                && button(ui, if completed { -12. } else { 30. }, restart) {
                 let fresh = Sim::new(self.sim.spec.clone(), State::default())?;
-                if self.slot.save(&fresh).is_ok() {
+                if slot.save(&fresh).is_ok() {
+                    // 重开独占新代，不复用旧读盘回调。
+                    self.land = match crate::android_entry::world_slot(false) {
+                        Ok(root) => Landscape::streaming(&fresh.spec, &root),
+                        Err(_) => Landscape::default(),
+                    };
                     self.sim = fresh;
                     self.navigate = false;
                     self.last_save = 0;
@@ -416,8 +476,9 @@ impl Game {
                     self.error = Some(data::STORAGE)
                 }
             }
-            if editor && button(ui, 77., tr(locale, "back")) {
-                return Ok(self.save());
+            let back_y=if self.party.is_some(){if completed{0.}else{41.}}else{77.};
+            if editor && button(ui,back_y,tr(locale, "back")) {
+                return Ok(self.finish(ui));
             }
             if !self.clock.paused() && !self.sim.state.completed {
                 ui.ctx().request_repaint();
@@ -454,7 +515,7 @@ fn ground_weather(base: C, weather: crate::weather::Weather) -> C {
     C::from_rgb(channel(base.r(), 224.), channel(base.g(), 235.), channel(base.b(), 238.))
 }
 
-fn flat(s: &Sim, r: Rect, p: &egui::Painter, weather: crate::weather::Weather, sky: crate::sky_cycle::Sky) {
+fn flat(s: &Sim, land: &Landscape, r: Rect, p: &egui::Painter, weather: crate::weather::Weather, sky: crate::sky_cycle::Sky) {
     let k = scale(r);
     let at = |v: Point| r.center() + (pos(v) - pos(s.state.pos)) * k;
     let (x, z) = sim::cell(s.state.pos);
@@ -472,8 +533,9 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter, weather: crate::weather::Weather, s
             }
             let v = sim::point((i, j));
             let a = at(v);
-            let h = terrain::height(s.spec.seed, v[0], v[1]);
-            let [f, b, _] = terrain::scatter(s.spec.seed, i, j, 2);
+            let ground = land.ground(&s.spec, (i, j));
+            let h = ground.h;
+            let [f, b] = ground.tint;
             let tile = if h < 2.3 {
                 rgb(202, 182, 125)
             } else if h > 4.3 {
@@ -488,7 +550,7 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter, weather: crate::weather::Weather, s
                     Stroke::new(1.35, rgb(87, 146, 82)),
                 );
             }
-            if let Some(shape) = super::footprint::at(&s.spec, (i, j)) {
+            if let Some(shape) = ground.shape {
                 // 平面光场用旋转岩石的包围盒、树冠的收缩足印，实际通行仍由物理轮廓判断。
                 let (sin,cos)=shape.yaw.sin_cos();
                 let [hx,hz]=shape.half;
@@ -534,8 +596,13 @@ fn flat(s: &Sim, r: Rect, p: &egui::Painter, weather: crate::weather::Weather, s
         }
     }
     field.paint(p,sky);
+    // 跨区路线可能跨越上千格，只为屏内路点创建绘制命令。
+    let visible = r.expand(k * 0.12);
     for &c in &s.route {
-        p.circle_filled(at(sim::point(c)), k * 0.12, C::WHITE);
+        let marker = at(sim::point(c));
+        if visible.contains(marker) {
+            p.circle_filled(marker, k * 0.12, C::WHITE);
+        }
     }
     for (i, &c) in s.goals.iter().enumerate() {
         if !s.state.collected.contains(&i) {

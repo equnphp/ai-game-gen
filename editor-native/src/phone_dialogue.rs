@@ -42,7 +42,7 @@ mod projects;
 #[path = "phone_timeline.rs"]
 mod timeline;
 #[path = "playroom.rs"]
-mod playroom;
+pub(crate) mod playroom;
 #[path = "play_recovery.rs"]
 mod play_recovery;
 

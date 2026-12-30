@@ -207,6 +207,7 @@ pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: us
         row.map_or_else(
             || "—".to_string(),
             |g| {
+                g.members().map(|g| {
                 let topics = g
                     .topics
                     .iter()
@@ -218,6 +219,7 @@ pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: us
                     line.push_str(&format!(" · {} · {} ↔ {} · {} mm/t",life.job,life.faction,life.rival,life.pace));
                 }
                 line
+                }).collect::<Vec<_>>().join(" / ")
             },
         )
     };

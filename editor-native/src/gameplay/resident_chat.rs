@@ -1,5 +1,5 @@
 //! 独立的居民台词任务。只发送本角色可见信息，不把项目历史或存档交给模型。
-use super::{Frame, Session, social};
+use super::{Frame, Session, recollections, social};
 use sha2::{Digest, Sha256};
 
 const PREFIX: &str = "与场内居民交谈：";
@@ -19,6 +19,42 @@ pub(crate) fn previous(hash: &str) -> bool {
     hash == "sha256:894d16dca0f99267f48f4252c6e6e23f5dd4b2ec7760b10168412d8cb15f4ee6"
 }
 impl Session {
+    // 本地控制通过既有按游标提交的玩家文本动作进入回放，拒绝把控制正文发给模型。
+    // 回执只说明请求已登记；未匹配到旧值时不会谎称删除成功。原始回放仍留在旧档。
+    pub(crate) fn resident_memory_request(
+        &self,
+        question: &str,
+        i: usize,
+    ) -> Option<super::Request> {
+        let (g, _, true) = self.local_guide()? else {
+            return None;
+        };
+        if g.life.is_none()
+            || !self.talking()
+            || !social::utterance(question, 120)
+            || !recollections::local_instruction(question)
+        {
+            return None;
+        }
+        let labels = [
+            "Memory request recorded locally. Replay retained.",
+            "已在本局登记记忆请求，原始回放保留。",
+            "已在本局登記記憶請求，原始回放保留。",
+            "記憶の依頼をこのプレイに記録しました。リプレイは保持されます。",
+            "이번 플레이에 기억 요청을 기록했습니다. 리플레이는 유지됩니다.",
+            "Petición de memoria registrada. Se conserva la repetición.",
+            "Demande de mémoire enregistrée. La rediffusion est conservée.",
+        ];
+        Some(super::Request {
+            expected: self.cursor(),
+            action: super::Action::Story(super::story::Action::Chat {
+                scene: u16::try_from(self.scene_index()).ok()?,
+                question: question.into(),
+                answer: labels.get(i).unwrap_or(&labels[0]).to_string(),
+            }),
+        })
+    }
+
     pub(crate) fn resident_prompt(&self, question: &str) -> Option<String> {
         let (g, _, true) = self.local_guide()? else {
             return None;
@@ -29,7 +65,11 @@ impl Session {
         let Frame::Platform(p) = s.current.as_ref() else {
             return None;
         };
-        if !s.guide_open || !social::utterance(question, 120) {
+        if !s.guide_open
+            || !social::utterance(question, 120)
+            || recollections::sensitive(question)
+            || recollections::reserved(question)
+        {
             return None;
         }
         let life = g.life.as_ref()?;
@@ -44,16 +84,19 @@ impl Session {
             };
             serde_json::json!({"唯一目标":target,"状态":t.description(1),"结算方式":"达成后自动发放，不必回来"})
         });
+        // 先按当前完整居民身份隔离，再按纠正/遗忘边界裁掉可能含旧信息的近期问答。
+        // 新自述还未提交时，也不能在当前这次请求中附带它所替换的旧值。
         let memory = s
             .social
             .as_ref()
             .map_or(&[][..], |a| a.memory(g.chapter - 1));
-        // 路线提示可能描述下一关，不能同时当作当下的任务事实发送。
+        let updating = recollections::private_boundary(question);
+        let memory = if updating { &[][..] } else { recent(memory) };
         let topics = g.topics.iter().map(|v| &v.label).collect::<Vec<_>>();
-        // 当前居民的长期事实与公开事件各自有界；绝不转发同伴的对话或记忆。
         let facts = s
             .social
             .as_ref()
+            .filter(|_| !updating)
             .and_then(|v| v.recall(g.chapter - 1, question));
         let news = s.social.as_ref().map(|v| {
             v.links
@@ -79,6 +122,8 @@ impl Session {
                     "姓名":g.speaker, "身份":life.job, "阵营":life.faction, "对手":life.rival,
                     "现在":duty, "好感":bond, "声望":rep, "本关委托事实":task,"招呼":g.greeting,
                     "话题":topics,"交谈记忆":&memory[start..],"玩家问":question,
+                    "记忆范围":"本局当前居民私有。检索值仅是玩家自述，近期回复不是事实。无来源时不声称记得。",
+                    "长期检索": if include && facts.is_some() {"有候选"} else if include {"没有可用记忆"} else {"上下文空间不足，未附记忆"},
                 });
                 if include {
                     if let Some(f) = &facts {
@@ -89,7 +134,7 @@ impl Session {
                     {
                         context["邻里公开近况"] = serde_json::json!(events);
                     }
-                    if g.chapter - 1 != s.scene {
+                    if g.home() != s.scene {
                         context["来访"] = true.into();
                     }
                 }
@@ -109,8 +154,87 @@ impl Session {
             &r.guides
                 .as_ref()?
                 .iter()
+                .flat_map(|g| g.members())
                 .find(|v| v.chapter == id + 1)?
                 .speaker,
         )
+    }
+}
+
+fn recent(memory: &[(String, String)]) -> &[(String, String)] {
+    let end = memory.iter().rposition(|(q, a)| {
+        recollections::private_boundary(q)
+            || recollections::sensitive(a)
+            || recollections::reserved(a)
+    });
+    &memory[end.map_or(0, |last| last + 1)..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gameplay::{Action, Pad, Request, blueprint, story};
+    use uuid::Uuid;
+
+    #[test]
+    fn local_forget_cannot_leak_from_recent_answers_even_after_resume() {
+        let spec = blueprint::parse_current_chain_fixture(
+            r#"{"title":"花园","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2,
+            "parameters":{"guides":[{"chapter":1,"speaker":"小竹","greeting":"早安。",
+            "topics":[{"label":"风景","reply":"向东走。"}],
+            "life":{"faction":"绿林","rival":"赤盟","job":"医师","pace":20}}]}}"#,
+        )
+        .unwrap();
+        let game = spec
+            .game(Uuid::from_u128(804), Uuid::from_u128(805))
+            .unwrap();
+        let run = Uuid::from_u128(806);
+        let mut s = game.clone().start(run).unwrap();
+        assert!(s.resident_memory_request("忘记我的名字", 1).is_none());
+        let press = s.talk_slot();
+        s.control(Pad {
+            press,
+            ..Default::default()
+        })
+        .unwrap();
+        for (question, answer) in [("我叫小章。", "记住啦。"), ("我叫什么？", "你叫小章。")]
+        {
+            let request = Request {
+                expected: s.cursor(),
+                action: Action::Story(story::Action::Chat {
+                    scene: 0,
+                    question: question.into(),
+                    answer: answer.into(),
+                }),
+            };
+            s.advance(&request).unwrap();
+        }
+        assert!(s.resident_prompt("我的名字？").unwrap().contains("小章"));
+        assert!(!s.resident_prompt("请叫我小离。").unwrap().contains("小章"));
+        let edit = "更正：我叫小章→我叫小离";
+        assert!(s.resident_prompt(edit).is_none());
+        let request = s.resident_memory_request(edit, 1).unwrap();
+        s.advance(&request).unwrap();
+        let view = s.resident_prompt("我的名字？").unwrap();
+        assert!(!view.contains("小章") && view.contains("小离"));
+        let forget = "忘记我的名字";
+        assert!(s.resident_prompt(forget).is_none());
+        let request = s.resident_memory_request(forget, 1).unwrap();
+        assert!(!s.advance(&request).unwrap().duplicate);
+        assert!(s.advance(&request).unwrap().duplicate);
+        let view = s.resident_prompt("我的名字？").unwrap();
+        assert!(!view.contains("小章") && !view.contains("小离"));
+        assert!(view.contains("没有可用记忆"));
+        let save = s.save().unwrap();
+        let copy = game.resume(run, &save).unwrap();
+        assert_eq!(copy.resident_prompt("我的名字？").unwrap(), view);
+        assert_eq!(copy.save().unwrap(), save);
+        assert!(copy.resident_prompt("我的电话是13812345678").is_none());
+        assert!(copy.resident_memory_request("忘记我的名字？", 1).is_none());
+        assert!(copy.resident_prompt("先说句话。忘记我的名字").is_none());
+        assert!(
+            copy.resident_memory_request("忘记我的名字。再聊聊", 1)
+                .is_none()
+        );
     }
 }

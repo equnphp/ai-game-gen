@@ -69,7 +69,7 @@ struct Contact {
 }
 #[derive(Clone, Default, Serialize)]
 pub struct Social {
-    // 键永远是居民的常驻幕号，与委托发生地分离。
+    // 按常驻幕号与班次形成的居民身份分账，与委托发生地分离。
     by_scene: BTreeMap<u16, Contact>,
     pub(crate) links: super::relations::Relations,
     factions: BTreeMap<String, i16>,
@@ -118,7 +118,8 @@ impl Social {
         }
     }
     pub(crate) fn recall(&self, home: u16, q: &str) -> Option<serde_json::Value> {
-        let facts = self.by_scene.get(&home)?.recall.recall(q, 320);
+        // 复合问题可同时带一条更正后的事实与一条带来源的经历。整条请求仍受 4096 字节上限约束。
+        let facts = self.by_scene.get(&home)?.recall.recall(q, 640);
         serde_json::from_str(&facts).ok()
     }
     fn shift(&mut self, life: &Life, amount: i16) {
@@ -246,7 +247,7 @@ impl story::State {
         };
         let Some(s) = &mut self.social else { return };
         // 居民离开后仍核对原地的目标。访客的委托不能使用故乡恰好同号的击杀或物品。
-        for guide in r.guides.iter().flatten() {
+        for guide in r.guides.iter().flatten().flat_map(|g| g.members()) {
             let Some(life) = &guide.life else { continue };
             let home = guide.chapter - 1;
             let Some(c) = s.by_scene.get_mut(&home) else {
@@ -303,6 +304,10 @@ impl story::State {
         {
             return None;
         }
+        // 所属居民与实际交谈区域可不同。以本局提交步定位来源，不读设备时钟。
+        let tick=match self.current.as_ref(){
+            Frame::Platform(p)=>self.resident_tick(p.tick),_=>return None,
+        };
         // 只追加纯文本。即使模型自称已发奖、切换阵营或完成委托，也没有执行路径。
         let c = self
             .social
@@ -310,7 +315,7 @@ impl story::State {
             .by_scene
             .entry(guide.chapter - 1)
             .or_default();
-        std::sync::Arc::make_mut(&mut c.recall).record(question, answer);
+        std::sync::Arc::make_mut(&mut c.recall).record_at(question, guide.chapter - 1, self.scene, tick);
         if c.memory.len() == 3 {
             c.memory.remove(0);
         }

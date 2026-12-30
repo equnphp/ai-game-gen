@@ -1,0 +1,234 @@
+//! 原生探索视口只读此帧，位置以微米传送，显示时换算回米。客户端不可上传坐标。
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Peer {
+    pub id: String,
+    x: i32,
+    z: i32,
+    pub online: bool,
+}
+impl Peer {
+    pub fn pos(&self) -> [f32; 2] {
+        [self.x as f32 / 1e6, self.z as f32 / 1e6]
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Frame {
+    ok: bool,
+    id: String,
+    game: String,
+    room: String,
+    lease: String,
+    seq: u32,
+    map: [u32; 3],
+    pub me: String,
+    pub players: Vec<Peer>,
+    pub tick: u64,
+    pub collected: Vec<usize>,
+    pub won: bool,
+}
+pub(super) struct Expedition {
+    map: [u32; 3],
+    frame: Option<Frame>,
+    axis: [i32; 2],
+    moving: bool,
+    due: Instant,
+}
+fn nonce(s: &str) -> bool {
+    s.len() == 32
+        && s.as_bytes()
+            .iter()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+impl Expedition {
+    pub(super) fn accept(&mut self, raw: &str, call: &Call, game: &str, view: &View) -> bool {
+        if raw.len() > 8192 {
+            return false;
+        }
+        let Ok(f) = serde_json::from_str::<Frame>(raw) else {
+            return false;
+        };
+        let edge = i64::from(self.map[1]) * 1000000 - 300000;
+        if !f.ok
+            || f.tick > 1 << 54
+            || f.game != game
+            || f.map != self.map
+            || f.me != view.me
+            || f.id != call.id
+            || !nonce(&f.room)
+            || !nonce(&f.lease)
+            || f.players.len() != view.party.len()
+            || f.players.len() < 2
+            || f.players.iter().zip(&view.party).any(|(p, id)| {
+                &p.id != id || i64::from(p.x).abs() > edge || i64::from(p.z).abs() > edge
+            })
+            || f.collected.windows(2).any(|pair| pair[0] >= pair[1])
+            || f.collected.iter().any(|&id| id >= self.map[2] as usize)
+            || f.won != (f.collected.len() == self.map[2] as usize)
+        {
+            return false;
+        }
+        if let Some(prev) = &self.frame {
+            if call.op != "explore_step"
+                || f.room != prev.room
+                || f.lease != prev.lease
+                || f.seq != prev.seq + 1
+                || f.tick < prev.tick
+                || f.tick == prev.tick
+                    && (f.collected != prev.collected
+                        || f.players
+                            .iter()
+                            .zip(&prev.players)
+                            .any(|(new, old)| new.x != old.x || new.z != old.z))
+                || prev
+                    .collected
+                    .iter()
+                    .any(|id| f.collected.binary_search(id).is_err())
+            {
+                return false;
+            }
+        } else if f.seq != 0 || call.op != "explore_enter" {
+            return false;
+        }
+        self.frame = Some(f);
+        true
+    }
+    pub(super) fn active(&self) -> bool {
+        self.frame.is_some()
+    }
+    pub(super) fn close(&mut self) {
+        self.axis = [0, 0];
+        self.moving = false;
+        self.frame = None;
+    }
+    pub(super) fn next(&mut self, game: &str) -> Call {
+        let id = Uuid::new_v4().simple().to_string();
+        let (op, mut body) = if let Some(f) = &self.frame {
+            let [dx, dz] = std::mem::take(&mut self.axis);
+            self.moving = dx != 0 || dz != 0;
+            (
+                "explore_step",
+                serde_json::json!({"lease":f.lease,"room":f.room,"seq":f.seq+1,"dx":dx,"dz":dz}),
+            )
+        } else {
+            ("explore_enter", serde_json::json!({"map":self.map}))
+        };
+        body["op"] = op.into();
+        body["id"] = id.clone().into();
+        body["game"] = game.into();
+        self.due = Instant::now() + Duration::from_millis(100);
+        Call {
+            op,
+            id,
+            body: body.to_string(),
+        }
+    }
+}
+
+impl Online {
+    pub(crate) fn for_world(hash: &str, seed: u32, radius: u16, goal: u8) -> Self {
+        let mut online = Self::base(
+            hash.strip_prefix("sha256:").unwrap_or(hash).to_owned(),
+            None,
+        );
+        online.expedition = Some(Expedition {
+            map: [seed, radius.into(), goal.into()],
+            frame: None,
+            axis: [0, 0],
+            moving: false,
+            due: Instant::now(),
+        });
+        online
+    }
+    /// 每帧调用一次。无帧时由上层调用 draw 展示登录、组队、重试页。
+    pub(crate) fn world_frame(&mut self, axis: [f32; 2]) -> Option<&Frame> {
+        #[cfg(target_os = "android")]
+        if self.epoch != crate::android_entry::pause_epoch() {
+            return None;
+        }
+        self.poll();
+        if self.uncertain.is_some() {
+            return None;
+        }
+        let free = self.pending.is_none();
+        let e = self.expedition.as_mut()?;
+        let f = e.frame.as_ref()?;
+        // 摇杆表示当前方向，释放或暂停必须覆盖尚未发送的旧值。已发请求仍由原序号确认。
+        e.axis = if f.players.iter().all(|p| p.online)
+            && axis.iter().all(|v| v.is_finite())
+            && axis[0].hypot(axis[1]) > 0.08
+        {
+            axis.map(|v| (v.clamp(-1., 1.) * 1000.).round() as i32)
+        } else {
+            [0, 0]
+        };
+        if free && !f.won && Instant::now() >= e.due {
+            self.call("explore_step");
+        }
+        self.expedition.as_ref()?.frame.as_ref()
+    }
+    // 暂停时确认在途输入并发一次零轴，之后停止心跳；超时后服务端冻结队伍。
+    pub(crate) fn stop_world(&mut self) -> bool {
+        if let Some(e) = &mut self.expedition {
+            e.axis = [0, 0];
+        }
+        self.poll();
+        if self.busy() || self.uncertain.is_some() {
+            return false;
+        }
+        if self
+            .expedition
+            .as_ref()
+            .is_some_and(|e| e.moving && e.frame.as_ref().is_some_and(|f| !f.won))
+        {
+            self.call("explore_step");
+            return false;
+        }
+        true
+    }
+    pub(crate) fn leave_world(&mut self) -> bool {
+        if !self.stop_world() {
+            return false;
+        }
+        if let Some(e) = &mut self.expedition {
+            e.close();
+        }
+        self.refresh = Instant::now();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn joystick_release_overwrites_queued_axis_and_old_rooms_never_apply() {
+        let mut online = Online::for_world("g", 5, 16, 1);
+        let view=View::read(r#"{"ok":true,"game":"g","id":"x","me":"a","party":["a","b"],"friends":[],"blocked":[],"messages":[],"requests":[],"invites":[]}"#,"g","x",None).unwrap();
+        let e = online.expedition.as_mut().unwrap();
+        let join = e.next("g");
+        let mut f = serde_json::json!({"ok":true,"game":"g","id":join.id,"me":"a","map":[5,16,1],
+            "room":"a".repeat(32),"lease":"b".repeat(32),"seq":0,"tick":1,"won":false,
+            "collected":[],"players":[{"id":"a","x":0,"z":0,"online":true},{"id":"b","x":0,"z":0,"online":true}]});
+        assert!(e.accept(&f.to_string(), &join, "g", &view));
+        // 固定在两次发送之间，无网络、凭据或设备请求。
+        e.due = Instant::now() + Duration::from_secs(3600);
+        assert!(online.world_frame([1., 0.]).is_some());
+        assert_eq!(online.expedition.as_ref().unwrap().axis, [1000, 0]);
+        assert!(online.world_frame([0., 0.]).is_some());
+        let e = online.expedition.as_mut().unwrap();
+        let step = e.next("g");
+        let body: serde_json::Value = serde_json::from_str(&step.body).unwrap();
+        assert_eq!(body["dx"], 0);
+        assert_eq!(body["dz"], 0);
+        f["id"] = step.id.clone().into();
+        f["seq"] = 1.into();
+        f["room"] = "c".repeat(32).into();
+        assert!(!e.accept(&f.to_string(), &step, "g", &view));
+        assert!(online.leave_world());
+    }
+}

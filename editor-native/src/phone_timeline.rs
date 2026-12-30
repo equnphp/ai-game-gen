@@ -535,8 +535,13 @@ impl Editor {
             if p.present(&self.view) {
                 self.go(Place::Scene, ui.ctx());
             } else if p.current(&self.view) {
-                self.reviewing_range = true;
-                self.send(Action::InspectRange(p));
+                #[cfg(gg_android_fps)]
+                self.open_shot_flow(ui);
+                #[cfg(not(gg_android_fps))]
+                {
+                    self.reviewing_range = true;
+                    self.send(Action::InspectRange(p));
+                }
             }
         }
     }

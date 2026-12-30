@@ -15,6 +15,11 @@ import sys
 import threading
 import time
 import unicodedata
+
+if __package__:
+    from . import live_world, live_explore
+else:
+    import live_world, live_explore
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GAME = re.compile(r"[0-9a-f]{64}\Z")
@@ -30,7 +35,7 @@ MAX_RECEIPTS = 100000
 MAX_MESSAGES = 100000
 RECEIPT_BYTES = 32
 FORMAT_VERSION = 2
-OPS = {"sync", "request", "accept", "decline", "remove", "invite", "join", "leave", "direct", "party", "block", "unblock"}
+OPS = {"world_enter", "world_step", "explore_enter", "explore_step", "sync", "request", "accept", "decline", "remove", "invite", "join", "leave", "direct", "party", "block", "unblock"}
 WITH_TARGET = {"request", "accept", "decline", "remove", "invite", "join", "direct", "block", "unblock"}
 WITH_TEXT = {"direct", "party"}
 
@@ -78,6 +83,30 @@ def initialize(path, game):
     try:
         db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
         db.execute("INSERT INTO metadata(game,version) VALUES (?,?)", (game, FORMAT_VERSION))
+        db.commit()
+    finally:
+        db.close()
+
+
+def bind(path, raw):
+    # 仅由本机管理者提供原作品的确切序列化字节。数据库仅持有数值投影。
+    if not 1 <= len(raw) <= 262144:
+        raise ValueError("INVALID_SPEC")
+    spec = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    if spec.get("mode") == "explore":
+        world = spec["world"]
+        profile = dict(map=[world["seed"], world["radius"], world["goal"]])
+        if not live_explore.valid(profile["map"]):
+            raise ValueError("INVALID_MAP")
+    else:
+        profile = live_world.course(spec)
+    db = connect_existing(path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        if _database_game(db) != hashlib.sha256(raw).hexdigest():
+            raise ValueError("GAME_MISMATCH")
+        db.execute("CREATE TABLE IF NOT EXISTS live_pin(game TEXT PRIMARY KEY, profile TEXT)")
+        db.execute("INSERT OR REPLACE INTO live_pin VALUES (?,?)", (_database_game(db), json.dumps(profile)))
         db.commit()
     finally:
         db.close()
@@ -149,6 +178,9 @@ def parse_body(raw):
     game, rid, op = body["game"], body["id"], body["op"]
     if not isinstance(game, str) or not GAME.fullmatch(game) or not isinstance(rid, str) or not REQUEST.fullmatch(rid) or not isinstance(op, str) or op not in OPS:
         raise Refused("INVALID_BODY")
+    if op in {"world_enter", "world_step", "explore_enter", "explore_step"}:
+        _world_input(body)
+        return body
     required = {"game", "id", "op"} | ({"target"} if op in WITH_TARGET else set()) | ({"text"} if op in WITH_TEXT else set())
     if set(body) != required:
         raise Refused("INVALID_FIELDS")
@@ -186,11 +218,149 @@ def _friends(db, a, b):
     return db.execute("SELECT 1 FROM friends WHERE a=? AND b=?", (a, b)).fetchone() is not None
 
 
+def _world_input(body):
+    """同一端点下的实时通道有独立的序号、节流和幂等域。"""
+    op = body["op"]
+    expected = {"game", "id", "op"}
+    if op == "explore_enter":
+        if set(body) != expected | {"map"} or not live_explore.valid(body["map"]):
+            raise Refused("INVALID_MAP")
+    elif op == "explore_step":
+        if (set(body) != expected | {"room", "lease", "seq", "dx", "dz"}
+                or any(not isinstance(body[k], str) or not REQUEST.fullmatch(body[k]) for k in ("room", "lease"))
+                or any(type(body[k]) is not int for k in ("dx", "dz", "seq"))
+                or not 1 <= body["seq"] <= 2**31 - 1 or max(abs(body["dx"]), abs(body["dz"])) > 1000):
+            raise Refused("INVALID_INPUT")
+    elif op == "world_enter":
+        if set(body) - {"routes"} != expected | {"levels"} or not live_world.profiles(body["levels"]):
+            raise Refused("INVALID_LEVELS")
+        body.setdefault("routes", [[] for _ in body["levels"]])
+        if not live_world.valid_routes(body["routes"], len(body["levels"])):
+            raise Refused("INVALID_ROUTES")
+    elif (set(body) - {"choice"} != expected | {"room", "lease", "seq", "level", "axis", "jump"}
+          or type(body.get("choice", 0)) is not int or not 0 <= body.get("choice", 0) <= 2
+          or any(not isinstance(body[k], str) or not REQUEST.fullmatch(body[k]) for k in ("room", "lease"))
+          or any(type(body[k]) is not int for k in ("axis", "seq", "level"))
+          or abs(body["axis"]) > 1 or not 1 <= body["seq"] <= 2**31 - 1
+          or not 0 <= body["level"] < 32 or type(body["jump"]) is not bool):
+        raise Refused("INVALID_INPUT")
+
+
+def _world(db, me, body, now, digest):
+    # 旧数据库首次联机时增量建表；不修改社交收据、不把逐帧输入写入聊天记录。
+    db.execute("CREATE TABLE IF NOT EXISTS live_limits(player TEXT PRIMARY KEY, window INTEGER, calls INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS live_rooms(team INTEGER PRIMARY KEY, state TEXT NOT NULL)")
+    window = now // 1000
+    used = _count(db, "SELECT COALESCE(MAX(calls),0) FROM live_limits WHERE player=? AND window=?", (me, window))
+    if used >= 24:
+        raise Refused("WORLD_RATE", 429)
+    db.execute("INSERT OR REPLACE INTO live_limits VALUES (?,?,?)", (me, window, used + 1))
+    row = db.execute("SELECT m.team,t.leader FROM members m JOIN teams t ON t.team=m.team WHERE m.player=?", (me,)).fetchone()
+    if not row:
+        raise Refused("NOT_IN_PARTY", 403)
+    team, leader = row
+    names = [leader] + [p for (p,) in db.execute("SELECT player FROM members WHERE team=? AND player<>? ORDER BY player", (team, leader))]
+    if not 2 <= len(names) <= MAX_PARTY:
+        raise Refused("NEED_TEAM", 409)
+    saved = db.execute("SELECT state FROM live_rooms WHERE team=?", (team,)).fetchone()
+    w = json.loads(saved[0]) if saved else None
+    entering = body["op"].endswith("_enter")
+    explore = body["op"].startswith("explore_")
+    if entering:
+        db.execute("CREATE TABLE IF NOT EXISTS live_pin(game TEXT PRIMARY KEY, profile TEXT)")
+        pin = db.execute("SELECT profile FROM live_pin WHERE game=?", (body["game"],)).fetchone()
+        if not pin:
+            raise Refused("COURSE_UNBOUND", 409)
+        profile = {k: body[k] for k in (("map",) if explore else ("levels", "routes"))}
+        if json.loads(pin[0]) != profile:
+            raise Refused("COURSE_MISMATCH", 409)
+        db.execute("CREATE TABLE IF NOT EXISTS live_joins(player TEXT,id TEXT,PRIMARY KEY(player,id))")
+        if db.execute("SELECT 1 FROM live_joins WHERE player=? AND id=?", (me, body["id"])).fetchone():
+            if not w or w["players"].get(me, {}).get("rid") != body["id"]:
+                raise Refused("ENTER_STALE", 409)
+        else:
+            if _count(db, "SELECT count(*) FROM live_joins WHERE player=?", (me,)) >= MAX_RECEIPTS:
+                raise Refused("RECEIPT_LIMIT", 429)
+            db.execute("INSERT INTO live_joins VALUES (?,?)", (me, body["id"]))
+    if not w and not entering:
+        raise Refused("ROOM_CHANGED", 409)
+    if not w:
+        w = dict(room=secrets.token_hex(16), tick=0, level=0, letters=0, choosing=False,
+                 won=False, time=now, carry=0, players={}, **profile)
+        if explore:
+            w.update(goals=live_explore.targets(w["map"]), collected=[])
+        for name in names:
+            p = dict(seen=-5000, seq=0, lease="", rid="", last="")
+            if explore:
+                p.update(x=0, y=0, vx=0, vy=0, intent=0)
+            else:
+                live_world.spawn(p, live_world.deck(body["levels"][0], 0))
+            w["players"][name] = p
+    if names != list(w["players"]) or explore != ("map" in w) or "choosing" not in w:
+        raise Refused("ROOM_CHANGED", 409)
+    p = w["players"][me]
+    now = max(now, w["time"])
+    if entering:
+        if any(w.get(k) != v for k, v in profile.items()):
+            raise Refused("COURSE_MISMATCH", 409)
+    elif w["room"] != body["room"] or p["lease"] != body["lease"]:
+        raise Refused("ROOM_CHANGED", 409)
+    if body["id"] == p["rid"]:
+        if digest != p["last"]:
+            raise Refused("ID_CONFLICT", 409)
+    else:
+        if not entering and body["seq"] != p["seq"] + 1:
+            raise Refused("INPUT_STALE", 409)
+        if explore:
+            live_explore.advance(w, now)
+        else:
+            live_world.advance(w, now)
+        if entering:
+            p.update(lease=secrets.token_hex(16), seq=0, intent=0, buffer=0)
+        else:
+            p["seq"] += 1
+            ready = all(now - player["seen"] <= 2500 for player in w["players"].values())
+            choice = body.get("choice", 0)
+            if choice:
+                if (me != leader or not w["choosing"] or body["level"] != w["level"]
+                        or choice > len(w["routes"][w["level"]])):
+                    raise Refused("INVALID_CHOICE", 409)
+                if not ready:
+                    raise Refused("TEAM_PAUSED", 409)
+                live_world.transition(w, w["routes"][w["level"]][choice - 1])
+            elif ready and not w["won"] and not w["choosing"]:
+                if explore:
+                    p.update(vx=body["dx"], vy=body["dz"], intent=15)
+                elif body["level"] == w["level"]:
+                    p.update(vx=body["axis"], intent=15)
+                    if body["jump"]:
+                        p["buffer"] = w["levels"][w["level"]][7] + 1
+        p.update(seen=now, rid=body["id"], last=digest)
+        db.execute("INSERT OR REPLACE INTO live_rooms VALUES (?,?)", (team, json.dumps(w, separators=(",", ":"))))
+    if explore:
+        return encode(dict(ok=True, id=body["id"], me=me, game=body["game"], room=w["room"], lease=p["lease"],
+                           seq=p["seq"], map=w["map"], tick=w["tick"], won=w["won"], collected=w["collected"],
+                           players=[dict(id=name, x=q["x"], z=q["y"], online=now-q["seen"] <= 2500)
+                                    for name, q in w["players"].items()]))
+    players = [{"id": name, "x": q["x"], "y": q["y"], "online": now - q["seen"] <= 2500}
+               for name, q in w["players"].items()]
+    return encode(dict(ok=True, id=body["id"], me=me, game=body["game"], room=w["room"], lease=p["lease"],
+                       seq=p["seq"], levels=w["levels"], level=w["level"], tick=w["tick"], won=w["won"],
+                       letters=w["letters"], players=players, routes=w["routes"], choosing=w["choosing"]))
+
+
+def _invalidate_room(db, team):
+    # 组队成员变化或屏蔽使本轮立即失效，退队后再次加入也不能复用原租约。
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_rooms'").fetchone():
+        db.execute("DELETE FROM live_rooms WHERE team=?", (team,))
+
+
 def _leave(db, player):
     row = db.execute("SELECT team FROM members WHERE player=?", (player,)).fetchone()
     if not row:
         return
     team = row[0]
+    _invalidate_room(db, team)
     leader = db.execute("SELECT leader FROM teams WHERE team=?", (team,)).fetchone()[0]
     if leader == player:
         # 队长离开时整体解散，旧队聊不会进入后来创建的队伍。
@@ -265,6 +435,7 @@ def _mutate(db, me, body):
         if any(_blocked(db, me, p[0]) for p in members):
             raise Refused("TARGET_UNAVAILABLE", 403)
         seq = db.execute("SELECT COALESCE(MAX(seq),0) FROM messages").fetchone()[0]
+        _invalidate_room(db, team)
         db.execute("INSERT INTO members VALUES (?,?,?)", (me, team, seq))
         db.execute("DELETE FROM invites WHERE target=?", (me,))
     elif op == "leave":
@@ -345,6 +516,11 @@ def process(path, token, raw, now=None):
             game = _database_game(db)
             if not hmac.compare_digest(game, body["game"]):
                 raise Refused("GAME_MISMATCH", 403)
+            if body["op"] in {"world_enter", "world_step", "explore_enter", "explore_step"}:
+                millis = int((time.time() if now is None else now) * 1000)
+                live = _world(db, me, body, millis, body_hash.hex())
+                db.commit()
+                return 200, live
             prior = db.execute("SELECT body_hash,status,response FROM receipts WHERE player=? AND id=?", (me, body["id"])).fetchone()
             if prior:
                 if not hmac.compare_digest(prior[0], body_hash):
@@ -518,6 +694,9 @@ def main():
     init = sub.add_parser("init")
     init.add_argument("--db", required=True)
     init.add_argument("--game", required=True)
+    pin = sub.add_parser("bind")
+    pin.add_argument("--db", required=True)
+    pin.add_argument("--spec", required=True)
     grant = sub.add_parser("issue")
     grant.add_argument("--db", required=True)
     grant.add_argument("--player", required=True)
@@ -531,6 +710,9 @@ def main():
     try:
         if args.command == "init":
             initialize(args.db, args.game)
+        elif args.command == "bind":
+            with open(args.spec, "rb") as source:
+                bind(args.db, source.read(262145))
         elif args.command == "issue":
             print(issue(args.db, args.player))
         else:

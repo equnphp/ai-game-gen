@@ -58,11 +58,19 @@ fn valid_life(life: &Life) -> bool {
 
 /// 核对已配置居民的阵营一致性；未出场的敌对阵营允许暂缺。
 pub(super) fn validate(rows: &[super::guide::Guide]) -> bool {
-    for life in rows.iter().filter_map(|row| row.life.as_ref()) {
+    for life in rows
+        .iter()
+        .flat_map(|row| row.members())
+        .filter_map(|row| row.life.as_ref())
+    {
         if !valid_life(life) {
             return false;
         }
-        for other in rows.iter().filter_map(|row| row.life.as_ref()) {
+        for other in rows
+            .iter()
+            .flat_map(|row| row.members())
+            .filter_map(|row| row.life.as_ref())
+        {
             if (life.faction == other.faction && life.rival != other.rival)
                 || (life.rival == other.faction && other.rival != life.faction)
             {
@@ -178,6 +186,7 @@ mod tests {
     }
     fn guide(chapter: u16, value: Option<Life>) -> Guide {
         Guide {
+            shifts: Vec::new(),
             chapter,
             speaker: "林舟".into(),
             greeting: "你好".into(),

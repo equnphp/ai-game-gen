@@ -6,6 +6,8 @@ use uuid::Uuid;
 pub enum Action {
     #[cfg(gg_android_fps)]
     RangePreview(mpsc::Sender<Result<crate::viewport::fps::Level,String>>),
+    #[cfg(gg_android_fps)]
+    RangeTrial(crate::range_adoption::Candidate, mpsc::Sender<Result<crate::viewport::fps::Level,String>>),
     #[cfg(target_os="android")]
     InspectRange(crate::range_adoption::Candidate),
     #[cfg(target_os="android")]
@@ -205,6 +207,10 @@ pub struct Snapshot {
     pub range_context: Option<(String,String)>,
     #[cfg(target_os="android")]
     pub actor_settings: Option<Value>,
+    #[cfg(gg_android_fps)]
+    pub fps_flow_rules: Option<Value>,
+    #[cfg(gg_android_fps)]
+    pub fps_blank: bool,
     #[cfg(target_os="android")]
     pub adventure_terrain:Option<std::sync::Arc<crate::motion_snapshot::Atlas>>,
     #[cfg(target_os="android")]
@@ -311,6 +317,8 @@ impl Snapshot {
             // 只引用 Core 已提交的同修订快照。不向模型外发文档正文或资源。
             self.range_context=None;
             self.actor_settings=None;
+            #[cfg(gg_android_fps)]
+            { self.fps_flow_rules = None; self.fps_blank=false; }
             self.adventure_terrain=None;
             if let Some(catalog)=info["schemaCatalogHash"].as_str() {
                 let mut query=json!({"limit":100});
@@ -320,13 +328,27 @@ impl Snapshot {
                         .find(|row|row["revision"]==self.head))
                         && let Some(hash)=row["manifestHash"].as_str(){
                         self.range_context=Some((hash.to_owned(),catalog.to_owned()));
+                        #[cfg(gg_android_fps)]
+                        if !self.read_only && !docs.iter().any(|v|v["kind"]=="scene3d.fps_rules")
+                            && let Some(scene)=docs.iter().find(|v|v["kind"]=="scene3d" && v["id"]==info["rootDocuments"]["defaultSceneId"])
+                            && let Ok(v)=request(host,"document.read",Some(id),None,json!({"snapshotId":row["snapshotId"],"documentId":scene["id"]})){
+                            // 空白入口仅对无对象、无资源的入口场景显示。采用时再核对实时修订。
+                            self.fps_blank=v["contentHash"]==scene["contentHash"] && v["schemaVersion"]==1
+                                && v["body"]["objects"]==json!([]) && v["body"]["resources"]==json!([]);
+                        }
                         // 只用同快照的角色设置判定重复提案。不向模型发送这些字段，也不复用旧版采用回执。
-                        if let Some(rule)=docs.iter().find(|d|d["kind"]=="scene3d.fps_rules" && d["schemaVersion"]==5)
+                        if let Some(rule)=docs.iter().find(|d|d["kind"]=="scene3d.fps_rules")
                             && let Ok(v)=request(host,"document.read",Some(id),None,
                                 json!({"snapshotId":row["snapshotId"],"documentId":rule["id"]}))
-                            && v["contentHash"]==rule["contentHash"] && v["body"]["combat"]["actor"].is_object() {
+                            && v["contentHash"]==rule["contentHash"] && v["kind"]==rule["kind"]
+                            && v["schemaVersion"]==rule["schemaVersion"] {
+                            // 工作流只展示本机同快照的规则，绝不把它拼进外发正文。
+                            #[cfg(gg_android_fps)]
+                            { self.fps_flow_rules = Some(v["body"].clone()); }
                             let combat=&v["body"]["combat"];
-                            self.actor_settings=Some(json!({"outfit":combat["enemy"]["outfit"],"actor":combat["actor"]}));
+                            if rule["schemaVersion"]==5 && combat["actor"].is_object(){
+                                self.actor_settings=Some(json!({"outfit":combat["enemy"]["outfit"],"actor":combat["actor"]}));
+                            }
                         }
                         // 仅展示已核对同版本且适合冒险的静态区域。预览租约在工作线程内取得和释放。
                         if catalog==crate::map_adoption::MOTION_CATALOG
@@ -463,6 +485,18 @@ impl Snapshot {
                     self,
                     command,
                 );
+            }
+            #[cfg(gg_android_fps)]
+            Action::RangeTrial(c,reply) => {
+                // 校验和构建都在 Core 线程完成。草稿没有发布或导出凭据，也没有快照释放义务。
+                self.range_review = None;
+                let value = c.inspect(host,self,root).and_then(|review|{
+                    let level=crate::viewport::fps::trial(host, id.ok_or("PROJECT_REQUIRED")?,&review)?;
+                    self.range_review=Some(review);
+                    Ok(level)
+                });
+                let _=reply.send(value);
+                return Ok(String::new())
             }
             #[cfg(gg_android_fps)]
             Action::RangePreview(reply) => {

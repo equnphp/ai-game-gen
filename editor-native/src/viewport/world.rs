@@ -12,7 +12,9 @@ mod progress;
 #[cfg(test)]
 mod route_clearance_tests;
 mod sim;
+mod stream;
 mod terrain;
+mod team;
 
 // 设备测试用实际分块网格及两种相机，不读写任何玩家槽位。
 #[cfg(test)]
@@ -238,7 +240,7 @@ impl Editor {
                 }
                 let Some(f) = self.form.as_mut() else { return };
                 let mut choose = None;
-                let height = (ui.available_height() - 64.).max(90.);
+                let height = (ui.available_height() - 116.).max(90.);
                 egui::ScrollArea::vertical()
                     .id_salt("world-content")
                     .max_height(height)
@@ -366,6 +368,20 @@ impl Editor {
                             self.failure = f.save().err().map(Into::into);
                         }
                     } else {
+                        // 联机只从磁盘重读已保存版本，避免把未保存的同名草稿带入其他房间。
+                        if ui.add(design::button(crate::gameplay::online_copy::tr(i,"explore"),None,ButtonKind::Default)
+                            .min_size(egui::vec2(w,44.))).clicked() {
+                            match f.current().and_then(|r| play::Game::cooperative(r.world)) {
+                                Ok(game)=>{
+                                    self.game=Some(game);
+                                    self.failure=None;
+                                    self.waiting=Some(Instant::now());
+                                    crate::android_entry::preview_orientation(true);
+                                }
+                                Err(e)=>self.failure=Some(e.into()),
+                            }
+                            ui.ctx().request_repaint();
+                        }
                         let half = (w - 12.) / 2.;
                         if ui
                             .add(

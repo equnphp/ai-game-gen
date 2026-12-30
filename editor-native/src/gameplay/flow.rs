@@ -14,11 +14,79 @@ pub(crate) struct Node {
 pub(crate) struct Program {
     nodes: Vec<Node>,
 }
-#[derive(Clone, Copy, Debug)]
+// 本机表单只持有可编辑的角色资料，不能带入 ID、人口、别人的班次或试玩记忆。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Member {
+    pub speaker: String,
+    pub job: String,
+    pub faction: String,
+    pub rival: String,
+    pub greeting: String,
+    pub topics: Vec<super::guide::Topic>,
+}
+impl Member {
+    fn into_guide(self, chapter: u16, pace: u16) -> Guide {
+        Guide {
+            chapter,
+            speaker: self.speaker,
+            greeting: self.greeting,
+            topics: self.topics,
+            life: Some(super::resident::Life {
+                faction: self.faction,
+                rival: self.rival,
+                job: self.job,
+                pace,
+                residents: 1,
+            }),
+            shifts: Vec::new(),
+        }
+    }
+}
+impl Node {
+    // 位置 0 为主向导，已有居民只改资料，不覆盖步速、地区人口或原班次。
+    fn revise_member(&mut self, pos: usize, data: Member) -> Result<()> {
+        let main = self.guide.as_mut().ok_or(BAD)?;
+        let row = if pos == 0 {
+            main
+        } else {
+            main.shifts.get_mut(pos - 1).ok_or(BAD)?
+        };
+        let (pace, residents) = row.life.as_ref().map_or((20, 1), |l| (l.pace, l.residents));
+        let mut next = data.into_guide(row.chapter, pace);
+        next.life.as_mut().ok_or(BAD)?.residents = residents;
+        next.shifts = std::mem::take(&mut row.shifts);
+        *row = next;
+        Ok(())
+    }
+    fn append_members(&mut self, chapter: usize, residents: Vec<Member>) -> Result<()> {
+        let size = self.guide.as_ref().map_or(0, |g| 1 + g.shifts.len());
+        if residents.is_empty() || residents.len() > super::guide::MAX_SHIFTS - size {
+            return Err(BAD);
+        }
+        let chapter = u16::try_from(chapter).map_err(|_| BAD)?;
+        let mut iter = residents.into_iter();
+        if self.guide.is_none() {
+            self.guide = Some(iter.next().ok_or(BAD)?.into_guide(chapter, 20));
+        }
+        let main = self.guide.as_mut().ok_or(BAD)?;
+        let life = main.life.as_mut().ok_or(BAD)?;
+        let pace = life.pace;
+        main.shifts
+            .extend(iter.map(|r| r.into_guide(chapter, pace)));
+        life.residents = life.residents.max(1 + main.shifts.len() as u16);
+        main.rebind(chapter);
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
 pub(crate) enum Edit {
     Difficulty(u8),
     Length(u8),
     Pace(u16),
+    ShiftPace(usize, u16),
+    AppendMembers(Vec<Member>),
+    ReviseMember(usize, Box<Member>),
+    DropShift(usize),
     Reward(u16),
     StepReward(usize, u16),
     Route(u16),
@@ -65,6 +133,12 @@ impl Program {
     }
     pub(crate) fn node(&self, chapter: usize) -> Option<&Node> {
         self.nodes.get(chapter.checked_sub(1)?)
+    }
+    pub(crate) fn cast(&self) -> impl Iterator<Item = &Guide> {
+        self.nodes
+            .iter()
+            .filter_map(|n| n.guide.as_ref())
+            .flat_map(|g| g.members())
     }
     pub(crate) fn spec(&self) -> Spec {
         let mut root = self.nodes[0].level.clone();
@@ -128,6 +202,25 @@ impl Program {
                     .and_then(|g| g.life.as_mut())
                     .ok_or(BAD)?
                     .residents = v
+            }
+            Edit::AppendMembers(rows) => node.append_members(chapter, rows)?,
+            Edit::ReviseMember(pos, row) => node.revise_member(pos, *row)?,
+            Edit::DropShift(index) => {
+                let main = node.guide.as_mut().ok_or(BAD)?;
+                if index >= main.shifts.len() {
+                    return Err(BAD);
+                }
+                // 仅新版本按次序紧排，原进度一直绑定旧版本；移除姓名不缩减区域总人口。
+                main.shifts.remove(index);
+                main.rebind(main.chapter);
+            }
+            Edit::ShiftPace(index, v) => {
+                node.guide
+                    .as_mut()
+                    .and_then(|g| g.shifts.get_mut(index))
+                    .and_then(|g| g.life.as_mut())
+                    .ok_or(BAD)?
+                    .pace = v;
             }
             Edit::Pace(v) => {
                 node.guide

@@ -1,4 +1,4 @@
-//! 安卓原生靶场预览。只有已提交、固定的 Core 快照可进入这个运行档。
+//! 安卓原生靶场预览。正式读取使用固定快照，隔离的工作流试玩只接受 Core 已验证提案。
 use super::{Mat4, Ray, RenderState, Viewport, math, pick, scene};
 use crate::{core_host::CoreHost, project::Snapshot, request};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
@@ -47,7 +47,22 @@ pub(crate) fn validate_actor(host:&mut CoreHost,project:&str,rules:&Value)->Resu
     sentinel::Actor::load(host,project,None,rules)?.ok_or("FPS_ACTOR_INVALID")?;
     Ok(())
 }
+// 复用正式的物理与战斗循环，但不授予草稿发布身份。角色仍由受管资产目录核验。
+pub(crate) fn trial(host:&mut CoreHost, project:&str, review:&crate::range_adoption::Review)->Result<Level,String>{
+    use sha2::{Digest,Sha256};
+    let (body,rules)=&review.trial;
+    let actor=sentinel::Actor::load(host,project,None,rules)?;
+    Ok(Level{
+        actor, source:Source::Draft, consumer:String::new(),
+        snapshot:format!("sha256:{:x}", Sha256::digest(review.validated.as_bytes())),
+        scene:json!({"documentId":review.scene,"kind":"scene3d","schemaVersion":1,"body":body}),
+        rules:rules.clone()
+    })
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Source { Draft, Committed, Standalone }
 pub(crate) struct Level {
+    source: Source,
     actor: Option<std::sync::Arc<sentinel::Actor>>,
     pub consumer: String,
     snapshot: String,
@@ -121,7 +136,7 @@ pub(crate) fn capture(host: &mut CoreHost, view: &Snapshot) -> Result<Level, Str
         let actor=sentinel::Actor::load(host,id.ok_or(INVALID)?,Some(lock["snapshotId"].as_str().ok_or(INVALID)?),&rules)?;
         Ok(Level {
             actor,
-            consumer: consumer.clone(),
+            source: Source::Committed, consumer: consumer.clone(),
             snapshot: lock["manifestHash"].as_str().ok_or(INVALID)?.into(),
             scene,
             rules,
@@ -164,10 +179,15 @@ pub(crate) struct Player {
     combat: bool,
     game_only: bool,
     export: package::Export,
+    // 必须实际完成本次草稿的帧提交后才允许用户采用。
+    pub(crate) trial_id:Option<uuid::Uuid>,
+    pub(crate) played:Option<uuid::Uuid>,
 }
 
 impl Player {
     pub fn wait(&mut self, receiver: mpsc::Receiver<Result<Level, String>>) {
+        self.trial_id=None;
+        self.played=None;
         self.combat = false;
         self.export = Default::default();
         self.pending = Some(receiver)
@@ -184,7 +204,8 @@ impl Player {
         self.waiting = None;
         self.ready_surface = None;
         if let Some(level) = self.level.take() {
-            self.release = Some(level.consumer);
+            if !level.consumer.is_empty(){self.release = Some(level.consumer);}
+            self.trial_id=None;
             crate::android_entry::preview_orientation(false);
         }
     }
@@ -205,6 +226,7 @@ impl Player {
         }
         let next = self.update(ui, state, viewport, locale);
         if next.is_err() {
+            self.played=None;
             self.close()
         }
         next
@@ -273,7 +295,8 @@ impl Player {
             }
             self.run = Some(Run::open(level, self.combat)?)
         }
-        if !self.game_only && self.export.show(ui, level, self.combat, locale)? {
+        let allow_export=!self.game_only && level.source==Source::Committed && !level.consumer.is_empty();
+        if allow_export && self.export.show(ui, level, self.combat, locale)? {
             if let Some(run) = self.run.as_mut() {
                 run.last = Instant::now();
                 run.controls = Input::default();
@@ -284,14 +307,18 @@ impl Player {
             return Ok(());
         }
         let run = self.run.as_mut().ok_or(INVALID)?;
-        match run.frame(
+        let command=run.frame(
             ui,
             rect,
             state.ok_or("VIEWPORT_DEVICE_UNAVAILABLE")?,
             viewport,
             locale,
-            !self.game_only,
-        )? {
+            allow_export,
+        )?;
+        if matches!(command,Command::None) && level.source==Source::Draft && run.tick>0 {
+            self.played=self.trial_id;
+        }
+        match command {
             Command::Exit => self.close(),
             Command::Restart => {
                 // 新回合重建全部物理、弹道和敌方状态，只带入已结算的双方比分。
@@ -308,7 +335,8 @@ impl Player {
                 self.combat = !self.combat;
                 self.run = Some(Run::open(level, self.combat)?);
             }
-            Command::Export => self.export.confirm(),
+            Command::Export if allow_export => self.export.confirm(),
+            Command::Export => return Err(INVALID.into()),
             Command::None => {}
         }
         Ok(())

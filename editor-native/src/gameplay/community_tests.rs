@@ -183,3 +183,236 @@ fn visiting_resident_decline_does_not_replace_residents_own_task() {
     assert_eq!(social.status(0), Some(social::Status::Active));
     assert_eq!(social.status(1), Some(social::Status::Declined));
 }
+
+fn cast_member(name: &str) -> Value {
+    json!({"speaker":name, "greeting":"轮到我执勤了。", "topics":[{"label":"风景","reply":"山川秀美。"}],
+        "life":{"faction":"绿林","rival":"赤盟","job":"医师","pace":20}})
+}
+
+#[test]
+fn roster_batches_bind_the_chapter_keep_originals_and_roundtrip_the_flow() {
+    use super::blueprint::{
+        ReceiptSchema,
+        append::{MARK, PRIOR},
+        guide_edit,
+    };
+    let old = blueprint::parse_current_chain_fixture(&source().to_string()).unwrap();
+    let bind = |cmd: &str, spec: &blueprint::Spec| {
+        format!(
+            "{cmd}：请按名单{PRIOR}{}{MARK}0",
+            serde_json::to_string(spec).unwrap()
+        )
+    };
+    let answer = |people: &[&str]| {
+        json!({"shifts":people.iter().map(|n| cast_member(n)).collect::<Vec<_>>()}).to_string()
+    };
+    let command = bind("设置第一关居民轮班", &old);
+    let receipt = ReceiptSchema::Guide(guide_edit::Mode::SetShifts);
+    assert!(blueprint::requested(&command));
+    assert!(guide_edit::check(&command));
+    let next = blueprint::append::resolve(&command, &answer(&["小敏", "一帆"]), receipt).unwrap();
+    assert_eq!(
+        next.parameters.guides.as_ref().unwrap()[1],
+        old.parameters.guides.as_ref().unwrap()[1]
+    );
+    let lead = &next.parameters.guides.as_ref().unwrap()[0];
+    assert_eq!(lead.speaker, "林舟");
+    assert_eq!(lead.life.as_ref().unwrap().residents, 3);
+    assert_eq!(lead.shifts[0].home(), 0);
+    assert_eq!(lead.shifts[1].chapter, 65);
+    assert_eq!(super::flow::Program::read(&next).unwrap().spec(), next);
+    let update = bind("调整第1关场景向导", &next);
+    let main = ReceiptSchema::Guide(guide_edit::Mode::SetOne);
+    let mut change = json!({"guides":[{"chapter":1,"speaker":"林舟","greeting":"欢迎回来。",
+        "topics":[{"label":"问路","reply":"向右走。"}]}]});
+    let edited = blueprint::append::resolve(&update, &change.to_string(), main).unwrap();
+    let updated = &edited.parameters.guides.as_ref().unwrap()[0];
+    assert_eq!(updated.greeting, "欢迎回来。");
+    assert_eq!(updated.life, lead.life);
+    assert_eq!(updated.shifts, lead.shifts);
+    change["guides"][0]["shifts"] = json!([]);
+    assert!(blueprint::append::resolve(&update, &change.to_string(), main).is_err());
+    let more = bind("追加第1关居民轮班", &next);
+    let appending = ReceiptSchema::Guide(guide_edit::Mode::AddShifts);
+    let more_people = blueprint::append::resolve(&more, &answer(&["白露"]), appending).unwrap();
+    assert_eq!(
+        &more_people.parameters.guides.as_ref().unwrap()[0].shifts[..2],
+        &lead.shifts
+    );
+    assert!(!guide_edit::check(&bind("移除第1关场景向导", &more_people)));
+    assert!(blueprint::append::resolve(&more, &answer(&["林舟"]), appending).is_err());
+    assert!(blueprint::append::resolve(&more, &answer(&["小敏"]), appending).is_err());
+    assert!(blueprint::append::resolve(&more, &answer(&["小笛"]), receipt).is_err());
+    for key in ["chapter", "shifts", "extra"] {
+        let mut item = cast_member("冒名");
+        item[key] = json!(1);
+        let invalid = json!({"shifts":[item]}).to_string();
+        assert!(blueprint::append::resolve(&more, &invalid, appending).is_err());
+    }
+    let clear = bind("移除第1关居民轮班", &next);
+    let cleared = blueprint::append::resolve(
+        &clear,
+        r#"{"remove":true}"#,
+        ReceiptSchema::Guide(guide_edit::Mode::ClearShifts),
+    )
+    .unwrap();
+    assert!(
+        cleared.parameters.guides.as_ref().unwrap()[0]
+            .shifts
+            .is_empty()
+    );
+    assert_eq!(
+        cleared.parameters.guides.as_ref().unwrap()[0].speaker,
+        "林舟"
+    );
+}
+
+#[test]
+fn changing_shifts_preserves_identity_and_private_memory_after_travel() {
+    let mut raw = source();
+    let lead = &mut raw["parameters"]["guides"][0];
+    lead["life"]["residents"] = json!(2);
+    lead["shifts"] = json!([cast_member("小敏")]);
+    let spec = blueprint::parse_current_chain_fixture(&raw.to_string()).unwrap();
+    let game = spec
+        .game(Uuid::from_u128(981), Uuid::from_u128(982))
+        .unwrap();
+    let mut s = game.clone().start(Uuid::from_u128(983)).unwrap();
+    assert_eq!(s.census(0), Some((2, 0, 0)));
+    assert_eq!(person(&s), "林舟");
+    send(&mut s, guide::Command::Open);
+    chat(&mut s, "我叫小东。", "明白。");
+    send(&mut s, guide::Command::Ask(0));
+    send(&mut s, guide::Command::Accept);
+    send(&mut s, guide::Command::Leave);
+    tick(&mut s, 300);
+    assert_eq!(person(&s), "小敏");
+    send(&mut s, guide::Command::Open);
+    assert!(
+        !s.resident_prompt("我叫什么名字？")
+            .unwrap()
+            .contains("小东")
+    );
+    assert!(
+        !s.resident_prompt("我叫什么名字？")
+            .unwrap()
+            .contains("来访")
+    );
+    chat(&mut s, "我喜欢喝红茶。", "好的。");
+    send(&mut s, guide::Command::Decline);
+    let ledger = state(&s).social.as_ref().unwrap();
+    assert_eq!(ledger.status(0), Some(social::Status::Active));
+    assert_eq!(ledger.status(32), Some(social::Status::Declined));
+    assert!(ledger.links.bond(0, 32) > 0);
+    assert_eq!(ledger.memory(32).len(), 1);
+    assert_eq!(ledger.memory(0).len(), 1);
+    send(&mut s, guide::Command::Leave);
+    tick(&mut s, 900);
+    assert_eq!(person(&s), "小岚");
+    assert_eq!(s.census(0), Some((1, 1, 1)));
+    assert_eq!(s.census(1), Some((2, 2, 0)));
+    tick(&mut s, 900);
+    assert_eq!(person(&s), "小敏");
+    let mut s = reopen(&game, &s);
+    send(&mut s, guide::Command::Open);
+    let text = s.resident_prompt("我喜欢喝什么？").unwrap();
+    assert!(text.contains("红茶"));
+    assert!(!text.contains("小东"));
+}
+
+#[test]
+fn cast_limits_count_real_individuals_and_keep_legacy_encoding() {
+    let mut raw = source();
+    let old = blueprint::parse_current_chain_fixture(&raw.to_string()).unwrap();
+    assert!(!serde_json::to_string(&old).unwrap().contains("shifts"));
+    let level = raw["chapters"][0].clone();
+    raw["chapters"] = json!(vec![level; 8]);
+    let mut lead = raw["parameters"]["guides"][0].clone();
+    lead["life"]["residents"] = json!(8);
+    lead["shifts"] = json!(
+        (1..=7)
+            .map(|i| cast_member(&format!("居民{i}")))
+            .collect::<Vec<_>>()
+    );
+    let mut rows = Vec::new();
+    for chapter in 1..=8 {
+        lead["chapter"] = json!(chapter);
+        rows.push(lead.clone());
+    }
+    raw["parameters"]["guides"] = json!(rows);
+    let spec = blueprint::parse_current_chain_fixture(&raw.to_string()).unwrap();
+    assert_eq!(
+        spec.parameters
+            .guides
+            .unwrap()
+            .iter()
+            .flat_map(|g| g.members())
+            .count(),
+        64
+    );
+    lead["chapter"] = json!(9);
+    lead.as_object_mut().unwrap().remove("shifts");
+    raw["parameters"]["guides"]
+        .as_array_mut()
+        .unwrap()
+        .push(lead);
+    assert!(blueprint::parse_current_chain_fixture(&raw.to_string()).is_err());
+}
+
+#[test]
+fn full_local_roster_keeps_eight_contacts_topics_and_tasks_across_resume() {
+    let mut raw = source();
+    let rows = raw["parameters"]["guides"].as_array_mut().unwrap();
+    rows.truncate(1);
+    rows[0]["life"]["residents"] = json!(8);
+    rows[0]["shifts"] = json!(
+        (1..=7)
+            .map(|i| cast_member(&format!("居民{i}")))
+            .collect::<Vec<_>>()
+    );
+    let spec = blueprint::parse_current_chain_fixture(&raw.to_string()).unwrap();
+    let game = spec
+        .game(Uuid::from_u128(991), Uuid::from_u128(992))
+        .unwrap();
+    let mut s = game.clone().start(Uuid::from_u128(993)).unwrap();
+    for i in 0..8u16 {
+        if i != 0 {
+            tick(&mut s, 300);
+        }
+        assert_eq!(s.census(0), Some((8, 0, 0)));
+        let (g, _, near) = s.local_guide().unwrap();
+        assert!(near);
+        assert_eq!(g.chapter, 1 + i * guide::REGION_COUNT);
+        send(&mut s, guide::Command::Open);
+        send(&mut s, guide::Command::Ask(0));
+        chat(&mut s, &format!("我是旅人{i}。"), "你好。");
+        send(
+            &mut s,
+            if i % 2 == 0 {
+                guide::Command::Accept
+            } else {
+                guide::Command::Decline
+            },
+        );
+        send(&mut s, guide::Command::Leave);
+    }
+    let saved = reopen(&game, &s);
+    let st = state(&saved);
+    let social = st.social.as_ref().unwrap();
+    assert_eq!(st.guide_read.len(), 8);
+    for i in 0..8u16 {
+        let key = i * guide::REGION_COUNT;
+        assert_eq!(st.guide_read.get(&key), Some(&1));
+        assert_eq!(social.memory(key).len(), 1);
+        assert_eq!(social.memory(key)[0].0, format!("我是旅人{i}。"));
+        assert_eq!(
+            social.status(key),
+            Some(if i % 2 == 0 {
+                social::Status::Active
+            } else {
+                social::Status::Declined
+            })
+        );
+    }
+    assert!(social.links.bond(0, 7 * guide::REGION_COUNT) > 0);
+}

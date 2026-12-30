@@ -7,11 +7,15 @@ pub(crate) struct Community {
     pub tick: u32,
     #[serde(skip)]
     schedule: Arc<Population>,
+    // 值由固定版本的关卡名单恢复，帧中只保存时钟，旧存档的序列化形式不变。
+    #[serde(skip)]
+    shifts: [u8; 32],
 }
 pub(super) fn enabled(r: &story::Rules) -> bool {
     r.guides
         .iter()
         .flatten()
+        .flat_map(|g| g.members())
         .filter(|g| g.life.is_some())
         .nth(1)
         .is_some()
@@ -31,28 +35,40 @@ impl Community {
             .iter()
             .filter_map(|g| g.life.as_ref().map(|l| l.residents))
             .max()?;
+        let mut shifts = [1u8; 32];
+        for g in rows {
+            *shifts.get_mut(usize::from(g.chapter.checked_sub(1)?))? = (1 + g.shifts.len()) as u8;
+        }
         let seed = rows
             .iter()
             .flat_map(|g| g.speaker.bytes())
             .fold(0u64, |x, b| x.wrapping_mul(257) + u64::from(b));
         Some(Self {
             tick: 0,
+            shifts,
             schedule: Arc::new(Population::new(&regions, size, seed)?),
         })
     }
 }
 impl story::State {
-    // 本作品中每一常驻区最多一位具名居民。常驻幕号在同一快照内稳定，当前幕只作物理位置。
+    // 编辑器与运行时共用的交谈身份：低五位是常驻幕号，高位是班次。
+    // 分班以每 300 步轮换，跨区时整个班组随零号槽移动。首日及后续日期
+    // 向前错开一班，保证固定出访时段不会只有同一组居民能被看见。
     pub(crate) fn actor_home(&self) -> u16 {
-        self.community
-            .as_ref()
-            .and_then(|w| {
-                w.schedule
-                    .present(self.scene, w.tick.into(), 0, 1)
-                    .first()
-                    .map(|v| v.home)
-            })
-            .unwrap_or(self.scene)
+        let Some(w) = &self.community else {
+            return self.scene;
+        };
+        let Some(visitor) = w
+            .schedule
+            .present(self.scene, w.tick.into(), 0, 1)
+            .first()
+            .copied()
+        else {
+            return self.scene;
+        };
+        let n = u32::from(w.shifts[usize::from(visitor.home)]);
+        let slot = ((w.tick % 2400) / 300 + w.tick / 2400) % n;
+        visitor.home + slot as u16 * super::guide::REGION_COUNT
     }
     pub(crate) fn resident_tick(&self, local: u32) -> u32 {
         self.community.as_ref().map_or(local, |v| v.tick)
@@ -83,7 +99,8 @@ impl super::Session {
         let mut sizes = [0u16; 32];
         for g in rows {
             if let Some(l) = &g.life {
-                sizes[usize::from(g.chapter - 1)] = l.residents;
+                // 向导和同班居民已计入总人口，只有剩余槽位是普通路人。
+                sizes[usize::from(g.chapter - 1)] = l.residents - g.shifts.len() as u16;
             }
         }
         let visitors = w.schedule.present(home, w.tick.into(), 0, 1024);
@@ -93,9 +110,14 @@ impl super::Session {
             .iter()
             .filter(|v| v.slot < sizes[usize::from(v.home)])
         {
-            count += 1;
+            let weight = if v.slot == 0 {
+                usize::from(w.shifts[usize::from(v.home)])
+            } else {
+                1
+            };
+            count += weight;
             if v.home != home {
-                guests += 1
+                guests += weight;
             }
         }
         Some((

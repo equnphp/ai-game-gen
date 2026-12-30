@@ -1,6 +1,6 @@
 //! 以 16 米地块为几何缓存单元，跨区时只生成进入可见圈的地块。
 use super::super::{
-    math::{Mat4, Quat},
+    math::{Mat4, Quat, Ray},
     mesh::Mesh,
     scene::{DrawObject, Scene, Shape},
     skinning::{Influence, SkinInstance},
@@ -8,6 +8,7 @@ use super::super::{
 use super::{
     data::{Spec, View},
     sim::{self, Cell, Point, SIDE, Sim},
+    stream::{self, Grid, Page, Stream},
     terrain,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -80,7 +81,13 @@ fn walker_body() -> DrawObject {
         pickable: false,
     }
 }
-fn tile(w: &Spec, (cx, cz): Cell) -> Vec<DrawObject> {
+#[cfg(test)]
+fn tile(w: &Spec, k: Cell) -> Vec<DrawObject> {
+    Page::generate(w, k).objects
+}
+
+// 3D 和等距地表使用已加载的边界顶点、法线与碰撞轮廓，不逐三角重复求噪声。
+pub(super) fn batches(w: &Spec, (cx, cz): Cell, grid: &Grid) -> Vec<DrawObject> {
     let mut parts: [Mesh; 11] = std::array::from_fn(|_| Mesh::default());
     let r = w.bound();
     let trunk = Mesh::box_mesh([1.; 3]);
@@ -91,7 +98,8 @@ fn tile(w: &Spec, (cx, cz): Cell) -> Vec<DrawObject> {
                 continue;
             }
             let (a, b) = (x as f32, z as f32);
-            let h = terrain::height(w.seed, a, b);
+            let sample = grid.at((x, z));
+            let h = sample.h;
             let [n, t, q] = terrain::scatter(w.seed, x, z, 1);
             if x < r && z < r {
                 let band = if h < 2.3 {
@@ -106,8 +114,9 @@ fn tile(w: &Spec, (cx, cz): Cell) -> Vec<DrawObject> {
                 let ground = &mut parts[band];
                 let base = ground.positions.len() as u32;
                 for (i, j) in [(a, b), (a + 1., b), (a, b + 1.), (a + 1., b + 1.)] {
-                    ground.positions.push([i, terrain::height(w.seed, i, j), j]);
-                    ground.normals.push(terrain::normal(w.seed, i, j));
+                    let vertex = grid.at((i as i32, j as i32));
+                    ground.positions.push([i, vertex.h, j]);
+                    ground.normals.push(vertex.normal);
                 }
                 ground
                     .indices
@@ -146,7 +155,7 @@ fn tile(w: &Spec, (cx, cz): Cell) -> Vec<DrawObject> {
                         &trs([a, h, b + b.signum() * 0.15], 0., [1., 0.32, 0.30]),
                     );
                 }
-            } else if let Some(shape) = super::footprint::at(w, (x, z)) {
+            } else if let Some(shape) = sample.shape {
                 // 把底部投影收进对应地块，沿实际三角地面采样，避免跨斜坡悬空。
                 let shadow = &mut parts[9];
                 let offset = shadow.positions.len() as u32;
@@ -211,35 +220,171 @@ fn tile(w: &Spec, (cx, cz): Cell) -> Vec<DrawObject> {
 }
 #[derive(Default)]
 pub struct Landscape {
-    tiles: BTreeMap<Cell, Vec<DrawObject>>,
+    tiles: BTreeMap<Cell, Page>,
+    source: Option<Spec>,
+    stream: Option<Stream>,
+    suspended: bool,
     pub scene: Scene,
     pub key: u64,
     center: Option<Cell>,
     goals: Vec<(usize, usize)>,
+    peer_start: Option<usize>,
     pub loaded: usize,
 }
 impl Landscape {
-    fn load(&mut self, game: &Sim, center: Cell) {
-        let (a, b) = center;
-        let w = &game.spec;
+    pub fn streaming(w: &Spec, root: &std::path::Path) -> Self {
+        Self {
+            source: Some(w.clone()),
+            stream: Stream::new(w, root),
+            ..Self::default()
+        }
+    }
+
+    pub fn ground(&self, spec: &Spec, c: Cell) -> stream::Ground {
+        // 特别宽的平板窗口可能超出 5×5 驻留圈；边缘也不能把未加载网格视作空地。
+        let k = (c.0.div_euclid(SIDE), c.1.div_euclid(SIDE));
         self.tiles
-            .retain(|&(x, z), _| (x - a).abs() <= 2 && (z - b).abs() <= 2);
-        for x in a - 2..=a + 2 {
-            for z in b - 2..=b + 2 {
-                if x * SIDE > w.bound()
-                    || z * SIDE > w.bound()
-                    || (x + 1) * SIDE <= -w.bound()
-                    || (z + 1) * SIDE <= -w.bound()
-                {
-                    continue;
+            .get(&k)
+            .map_or_else(|| stream::Ground::sample(spec, c), |p| p.grid.at(c))
+    }
+
+    // 只对屏幕上实际驻留的地面做首交点测试。射线穿出加载圈后不凭噪声猜测落点。
+    // 用地块包围区间剔除无关网格，命中时直接读取与绘制一致的四角高度和对角线。
+    pub fn hit_ground(&self, ray: &Ray) -> Option<Point> {
+        let w = self.source.as_ref()?;
+        if w.view == View::Flat {
+            return None;
+        }
+        let r = w.bound();
+        let [ox, oy, oz] = ray.origin.map(f64::from);
+        let [dx, dy, dz] = ray.dir.map(f64::from);
+        let mut best = f64::INFINITY;
+        let mut hit = None;
+        for (&(cx, cz), page) in &self.tiles {
+            let x0 = (cx * SIDE).max(-r);
+            let x1 = ((cx + 1) * SIDE).min(r);
+            let z0 = (cz * SIDE).max(-r);
+            let z1 = ((cz + 1) * SIDE).min(r);
+            let mut start = 0.0_f64;
+            let mut end = best;
+            for (o, d, lo, hi) in [(ox, dx, x0, x1), (oz, dz, z0, z1)] {
+                let (a, b) = (lo as f64, hi as f64);
+                if d == 0. {
+                    if !(a..=b).contains(&o) {
+                        end = -1.;
+                    }
+                } else {
+                    let (t0, t1) = ((a - o) / d, (b - o) / d);
+                    start = start.max(t0.min(t1));
+                    end = end.min(t0.max(t1));
                 }
-                self.tiles.entry((x, z)).or_insert_with(|| {
-                    self.loaded += 1;
-                    tile(w, (x, z))
-                });
+            }
+            if start > end {
+                continue;
+            }
+            let h = |x, z| f64::from(page.grid.at((x, z)).h);
+            for x in x0..x1 {
+                for z in z0..z1 {
+                    let (a, b, c, d) = (h(x, z), h(x + 1, z), h(x, z + 1), h(x + 1, z + 1));
+                    let (u, v) = (ox - x as f64, oz - z as f64);
+                    // 每个面都满足 y = base + sx*u + sz*v。只命中朝向相机的一侧。
+                    for (base, sx, sz, upper) in
+                        [(a, b - a, c - a, false), (b + c - d, d - c, d - b, true)]
+                    {
+                        let denom = dy - sx * dx - sz * dz;
+                        if denom >= 0. {
+                            continue;
+                        }
+                        let t = (base + sx * u + sz * v - oy) / denom;
+                        if !(start..=end).contains(&t) || t >= best {
+                            continue;
+                        }
+                        let (p, q) = (u + t * dx, v + t * dz);
+                        if !(0.0..=1.0).contains(&p)
+                            || !(0.0..=1.0).contains(&q)
+                            || (upper && p + q < 1.)
+                            || (!upper && p + q > 1.)
+                        {
+                            continue;
+                        }
+                        best = t;
+                        hit = Some([(ox + t * dx) as f32, (oz + t * dz) as f32]);
+                    }
+                }
             }
         }
+        hit
+    }
+
+    pub fn set_suspended(&mut self, value: bool) {
+        if value
+            && !self.suspended
+            && let Some(loader) = &mut self.stream
+        {
+            loader.suspend();
+        }
+        self.suspended = value;
+    }
+
+    pub fn prepare(&mut self, game: &Sim) {
+        let w = &game.spec;
+        if self.source.as_ref() != Some(w) {
+            // 更换配方时断开旧通道，不能从上一次试玩接收迟到的地块。
+            *self = Self {
+                source: Some(w.clone()),
+                ..Default::default()
+            };
+        }
+        let center = sim::chunk(game.state.pos);
+        if !self.suspended
+            && let Some(loader) = &mut self.stream
+        {
+            loader.poll();
+        }
+        let mut retired = Vec::new();
+        if self.center != Some(center) {
+            let (a, b) = center;
+            // 先构成整个待激活窗口。预取没赶上或后台资源耗尽时同步补齐缺块，
+            // 不提交空白区域，不在异步回调里写入玩家、碰撞或收集状态。
+            let mut window = BTreeMap::new();
+            for x in a - 2..=a + 2 {
+                for z in b - 2..=b + 2 {
+                    let k = (x, z);
+                    if !stream::inside(w, k) {
+                        continue;
+                    }
+                    let page = match self.tiles.remove(&k) {
+                        Some(active) => active,
+                        None => {
+                            self.loaded += 1;
+                            self.stream
+                                .as_mut()
+                                .and_then(|s| s.take(k))
+                                .unwrap_or_else(|| Page::generate(w, k))
+                        }
+                    };
+                    window.insert(k, page);
+                }
+            }
+            if self.stream.is_some() {
+                // 只转交基础网格给后台，淘汰的实例及绘制网格不进入文件。
+                retired.extend(self.tiles.iter().map(|(&k, p)| (k, Arc::clone(&p.grid))));
+            }
+            self.tiles = window;
+            self.center = Some(center);
+            if w.view != View::Flat {
+                self.rebuild(game);
+            }
+        }
+        if !self.suspended
+            && let Some(loader) = &mut self.stream
+        {
+            loader.request(w, game.state.pos, &game.route, retired);
+        }
+    }
+    fn rebuild(&mut self, game: &Sim) {
         self.scene = Scene::default();
+        self.peer_start=None;
         self.scene.presentation.exploration = true;
         let mut gem = Mesh::cone(6);
         gem.append(&Mesh::cone(6), &Mat4::scaling([1., -1., 1.]));
@@ -269,7 +414,7 @@ impl Landscape {
             [0.21, 0.50, 0.56],
         ));
         for items in self.tiles.values() {
-            self.scene.objects.extend(items.iter().cloned())
+            self.scene.objects.extend(items.objects.iter().cloned())
         }
         self.goals.clear();
         for (i, &c) in game.goals.iter().enumerate() {
@@ -283,7 +428,6 @@ impl Landscape {
                 .push(object(gem.clone(), [1., 0.74, 0.12]));
             self.scene.presentation.materials.insert(slot, 4.);
         }
-        self.center = Some(center);
         self.key = uuid::Uuid::new_v4().as_u128() as u64;
     }
     pub fn visible_goals<'a>(&'a self, g: &'a Sim) -> impl Iterator<Item = (Cell, V)> + 'a {
@@ -298,18 +442,11 @@ impl Landscape {
             Some((c, p))
         })
     }
-    pub fn pose(&mut self, g: &Sim) {
-        let center = sim::chunk(g.state.pos);
-        if self.center != Some(center) {
-            self.load(g, center)
-        }
-        let [x, z] = g.state.pos;
-        let base = trs([x, y(&g.spec, x, z), z], g.state.heading, [1.; 3]);
-        let items = &mut self.scene.objects;
+    fn pose_body(items:&mut [DrawObject],base:Mat4,steps:u64,moving:bool){
         if let Shape::Skinned { skin } = &mut items[0].shape
             && let Ok(matrices) = crate::asset3d::skin::walker_palette(
-                g.steps as f32 * 0.04,
-                if g.moving { 1. } else { 0. },
+                steps as f32 * 0.04,
+                if moving { 1. } else { 0. },
             )
         {
             skin.update(|j| Mat4(matrices[j]));
@@ -327,6 +464,37 @@ impl Landscape {
         {
             items[4 + i].world = base * Mat4::translation(off);
         }
+    }
+    pub(super) fn pose_peers(&mut self,g:&Sim,peers:&[super::team::Member]){
+        if g.spec.view==View::Flat {return;}
+        let objects=&mut self.scene.objects;
+        let first=*self.peer_start.get_or_insert(objects.len());
+        // 队友槽只在换区或人数变化时生成，共享绑定与静态装备。每人持有独立姿态。
+        if objects.len()!=first+peers.len()*7 {
+            objects.truncate(first);
+            for _ in peers {objects.extend_from_within(..7);}
+            self.key=uuid::Uuid::new_v4().as_u128() as u64;
+        }
+        for (body,p) in objects[first..].chunks_exact_mut(7).zip(peers){
+            let [x,z]=p.pos;
+            let visible=self.tiles.contains_key(&sim::chunk(p.pos)) && sim::distance(g.state.pos,p.pos)<=31.;
+            let h=if visible{y(&g.spec,x,z)}else{-100.};
+            let base=trs([x,h,z],p.heading,[1.;3]);
+            let color=if p.online{[0.1,0.76,0.66]}else{[0.44,0.51,0.55]};
+            body[0].color=color;
+            body[4].color=color;
+            Self::pose_body(body,base,g.state.tick,p.online&&p.moving);
+        }
+    }
+    pub fn pose(&mut self, g: &Sim) {
+        self.prepare(g);
+        if g.spec.view == View::Flat {
+            return;
+        }
+        let [x, z] = g.state.pos;
+        let base = trs([x, y(&g.spec, x, z), z], g.state.heading, [1.; 3]);
+        let items = &mut self.scene.objects;
+        Self::pose_body(&mut items[..7],base,g.steps,g.moving);
         self.scene.presentation.lights.clear();
         for &(i, slot) in &self.goals {
             let [a, b] = sim::point(g.goals[i]);
@@ -410,6 +578,151 @@ mod tests {
         assert_eq!(s.loaded, 35);
         assert!(s.tiles.contains_key(&(0, 0)));
     }
+
+    #[test]
+    fn all_views_drop_far_chunks_and_restore_exact_footprints_and_pickups() {
+        for view in [View::Flat, View::Iso, View::Third] {
+            let mut spec = super::super::data::fixture();
+            spec.view = view;
+            spec.radius = 512;
+            let mut game = Sim::new(spec, Default::default()).unwrap();
+            let mut land = Landscape::default();
+            land.prepare(&game);
+            assert_eq!(land.tiles.len(), 25);
+            let first = land.tiles.get(&(0, 0)).unwrap();
+            let old = Arc::downgrade(&first.grid);
+            let mesh = first.objects.first().map(|item| {
+                let Shape::Shared { mesh, .. } = &item.shape else {
+                    panic!()
+                };
+                Arc::downgrade(mesh)
+            });
+            let before = land.ground(&game.spec, (-2, 3));
+            game.state.collected.insert(0);
+            game.state.pos = [-495., 495.];
+            land.prepare(&game);
+            assert!(old.upgrade().is_none());
+            assert!(mesh.is_none_or(|m| m.upgrade().is_none()));
+            assert!(!land.tiles.contains_key(&(0, 0)));
+            assert!(land.tiles.len() <= 25);
+            game.state.pos = [0., 0.];
+            land.pose(&game);
+            assert_eq!(land.ground(&game.spec, (-2, 3)), before);
+            assert!(game.state.collected.contains(&0));
+            assert!(!land.visible_goals(&game).any(|(c, _)| c == game.goals[0]));
+            for x in -17..=17 {
+                for z in -17..=17 {
+                    let cell = (x, z);
+                    let g = land.ground(&game.spec, cell);
+                    assert_eq!(g.shape, super::super::footprint::at(&game.spec, cell));
+                    assert_eq!(g.shape.is_some(), game.blocked(sim::point(cell)));
+                    assert_eq!(g.h, terrain::height(game.spec.seed, x as f32, z as f32));
+                }
+            }
+            let prior = land.ground(&game.spec, (5, 5));
+            game.spec.seed += 1;
+            land.prepare(&game);
+            assert_ne!(land.ground(&game.spec, (5, 5)), prior);
+        }
+    }
+    #[test]
+    fn ground_pick_uses_only_current_mesh_on_either_side_of_a_seam() {
+        for view in [View::Third, View::Iso] {
+            let mut spec = super::super::data::fixture();
+            spec.radius = 512;
+            spec.view = view;
+            let mut g = Sim::new(spec, Default::default()).unwrap();
+            let mut land = Landscape::default();
+            let down = |x, z| Ray::between([x, 12., z], [x, -1., z]).unwrap();
+            assert_eq!(land.hit_ground(&down(0., 0.)), None);
+            land.prepare(&g);
+            for [x, z] in [[-16., 0.], [-15.875, 0.125], [-15.125, 0.75], [48., 1.]] {
+                assert_eq!(land.hit_ground(&down(x, z)), Some([x, z]));
+            }
+            assert_eq!(land.hit_ground(&down(48.125, 1.)), None);
+            assert_eq!(
+                land.hit_ground(&Ray::between([0., 10., 0.], [1., 11., 0.]).unwrap()),
+                None
+            );
+            g.state.pos = [64., 1.];
+            land.prepare(&g);
+            assert_eq!(land.hit_ground(&down(48.125, 1.)), Some([48.125, 1.]));
+            assert_eq!(land.hit_ground(&down(0., 0.)), None);
+        }
+    }
+
+    #[test]
+    fn maximum_route_keeps_active_contacts_and_reopens_on_all_views() {
+        let mut expected = None;
+        for view in [View::Flat, View::Iso, View::Third] {
+            let mut spec = super::super::data::fixture();
+            spec.view = view;
+            spec.radius = 512;
+            let mut game = Sim::new(
+                spec,
+                sim::State {
+                    pos: [-511., -511.],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(game.plan((511, 511)));
+            let mut land = Landscape::streaming(&game.spec, &std::env::temp_dir());
+            land.prepare(&game);
+            let mut crossed = 0;
+            for _ in 0..24000 {
+                game.step([0.; 2]);
+                let center = sim::chunk(game.state.pos);
+                if land.center != Some(center) {
+                    // 下一个固定步的脚印区域已在旧活动圈内。
+                    assert!(land.tiles.contains_key(&center));
+                    land.prepare(&game);
+                    crossed += 1;
+                    assert!(land.tiles.len() <= 25);
+                    assert!(!game.blocked(game.state.pos));
+                    let c = sim::cell(game.state.pos);
+                    assert_eq!(
+                        land.ground(&game.spec, c).shape,
+                        super::super::footprint::at(&game.spec, c)
+                    );
+                    if crossed == 20 {
+                        land.set_suspended(true);
+                        land.prepare(&game);
+                        land.set_suspended(false);
+                        land.prepare(&game);
+                    }
+                }
+                if game.route.is_empty() {
+                    break;
+                }
+            }
+            assert!(crossed >= 63);
+            assert_eq!(game.state.pos, [511., 511.]);
+            assert_eq!(expected.get_or_insert(game.state.clone()), &game.state);
+            // 用真实双槽存档入口重开，缓存文件和路点都不应成为读取旧状态的前提。
+            use super::super::progress::Slot;
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::create_dir(&root).unwrap();
+            let (mut slot, _) = Slot::open(&root, "crossing", game.spec.clone()).unwrap();
+            slot.save(&game).unwrap();
+            let (_, reopened) = Slot::open(&root, "crossing", game.spec.clone()).unwrap();
+            assert_eq!(reopened.state, game.state);
+            assert!(reopened.route.is_empty());
+            for entry in std::fs::read_dir(&root).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            std::fs::remove_dir(root).unwrap();
+            let mut clean = Landscape::default();
+            clean.prepare(&reopened);
+            assert_eq!(
+                clean.ground(&game.spec, (512, 512)),
+                land.ground(&game.spec, (512, 512))
+            );
+            assert!(clean.tiles.contains_key(&(32, 32)));
+            assert!(!clean.tiles.contains_key(&(33, 32)));
+        }
+    }
+
     #[test]
     fn walk_uses_one_binding_and_matches_full_cpu_deformation() {
         let mut g = Sim::new(super::super::data::fixture(), Default::default()).unwrap();

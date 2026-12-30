@@ -3,7 +3,7 @@ use super::{
     BAD, ReceiptSchema, Result, Spec,
     append::{MARK, PRIOR},
 };
-use crate::gameplay::guide::Guide;
+use crate::gameplay::guide::{Guide, MAX_CAST, MAX_SHIFTS, REGION_COUNT, Shift};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -11,20 +11,42 @@ use sha2::{Digest, Sha256};
 pub(crate) enum Mode {
     SetOne,
     RemoveOne,
+    AddShifts,
+    SetShifts,
+    ClearShifts,
 }
 
 // 只从确认的命令标题取关号，正文和模型回执不能替换编辑目标。
 fn scope(text: &str) -> Option<(Mode, u16)> {
     let (cmd, _) = text.split_once(['：', ':'])?;
-    let (mode, tail) = if let Some(tail) = cmd
+    let (mode, number) = if let Some(tail) = cmd.strip_suffix("居民轮班") {
+        if let Some(n) = tail
+            .strip_prefix("追加第")
+            .or_else(|| tail.strip_prefix("新增第"))
+        {
+            (Mode::AddShifts, n.strip_suffix('关')?)
+        } else if let Some(n) = tail
+            .strip_prefix("设置第")
+            .or_else(|| tail.strip_prefix("调整第"))
+        {
+            (Mode::SetShifts, n.strip_suffix('关')?)
+        } else {
+            (
+                Mode::ClearShifts,
+                tail.strip_prefix("移除第")?.strip_suffix('关')?,
+            )
+        }
+    } else if let Some(tail) = cmd
         .strip_prefix("设置第")
         .or_else(|| cmd.strip_prefix("调整第"))
     {
-        (Mode::SetOne, tail)
+        (Mode::SetOne, tail.strip_suffix("关场景向导")?)
     } else {
-        (Mode::RemoveOne, cmd.strip_prefix("移除第")?)
+        (
+            Mode::RemoveOne,
+            cmd.strip_prefix("移除第")?.strip_suffix("关场景向导")?,
+        )
     };
-    let number = tail.strip_suffix("关场景向导")?;
     let chapter = number
         .parse::<u16>()
         .ok()
@@ -59,6 +81,13 @@ pub(crate) fn mode(text: &str) -> Option<Mode> {
 
 pub(crate) fn instructions(mode: Mode) -> &'static str {
     match mode {
+        Mode::AddShifts => {
+            r#"只追加指定关的换班居民。只返回一行JSON，如{"shifts":[{"speaker":"小帆","greeting":"早安","topics":[{"label":"问路","reply":"沿河走。"}],"life":{"faction":"守桥队","rival":"商会","job":"医师","pace":20}}]}。只列新角色，不返回主向导、已有班次和关号。每关最多7个换班居民，名字不重复；阵营与对手沿用同盟配置，职业、名字和话题各1至8字，话题1至2个，问候和回答各1至40字，步速整数10到60。"#
+        }
+        Mode::SetShifts => {
+            r#"只重设指定关的全部换班居民，不包含主向导。只返回一行JSON，如{"shifts":[{"speaker":"小帆","greeting":"早安","topics":[{"label":"问路","reply":"沿河走。"}],"life":{"faction":"守桥队","rival":"商会","job":"医师","pace":20}}]}。1至7人，名字不重复；阵营与对手沿用同盟配置，职业、名字和话题各1至8字，话题1至2个，问候和回答各1至40字，步速整数10到60。禁止返回关号和主向导。"#
+        }
+        Mode::ClearShifts => r#"只清空指定关的换班居民，保留主向导。严格返回{"remove":true}。"#,
         Mode::SetOne => {
             r#"只编辑用户指定的一关，严格返回一行紧凑JSON，例如{"guides":[{"chapter":1,"speaker":"林舟","greeting":"前方有路。","topics":[{"label":"问路","reply":"向右前进。"}]}]}。guides必须恰好一条，chapter必须等于指定作者关号；speaker和label各1至8字，greeting和reply各1至40字，topics为1或2个不同名称的话题。不改关卡、任务、出口或其他向导。"#
         }
@@ -76,9 +105,15 @@ pub(crate) fn schema(mode: Mode) -> String {
 }
 
 pub(super) fn identify(hash: &str) -> Option<Mode> {
-    [Mode::SetOne, Mode::RemoveOne]
-        .into_iter()
-        .find(|m| hash == schema(*m))
+    [
+        Mode::SetOne,
+        Mode::RemoveOne,
+        Mode::AddShifts,
+        Mode::SetShifts,
+        Mode::ClearShifts,
+    ]
+    .into_iter()
+    .find(|m| hash == schema(*m))
 }
 
 fn base(text: &str, expected: Mode) -> Result<Spec> {
@@ -101,11 +136,19 @@ fn base(text: &str, expected: Mode) -> Result<Spec> {
         return Err(BAD);
     }
     let rows = spec.parameters.guides.as_deref().unwrap_or_default();
-    let present = rows.iter().any(|row| row.chapter == chapter);
+    let primary = rows.iter().find(|row| row.chapter == chapter);
+    let present = primary.is_some();
+    let cast: usize = rows.iter().map(|g| 1 + g.shifts.len()).sum();
     let allowed = match expected {
-        Mode::RemoveOne => present,
+        // 主向导的旧命令不能连带删除其他居民。
+        Mode::RemoveOne => primary.is_some_and(|g| g.shifts.is_empty()),
         Mode::SetOne if request.starts_with("调整第") => present,
-        Mode::SetOne => present || rows.len() < 8,
+        Mode::SetOne => present || (rows.len() < usize::from(REGION_COUNT) && cast < MAX_CAST),
+        Mode::ClearShifts => primary.is_some_and(|g| !g.shifts.is_empty()),
+        Mode::SetShifts => primary.is_some_and(|g| g.life.is_some()),
+        Mode::AddShifts => primary.is_some_and(|g| {
+            g.life.is_some() && g.shifts.len() + 1 < MAX_SHIFTS && cast < MAX_CAST
+        }),
     };
     if !allowed {
         return Err(BAD);
@@ -123,6 +166,11 @@ struct Reply {
     guides: Vec<Guide>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Roster {
+    shifts: Vec<Shift>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Removal {
@@ -147,6 +195,48 @@ pub(super) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
     )
     .ok_or(BAD)?;
     match mode {
+        Mode::SetShifts | Mode::AddShifts | Mode::ClearShifts => {
+            // 模型不提供关号、身份或人口预算。只触碰用户明确选中的一关轮班表。
+            let lead = spec
+                .parameters
+                .guides
+                .as_mut()
+                .ok_or(BAD)?
+                .iter_mut()
+                .find(|g| g.chapter == chapter)
+                .ok_or(BAD)?;
+            let mut shifts = Vec::new();
+            if mode == Mode::ClearShifts {
+                if !serde_json::from_str::<Removal>(answer)
+                    .map_err(|_| BAD)?
+                    .remove
+                {
+                    return Err(BAD);
+                }
+            } else {
+                let list = serde_json::from_str::<Roster>(answer)
+                    .map_err(|_| BAD)?
+                    .shifts;
+                if list.is_empty() || list.len() >= MAX_SHIFTS {
+                    return Err(BAD);
+                }
+                if mode == Mode::AddShifts {
+                    shifts.clone_from(&lead.shifts);
+                }
+                shifts.extend(list.into_iter().map(Shift::into_guide));
+                if shifts.len() >= MAX_SHIFTS {
+                    return Err(BAD);
+                }
+            }
+            let old = std::mem::replace(&mut lead.shifts, shifts);
+            lead.rebind(chapter);
+            if lead.shifts == old {
+                return Err(BAD);
+            }
+            // 先将现有普通槽位转为具名居民，人口不足时才提高下限。清空名单不会删除普通人口。
+            let life = lead.life.as_mut().ok_or(BAD)?;
+            life.residents = life.residents.max(1 + lead.shifts.len() as u16);
+        }
         Mode::RemoveOne => {
             if !serde_json::from_str::<Removal>(answer)
                 .map_err(|_| BAD)?
@@ -168,13 +258,14 @@ pub(super) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
             }
             let mut row = guides.pop().ok_or(BAD)?;
             // 修改台词不能借机创建、清空或替换阵营。
-            if row.life.is_some() {
+            if row.life.is_some() || !row.shifts.is_empty() {
                 return Err(BAD);
             }
             let mut rows = spec.parameters.guides.clone().unwrap_or_default();
             match rows.binary_search_by_key(&chapter, |item| item.chapter) {
                 Ok(pos) => {
                     row.life = rows[pos].life.clone();
+                    row.shifts.clone_from(&rows[pos].shifts);
                     rows[pos] = row
                 }
                 Err(pos) => rows.insert(pos, row),

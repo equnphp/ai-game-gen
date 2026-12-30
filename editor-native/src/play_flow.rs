@@ -1,5 +1,7 @@
 //! 只编辑当前作品的作者节点。试跑前保留原会话，任何校验失败都不影响原进度。
 use super::*;
+#[path="play_cast.rs"]
+mod cast;
 use gameplay::{
     flow::{Edit, Program},
     flow_copy::tr,
@@ -308,11 +310,25 @@ impl Sheet {
                         "density",
                         tr(i, "residents"),
                         life.residents,
-                        1,
+                        1 + g.shifts.len() as u16,
                         1024,
                         16,
                         &Edit::Density,
                     );
+                    // 名单采用作者关号，关系和当前班次必须用实际起始幕号加班次定位。
+                    let home = panel.starts[id - 1] as u16;
+                    for (k,person) in g.shifts.iter().enumerate() {
+                        let Some(life) = &person.life else { continue };
+                        let key=home+(k as u16+1)*gameplay::guide::REGION_COUNT;
+                        let mut line=format!("{} #{} · {} · {}",tr(i,"daily"),k+2,person.speaker,life.job);
+                        if live && let gameplay::Frame::Story(st) = panel.session.frame() {
+                            if st.actor_home()==key { line.push_str(&format!(" · {}",tr(i,"active"))); }
+                            if let Some(s)=&st.social { line.push_str(&format!(" · {} {:+}",tr(i,"trust"),s.affinity(key))); }
+                        }
+                        timeline::paragraph(u,&line,14.,LINK);
+                        timeline::paragraph(u,&format!("{} ↔ {} · {}",life.faction,life.rival,person.greeting),13.,MUTED);
+                        adjust(u,&format!("pace-{k}"),tr(i,"pace"),life.pace,10,60,1,&|v|Edit::ShiftPace(k,v));
+                    }
                 }
             }
             if let Some(q) = l.parameters.quest() {
@@ -392,11 +408,12 @@ impl Sheet {
                     timeline::paragraph(u, &line, 13., MUTED);
                 }
             }
+            cast::draw(self,u,i,enabled);
             u.add_space(10.);
         });
     }
 }
-fn scroll(
+pub(super) fn scroll(
     ui: &mut Ui,
     a: Rect,
     salt: impl std::hash::Hash + std::fmt::Debug,

@@ -25,11 +25,13 @@ impl story::State {
         if self.complete {
             return None;
         }
-        let guide = r
+        let active = self.actor_home();
+        let primary = r
             .guides
             .as_deref()?
             .iter()
-            .find(|g| g.chapter == self.actor_home() + 1)?;
+            .find(|g| g.home() == active % super::guide::REGION_COUNT)?;
+        let guide = primary.members().find(|g| g.chapter == active + 1)?;
         let (Rules::Platform(p), Frame::Platform(body)) =
             (&r.scenes[self.scene as usize].rules, self.current.as_ref())
         else {

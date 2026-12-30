@@ -78,6 +78,7 @@ mod community;
 mod community_tests;
 mod relations;
 mod recollections;
+mod semantic_index;
 #[cfg(test)]
 mod flow_tests;
 #[cfg(test)]

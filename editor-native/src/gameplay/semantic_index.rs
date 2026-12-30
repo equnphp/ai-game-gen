@@ -1,0 +1,352 @@
+//! 玩家自述的通用事件检索：字符 ngram、少量同义概念与整数逆文档频率的纯文本排序；文本只是数据，不用模型或网络。
+const MAX_CHARS: usize = 120;
+const MAX_DOCS: usize = 96;
+// 常见疑问与虚词：中文按最长匹配丢弃，英文整词丢弃，避免“还记得/我/之前/什么”把所有自述拉成相关。
+const NOISE: &[&str] = &[
+    "记得", "东西", "地方", "事情", "一样", "请问", "告诉", "现在", "多少",
+];
+const NOISE_CHARS: &str = "的了着过得地是不没在有和与跟就都也还更最又再才被把给让使会能可要我你您他她它咱这那哪谁什怎为何么呢吗啊呀吧啦哦哈嘛之乎者或及并且其等对从到向往个些位条只件种次回块双一二三四五六七八九十几上下中后前左右内外边里时候来说讲看做拿用走跑站坐放开关变成以于而所已";
+const NOISE_EN: &[&str] = &[
+    "the",
+    "you",
+    "your",
+    "yours",
+    "she",
+    "her",
+    "hers",
+    "his",
+    "him",
+    "its",
+    "our",
+    "mine",
+    "their",
+    "this",
+    "that",
+    "these",
+    "those",
+    "there",
+    "here",
+    "what",
+    "who",
+    "whom",
+    "whose",
+    "which",
+    "when",
+    "where",
+    "why",
+    "how",
+    "are",
+    "was",
+    "were",
+    "been",
+    "being",
+    "does",
+    "did",
+    "has",
+    "have",
+    "had",
+    "will",
+    "would",
+    "can",
+    "could",
+    "should",
+    "shall",
+    "may",
+    "might",
+    "must",
+    "not",
+    "yes",
+    "and",
+    "but",
+    "for",
+    "from",
+    "into",
+    "with",
+    "about",
+    "out",
+    "off",
+    "over",
+    "under",
+    "down",
+    "all",
+    "any",
+    "one",
+    "two",
+    "six",
+    "ten",
+    "again",
+    "just",
+    "now",
+    "then",
+    "than",
+    "them",
+    "they",
+    "need",
+    "want",
+    "say",
+    "said",
+    "tell",
+    "told",
+    "went",
+    "know",
+    "knew",
+    "think",
+    "thing",
+    "something",
+    "anything",
+    "stuff",
+    "place",
+    "somewhere",
+    "time",
+    "please",
+    "remember",
+];
+// 同义概念组：中文最长匹配，英文去后缀后查表；只收事件动词与伴随关系，不含人名或整句。
+const CONCEPTS: &[&[&str]] = &[
+    &[
+        "丢",
+        "弄丢",
+        "丢失",
+        "遗失",
+        "失去",
+        "不见",
+        "找不到",
+        "los",
+        "lost",
+        "misplac",
+        "miss",
+    ],
+    &[
+        "找", "找到", "找回", "捡到", "发现", "find", "found", "search",
+    ],
+    &[
+        "修", "修好", "修复", "修理", "修补", "fix", "repair", "mend",
+    ],
+    &[
+        "一起", "一同", "陪着", "陪伴", "陪同", "和谁", "跟谁", "同谁", "与谁", "together",
+    ],
+    &[
+        "遇到", "遇见", "碰到", "碰见", "见过", "见面", "meet", "met", "encount",
+    ],
+    &["送", "送给", "给了", "交给", "giv", "gav", "given", "gift"],
+    &["收到", "拿到", "get", "got", "receiv"],
+    &["买", "购买", "buy", "bought", "purchas"],
+    &["吃", "品尝", "eat", "ate"],
+    &["喝", "drink", "drank"],
+    &["玩", "游戏", "play"],
+    &[
+        "喜欢", "喜爱", "爱吃", "爱喝", "偏爱", "lik", "lov", "enjoy",
+    ],
+    &["讨厌", "不喜欢", "不爱", "hat", "dislik"],
+    &[
+        "建造", "建好", "盖好", "造好", "造了", "搭好", "搭了", "build", "built", "mak",
+    ],
+    &["坏了", "弄坏", "摔坏", "打碎", "碎了", "break", "brok"],
+    &[
+        "看见", "看到", "见到", "看过", "see", "seen", "saw", "watch",
+    ],
+    &[
+        "帮", "帮忙", "帮助", "帮过", "援助", "协助", "救助", "help", "assist", "aid",
+    ],
+    &[
+        "害怕",
+        "害怕过",
+        "怕",
+        "恐惧",
+        "畏惧",
+        "惧怕",
+        "恐怕",
+        "afraid",
+        "fear",
+        "scar",
+        "frighten",
+    ],
+    &["答应", "承诺", "约定", "保证", "promis", "agre"],
+    &[
+        "完成",
+        "做完",
+        "做好",
+        "做好了",
+        "finish",
+        "done",
+        "complet",
+    ],
+];
+
+/// 返回相关文档下标：相关度降序，同分新近在前。只接受覆盖查询有效权重一半以上的文档，
+/// 纯疑问或仅单字泛词重合不算命中；每条文本最多处理 120 字、最多取最新 96 条，时间内存有界且逐位确定。
+pub(crate) fn ranked(query: &str, documents: &[&str], limit: usize) -> Vec<usize> {
+    scored(query, documents, limit)
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect()
+}
+
+/// 排序分只在本次已获准语料内可比较，既不是置信概率，也不授予新的访问范围。
+pub(crate) fn scored(query: &str, documents: &[&str], limit: usize) -> Vec<(usize, usize)> {
+    let skip = documents.len().saturating_sub(MAX_DOCS);
+    let q = terms(query);
+    if limit == 0 || q.is_empty() {
+        return Vec::new();
+    }
+    let mut df = vec![0usize; q.len()];
+    // 第一遍只留下每条文档命中的查询词下标并统计文档频率；文档词条用后即弃。
+    let hits: Vec<Vec<usize>> = documents[skip..]
+        .iter()
+        .map(|d| {
+            let t = terms(d);
+            q.iter()
+                .enumerate()
+                .filter(|(_, k)| t.binary_search_by(|(s, _)| s.cmp(&k.0)).is_ok())
+                .map(|(j, _)| {
+                    df[j] += 1;
+                    j
+                })
+                .collect()
+        })
+        .collect();
+    // 逆文档频率取整数：出现在越少文档里的词越重，不依赖浮点库以保持跨平台一致。
+    let weight = |df: usize| 8 * (hits.len() + 1) / (df + 1);
+    let total: usize = (0..q.len())
+        .filter(|&j| df[j] > 0)
+        .map(|j| q[j].1 as usize * weight(df[j]))
+        .sum();
+    let mut ranked: Vec<(usize, usize)> = hits
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| {
+            let got: usize = h.iter().map(|&j| q[j].1 as usize * weight(df[j])).sum();
+            // 匹配权重在查询中使用实际出现过的词。不能凭一个共同的汉字泄露无关旧话题。
+            let strong = h.iter().any(|&j| q[j].1 >= 2);
+            (strong && got * 2 >= total).then_some((got, i + skip))
+        })
+        .collect();
+    ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    ranked.into_iter().take(limit).collect()
+}
+
+/// 切出排序去重后的 (词, 基础权重)：汉字单字 1、双字 2、三字 3，概念与英文词干 3。
+fn terms(text: &str) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    let (mut buf, mut han) = (String::new(), false);
+    for c in text
+        .chars()
+        .take(MAX_CHARS)
+        .flat_map(char::to_lowercase)
+        .chain([' '])
+    {
+        let h = c.is_alphanumeric() && is_han(c);
+        if c.is_alphanumeric() && (buf.is_empty() || h == han) {
+            buf.push(c);
+            han = h;
+            continue;
+        }
+        if han {
+            han_terms(&mut out, &buf)
+        } else {
+            word(&mut out, &buf)
+        }
+        buf.clear();
+        if c.is_alphanumeric() {
+            buf.push(c);
+            han = h
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn word(out: &mut Vec<(String, u32)>, w: &str) {
+    let s = stem(w);
+    if NOISE_EN.contains(&w) || NOISE_EN.contains(&s) {
+        return;
+    }
+    if let Some(id) = CONCEPTS.iter().position(|g| g.contains(&s)) {
+        out.push((format!("#{id}"), 3))
+    } else if s.chars().count() >= 3 {
+        out.push((s.to_owned(), 3))
+    }
+}
+
+fn han_terms(out: &mut Vec<(String, u32)>, run: &str) {
+    let (mut raw, mut rest) = (String::new(), run);
+    while !rest.is_empty() {
+        let Some(c) = rest.chars().next() else { break };
+        match lookup(rest) {
+            // 命中噪声只作分隔；命中概念则把之前的剩余片段切成 ngram，再记一个概念词。
+            Some((n, id)) => {
+                ngrams(out, &std::mem::take(&mut raw));
+                if let Some(id) = id {
+                    out.push((format!("#{id}"), 3));
+                }
+                rest = &rest[n..];
+            }
+            None => {
+                raw.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    ngrams(out, &raw);
+}
+
+fn ngrams(out: &mut Vec<(String, u32)>, seg: &str) {
+    let cs: Vec<char> = seg.chars().collect();
+    for n in 1..=3 {
+        for w in cs.windows(n) {
+            out.push((w.iter().collect(), n as u32));
+        }
+    }
+}
+
+/// 轻量英文词干：去 ing/ed/es/s 与词尾 e；切片只落在 ASCII 后缀边界，不会 panic。
+fn stem(w: &str) -> &str {
+    let w = ["ing", "ed", "es"]
+        .into_iter()
+        .find(|s| w.len() > s.len() + 2 && w.ends_with(s))
+        .map_or(w, |s| &w[..w.len() - s.len()]);
+    let w = if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") {
+        &w[..w.len() - 1]
+    } else {
+        w
+    };
+    if w.len() > 3 && w.ends_with('e') {
+        &w[..w.len() - 1]
+    } else {
+        w
+    }
+}
+
+/// 当前位置最长的噪声或概念表面，返回 (字节长度, 概念组)；仅按前缀比较，无哈希无随机。
+fn lookup(text: &str) -> Option<(usize, Option<u16>)> {
+    let mut best = None;
+    for s in NOISE {
+        if text.starts_with(s) {
+            keep(&mut best, s.len(), None);
+        }
+    }
+    if let Some(c) = text.chars().next()
+        && NOISE_CHARS.contains(c)
+    {
+        keep(&mut best, c.len_utf8(), None);
+    }
+    for (id, g) in CONCEPTS.iter().enumerate() {
+        for &s in *g {
+            if text.starts_with(s) {
+                keep(&mut best, s.len(), Some(id as u16));
+            }
+        }
+    }
+    best
+}
+
+fn keep(best: &mut Option<(usize, Option<u16>)>, n: usize, id: Option<u16>) {
+    if best.is_none_or(|(m, _)| n > m) {
+        *best = Some((n, id));
+    }
+}
+
+fn is_han(c: char) -> bool {
+    matches!(u32::from(c), 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}

@@ -16,8 +16,11 @@ mod field;
 mod resident_panel;
 #[path = "play_flow.rs"]
 mod flow_panel;
+#[cfg(gg_android_fps)]
+#[path="fps_flow.rs"]
+mod fps_flow;
 #[path = "play_online.rs"]
-mod online_panel;
+pub(crate) mod online_panel;
 type Result<T> = std::result::Result<T, &'static str>;
 const STALE: &str = "PLAY_SCOPE_CHANGED";
 use blueprint::append::{MARK, PRIOR};
@@ -261,6 +264,8 @@ struct Candidate {
 }
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(gg_android_fps)]
+    fps_flow: Option<fps_flow::Graph>,
     cache: Option<(Uuid, String, Option<Edition>)>,
     candidate: Option<Candidate>,
     panel: Option<Panel>,
@@ -421,11 +426,11 @@ impl Editor {
             msg.push_str(" · ");
             msg.push_str(&gameplay::guide_copy::summary(
                 lang,
-                rows.len(),
-                rows.iter().map(|row| row.topics.len()).sum(),
+                rows.iter().flat_map(|g| g.members()).count(),
+                rows.iter().flat_map(|g| g.members()).map(|row| row.topics.len()).sum(),
             ));
         }
-        for g in spec.parameters.guides.iter().flatten() {
+        for g in spec.parameters.guides.iter().flatten().flat_map(|g| g.members()) {
             if let Some(life) = &g.life {
                 msg.push_str(&format!(
                     " · {} {} · {} ↔ {} ({} mm/t)",
@@ -477,6 +482,8 @@ impl Editor {
         ))
     }
     pub(super) fn play_card(&mut self, ui: &mut Ui, id: Uuid) {
+        #[cfg(gg_android_fps)]
+        self.fps_flow_card(ui);
         let Some(branch) = self.view.branch_id.as_ref() else {
             return;
         };
@@ -565,6 +572,8 @@ impl Editor {
         }
     }
     pub(in crate::window) fn show_playroom(&mut self, ui: &mut Ui) -> bool {
+        #[cfg(gg_android_fps)]
+        if !self.fps.active() && self.show_fps_flow(ui) {return true;}
         if self.phone.playroom.panel.is_some() {
             // 试玩占用整帧，窗口末尾的返回处理不会执行。先交给当前子页，避免退出后再误退项目。
             let nav = crate::android_entry::take_back();

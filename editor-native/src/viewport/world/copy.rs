@@ -1,5 +1,7 @@
 // 独立探索世界的创作面板沿用编辑器语言顺序，依次为英、简中、繁中、日、韩、西、法。
 pub(crate) const NAMES: &[(&str, [&str; 7])] = &[
+    ("party", ["Party","队伍","隊伍","パーティー","파티","Grupo","Groupe"]),
+    ("waiting", ["Waiting","等待队友","等待隊友","待機中","기다리는 중","Esperando","En attente"]),
     (
         "more",
         [
