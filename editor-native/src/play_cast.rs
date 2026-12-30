@@ -286,7 +286,7 @@ fn row_rect(u: &mut Ui) -> Rect {
         .shrink2(vec2(0., 3.))
 }
 
-fn field(u: &mut Ui, key: &'static str, label: &str, value: &mut String, max: usize) -> bool {
+pub(super) fn field(u: &mut Ui, key: &'static str, label: &str, value: &mut String, max: usize) -> bool {
     let n = value.chars().count();
     let valid = n > 0 && n <= max && value.trim() == value.as_str();
     timeline::paragraph(

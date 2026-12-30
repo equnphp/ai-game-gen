@@ -41,6 +41,22 @@ pub(super) struct Reaction {
     pub(super) heavy: bool,
 }
 
+// 命中首帧保留可见反馈，随后两步到峰值，再平滑回到既有姿势。
+// 只消费已提交的命中 tick，不缓存跨实例状态，也不提前播放未来事件。
+fn reaction_power(hit: Reaction, tick: u64, duration: u64) -> f32 {
+    let Some(age) = tick.checked_sub(hit.tick) else { return 0. };
+    if age >= duration { return 0.; }
+    let shape = match age {
+        0 => 0.35,
+        1 => 0.8,
+        _ => {
+            let left = (duration - age) as f32 / (duration - 2) as f32;
+            left * left * (3. - 2. * left)
+        }
+    };
+    shape * if hit.heavy { 1. } else { 0.65 }
+}
+
 // 各槽位对应同一实例的连续部件；枪支先于右臂判定。
 pub(super) fn zone(relative_slot: usize) -> Option<Zone> {
     if matches!(relative_slot, 12 | 13) {
@@ -538,19 +554,18 @@ pub(super) fn pose(scene: &mut scene::Scene, slot: usize, state: Pose) {
     ) * around([0., 0., 0.], -1.55 * fall);
     let gait = state.phase.sin() * state.motion.clamp(0., 1.) * (1. - fall);
     let swing = 0.48 * gait;
-    let idle = (state.tick as f32 * 0.025).sin() * 0.025 * (1. - state.motion.clamp(0., 1.));
+    let idle = ((state.tick % 251) as f32 * std::f32::consts::TAU / 251.).sin()
+        * 0.025 * (1. - state.motion.clamp(0., 1.));
     let recoil = if state.tick < state.flash_until {
         (state.flash_until.saturating_sub(state.tick) as f32 / 8.).min(1.)
     } else {
         0.
     };
-    let pitch = if state.aiming {
-        (to[1] - 1.09)
-            .atan2((to[0] * to[0] + to[2] * to[2]).sqrt())
-            .clamp(-0.5, 0.5)
-    } else {
-        0.
-    };
+    // 固定步已经渐变 aim_blend；旧调用方只传 aiming 时仍保留原有抬枪行为。
+    let aim = if state.aiming && state.aim_blend <= 0. { 1. } else { state.aim_blend.clamp(0., 1.) };
+    let pitch = (to[1] - 1.09)
+        .atan2((to[0] * to[0] + to[2] * to[2]).sqrt())
+        .clamp(-0.5, 0.5) * aim;
     // 普通反应 12 步、重击 16 步；未来事件不提前触发，致命倒地时逐渐让位给倒地姿态。
     let response = state.reaction.and_then(|hit| {
         let age = state.tick.checked_sub(hit.tick)?;
@@ -558,11 +573,7 @@ pub(super) fn pose(scene: &mut scene::Scene, slot: usize, state: Pose) {
         if age >= duration {
             return None;
         }
-        let decay = 1. - age as f32 / duration as f32;
-        Some((
-            hit.zone,
-            decay * decay * (if hit.heavy { 1.0 } else { 0.65 }) * (1. - fall),
-        ))
+        Some((hit.zone, reaction_power(hit, state.tick, duration) * (1. - fall)))
     });
     let hit = |zone| {
         response
@@ -586,12 +597,13 @@ pub(super) fn pose(scene: &mut scene::Scene, slot: usize, state: Pose) {
     let left_arm = upper
         * around(
             [-0.34, 1.40, 0.],
-            -0.24 * gait + idle - 0.42 * hit(Zone::LeftArm),
+            -0.24 * gait * (1. - 0.7 * aim) + idle * (1. - 0.7 * aim) - 0.42 * hit(Zone::LeftArm),
         );
     let right_arm = upper
         * around(
             [0.34, 1.40, 0.],
-            0.20 * gait + idle - pitch - recoil * 0.23 - 0.42 * hit(Zone::RightArm),
+            0.20 * gait * (1. - 0.7 * aim) + idle * (1. - 0.7 * aim)
+                - pitch - recoil * 0.23 - 0.42 * hit(Zone::RightArm),
         );
 
     for (index, (object, part)) in objects.iter_mut().zip(PARTS.iter()).enumerate() {
@@ -651,6 +663,26 @@ mod tests {
             aiming: false,
             reaction: None,
             outfit: Outfit::default(),
+        }
+    }
+
+    #[test]
+    fn hit_envelope_has_visible_attack_and_smooth_bounded_release() {
+        for (heavy, duration) in [(false, 12), (true, 16), (false, 13), (true, 18)] {
+            let hit = Reaction { zone: Zone::Torso, tick: 30, heavy };
+            assert_eq!(reaction_power(hit, 29, duration), 0.);
+            let first = reaction_power(hit, 30, duration);
+            let second = reaction_power(hit, 31, duration);
+            let peak = reaction_power(hit, 32, duration);
+            assert!(first > 0. && first < second && second < peak && peak <= 1.);
+            let mut last = peak;
+            for age in 3..duration {
+                let value = reaction_power(hit, 30 + age, duration);
+                assert!(value >= 0. && value <= last);
+                last = value;
+            }
+            assert_eq!(reaction_power(hit, 30 + duration, duration), 0.);
+            assert_eq!(reaction_power(hit, u64::MAX, duration), 0.);
         }
     }
 

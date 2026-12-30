@@ -20,7 +20,24 @@ pub(super) fn enabled(r: &story::Rules) -> bool {
         .nth(1)
         .is_some()
 }
+pub(super) const DAY: u32 = 2400;
+pub(super) const SHIFT: u32 = 300;
 impl Community {
+    // 投影未来班次和本帧交互必须取同一个位置与身份。交接只承认半开区间内真正出勤的居民。
+    pub(super) fn duty(&self, scene: u16, tick: u32) -> Option<u16> {
+        let home = self.schedule.host(scene, tick)?;
+        let n = u32::from(*self.shifts.get(usize::from(home))?);
+        let slot = ((tick % DAY) / SHIFT + tick / DAY) % n;
+        Some(home + slot as u16 * super::guide::REGION_COUNT)
+    }
+    pub(super) fn next(&self, scene: u16) -> impl Iterator<Item = (u32, u16)> + '_ {
+        // 八个游戏日覆盖一区八班在同一工作时段的全部轮换；只估计，不预先推进世界。
+        let first = self.tick / SHIFT;
+        (1..=8 * DAY / SHIFT).filter_map(move |offset| {
+            let start = first.checked_add(offset)?.checked_mul(SHIFT)?;
+            Some((start, self.duty(scene, start)?))
+        })
+    }
     pub(super) fn new(r: &story::Rules) -> Option<Self> {
         if !enabled(r) {
             return None;
@@ -58,17 +75,7 @@ impl story::State {
         let Some(w) = &self.community else {
             return self.scene;
         };
-        let Some(visitor) = w
-            .schedule
-            .present(self.scene, w.tick.into(), 0, 1)
-            .first()
-            .copied()
-        else {
-            return self.scene;
-        };
-        let n = u32::from(w.shifts[usize::from(visitor.home)]);
-        let slot = ((w.tick % 2400) / 300 + w.tick / 2400) % n;
-        visitor.home + slot as u16 * super::guide::REGION_COUNT
+        w.duty(self.scene, w.tick).unwrap_or(self.scene)
     }
     pub(crate) fn resident_tick(&self, local: u32) -> u32 {
         self.community.as_ref().map_or(local, |v| v.tick)

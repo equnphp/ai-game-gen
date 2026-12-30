@@ -57,7 +57,7 @@ pub(super) fn step(
         (Rules::Road(r), Frame::Road(s)) if r.checkpoints.is_empty() => {
             city(r, s, axis, held, press).map(Action::Road)
         }
-        (Rules::Road(_), Frame::Road(s)) => race(s, axis, held, press).map(Action::Road),
+        (Rules::Road(r), Frame::Road(s)) => race(r, s, axis, held, press).map(Action::Road),
         (Rules::Sports(r), Frame::Sports(s)) => play(r, s, axis, held, press).map(Action::Sports),
         (Rules::Duel(r), Frame::Duel(s)) => fight(r, s, axis, held, press).map(Action::Duel),
         _ => None,
@@ -191,6 +191,7 @@ fn city(
 }
 
 fn race(
+    r: &road::Rules,
     s: &road::State,
     axis: [i16; 2],
     held: [bool; 4],
@@ -200,21 +201,47 @@ fn race(
     if press == Some(3) {
         return Some(Reset);
     }
-    if press == Some(2) && s.boost_ticks == 0 && s.held.contains(&1) {
-        return Some(UseBoost { node: 1 });
+    if press == Some(2)
+        && s.boost_ticks == 0
+        && let Some(&node) = s.held.iter().find(|&&id| {
+            r.nodes
+                .get(usize::from(id))
+                .is_some_and(|n| n.boost.is_some())
+        })
+    {
+        return Some(UseBoost { node });
     }
     let gas = held[0] || axis[1] < -250;
     if s.route.is_empty() {
         if !gas {
             return None;
         }
-        // 起点左打并漂移选择桥下岔路，其余情况沿检查点前进。
-        let edge = match s.node {
-            0 if held[1] && axis[0] < -750 => 4,
-            0..=3 => s.node,
-            4 => 5,
-            5 => 6,
-            _ => return None,
+        // 原示例的主动岔路保留；其他路网按已配置的检查点查找合法路径。
+        let branch = held[1]
+            && axis[0] < -750
+            && s.node == 0
+            && r.edges.get(4).is_some_and(|e| e.from == 0 && e.to == 4)
+            && race_edge_open(r, s, 4);
+        // 已进入示例的桥下支路时继续走完，避免尚未恢复检查点顺序就停在桥中。
+        let bridge = match s.node {
+            4 if r.edges.get(5).is_some_and(|e| e.from == 4 && e.to == 5)
+                && race_edge_open(r, s, 5) =>
+            {
+                Some(5)
+            }
+            5 if r.edges.get(6).is_some_and(|e| e.from == 5 && e.to == 2)
+                && race_edge_open(r, s, 6) =>
+            {
+                Some(6)
+            }
+            _ => None,
+        };
+        let edge = if branch {
+            4
+        } else if let Some(id) = bridge {
+            id
+        } else {
+            race_next(r, s)?
         };
         return Some(Take { edge });
     }
@@ -229,6 +256,75 @@ fn race(
         steer: axis[0] / 3,
         drift: held[1],
     })
+}
+
+// 禁止把封路、未加载或反向检查点当作新的自动行驶方向。
+fn race_edge_open(r: &road::Rules, s: &road::State, id: usize) -> bool {
+    let Some(e) = r.edges.get(id) else {
+        return false;
+    };
+    e.drive
+        && e.width >= r.car_width
+        && e.bend.unsigned_abs() <= r.steering
+        && !s.closed.contains(&(id as u16))
+        && !s.occupied.contains(&e.to)
+        && !s.unloaded.contains(&e.to)
+        && !r
+            .checkpoints
+            .iter()
+            .filter_map(|&gate| r.edges.get(usize::from(gate)))
+            .any(|gate| gate.from == e.to && gate.to == e.from)
+}
+
+// 从下一检查点入口恢复。已有进度时不越过其他门；漏掉首门时可沿合法有向路绕回，不凭寻路补记过门。
+fn race_next(r: &road::Rules, s: &road::State) -> Option<u16> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let gate_id = *r.checkpoints.get(s.next_gate)?;
+    let gate = r.edges.get(usize::from(gate_id))?;
+    if !race_edge_open(r, s, usize::from(gate_id)) {
+        return None;
+    }
+    let start = usize::from(s.node);
+    if start >= r.nodes.len() {
+        return None;
+    }
+    if s.node == gate.from {
+        return Some(gate_id);
+    }
+    let mut distance = vec![u64::MAX; r.nodes.len()];
+    let mut first = vec![None; r.nodes.len()];
+    let mut queue = BinaryHeap::new();
+    distance[start] = 0;
+    queue.push(Reverse((0u64, start)));
+    while let Some(Reverse((cost, node))) = queue.pop() {
+        if cost != distance[node] {
+            continue;
+        }
+        if node == usize::from(gate.from) {
+            return first[node];
+        }
+        for (id, edge) in r.edges.iter().enumerate() {
+            let to = usize::from(edge.to);
+            if usize::from(edge.from) != node
+                || to >= r.nodes.len()
+                || !race_edge_open(r, s, id)
+                || (s.next_gate != 0
+                    && r.checkpoints
+                        .iter()
+                        .filter_map(|&g| r.edges.get(usize::from(g)))
+                        .any(|g| g.to == edge.to))
+            {
+                continue;
+            }
+            let candidate = cost + u64::from(edge.cost);
+            if candidate < distance[to] {
+                distance[to] = candidate;
+                first[to] = first[node].or(Some(id as u16));
+                queue.push(Reverse((candidate, to)));
+            }
+        }
+    }
+    None
 }
 
 fn fight(
@@ -274,10 +370,28 @@ fn toward([x, z]: [i32; 2], [tx, tz]: [i32; 2], speed: i32) -> [i16; 2] {
 fn shot(r: &sports::Rules, [x, z]: [i32; 2], team: u8) -> [i16; 3] {
     let dz = r.width / 2 - z;
     match r.field {
-        sports::Field::Basket { inset, .. } => {
+        sports::Field::Basket { inset, height, .. } => {
             let basket = if team == 0 { r.length - inset } else { inset };
-            // 本档重力 10，从 1500 起抛，第 30 步由上而下穿过 3000。
-            [((basket - x) / 30) as i16, 195, (dz / 30) as i16]
+            // 从实际高度和重力求下降段，保证出手速度不越过执行器的限制。
+            let vertical = |t: i32| {
+                let numerator = height - 1500 + r.gravity * t * (t - 1) / 2;
+                numerator.div_euclid(t) + i32::from(numerator.rem_euclid(t) != 0)
+            };
+            let time = (30i32..=180)
+                .find(|&t| {
+                    let vy = vertical(t);
+                    (1..=2000).contains(&vy)
+                        && vy < r.gravity * (t - 1)
+                        && (basket - x).abs() <= 2000 * t
+                        && dz.abs() <= 2000 * t
+                })
+                .unwrap_or(180);
+            let vy = vertical(time).clamp(1, 2000);
+            [
+                ((basket - x) / time).clamp(-2000, 2000) as i16,
+                vy as i16,
+                (dz / time).clamp(-2000, 2000) as i16,
+            ]
         }
         sports::Field::Soccer { .. } => {
             let distance = if team == 0 { r.length - x } else { x };
@@ -378,10 +492,16 @@ fn play(
             }
         } else {
             let centre = r.width / 2;
-            if x <= 7900 && (z - centre).abs() < 120 {
+            let (shot_x, approach_x) = match r.field {
+                sports::Field::Basket { inset, .. } => {
+                    ((inset + 6900).min(r.length), (inset + 6600).min(r.length))
+                }
+                sports::Field::Soccer { .. } => (7900.min(r.length), 7600.min(r.length)),
+            };
+            if x <= shot_x && (z - centre).abs() < 120 {
                 release = Some((id, shot(r, target, 1)));
             } else {
-                moves.push((id, toward(target, [7600, centre], 85)));
+                moves.push((id, toward(target, [approach_x, centre], 85)));
                 // 按住争抢仍要执行带球者的跑动。保护期间只追防，出手步交回飞行球争抢。
                 if held[2] && s.steal_ready() {
                     return Some(Action::Steal {
@@ -520,6 +640,94 @@ mod tests {
     use super::super::{Pad, Session, View, arcade, blueprint::Spec};
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn basketball_shots_follow_configured_height_and_gravity_without_invalid_velocity() {
+        let Rules::Sports(mut court) = arcade::build(&spec(13, 3, 4)).unwrap() else {
+            panic!()
+        };
+        for (height, gravity) in [(3000, 10), (5000, 10), (3000, 20), (6000, 1)] {
+            if let sports::Field::Basket { height: h, .. } = &mut court.field {
+                *h = height;
+            }
+            court.gravity = gravity;
+            let origin = court.players.iter().find(|p| p.id == 1).unwrap().at;
+            let velocity = shot(&court, origin, 0);
+            assert!(velocity.iter().all(|v| v.unsigned_abs() <= 2000));
+            let mut state = sports::State::start(&court).unwrap();
+            assert!(
+                state
+                    .apply(
+                        &court,
+                        &sports::Action::Tick {
+                            moves: vec![],
+                            contest: vec![],
+                            release: Some((1, velocity)),
+                        }
+                    )
+                    .is_ok()
+            );
+            let mut y = 1500i32;
+            let mut vy = i32::from(velocity[1]);
+            let mut crossed = false;
+            for _ in 0..200 {
+                let next = y + vy;
+                if y > height && next <= height {
+                    crossed = true;
+                    break;
+                }
+                y = next;
+                vy -= gravity;
+            }
+            assert!(
+                crossed,
+                "height={height} gravity={gravity} velocity={velocity:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn racing_routes_to_current_gate_and_avoids_closed_edges() {
+        let (mut track, _) = road::sample();
+        track.checkpoints = vec![2, 3];
+        let mut state = road::State::start(&track).unwrap();
+        state.apply(&track, &road::Action::Board).unwrap();
+        assert_eq!(race_next(&track, &state), Some(0));
+        state
+            .apply(
+                &track,
+                &road::Action::Closure {
+                    edge: 0,
+                    closed: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(race_next(&track, &state), Some(4));
+        state
+            .apply(
+                &track,
+                &road::Action::Closure {
+                    edge: 4,
+                    closed: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(race_next(&track, &state), None);
+    }
+
+    #[test]
+    fn soccer_shots_stay_bounded_on_wide_fields() {
+        let Rules::Sports(mut pitch) = arcade::build(&spec(14, 3, 4)).unwrap() else {
+            panic!()
+        };
+        pitch.length = 200_000;
+        pitch.width = 200_000;
+        for (position, team) in [([0, 0], 0), ([200_000, 200_000], 1), ([200_000, 0], 0)] {
+            let velocity = shot(&pitch, position, team);
+            assert!(velocity.iter().all(|v| v.unsigned_abs() <= 2000));
+            assert_eq!(velocity[0].signum(), if team == 0 { 1 } else { -1 });
+        }
+    }
 
     fn spec(genre: u8, difficulty: u8, length: u8) -> Spec {
         Spec {

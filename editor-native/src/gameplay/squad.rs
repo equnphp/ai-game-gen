@@ -1,6 +1,8 @@
 //! 战场小队的有限决策树。先感知，再选掩体或交叉射击方向，最后使用原来的移动和射线结算。
 //! 所有队员读取同一份前帧位置。没有“看见”的情报只能用于调查，不能作为射击依据。
 use super::*;
+#[path = "squad_coordination.rs"]
+mod coordination;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Task {
@@ -9,6 +11,7 @@ enum Task {
     Range,
     Investigate,
     Follow,
+    Regroup,
 }
 
 #[derive(Clone, Debug)]
@@ -18,6 +21,9 @@ pub(super) struct Order {
     via: Point,
     renew: u32,
     pub(super) aim: Option<Point>,
+    observed: Option<u16>,
+    start: Point,
+    stalled: u8,
 }
 impl Order {
     pub(super) fn covered(&self, p: Point) -> bool {
@@ -48,6 +54,8 @@ pub(super) struct Vision<'a> {
     state: &'a State,
     rules: &'a Rules,
     style: u16,
+    modern: bool,
+    fire: coordination::TeamFire,
     rows: [std::cell::OnceCell<Observation>; MAX_ACTORS],
 }
 impl<'a> Vision<'a> {
@@ -56,6 +64,8 @@ impl<'a> Vision<'a> {
             state,
             rules,
             style,
+            modern: coordination::modern(),
+            fire: coordination::TeamFire::default(),
             rows: [const { std::cell::OnceCell::new() }; MAX_ACTORS],
         }
     }
@@ -278,7 +288,32 @@ impl State {
         let r = vision.rules;
         let a = &r.actors[index];
         let p = b.position;
-        let Observation { seen: visible, aim } = vision.row(index);
+        let Observation {
+            seen: mut visible,
+            mut aim,
+        } = vision.row(index);
+        if vision.modern && vision.style == 2 && aim.is_some() {
+            let prior = b.order.as_ref().and_then(|o| o.observed);
+            if b.ready <= self.tick {
+                aim = vision.fire.assign(vision, a, p, prior);
+            } else if let Some(id) = prior
+                && aim != Some(id)
+                && let Some(target) = self.bodies.get(&id)
+                && target.hp > 0
+                && self.visible(p, target.position, a.sight)
+                && !self.bodies.iter().any(|(&other, v)| {
+                    other != id
+                        && other != a.id
+                        && v.hp > 0
+                        && intersects(p, target.position, v.position, f64::from(R))
+                })
+            {
+                aim = Some(id);
+            }
+            if let Some(id) = aim {
+                visible = Some((id, self.bodies[&id].position));
+            }
+        }
         let seen = visible.map(|(_, q)| q);
         let shot = aim.filter(|_| b.ready <= self.tick);
         if let Some(q) = seen {
@@ -309,8 +344,20 @@ impl State {
                     .or(memory)
                     .is_some_and(|q| !self.space.clear(o.goal, q, 50))
         });
+        let stalled = if vision.modern && a.speed > 0 && !new_mode {
+            prior
+                .as_ref()
+                .filter(|o| distance(p, o.start) < 0.001 && distance(p, o.via) > 50.)
+                .map_or(0, |o| o.stalled.saturating_add(1))
+        } else {
+            0
+        };
         let refresh = prior.as_ref().is_none_or(|o| {
             o.renew <= self.tick
+                || (vision.modern && b.mode==Mode::Follow && matches!(a.role, Role::Partner{leader}
+                    if self.bodies[&leader].hp==0 || distance(p,self.bodies[&leader].position)<1100.))
+                || (vision.modern && b.mode==Mode::Investigate && o.task==Task::Investigate
+                    && memory.is_some_and(|q|distance(q,o.goal)>350.))
                 || (!cover_valid
                     && (new_mode
                         || o.task == Task::Cover
@@ -346,6 +393,9 @@ impl State {
                     return ([0.; 2], None);
                 }
                 (Task::Follow, lead.position)
+            } else if vision.modern && a.speed > 0 && distance(p, a.spawn.map(f64::from)) > 100. {
+                // 调查超时后只按出生岗哨归位，不能继续读取墙后玩家的位置。
+                (Task::Regroup, a.spawn.map(f64::from))
             } else {
                 return ([0.; 2], None);
             };
@@ -363,12 +413,28 @@ impl State {
                 goal,
                 via,
                 aim: facing,
+                observed: None,
+                start: p,
+                stalled: 0,
                 renew: self.tick + 12,
             }
         } else {
             prior.unwrap()
         };
         order.aim = facing;
+        order.start = p;
+        order.stalled = stalled;
+        // 目标编号不跨脱战或调查阶段持有；未实际开枪时只维持仍然可见的锁定。
+        order.observed = aim;
+        if stalled >= 3
+            && stalled % 3 == 0
+            && order.task != Task::Cover
+            && let Some(t) = self.sidestep(a, p, order.via)
+        {
+            order.via = t;
+            order.stalled = 0;
+            order.renew = self.tick + u32::from(760_u16.div_ceil(a.speed)).min(30);
+        }
         let travel = distance(p, order.via).min(f64::from(a.speed));
         let step = toward(p, order.via).map(|x| x * travel);
         if travel >= distance(p, order.via) && order.via != order.goal {
@@ -583,3 +649,7 @@ mod tests {
         assert!(!s.bodies[&10].motion.crouched);
     }
 }
+
+#[cfg(test)]
+#[path = "squad_coordination_tests.rs"]
+mod squad_coordination_tests;

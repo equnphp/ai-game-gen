@@ -316,6 +316,16 @@ impl State {
         })
     }
 
+    /// 投影只保留已经生效的动作。缓存中的攻击边沿属于玩家私有输入，不能提前影响对手。
+    pub(super) fn visible_projection(&self) -> Self {
+        let mut visible = self.clone();
+        for fighter in &mut visible.fighters {
+            fighter.queue.clear();
+        }
+        visible.events.clear();
+        visible
+    }
+
     /// 地面保持原左右次序。换边时同一人须在步首、步尾都高于对方头顶，防止上下对穿。
     /// 同步分配重叠量，多出的 1 毫米由左侧承担，撞墙时由另一侧补足余量。
     fn separate(&mut self, r: &Rules, previous_dy: i32) {

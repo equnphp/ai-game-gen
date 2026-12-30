@@ -1,8 +1,10 @@
 //! 原生探索世界与已有工程独立保存。编辑器只传用户选定的版本，玩家只读包内配方。
+mod budget;
 mod catalog;
 mod contact;
 mod copy;
 mod data;
+mod detail;
 mod footprint;
 mod land;
 #[cfg(test)]
@@ -180,6 +182,7 @@ impl Editor {
                 {
                     ui.ctx().request_repaint();
                     if start.elapsed().as_secs() < 6 {
+                        if ui.input(|s| s.focused) { g.prime(); }
                         return;
                     }
                 }

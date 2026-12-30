@@ -8,7 +8,7 @@ use super::super::{
 use super::{
     data::{Spec, View},
     sim::{self, Cell, Point, SIDE, Sim},
-    stream::{self, Grid, Page, Stream},
+    stream::{self, Page, Stream},
     terrain,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -28,10 +28,10 @@ pub fn y(spec: &Spec, x: f32, z: f32) -> f32 {
         h(1., 1.) * (u + v - 1.) + h(1., 0.) * (1. - v) + h(0., 1.) * (1. - u)
     }
 }
-fn trs(position: V, angle: f32, scale: V) -> Mat4 {
+pub(super) fn trs(position: V, angle: f32, scale: V) -> Mat4 {
     Mat4::from_trs(position, Quat::from_axis_angle([0., 1., 0.], angle), scale)
 }
-fn object(mesh: Mesh, color: V) -> DrawObject {
+pub(super) fn object(mesh: Mesh, color: V) -> DrawObject {
     let bounds = super::super::scene::mesh_bounds(&mesh);
     DrawObject {
         id: String::new(),
@@ -86,148 +86,21 @@ fn tile(w: &Spec, k: Cell) -> Vec<DrawObject> {
     Page::generate(w, k).objects
 }
 
-// 3D 和等距地表使用已加载的边界顶点、法线与碰撞轮廓，不逐三角重复求噪声。
-pub(super) fn batches(w: &Spec, (cx, cz): Cell, grid: &Grid) -> Vec<DrawObject> {
-    let mut parts: [Mesh; 11] = std::array::from_fn(|_| Mesh::default());
-    let r = w.bound();
-    let trunk = Mesh::box_mesh([1.; 3]);
-    let crown = Mesh::cone(7);
-    for x in cx * SIDE..(cx + 1) * SIDE {
-        for z in cz * SIDE..(cz + 1) * SIDE {
-            if !sim::valid(w, (x, z)) {
-                continue;
-            }
-            let (a, b) = (x as f32, z as f32);
-            let sample = grid.at((x, z));
-            let h = sample.h;
-            let [n, t, q] = terrain::scatter(w.seed, x, z, 1);
-            if x < r && z < r {
-                let band = if h < 2.3 {
-                    0
-                } else if h > 4.3 {
-                    2
-                } else if n < 0.12 {
-                    1
-                } else {
-                    3
-                };
-                let ground = &mut parts[band];
-                let base = ground.positions.len() as u32;
-                for (i, j) in [(a, b), (a + 1., b), (a, b + 1.), (a + 1., b + 1.)] {
-                    let vertex = grid.at((i as i32, j as i32));
-                    ground.positions.push([i, vertex.h, j]);
-                    ground.normals.push(vertex.normal);
-                }
-                ground
-                    .indices
-                    .extend([base, base + 2, base + 1, base + 1, base + 2, base + 3]);
-                // 花草用低面数的簇。高度、角度和色带由坐标决定，重入地块不会抖动。
-                if q < 0.17 {
-                    for j in 0..3 {
-                        let dx = (j as f32 - 1.) * 0.09;
-                        let bush = if q < 0.038 && j == 1 { 8 } else { 10 };
-                        parts[bush].append(
-                            &crown,
-                            &trs(
-                                [a + dx, h - 0.04, b + dx * t],
-                                n * 3.,
-                                [
-                                    0.055,
-                                    0.12 + t * 0.14 + if j == 1 { 0.09 } else { 0. },
-                                    0.055,
-                                ],
-                            ),
-                        );
-                    }
-                }
-            }
-            if x.abs() == r || z.abs() == r {
-                // 外墙只在本格对应的边生成，内表面与世界边界齐平；角点覆盖两边。
-                if x.abs() == r {
-                    parts[4].append(
-                        &trunk,
-                        &trs([a + a.signum() * 0.15, h, b], 0., [0.30, 0.32, 1.]),
-                    );
-                }
-                if z.abs() == r {
-                    parts[4].append(
-                        &trunk,
-                        &trs([a, h, b + b.signum() * 0.15], 0., [1., 0.32, 0.30]),
-                    );
-                }
-            } else if let Some(shape) = sample.shape {
-                // 把底部投影收进对应地块，沿实际三角地面采样，避免跨斜坡悬空。
-                let shadow = &mut parts[9];
-                let offset = shadow.positions.len() as u32;
-                let span = if shape.rock { 0.65 } else { 0.87 };
-                for i in 0..=12 {
-                    let (u, v) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
-                    let radius = if i == 0 { 0. } else { span };
-                    let x = a - 0.17 + radius * u;
-                    let z = b - 0.20 + radius * v * 0.82;
-                    shadow.positions.push([x, y(w, x, z) + 0.014, z]);
-                    shadow.normals.push([0., 1., 0.]);
-                    if i != 0 {
-                        shadow
-                            .indices
-                            .extend([offset, offset + i, offset + i % 12 + 1]);
-                    }
-                }
-                let size = [2. * shape.half[0], shape.height, 2. * shape.half[1]];
-                parts[if shape.rock { 4 } else { 5 }]
-                    .append(&trunk, &trs([a, h + shape.lift, b], shape.yaw, size));
-                if !shape.rock {
-                    let s = 0.86 + t * 0.44;
-                    parts[6].append(&crown, &trs([a, h + 0.54, b], q, [0.87, s * 1.48, 0.87]));
-                    parts[7].append(&crown, &trs([a, h + 1.04, b], n, [0.67, s * 1.34, 0.67]));
-                    parts[10].append(
-                        &crown,
-                        &trs([a, h + 1.61, b], n + q, [0.43, s * 1.17, 0.43]),
-                    );
-                }
-            }
-        }
-    }
-    let palette = [
-        [0.75, 0.71, 0.45],
-        [0.46, 0.73, 0.42],
-        [0.36, 0.64, 0.4],
-        [0.55, 0.76, 0.4],
-        [0.39, 0.48, 0.55],
-        [0.38, 0.22, 0.15],
-        [0.09, 0.40, 0.32],
-        [0.15, 0.58, 0.39],
-        [1.0, 0.82, 0.38],
-        [0.30, 0.52, 0.32],
-        [0.34, 0.70, 0.43],
-    ];
-    parts
-        .into_iter()
-        .zip(palette)
-        .enumerate()
-        .filter(|(_, (m, _))| !m.indices.is_empty())
-        .map(|(i, (m, c))| {
-            let mut o = object(m, c);
-            o.kind = match i {
-                4..=7 | 10 => "foliage",
-                8 => "land",
-                _ => "soil",
-            }
-            .into();
-            o
-        })
-        .collect()
-}
 #[derive(Default)]
 pub struct Landscape {
     tiles: BTreeMap<Cell, Page>,
     source: Option<Spec>,
     stream: Option<Stream>,
     suspended: bool,
+    budget: super::budget::Budget,
+    // 未进入实时帧循环的离屏静帧保持一次构建完整结果。
+    remaining: Option<u8>,
+    waiting: bool,
+    changed: bool,
     pub scene: Scene,
     pub key: u64,
     center: Option<Cell>,
-    goals: Vec<(usize, usize)>,
+    goals: Vec<(usize, usize, f32)>,
     peer_start: Option<usize>,
     pub loaded: usize,
 }
@@ -260,6 +133,7 @@ impl Landscape {
         let [dx, dy, dz] = ray.dir.map(f64::from);
         let mut best = f64::INFINITY;
         let mut hit = None;
+        self.center?;
         for (&(cx, cz), page) in &self.tiles {
             let x0 = (cx * SIDE).max(-r);
             let x1 = ((cx + 1) * SIDE).min(r);
@@ -316,7 +190,68 @@ impl Landscape {
         hit
     }
 
+    // 利用宿主已有的横屏等待帧分批建基础块。即便等待期缩短或首帧直接进入，
+    // 正式 prepare 仍会提交完整窗口。未激活的缓存不产生可拾取的地面。
+    pub fn prime(&mut self, g: &Sim) {
+        if self.suspended || self.center.is_some() || self.source.as_ref() != Some(&g.spec) {
+            return;
+        }
+        let (x, z) = sim::chunk(g.state.pos);
+        self.tiles
+            .retain(|&(a, b), _| (x - a).abs() <= 2 && (z - b).abs() <= 2);
+        if self.tiles.len() == 25 {
+            return;
+        }
+        let mut quota = 3;
+        for radius in 0_i32..=2 {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    let cell = (x + dx, z + dz);
+                    if dx.abs().max(dz.abs()) == radius
+                        && stream::inside(&g.spec, cell)
+                        && let std::collections::btree_map::Entry::Vacant(slot) =
+                            self.tiles.entry(cell)
+                    {
+                        slot.insert(Page::generate(&g.spec, cell));
+                        quota -= 1;
+                        if quota == 0 {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pub fn tier(&self) -> super::budget::Tier {
+        self.budget.tier
+    }
+    // 每次提交真实表现帧只发放一次额度。固定步跨区和 pose 可能重复调用 prepare。
+    pub fn begin_frame(&mut self, dt: f64, active: bool, at: Point, yaw: f32) {
+        let before = self.tier();
+        let ready = active && !self.suspended && self.center.is_some();
+        if !self.suspended
+            && let Some(stream) = &mut self.stream
+        {
+            stream.poll();
+        }
+        let backlog = self.stream.as_ref().is_some_and(Stream::congested);
+        self.budget.update(dt, ready, at, yaw, backlog);
+        let tier = self.tier();
+        self.remaining = Some(if self.suspended { 0 } else { tier.builds() });
+        if before != tier {
+            self.changed = true;
+            if let Some(loader) = &mut self.stream {
+                loader.detail_policy(tier == super::budget::Tier::Full);
+            }
+        }
+    }
     pub fn set_suspended(&mut self, value: bool) {
+        if value {
+            self.budget.pause();
+            if self.remaining.is_some() {
+                self.remaining = Some(0);
+            }
+        }
         if value
             && !self.suspended
             && let Some(loader) = &mut self.stream
@@ -332,18 +267,34 @@ impl Landscape {
             // 更换配方时断开旧通道，不能从上一次试玩接收迟到的地块。
             *self = Self {
                 source: Some(w.clone()),
+                suspended: self.suspended,
+                remaining: self.remaining,
                 ..Default::default()
             };
         }
         let center = sim::chunk(game.state.pos);
         if !self.suspended
+            && self.remaining.is_none()
             && let Some(loader) = &mut self.stream
         {
             loader.poll();
         }
         let mut retired = Vec::new();
-        if self.center != Some(center) {
+        let moved = self.center != Some(center);
+        if moved {
+            if self.center.is_none() {
+                self.loaded = self.tiles.len();
+            }
             let (a, b) = center;
+            // 先解除旧场景对淘汰网格的引用；保留重叠区 Page，不在相机转动时重复建模。
+            self.scene = Scene::default();
+            self.tiles.retain(|&(x, z), page| {
+                if (x - a).abs() <= 2 && (z - b).abs() <= 2 {
+                    return true;
+                }
+                retired.push(((x, z), Arc::clone(&page.grid)));
+                false
+            });
             // 先构成整个待激活窗口。预取没赶上或后台资源耗尽时同步补齐缺块，
             // 不提交空白区域，不在异步回调里写入玩家、碰撞或收集状态。
             let mut window = BTreeMap::new();
@@ -357,37 +308,92 @@ impl Landscape {
                         Some(active) => active,
                         None => {
                             self.loaded += 1;
-                            self.stream
-                                .as_mut()
-                                .and_then(|s| s.take(k))
-                                .unwrap_or_else(|| Page::generate(w, k))
+                            if let Some(ready) = self.stream.as_mut().and_then(|s| s.take(k)) {
+                                ready
+                            } else {
+                                // 地面与障碍永远先补齐；同帧发生同步缺页时优先让出装饰构造额度。
+                                if let Some(left) = &mut self.remaining {
+                                    *left = left.saturating_sub(1);
+                                }
+                                Page::generate(w, k)
+                            }
                         }
                     };
                     window.insert(k, page);
                 }
             }
-            if self.stream.is_some() {
-                // 只转交基础网格给后台，淘汰的实例及绘制网格不进入文件。
-                retired.extend(self.tiles.iter().map(|(&k, p)| (k, Arc::clone(&p.grid))));
-            }
             self.tiles = window;
             self.center = Some(center);
-            if w.view != View::Flat {
+        }
+        if w.view != View::Flat && (moved || self.changed || self.waiting) {
+            let tier = self.tier();
+            let mut rebuild = moved || self.changed;
+            self.changed = false;
+            self.waiting = false;
+            if rebuild {
+                for (&(x, z), page) in &mut self.tiles {
+                    if !tier.decorated((x - center.0, z - center.1)) {
+                        page.near = None;
+                    }
+                }
+            }
+            // 优先脚下，然后边邻，最后对角。预取已经完成的层只转移所有权，不占同步构造数。
+            for d in [
+                (0, 0),
+                (1, 0),
+                (0, 1),
+                (-1, 0),
+                (0, -1),
+                (1, 1),
+                (-1, 1),
+                (-1, -1),
+                (1, -1),
+            ] {
+                if !tier.decorated(d) {
+                    continue;
+                }
+                let k = (center.0 + d.0, center.1 + d.1);
+                let Some(page) = self.tiles.get_mut(&k) else {
+                    continue;
+                };
+                if page.near.is_some() {
+                    continue;
+                }
+                if let Some(ready) = self.stream.as_mut().and_then(|s| s.take_near(k)) {
+                    page.near = Some(ready);
+                    continue;
+                }
+                if let Some(left) = &mut self.remaining {
+                    if *left == 0 {
+                        self.waiting = true;
+                        continue;
+                    }
+                    *left -= 1;
+                }
+                page.near = Some(super::detail::near(w, k, &page.grid));
+            }
+            // 分帧准备细节期间，基础地块一直完整显示。收齐后仅切一次 GPU 几何键。
+            rebuild |= !self.waiting;
+            if rebuild {
                 self.rebuild(game);
             }
+        } else if w.view == View::Flat {
+            self.changed = false;
         }
         if !self.suspended
             && let Some(loader) = &mut self.stream
         {
-            loader.request(w, game.state.pos, &game.route, retired);
+            loader.request(w, game.state.pos, &game.route, &self.tiles, retired);
         }
     }
     fn rebuild(&mut self, game: &Sim) {
         self.scene = Scene::default();
-        self.peer_start=None;
+        self.peer_start = None;
         self.scene.presentation.exploration = true;
-        let mut gem = Mesh::cone(6);
-        gem.append(&Mesh::cone(6), &Mat4::scaling([1., -1., 1.]));
+        let mut jewel = Mesh::cone(6);
+        jewel.append(&Mesh::cone(6), &Mat4::scaling([1., -1., 1.]));
+        // 所有收集物共享一个网格，发光槽与位置仍按各自的目标序号提交。
+        let gem = object(jewel, [1., 0.74, 0.12]);
         // 首槽固定为角色；装备与收集物独立设色，收集后几何缓存不失效。
         self.scene.objects.push(walker_body());
         self.scene
@@ -414,7 +420,10 @@ impl Landscape {
             [0.21, 0.50, 0.56],
         ));
         for items in self.tiles.values() {
-            self.scene.objects.extend(items.objects.iter().cloned())
+            self.scene.objects.extend(items.objects.iter().cloned());
+            if let Some(near) = &items.near {
+                self.scene.objects.extend(near.iter().cloned());
+            }
         }
         self.goals.clear();
         for (i, &c) in game.goals.iter().enumerate() {
@@ -422,16 +431,15 @@ impl Landscape {
                 continue;
             }
             let slot = self.scene.objects.len();
-            self.goals.push((i, slot));
-            self.scene
-                .objects
-                .push(object(gem.clone(), [1., 0.74, 0.12]));
+            let height = self.ground(&game.spec, c).h;
+            self.goals.push((i, slot, height));
+            self.scene.objects.push(gem.clone());
             self.scene.presentation.materials.insert(slot, 4.);
         }
         self.key = uuid::Uuid::new_v4().as_u128() as u64;
     }
     pub fn visible_goals<'a>(&'a self, g: &'a Sim) -> impl Iterator<Item = (Cell, V)> + 'a {
-        self.goals.iter().filter_map(move |&(i, slot)| {
+        self.goals.iter().filter_map(move |&(i, slot, _)| {
             let c = *g.goals.get(i)?;
             let p = self.scene.objects.get(slot)?.world.transform_point([0.; 3]);
             if g.state.collected.contains(&i)
@@ -442,7 +450,7 @@ impl Landscape {
             Some((c, p))
         })
     }
-    fn pose_body(items:&mut [DrawObject],base:Mat4,steps:u64,moving:bool){
+    fn pose_body(items: &mut [DrawObject], base: Mat4, steps: u64, moving: bool) {
         if let Shape::Skinned { skin } = &mut items[0].shape
             && let Ok(matrices) = crate::asset3d::skin::walker_palette(
                 steps as f32 * 0.04,
@@ -465,25 +473,37 @@ impl Landscape {
             items[4 + i].world = base * Mat4::translation(off);
         }
     }
-    pub(super) fn pose_peers(&mut self,g:&Sim,peers:&[super::team::Member]){
-        if g.spec.view==View::Flat {return;}
-        let objects=&mut self.scene.objects;
-        let first=*self.peer_start.get_or_insert(objects.len());
-        // 队友槽只在换区或人数变化时生成，共享绑定与静态装备。每人持有独立姿态。
-        if objects.len()!=first+peers.len()*7 {
-            objects.truncate(first);
-            for _ in peers {objects.extend_from_within(..7);}
-            self.key=uuid::Uuid::new_v4().as_u128() as u64;
+    pub(super) fn pose_peers(&mut self, g: &Sim, peers: &[super::team::Member]) {
+        if g.spec.view == View::Flat {
+            return;
         }
-        for (body,p) in objects[first..].chunks_exact_mut(7).zip(peers){
-            let [x,z]=p.pos;
-            let visible=self.tiles.contains_key(&sim::chunk(p.pos)) && sim::distance(g.state.pos,p.pos)<=31.;
-            let h=if visible{y(&g.spec,x,z)}else{-100.};
-            let base=trs([x,h,z],p.heading,[1.;3]);
-            let color=if p.online{[0.1,0.76,0.66]}else{[0.44,0.51,0.55]};
-            body[0].color=color;
-            body[4].color=color;
-            Self::pose_body(body,base,g.state.tick,p.online&&p.moving);
+        let tiles = &self.tiles;
+        let visible = peers.iter().filter(|p| {
+            tiles.contains_key(&sim::chunk(p.pos)) && sim::distance(g.state.pos, p.pos) <= 31.
+        });
+        let count = visible.clone().count();
+        let objects = &mut self.scene.objects;
+        let first = *self.peer_start.get_or_insert(objects.len());
+        // 跨区队友保留完整同步状态和方位标识，离开活动圈即释放蒙皮段，不靠移到地下隐藏。
+        if objects.len() != first + count * 7 {
+            objects.truncate(first);
+            for _ in 0..count {
+                objects.extend_from_within(..7);
+            }
+            self.key = uuid::Uuid::new_v4().as_u128() as u64;
+        }
+        for (body, p) in objects[first..].chunks_exact_mut(7).zip(visible) {
+            let [x, z] = p.pos;
+            let h = y(&g.spec, x, z);
+            let base = trs([x, h, z], p.heading, [1.; 3]);
+            let color = if p.online {
+                [0.1, 0.76, 0.66]
+            } else {
+                [0.44, 0.51, 0.55]
+            };
+            body[0].color = color;
+            body[4].color = color;
+            Self::pose_body(body, base, g.state.tick, p.online && p.moving);
         }
     }
     pub fn pose(&mut self, g: &Sim) {
@@ -494,27 +514,36 @@ impl Landscape {
         let [x, z] = g.state.pos;
         let base = trs([x, y(&g.spec, x, z), z], g.state.heading, [1.; 3]);
         let items = &mut self.scene.objects;
-        Self::pose_body(&mut items[..7],base,g.steps,g.moving);
+        Self::pose_body(&mut items[..7], base, g.steps, g.moving);
         self.scene.presentation.lights.clear();
-        for &(i, slot) in &self.goals {
+        for &(i, slot, height) in &self.goals {
             let [a, b] = sim::point(g.goals[i]);
             let t = (g.state.tick % 360) as f32 * std::f32::consts::TAU / 180. + i as f32;
             let active = !g.state.collected.contains(&i);
             let pos = [
                 a,
                 if active {
-                    y(&g.spec, a, b) + 1.03 + 0.16 * (2. * t).sin()
+                    height + 1.03 + 0.16 * (2. * t).sin()
                 } else {
                     -100.
                 },
                 b,
             ];
             items[slot].world = trs(pos, t, [0.38, 0.64, 0.38]);
-            if active && self.scene.presentation.lights.len() < 4 {
-                self.scene
-                    .presentation
-                    .lights
-                    .push((pos, [1., 0.66, 0.09], 2.5, slot))
+            if active {
+                // 只把最近的四盏目标灯交给点光通道，同距离保持目标序号稳定。
+                let lights = &mut self.scene.presentation.lights;
+                let d2 = (a - x) * (a - x) + (b - z) * (b - z);
+                let place = lights
+                    .iter()
+                    .position(|(p, _, _, _)| (p[0] - x) * (p[0] - x) + (p[2] - z) * (p[2] - z) > d2)
+                    .unwrap_or(lights.len());
+                if place < 4 {
+                    if lights.len() == 4 {
+                        lights.pop();
+                    }
+                    lights.insert(place, (pos, [1., 0.66, 0.09], 2.5, slot));
+                }
             }
         }
         if matches!(g.spec.view, View::Iso | View::Third)
@@ -551,6 +580,10 @@ pub fn camera(sim: &Sim, yaw: f32, aspect: f32) -> Option<(V, Mat4)> {
     };
     Some((eye, p * view))
 }
+#[cfg(test)]
+#[path = "budget_tests.rs"]
+mod budget_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,6 +757,70 @@ mod tests {
     }
 
     #[test]
+    fn only_near_ring_has_grass_and_base_mesh_survives_tier_changes() {
+        for view in [View::Flat, View::Iso, View::Third] {
+            let mut spec = super::super::data::fixture();
+            spec.view = view;
+            let mut g = Sim::new(spec, Default::default()).unwrap();
+            let mut map = Landscape::default();
+            map.prepare(&g);
+            let k = (2, 0);
+            let page = &map.tiles[&k];
+            assert!(page.near.is_none());
+            let old = Arc::clone(&page.grid);
+            let base = page.objects.first().map(|o| match &o.shape {
+                Shape::Shared { mesh, .. } => Arc::clone(mesh),
+                _ => panic!(),
+            });
+            g.state.pos = [17., 1.];
+            map.prepare(&g);
+            assert!(Arc::ptr_eq(&old, &map.tiles[&k].grid));
+            let count = map.tiles.values().filter(|p| p.near.is_some()).count();
+            if view == View::Flat {
+                assert_eq!(count, 0);
+                assert!(base.is_none());
+                continue;
+            }
+            assert_eq!(count, 9);
+            let Shape::Shared { mesh, .. } = &map.tiles[&k].objects[0].shape else {
+                panic!()
+            };
+            assert!(Arc::ptr_eq(&base.unwrap(), mesh));
+            assert!(
+                map.tiles[&k].near.as_ref().unwrap().iter().all(|o| o
+                    .shape
+                    .mesh()
+                    .unwrap()
+                    .is_valid())
+            );
+            g.state.pos = [0., 0.];
+            map.prepare(&g);
+            assert!(map.tiles[&k].near.is_none());
+            assert!(Arc::ptr_eq(&old, &map.tiles[&k].grid));
+        }
+    }
+
+    #[test]
+    fn terrain_keeps_every_triangle_and_reuses_vertices() {
+        let w = super::super::data::fixture();
+        let page = Page::generate(&w, (-1, 0));
+        let ground = page
+            .objects
+            .iter()
+            .filter(|o| o.kind == "soil")
+            .map(|o| o.shape.mesh().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ground.iter().map(|m| m.indices.len()).sum::<usize>(),
+            16 * 16 * 6
+        );
+        assert!(ground.iter().map(|m| m.positions.len()).sum::<usize>() < 16 * 16 * 4);
+        for p in [[-15.7, 1.1], [-12.2, 2.7], [-0.02, 8.55], [0.2, 5.4]] {
+            assert_eq!(page.grid.height(&w, p[0], p[1]), y(&w, p[0], p[1]));
+        }
+    }
+
+    #[test]
     fn walk_uses_one_binding_and_matches_full_cpu_deformation() {
         let mut g = Sim::new(super::super::data::fixture(), Default::default()).unwrap();
         let mut s = Landscape::default();
@@ -768,6 +865,28 @@ mod tests {
                 )
             }
         }
+    }
+
+    #[test]
+    fn dense_pickups_share_one_mesh_and_light_nearest_instead_of_oldest() {
+        let mut g = Sim::new(super::super::data::fixture(), Default::default()).unwrap();
+        g.goals = vec![(9, 1), (7, 1), (5, 1), (3, 1), (1, 1)];
+        let mut land = Landscape::default();
+        land.pose(&g);
+        let lights = &land.scene.presentation.lights;
+        assert_eq!(
+            lights.iter().map(|p| p.0[0]).collect::<Vec<_>>(),
+            [1., 3., 5., 7.]
+        );
+        let mesh = |slot: usize| match &land.scene.objects[slot].shape {
+            Shape::Shared { mesh, .. } => Arc::as_ptr(mesh),
+            _ => panic!(),
+        };
+        assert!(
+            land.goals
+                .iter()
+                .all(|&(_, slot, _)| mesh(slot) == mesh(land.goals[0].1))
+        );
     }
 
     #[test]

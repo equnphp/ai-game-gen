@@ -1,12 +1,19 @@
 //! 只编辑当前作品的作者节点。试跑前保留原会话，任何校验失败都不影响原进度。
 use super::*;
-#[path="play_cast.rs"]
+#[path = "play_balance.rs"]
+mod balance_ui;
+#[path = "play_cast.rs"]
 mod cast;
+#[path = "play_ui_edit.rs"]
+mod game_ui;
 use gameplay::{
     flow::{Edit, Program},
     flow_copy::tr,
 };
 pub(super) struct Sheet {
+    confirm_discard: bool,
+    interface: game_ui::EditorUi,
+    report: balance_ui::Report,
     original: Program,
     graph: Program,
     undo: Vec<Program>,
@@ -15,9 +22,32 @@ pub(super) struct Sheet {
     last_error: Option<&'static str>,
 }
 impl Sheet {
+    // 系统返回和页面返回走同一个确认框。二次系统返回取消放弃，不默许删除草稿。
+    pub(super) fn back(&mut self) -> bool {
+        if self.confirm_discard {
+            self.confirm_discard = false;
+            return false;
+        }
+        if self.interface.open {
+            self.interface.open = false;
+            return false;
+        }
+        if self.graph != self.original || self.interface.changed() {
+            self.confirm_discard = true;
+            return false;
+        }
+        self.close_level()
+    }
+    fn close_level(&mut self) -> bool {
+        self.confirm_discard = false;
+        true
+    }
     pub(super) fn open(spec: &Spec, node: usize) -> Result<Self> {
         let graph = Program::read(spec)?;
         Ok(Self {
+            confirm_discard: false,
+            interface: Default::default(),
+            report: Default::default(),
             original: graph.clone(),
             graph,
             undo: Vec::new(),
@@ -173,6 +203,7 @@ impl Sheet {
                 gameplay::genre::label(l.genre, i)
             );
             timeline::paragraph(u, &header, 16., INK);
+            self.report.draw(u, i, &self.original, &self.graph, id);
             let count = self.original.len() as u16;
             let mut adjust = |u: &mut Ui,
                               key: &str,
@@ -317,17 +348,45 @@ impl Sheet {
                     );
                     // 名单采用作者关号，关系和当前班次必须用实际起始幕号加班次定位。
                     let home = panel.starts[id - 1] as u16;
-                    for (k,person) in g.shifts.iter().enumerate() {
+                    for (k, person) in g.shifts.iter().enumerate() {
                         let Some(life) = &person.life else { continue };
-                        let key=home+(k as u16+1)*gameplay::guide::REGION_COUNT;
-                        let mut line=format!("{} #{} · {} · {}",tr(i,"daily"),k+2,person.speaker,life.job);
+                        let key = home + (k as u16 + 1) * gameplay::guide::REGION_COUNT;
+                        let mut line = format!(
+                            "{} #{} · {} · {}",
+                            tr(i, "daily"),
+                            k + 2,
+                            person.speaker,
+                            life.job
+                        );
                         if live && let gameplay::Frame::Story(st) = panel.session.frame() {
-                            if st.actor_home()==key { line.push_str(&format!(" · {}",tr(i,"active"))); }
-                            if let Some(s)=&st.social { line.push_str(&format!(" · {} {:+}",tr(i,"trust"),s.affinity(key))); }
+                            if st.actor_home() == key {
+                                line.push_str(&format!(" · {}", tr(i, "active")));
+                            }
+                            if let Some(s) = &st.social {
+                                line.push_str(&format!(
+                                    " · {} {:+}",
+                                    tr(i, "trust"),
+                                    s.affinity(key)
+                                ));
+                            }
                         }
-                        timeline::paragraph(u,&line,14.,LINK);
-                        timeline::paragraph(u,&format!("{} ↔ {} · {}",life.faction,life.rival,person.greeting),13.,MUTED);
-                        adjust(u,&format!("pace-{k}"),tr(i,"pace"),life.pace,10,60,1,&|v|Edit::ShiftPace(k,v));
+                        timeline::paragraph(u, &line, 14., LINK);
+                        timeline::paragraph(
+                            u,
+                            &format!("{} ↔ {} · {}", life.faction, life.rival, person.greeting),
+                            13.,
+                            MUTED,
+                        );
+                        adjust(
+                            u,
+                            &format!("pace-{k}"),
+                            tr(i, "pace"),
+                            life.pace,
+                            10,
+                            60,
+                            1,
+                            &|v| Edit::ShiftPace(k, v),
+                        );
                     }
                 }
             }
@@ -408,7 +467,7 @@ impl Sheet {
                     timeline::paragraph(u, &line, 13., MUTED);
                 }
             }
-            cast::draw(self,u,i,enabled);
+            cast::draw(self, u, i, enabled);
             u.add_space(10.);
         });
     }
@@ -456,7 +515,16 @@ impl Panel {
         let starts = spec.chapter_starts()?;
         let session = spec.game(project, proposal)?.start(Uuid::new_v4())?;
         self.pause();
+        let mut draft = self.interface.draft.clone();
+        draft.joint = true;
+        draft.revision = 0;
+        if let Some(p) = &draft.definition {
+            p.check(&spec)?;
+        }
+        self.interface = hud::State::default();
+        self.interface.draft = draft.clone();
         self.preview = Some(Candidate {
+            ui: draft.definition.is_some().then_some(draft),
             project,
             branch,
             source,
@@ -476,6 +544,34 @@ impl Panel {
         Ok(())
     }
 
+    fn preview_sheet(&mut self, sheet: &Sheet, scope: (Uuid, String, String)) -> Result<()> {
+        let spec = sheet.graph.spec();
+        let mut draft = self.interface.draft.clone();
+        if sheet.interface.changed() {
+            draft.definition = sheet.interface.current.clone();
+        }
+        if sheet.graph != sheet.original {
+            draft.joint = true;
+            draft.revision = 0;
+        }
+        if let Some(def) = &draft.definition {
+            def.check(&spec)?;
+        }
+        // 已采用界面不能因改玩法顺带消失。先单独移除界面，或在同一候选保留有效定义。
+        if draft.joint && draft.definition.is_none() && self.book.read_ui()?.1.is_some() {
+            return Err("UI_PAIR_REQUIRED");
+        }
+        let prior = std::mem::replace(&mut self.interface.draft, draft.clone());
+        if let Err(e) = self.restart_flow(spec, scope) {
+            self.interface.draft = prior;
+            return Err(e);
+        }
+        if let Some(c) = self.preview.as_mut() {
+            c.ui = Some(draft.clone());
+        }
+        self.interface.draft = draft;
+        Ok(())
+    }
     pub(super) fn draw_flow(
         &mut self,
         ui: &mut Ui,
@@ -490,6 +586,52 @@ impl Panel {
         fill(ui, a, 0, BG);
         let a = a.shrink(12.);
         let (x, y, w) = (a.left(), a.top(), a.width());
+        if sheet.confirm_discard {
+            let prompt = [
+                "Discard untested edits?",
+                "放弃未试跑的修改？",
+                "放棄未試玩的修改？",
+                "未試行の編集を破棄しますか？",
+                "테스트 전 변경사항을 버릴까요?",
+                "¿Descartar cambios sin probar?",
+                "Abandonner les changements non testés ?",
+            ][i];
+            let discard = [
+                "Discard",
+                "放弃修改",
+                "放棄修改",
+                "破棄",
+                "버리기",
+                "Descartar",
+                "Abandonner",
+            ][i];
+            let top = a.center().y - 64.;
+            center(ui, rect(x, top, w, 52.), prompt, 16., true, INK);
+            let half = (w - 10.) / 2.;
+            if button(
+                ui,
+                rect(x, top + 68., half, 46.),
+                "keep-flow",
+                label("取消", i),
+                true,
+                true,
+            ) {
+                sheet.confirm_discard = false;
+            }
+            if button(
+                ui,
+                rect(x + half + 10., top + 68., half, 46.),
+                "discard-flow",
+                discard,
+                false,
+                true,
+            ) && sheet.close_level()
+            {
+                return;
+            }
+            self.sheet = Some(sheet);
+            return;
+        }
         let allowed = scope.is_some() && !dirty;
         let l = |key| tr(i, key);
         text(ui, rect(x, y, w - 198., 44.), l("flow"), 18., true, INK);
@@ -500,7 +642,7 @@ impl Panel {
             "players",
             gameplay::online_copy::tr(i, "online"),
             false,
-            sheet.graph == sheet.original,
+            sheet.graph == sheet.original && !sheet.interface.open && !sheet.interface.changed(),
         ) {
             self.online = Some(online_panel::Online::new(&self.spec));
             self.sheet = Some(sheet);
@@ -514,9 +656,46 @@ impl Panel {
             false,
             true,
         ) {
+            if !sheet.back() {
+                self.sheet = Some(sheet);
+            }
             return;
         }
-        let b = rect(x, y + 52., w, (a.height() - 143.).max(40.));
+        let ui_word = gameplay::hud::copy::tr(i, "ui");
+        let play_word = [
+            "Gameplay",
+            "玩法",
+            "玩法",
+            "ゲームプレイ",
+            "게임플레이",
+            "Jugabilidad",
+            "Jouabilité",
+        ][i];
+        let half = (w - 6.) / 2.;
+        // 同一份工作流的两种编辑范围，切换不替换草稿、玩家会话或撤销历史。
+        if button(
+            ui,
+            rect(x, y + 49., half, 44.),
+            "tab-play",
+            play_word,
+            !sheet.interface.open,
+            true,
+        ) {
+            sheet.interface.open = false;
+        }
+        if button(
+            ui,
+            rect(x + half + 6., y + 49., half, 44.),
+            "tab-ui",
+            ui_word,
+            sheet.interface.open,
+            true,
+        ) {
+            sheet
+                .interface
+                .begin(self.interface.draft.definition.clone());
+        }
+        let b = rect(x, y + 100., w, (a.height() - 191.).max(40.));
         let (map, props) = if b.width() > 560. && b.width() > b.height() {
             let left = b.width() * 0.45;
             (
@@ -530,10 +709,89 @@ impl Panel {
                 rect(x, b.top() + h + 9., w, b.height() - h - 9.),
             )
         };
+        if sheet.interface.open {
+            let t = |k| gameplay::hud::copy::tr(i, k);
+            let spec = sheet.graph.spec();
+            sheet.interface.draw(ui, b, &spec, i, allowed, self);
+            let changed = sheet.interface.changed() || sheet.original != sheet.graph;
+            let valid = sheet
+                .interface
+                .current
+                .as_ref()
+                .is_none_or(|v| v.check(&spec).is_ok());
+            let y = a.bottom() - 46.;
+            let width = (w - 18.) / 4.;
+            let message = sheet
+                .last_error
+                .unwrap_or_else(|| if changed { l("pending") } else { t("design") });
+            text(
+                ui,
+                rect(x, y - 38., w, 30.),
+                message,
+                14.,
+                false,
+                if valid { INK } else { AMBER },
+            );
+            if button(
+                ui,
+                rect(x, y, width, 46.),
+                "ui-undo",
+                l("restore"),
+                false,
+                sheet.interface.can_undo(),
+            ) {
+                sheet.interface.undo();
+            }
+            let redo = [
+                "Redo",
+                "重做",
+                "重做",
+                "やり直す",
+                "다시 실행",
+                "Rehacer",
+                "Rétablir",
+            ][i];
+            if button(
+                ui,
+                rect(x + width + 6., y, width, 46.),
+                "ui-redo",
+                redo,
+                false,
+                sheet.interface.can_redo(),
+            ) {
+                sheet.interface.redo();
+            }
+            if button(
+                ui,
+                rect(x + 2. * width + 12., y, width, 46.),
+                "ui-reset",
+                t("reset"),
+                false,
+                sheet.interface.changed(),
+            ) {
+                sheet.interface.reset();
+            }
+            if button(
+                ui,
+                rect(x + 3. * width + 18., y, width, 46.),
+                "ui-test",
+                t("preview"),
+                true,
+                changed && valid && allowed,
+            ) && let Some(scope) = scope
+            {
+                match self.preview_sheet(&sheet, scope) {
+                    Ok(()) => return,
+                    Err(e) => sheet.last_error = Some(e),
+                }
+            }
+            self.sheet = Some(sheet);
+            return;
+        }
         sheet.map(ui, map, i);
         card(ui, props, 12, LINE);
         sheet.props(ui, props.shrink(10.), i, allowed, self);
-        let changed = sheet.graph != sheet.original;
+        let changed = sheet.graph != sheet.original || sheet.interface.changed();
         let err = sheet.last_error;
         let status = if dirty {
             label("未保存", i)
@@ -575,7 +833,7 @@ impl Panel {
             "flow-reset",
             l("reset"),
             false,
-            changed,
+            sheet.original != sheet.graph,
         ) {
             sheet.graph = sheet.original.clone();
             sheet.undo.clear();
@@ -590,7 +848,7 @@ impl Panel {
             allowed && changed,
         ) && let Some(scope) = scope
         {
-            match self.restart_flow(sheet.graph.spec(), scope) {
+            match self.preview_sheet(&sheet, scope) {
                 Ok(()) => return,
                 Err(e) => sheet.last_error = Some(e),
             }
@@ -618,7 +876,10 @@ mod tests {
         let mut panel = Panel::new(book, None).unwrap();
         panel.open_flow().unwrap();
         assert!(panel.sheet.is_some());
-        let mut state = State { panel: Some(panel), ..Default::default() };
+        let mut state = State {
+            panel: Some(panel),
+            ..Default::default()
+        };
         assert!(state.back());
         let mut panel = state.panel.take().unwrap();
         assert!(panel.sheet.is_none());
@@ -658,4 +919,30 @@ mod tests {
         drop((panel, next));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn discard_requires_an_explicit_choice_in_each_mode() {
+    let spec = blueprint::parse(
+        r#"{"title":"落日","genre":5,"view":"Side","difficulty":1,"length":2,"seed":5}"#,
+    )
+    .unwrap();
+    let mut sheet = Sheet::open(&spec, 1).unwrap();
+    sheet.interface.begin(None);
+    sheet.interface.current = Some(gameplay::hud::UiProgram::default());
+    assert!(!sheet.back() && !sheet.interface.open && sheet.interface.changed());
+    assert!(!sheet.back() && sheet.confirm_discard);
+    assert!(!sheet.back() && !sheet.confirm_discard && sheet.interface.changed());
+    sheet.interface.begin(None);
+    assert!(sheet.interface.current.is_some());
+    sheet.interface.reset();
+    sheet.interface.undo();
+    assert!(sheet.interface.current.is_some());
+    sheet.interface.redo();
+    assert!(sheet.interface.current.is_none());
+    assert!(!sheet.back() && !sheet.interface.open);
+    sheet.edit(Edit::Length(3));
+    assert!(!sheet.back() && sheet.confirm_discard);
+    assert!(sheet.close_level());
 }

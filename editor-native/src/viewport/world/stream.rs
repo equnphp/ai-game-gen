@@ -86,6 +86,24 @@ impl Grid {
     pub fn at(&self, (x, z): Cell) -> Ground {
         self.points[(z - self.origin.1) as usize * STRIDE + (x - self.origin.0) as usize]
     }
+    // 装饰物在格内直接读驻留顶点。只有光斑跨块时才按同一配方求邻块高度。
+    pub fn height(&self, w: &Spec, x: f32, z: f32) -> f32 {
+        let (a, b) = (x.floor() as i32, z.floor() as i32);
+        if a < self.origin.0
+            || b < self.origin.1
+            || a >= self.origin.0 + SIDE
+            || b >= self.origin.1 + SIDE
+        {
+            return land::y(w, x, z);
+        }
+        let (u, v) = (x - a as f32, z - b as f32);
+        let h = |i, j| self.at((a + i, b + j)).h;
+        if u + v <= 1. {
+            h(0, 0) * (1. - u - v) + h(1, 0) * u + h(0, 1) * v
+        } else {
+            h(1, 1) * (u + v - 1.) + h(1, 0) * (1. - v) + h(0, 1) * (1. - u)
+        }
+    }
     fn bytes(&self) -> Vec<u8> {
         let mut data = Vec::with_capacity(PAGE_BYTES);
         for g in &self.points {
@@ -100,17 +118,19 @@ impl Grid {
 pub(super) struct Page {
     pub grid: Arc<Grid>,
     pub objects: Vec<DrawObject>,
+    pub near: Option<Vec<DrawObject>>,
 }
 impl Page {
     fn assemble(w: &Spec, k: Cell, grid: Grid) -> Self {
         let objects = if w.view == View::Flat {
             Vec::new()
         } else {
-            land::batches(w, k, &grid)
+            super::detail::base(w, k, &grid)
         };
         Self {
             grid: Arc::new(grid),
             objects,
+            near: None,
         }
     }
     pub fn generate(w: &Spec, k: Cell) -> Self {
@@ -218,11 +238,16 @@ pub(super) fn inside(w: &Spec, (x, z): Cell) -> bool {
         && (x + 1) * SIDE > -w.bound()
         && (z + 1) * SIDE > -w.bound()
 }
-fn upcoming(w: &Spec, ((a, b), (dx, dz)): (Cell, Cell)) -> Vec<Cell> {
-    let mut todo = Vec::with_capacity(11);
-    for x in a - 2 + dx.min(0)..=a + 2 + dx.max(0) {
-        for z in b - 2 + dz.min(0)..=b + 2 + dz.max(0) {
-            if ((x - a).abs() > 2 || (z - b).abs() > 2) && inside(w, (x, z)) {
+fn upcoming(w: &Spec, plan: (Cell, Cell)) -> Vec<Cell> {
+    strip(w, plan, 2)
+}
+
+// 沿相同方向预调入外圈基础块和内圈细节。斜穿角点时两者上限分别为 11 和 7。
+fn strip(w: &Spec, ((a, b), (dx, dz)): (Cell, Cell), radius: i32) -> Vec<Cell> {
+    let mut todo = Vec::with_capacity((4 * radius + 3) as usize);
+    for x in a - radius + dx.min(0)..=a + radius + dx.max(0) {
+        for z in b - radius + dz.min(0)..=b + radius + dz.max(0) {
+            if ((x - a).abs() > radius || (z - b).abs() > radius) && inside(w, (x, z)) {
                 todo.push((x, z));
             }
         }
@@ -230,24 +255,34 @@ fn upcoming(w: &Spec, ((a, b), (dx, dz)): (Cell, Cell)) -> Vec<Cell> {
     todo
 }
 
+enum Built {
+    Base(Page),
+    Near(Vec<DrawObject>),
+}
 struct Request {
     serial: u64,
     todo: Vec<Cell>,
+    upgrades: Vec<(Cell, Arc<Grid>)>,
     retired: Vec<(Cell, Arc<Grid>)>,
 }
 struct Reply {
     serial: u64,
     cell: Cell,
-    page: Page,
+    page: Built,
 }
 pub(super) struct Stream {
     serial: Arc<AtomicU64>,
     request: SyncSender<Request>,
     replies: Receiver<Reply>,
     forecast: Option<(Cell, Cell)>,
+    previous: Option<Point>,
     ready: BTreeMap<Cell, Page>,
+    near: BTreeMap<Cell, Vec<DrawObject>>,
     // 队列满时只保留最后一次预取意图。离开过快就由同步路径安全补齐。
     deferred: Option<Request>,
+    // 只计算本代已提交或待提交、尚未回收的构造任务，不把已取消的旧代算作压力。
+    pending: usize,
+    prefetch_near: bool,
 }
 impl Stream {
     pub fn new(w: &Spec, root: &Path) -> Option<Self> {
@@ -263,6 +298,26 @@ impl Stream {
             .spawn(move || {
                 let mut cache = Store::open(&root);
                 while let Ok(req) = jobs.recv() {
+                    // 先准备即将进入近景的已有地块，不需要再次求地形或读盘。
+                    for (cell, grid) in req.upgrades {
+                        if current.load(Ordering::Acquire) != req.serial {
+                            break;
+                        }
+                        let page = Built::Near(super::detail::near(&w, cell, &grid));
+                        if current.load(Ordering::Acquire) != req.serial {
+                            break;
+                        }
+                        if send
+                            .send(Reply {
+                                serial: req.serial,
+                                cell,
+                                page,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
                     for (k, grid) in req.retired {
                         if current.load(Ordering::Acquire) != req.serial {
                             break;
@@ -282,7 +337,7 @@ impl Stream {
                             .as_mut()
                             .and_then(|c| c.get(&w, cell))
                             .unwrap_or_else(|| Grid::build(&w, cell, None));
-                        let page = Page::assemble(&w, cell, grid);
+                        let page = Built::Base(Page::assemble(&w, cell, grid));
                         if current.load(Ordering::Acquire) != req.serial {
                             break;
                         }
@@ -305,32 +360,69 @@ impl Stream {
             request,
             replies,
             forecast: None,
+            previous: None,
             ready: Default::default(),
+            near: Default::default(),
             deferred: None,
+            pending: 0,
+            prefetch_near: true,
         })
     }
     pub fn poll(&mut self) {
         for _ in 0..2 {
-            let Ok(reply) = self.replies.try_recv() else {
-                break;
-            };
-            self.accept(reply);
+            match self.replies.try_recv() {
+                Ok(reply) => self.accept(reply),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending = 0;
+                    self.deferred = None;
+                    break;
+                }
+            }
+        }
+    }
+    pub fn congested(&self) -> bool {
+        self.deferred.is_some() || self.pending >= 4
+    }
+    pub fn detail_policy(&mut self, enabled: bool) {
+        if self.prefetch_near != enabled {
+            self.prefetch_near = enabled;
+            // 保留已到达的基础块。下一次 request 以新档重算需要的任务。
+            self.forecast = None;
+            self.near.clear();
+            self.deferred = None;
+            self.pending = 0;
+            self.serial.fetch_add(1, Ordering::AcqRel);
         }
     }
     fn accept(&mut self, reply: Reply) {
         if reply.serial == self.serial.load(Ordering::Acquire) {
-            self.ready.insert(reply.cell, reply.page);
+            self.pending = self.pending.saturating_sub(1);
+            match reply.page {
+                Built::Base(page) => {
+                    self.ready.insert(reply.cell, page);
+                }
+                Built::Near(items) => {
+                    self.near.insert(reply.cell, items);
+                }
+            }
         }
     }
     pub fn take(&mut self, k: Cell) -> Option<Page> {
         self.ready.remove(&k)
     }
+    pub fn take_near(&mut self, k: Cell) -> Option<Vec<DrawObject>> {
+        self.near.remove(&k)
+    }
     pub fn suspend(&mut self) {
         // 切入后台只保留当前可见地块。旧任务即使已经在发送结果也不能覆盖恢复后的窗口。
         self.serial.fetch_add(1, Ordering::AcqRel);
         self.forecast = None;
+        self.previous = None;
+        self.pending = 0;
         self.deferred = None;
         self.ready.clear();
+        self.near.clear();
         while self.replies.try_recv().is_ok() {}
     }
     pub fn request(
@@ -338,24 +430,67 @@ impl Stream {
         w: &Spec,
         at: Point,
         route: &VecDeque<Cell>,
+        active: &BTreeMap<Cell, Page>,
         retired: Vec<(Cell, Arc<Grid>)>,
     ) {
-        let next = along_route(at, route);
+        let last = self.previous.replace(at);
+        let mut next = along_route(at, route);
+        if route.is_empty() {
+            // 出生和恢复首帧没有移动依据，不为静止的边角额外建 11+7 块。
+            // 越过分界线后，只有确实回头才预取刚卸载的反向区域。
+            let prev = last.unwrap_or(at);
+            let old = self
+                .forecast
+                .filter(|(k, _)| *k == next.0)
+                .map_or((0, 0), |(_, d)| d);
+            let axis = |d: f32, want: i32, queued: i32| {
+                if d == 0. {
+                    if want == queued { want } else { 0 }
+                } else if d * want as f32 > 0. {
+                    want
+                } else {
+                    0
+                }
+            };
+            next.1 = (
+                axis(at[0] - prev[0], next.1.0, old.0),
+                axis(at[1] - prev[1], next.1.1, old.1),
+            );
+        }
         if self.forecast != Some(next) {
             self.forecast = Some(next);
             let serial = self.serial.fetch_add(1, Ordering::AcqRel) + 1;
             let mut todo = upcoming(w, next);
             self.ready.retain(|k, _| todo.contains(k));
             todo.retain(|k| !self.ready.contains_key(k));
+            let wanted = if w.view == View::Flat || !self.prefetch_near {
+                Vec::new()
+            } else {
+                strip(w, next, 1)
+            };
+            self.near.retain(|k, _| wanted.contains(k));
+            let upgrades = wanted
+                .into_iter()
+                .filter(|k| !self.near.contains_key(k))
+                .filter_map(|k| active.get(&k).map(|p| (k, Arc::clone(&p.grid))))
+                .collect::<Vec<_>>();
+            self.pending = todo.len() + upgrades.len();
+            if self.pending == 0 && retired.is_empty() {
+                self.deferred = None;
+                return;
+            }
             self.deferred = Some(Request {
                 serial,
+                upgrades,
                 todo,
                 retired,
             });
         }
         if let Some(req) = self.deferred.take() {
-            if let Err(mpsc::TrySendError::Full(req)) = self.request.try_send(req) {
-                self.deferred = Some(req);
+            match self.request.try_send(req) {
+                Err(mpsc::TrySendError::Full(req)) => self.deferred = Some(req),
+                Err(mpsc::TrySendError::Disconnected(_)) => self.pending = 0,
+                Ok(()) => {}
             }
         }
     }
@@ -371,6 +506,34 @@ impl Drop for Stream {
 mod tests {
     use super::super::data::fixture;
     use super::*;
+
+    #[test]
+    fn pressure_counts_only_requested_current_layers() {
+        let w = fixture();
+        let p = forecast([15., 15.]);
+        let active = strip(&w, p, 1)
+            .into_iter()
+            .map(|k| (k, Page::generate(&w, k)))
+            .collect();
+        let mut worker = Stream::new(&w, &std::env::temp_dir()).unwrap();
+        let route = VecDeque::from([(16, 16)]);
+        worker.request(&w, [15., 15.], &route, &active, vec![]);
+        assert_eq!(worker.pending, 18);
+        assert!(worker.congested());
+        let old = worker.serial.load(Ordering::Acquire);
+        worker.detail_policy(false);
+        worker.request(&w, [15., 15.], &route, &active, vec![]);
+        assert_eq!(worker.pending, 11);
+        worker.accept(Reply {
+            serial: old,
+            cell: (2, 2),
+            page: Built::Near(vec![]),
+        });
+        assert_eq!(worker.pending, 11);
+        assert!(worker.near.is_empty());
+        worker.suspend();
+        assert!(!worker.congested());
+    }
 
     #[test]
     fn signed_forecast_is_clipped_and_tightly_bounded() {
@@ -411,6 +574,37 @@ mod tests {
     }
 
     #[test]
+    fn near_promotions_are_bounded_and_stale_layers_are_discarded() {
+        let w = fixture();
+        let direction = forecast([15., 15.]);
+        let wanted = strip(&w, direction, 1);
+        assert_eq!(wanted.len(), 7);
+        let active = wanted.iter().map(|&k| (k, Page::generate(&w, k))).collect();
+        let mut worker = Stream::new(&w, &std::env::temp_dir()).unwrap();
+        worker.request(&w, [8., 8.], &VecDeque::new(), &active, vec![]);
+        worker.request(&w, [15., 15.], &VecDeque::new(), &active, vec![]);
+        for _ in 0..7 {
+            let reply = worker
+                .replies
+                .recv_timeout(std::time::Duration::from_secs(8))
+                .unwrap();
+            worker.accept(reply);
+        }
+        assert_eq!(worker.near.len(), 7);
+        for k in wanted {
+            assert_eq!(
+                worker.near[&k].iter().map(|o| &o.shape).collect::<Vec<_>>(),
+                super::super::detail::near(&w, k, &active[&k].grid)
+                    .iter()
+                    .map(|o| &o.shape)
+                    .collect::<Vec<_>>()
+            );
+        }
+        worker.suspend();
+        assert!(worker.near.is_empty());
+    }
+
+    #[test]
     fn file_is_bounded_exact_and_never_supplies_corrupt_vertices() {
         let mut w = fixture();
         w.radius = 512;
@@ -448,17 +642,35 @@ mod tests {
     }
 
     #[test]
+    fn manual_forecast_suppresses_idle_and_false_reversals() {
+        let mut w = fixture();
+        w.view = View::Flat;
+        let mut worker = Stream::new(&w, &std::env::temp_dir()).unwrap();
+        let mut sample = |x| {
+            worker.request(&w, [x, 0.], &VecDeque::new(), &BTreeMap::new(), vec![]);
+            worker.forecast.unwrap()
+        };
+        assert_eq!(sample(0.), ((0, 0), (0, 0)));
+        assert_eq!(sample(15.), ((0, 0), (1, 0)));
+        assert_eq!(sample(15.), ((0, 0), (1, 0)));
+        assert_eq!(sample(16.), ((1, 0), (0, 0)));
+        assert_eq!(sample(16.1), ((1, 0), (0, 0)));
+        assert_eq!(sample(16.), ((1, 0), (-1, 0)));
+    }
+
+    #[test]
     fn a_delayed_request_cannot_overwrite_a_new_forecast() {
         let mut w = fixture();
         w.view = View::Flat;
         let mut worker = Stream::new(&w, &std::env::temp_dir()).unwrap();
-        worker.request(&w, [15., 8.], &VecDeque::new(), vec![]);
+        worker.request(&w, [8., 8.], &VecDeque::new(), &BTreeMap::new(), vec![]);
+        worker.request(&w, [15., 8.], &VecDeque::new(), &BTreeMap::new(), vec![]);
         let late = worker
             .replies
             .recv_timeout(std::time::Duration::from_secs(8))
             .unwrap();
         assert_eq!(late.cell, (3, -2));
-        worker.request(&w, [-15., 8.], &VecDeque::new(), vec![]);
+        worker.request(&w, [-15., 8.], &VecDeque::new(), &BTreeMap::new(), vec![]);
         worker.accept(late);
         assert!(worker.ready.is_empty());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -477,7 +689,7 @@ mod tests {
         worker.accept(Reply {
             serial,
             cell: (-4, 0),
-            page,
+            page: Built::Base(page),
         });
         assert!(worker.ready.is_empty());
         assert!(worker.forecast.is_none() && worker.deferred.is_none());

@@ -1,5 +1,7 @@
 //! 战棋与队伍回合战。地块由固定地图按角色半径采样，投影视角不参与距离与扣点。
 use crate::motion::Space;
+#[path = "tactics_counterplay.rs"]
+mod counterplay;
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
@@ -161,6 +163,11 @@ impl Rules {
         (x >= 0 && x < w && z >= 0 && z * w + x < self.costs.len() as i32)
             .then_some((z * w + x) as usize)
     }
+    // 正反向搜索统一从实际起点算上坡费用，禁止把下坡当作返还行动点。
+    fn fee(&self, from: usize, to: usize) -> u32 {
+        let rise = i32::from(self.elevation[to]) - i32::from(self.elevation[from]);
+        u32::from(self.costs[to]) + rise.max(0) as u32
+    }
     fn edge(&self, i: usize, dir: usize) -> Option<usize> {
         if self.exits[i] & (1 << dir) == 0 {
             return None;
@@ -238,7 +245,7 @@ impl State {
             .collect()
     }
     // 正代价 Dijkstra；同费按行主序稳定取第一条路径。只存父指针，避免大图复制整条路径。
-    fn search(&self, r: &Rules, unit: u16) -> Result<(Vec<u32>, Vec<usize>)> {
+    fn search(&self, r: &Rules, unit: u16, stop: Option<u16>) -> Result<(Vec<u32>, Vec<usize>)> {
         let start = self.roster[self.current(unit)?].cell as usize;
         let occupied = self.occupied();
         let mut costs = vec![u32::MAX; r.costs.len()];
@@ -249,13 +256,16 @@ impl State {
             if cost != costs[i] {
                 continue;
             }
+            // 正代价保证出堆时路径已确定。单点预演无需再展开整个可达区。
+            if stop == Some(i as u16) {
+                break;
+            }
             for d in 0..4 {
                 let Some(j) = r.edge(i, d) else { continue };
                 if occupied.contains(&(j as u16)) {
                     continue;
                 }
-                let rise = (i32::from(r.elevation[j]) - i32::from(r.elevation[i])).max(0) as u32;
-                let candidate = cost + u32::from(r.costs[j]) + rise;
+                let candidate = cost + r.fee(i, j);
                 if candidate < costs[j] && candidate <= self.remaining as u32 {
                     costs[j] = candidate;
                     parent[j] = i;
@@ -266,7 +276,7 @@ impl State {
         Ok((costs, parent))
     }
     pub(super) fn range(&self, r: &Rules, unit: u16) -> Result<Vec<(u16, u16)>> {
-        let (costs, _) = self.search(r, unit)?;
+        let (costs, _) = self.search(r, unit, None)?;
         Ok(costs
             .into_iter()
             .enumerate()
@@ -275,7 +285,7 @@ impl State {
             .collect())
     }
     pub(super) fn preview(&self, r: &Rules, unit: u16, to: u16) -> Result<Reach> {
-        let (costs, parents) = self.search(r, unit)?;
+        let (costs, parents) = self.search(r, unit, Some(to))?;
         let mut i = to as usize;
         let cost = *costs.get(i).ok_or(BLOCKED)?;
         if cost == u32::MAX || cost == 0 {
@@ -305,7 +315,6 @@ impl State {
         Ok(())
     }
     pub(super) fn apply(&mut self, r: &Rules, a: &Action) -> Result<()> {
-        self.last_path.clear();
         let i = self.current(self.active)?;
         match *a {
             Action::Move {
@@ -335,6 +344,7 @@ impl State {
                     return Err(BLOCKED);
                 }
                 let team = me.team;
+                self.last_path.clear();
                 self.remaining -= me.strike_cost;
                 self.roster[j].hp = self.roster[j].hp.saturating_sub(me.power);
                 if self.roster.iter().all(|u| u.hp == 0 || u.team == team) {
@@ -345,6 +355,7 @@ impl State {
             }
             Action::End { unit } => {
                 self.current(unit)?;
+                self.last_path.clear();
                 return self.advance(i);
             }
         }
@@ -354,3 +365,7 @@ impl State {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tactics_counterplay_tests.rs"]
+mod tactics_counterplay_tests;

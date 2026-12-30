@@ -81,6 +81,13 @@ impl Population {
         })
     }
 
+    // 逐步交谈检查和预约预报共用零号槽。单人查询不能在每帧分配临时人口表。
+    pub(super) fn host(&self, region: u16, tick: u32) -> Option<u16> {
+        let destination = self.regions.binary_search(&region).ok()?;
+        let (shift, _) = self.schedule(0, tick.into());
+        Some(self.regions[(destination + self.regions.len() - shift) % self.regions.len()])
+    }
+
     /// 每区按槽位升序分页，命名居民始终排在槽位零；输出最多一整区人数。
     pub(crate) fn present(
         &self,
@@ -147,6 +154,7 @@ mod tests {
                 assert_eq!(v.phase, phase);
                 assert_eq!(v.home == v.region, at_home);
                 assert!(destinations.insert(v.region));
+                assert_eq!(population.host(v.region, tick as u32), Some(home));
                 assert_eq!(population.present(v.region, tick, 0, 1), vec![v]);
             }
             assert_eq!(destinations.len(), 3);

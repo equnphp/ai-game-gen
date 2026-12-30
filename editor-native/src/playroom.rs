@@ -10,17 +10,20 @@ use gameplay::{arena::walk::Walk, tap_jump::Flight};
 use std::time::{Duration, Instant};
 #[path = "play_delta.rs"]
 mod delta;
+#[path = "play_hud.rs"]
+mod hud;
+use blueprint::ui_edit::{self, Draft};
 #[path = "playfield.rs"]
 mod field;
-#[path = "resident_panel.rs"]
-mod resident_panel;
 #[path = "play_flow.rs"]
 mod flow_panel;
 #[cfg(gg_android_fps)]
-#[path="fps_flow.rs"]
+#[path = "fps_flow.rs"]
 mod fps_flow;
 #[path = "play_online.rs"]
 pub(crate) mod online_panel;
+#[path = "resident_panel.rs"]
+mod resident_panel;
 type Result<T> = std::result::Result<T, &'static str>;
 const STALE: &str = "PLAY_SCOPE_CHANGED";
 use blueprint::append::{MARK, PRIOR};
@@ -56,8 +59,13 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
 }
 // 仅缩短聊天列表的显示。授权页、历史详情、原号核对和下轮绑定都保留原始正文。
 pub(super) fn chat_request(text: &str) -> &str {
-    let Some((body, version)) = text.rsplit_once(MARK) else { return text };
-    if !version.parse::<u64>().is_ok_and(|n| n.to_string() == version) {
+    let Some((body, version)) = text.rsplit_once(MARK) else {
+        return text;
+    };
+    if !version
+        .parse::<u64>()
+        .is_ok_and(|n| n.to_string() == version)
+    {
         return text;
     }
     body.rsplit_once(PRIOR)
@@ -254,6 +262,7 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
 }
 #[derive(Clone)]
 struct Candidate {
+    ui: Option<Draft>,
     project: Uuid,
     branch: String,
     source: String,
@@ -292,7 +301,17 @@ impl State {
                 }
                 return true;
             }
-            if panel.sheet.take().is_some() || panel.conversation.take().is_some() {
+            if let Some(s) = panel.sheet.as_mut() {
+                if s.back() {
+                    panel.sheet = None;
+                }
+                return true;
+            }
+            if panel.conversation.take().is_some() {
+                return true;
+            }
+            if panel.interface.back() {
+                panel.pause();
                 return true;
             }
             if panel.leave() {
@@ -338,6 +357,35 @@ impl Editor {
         let prior = latest
             .map(|p| &p.spec)
             .or_else(|| book.current().map(|e| &e.spec));
+        // 对话可编辑尚未采用的作品。已有作品仅附加 UI 修订号，不更换原玩法快照。
+        let clean = chat_request(&text);
+        if ui_edit::mode(clean).is_some() {
+            let Some(spec) = prior else {
+                return clean.to_owned();
+            };
+            let draft = match latest {
+                Some(p) => match &p.ui {
+                    Some(d) => d.clone(),
+                    None => match book.read_ui() {
+                        Ok((_, definition)) => Draft {
+                            revision: 0,
+                            joint: true,
+                            definition,
+                        },
+                        Err(_) => return clean.to_owned(),
+                    },
+                },
+                None => match book.read_ui() {
+                    Ok((revision, definition)) => Draft {
+                        revision,
+                        joint: false,
+                        definition,
+                    },
+                    Err(_) => return clean.to_owned(),
+                },
+            };
+            return ui_edit::bind(clean, spec, draft, book.current().map_or(0, |v| v.version));
+        }
         let camera = if self.view.isometric {
             "2.5D Isometric"
         } else if self.view.documents.iter().any(|d| d["kind"] == "scene3d") {
@@ -380,7 +428,14 @@ impl Editor {
             })
             .ok_or(STALE)?
             .to_owned();
-        let spec = blueprint::append::resolve(user, answer, revision)?;
+        let (spec, interface) = if matches!(revision, blueprint::ReceiptSchema::Ui(_))
+            || ui_edit::mode(user).is_some()
+        {
+            let (s, u) = ui_edit::resolve(user, answer, revision)?;
+            (s, Some(u))
+        } else {
+            (blueprint::append::resolve(user, answer, revision)?, None)
+        };
         if matches!(
             revision,
             blueprint::ReceiptSchema::Current
@@ -397,9 +452,20 @@ impl Editor {
             .map(|(_, v)| v.parse::<u64>().map_err(|_| STALE))
             .transpose()?
             .unwrap_or(0);
-        let adopted = book
-            .current()
-            .is_some_and(|e| e.proposal == proposal && e.spec == spec && e.source == source);
+        let adopted = if let Some(d) = &interface
+            && !d.joint
+        {
+            if book
+                .current()
+                .is_none_or(|e| e.version != base || e.spec != spec)
+            {
+                return Err(STALE);
+            }
+            book.ui_committed(proposal, d.revision, &d.definition)?
+        } else {
+            book.current()
+                .is_some_and(|e| e.proposal == proposal && e.spec == spec && e.source == source)
+        };
         if !adopted && book.current().map_or(0, |h| h.version) != base {
             return Err(STALE);
         }
@@ -414,6 +480,30 @@ impl Editor {
             titles,
             label(if adopted { "已采用" } else { "试玩候选" }, lang)
         );
+        if let Some(d) = &interface {
+            msg.push_str(" · ");
+            msg.push_str(gameplay::hud::copy::tr(
+                lang,
+                if d.definition.is_some() {
+                    "ui"
+                } else {
+                    "remove"
+                },
+            ));
+            if let Some(view) = &d.definition {
+                msg.push_str(&format!(
+                    " {} · {} · {}",
+                    view.title,
+                    view.accent,
+                    view.fields.len()
+                ));
+                if !view.rules.is_empty() {
+                    for rule in &view.rules {
+                        msg.push_str(&format!(" · {}", rule.text));
+                    }
+                }
+            }
+        }
         if let Some(steps) = &spec.parameters.quest_chain {
             msg.push_str(" · ");
             msg.push_str(&gameplay::chain_copy::summary(
@@ -427,10 +517,19 @@ impl Editor {
             msg.push_str(&gameplay::guide_copy::summary(
                 lang,
                 rows.iter().flat_map(|g| g.members()).count(),
-                rows.iter().flat_map(|g| g.members()).map(|row| row.topics.len()).sum(),
+                rows.iter()
+                    .flat_map(|g| g.members())
+                    .map(|row| row.topics.len())
+                    .sum(),
             ));
         }
-        for g in spec.parameters.guides.iter().flatten().flat_map(|g| g.members()) {
+        for g in spec
+            .parameters
+            .guides
+            .iter()
+            .flatten()
+            .flat_map(|g| g.members())
+        {
             if let Some(life) = &g.life {
                 msg.push_str(&format!(
                     " · {} {} · {} ↔ {} ({} mm/t)",
@@ -454,6 +553,7 @@ impl Editor {
                 .map(|e| delta::Resolved::new(&e.spec, &spec))
                 .transpose()?;
             self.phone.playroom.candidate = Some(Candidate {
+                ui: interface,
                 comparison,
                 project,
                 branch,
@@ -511,10 +611,28 @@ impl Editor {
         let idle =
             !self.busy && self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none();
         let mut open = None;
-        let candidate = self.phone.playroom.candidate.as_ref()
+        let candidate = self
+            .phone
+            .playroom
+            .candidate
+            .as_ref()
             .filter(|p| p.project == id && p.branch == *branch);
         if let Some(c) = candidate {
-            if let (Some((_, _, Some(saved))), Some(values)) =
+            if let Some(t) = &c.ui {
+                let description = t.definition.as_ref().map_or_else(
+                    || gameplay::hud::copy::tr(i, "remove").to_owned(),
+                    |v| {
+                        format!(
+                            "{} · {} · {} · {} pt",
+                            gameplay::hud::copy::tr(i, "ui"),
+                            v.title,
+                            v.accent,
+                            v.size
+                        )
+                    },
+                );
+                timeline::paragraph(ui, &description, 14., INK);
+            } else if let (Some((_, _, Some(saved))), Some(values)) =
                 (&self.phone.playroom.cache, &c.comparison)
                 && saved.version == c.base
             {
@@ -542,14 +660,32 @@ impl Editor {
             }
         }
         // 直接从对话打开相同的试玩会话与工作流。候选和已采用版本并存时明确标出目标。
-        let flow_target = candidate.map(|c| c.spec.title.as_str())
-            .or_else(|| self.phone.playroom.cache.as_ref()?.2.as_ref().map(|e| e.spec.title.as_str()));
+        let flow_target = candidate.map(|c| c.spec.title.as_str()).or_else(|| {
+            self.phone
+                .playroom
+                .cache
+                .as_ref()?
+                .2
+                .as_ref()
+                .map(|e| e.spec.title.as_str())
+        });
         let goto_flow = flow_target.is_some_and(|title| {
-            let source = if candidate.is_some() { "试玩候选" } else { "已采用" };
-            let name = format!("{} · {} · {}", gameplay::flow_copy::tr(i, "flow"), label(source, i), title);
+            let source = if candidate.is_some() {
+                "试玩候选"
+            } else {
+                "已采用"
+            };
+            let name = format!(
+                "{} · {} · {}",
+                gameplay::flow_copy::tr(i, "flow"),
+                label(source, i),
+                title
+            );
             timeline::button_row(ui, "open-play-flow", &name, false, idle)
         });
-        if goto_flow { open = Some(candidate.cloned()); }
+        if goto_flow {
+            open = Some(candidate.cloned());
+        }
         if let Some(err) = self.phone.playroom.error {
             timeline::paragraph(ui, &format!("{} · {err}", label("暂不可用", i)), 13., AMBER)
         }
@@ -558,10 +694,11 @@ impl Editor {
                 .play_book(id)
                 .and_then(|book| Panel::new(book, preview))
                 .and_then(|mut panel| {
-                    if goto_flow { panel.open_flow()?; }
+                    if goto_flow {
+                        panel.open_flow()?;
+                    }
                     Ok(panel)
-                })
-            {
+                }) {
                 Ok(p) => {
                     self.phone.playroom.panel = Some(p);
                     self.phone.playroom.error = None;
@@ -573,11 +710,14 @@ impl Editor {
     }
     pub(in crate::window) fn show_playroom(&mut self, ui: &mut Ui) -> bool {
         #[cfg(gg_android_fps)]
-        if !self.fps.active() && self.show_fps_flow(ui) {return true;}
+        if !self.fps.active() && self.show_fps_flow(ui) {
+            return true;
+        }
         if self.phone.playroom.panel.is_some() {
             // 试玩占用整帧，窗口末尾的返回处理不会执行。先交给当前子页，避免退出后再误退项目。
             let nav = crate::android_entry::take_back();
-            let key = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
+            let key =
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
             if nav || key {
                 self.phone.back();
                 ui.ctx().request_repaint();
@@ -604,20 +744,37 @@ impl Editor {
                     .and_then(|s| Uuid::parse_str(s).ok())
                     == Some(p.project)
         });
-        if let Some(connection)=&mut panel.online{
-            if !valid || connection.draw(ui,self.map_copy.locale()){panel.online=None;}
+        if let Some(connection) = &mut panel.online {
+            if !valid || connection.draw(ui, self.map_copy.locale()) {
+                panel.online = None;
+            }
             return true;
         }
-        if panel.sheet.is_some(){
-            let scope=self.view.project_id.as_deref().and_then(|id|Uuid::parse_str(id).ok())
-                .zip(self.view.branch_id.as_ref()).zip(self.view.range_context.as_ref())
-                .filter(|((id,branch),_)| valid && panel.book.matches_scope(*id,branch)
-                    && !self.view.read_only && !self.busy && (panel.preview.is_some()||play.candidate.is_none()))
-                .map(|((id,b),v)|(id,b.clone(),v.0.clone()));
-            panel.draw_flow(ui,self.map_copy.locale(),scope);
-            if let Some(c)=&panel.preview && play.candidate.as_ref().is_none_or(|old|old.proposal!=c.proposal){
+        if panel.sheet.is_some() {
+            let scope = self
+                .view
+                .project_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .zip(self.view.branch_id.as_ref())
+                .zip(self.view.range_context.as_ref())
+                .filter(|((id, branch), _)| {
+                    valid
+                        && panel.book.matches_scope(*id, branch)
+                        && !self.view.read_only
+                        && !self.busy
+                        && (panel.preview.is_some() || play.candidate.is_none())
+                })
+                .map(|((id, b), v)| (id, b.clone(), v.0.clone()));
+            panel.draw_flow(ui, self.map_copy.locale(), scope);
+            if let Some(c) = &panel.preview
+                && play
+                    .candidate
+                    .as_ref()
+                    .is_none_or(|old| old.proposal != c.proposal)
+            {
                 // 从手改后的同一份草稿继续对话。离开试玩不会偷偷采用。
-                play.candidate=Some(c.clone());
+                play.candidate = Some(c.clone());
             }
             return true;
         }
@@ -644,7 +801,8 @@ struct Panel {
     spec: Spec,
     starts: Vec<usize>,
     session: Session,
-    online:Option<online_panel::Online>,
+    interface: hud::State,
+    online: Option<online_panel::Online>,
     sheet: Option<flow_panel::Sheet>,
     conversation: Option<resident_panel::Conversation>,
     running: bool,
@@ -671,7 +829,10 @@ mod tests {
         let full = bind_prompt(command, None, 7, "2D");
         assert_eq!(chat_request(&full), command);
         assert_eq!(chat_request(command), command);
-        for plain in ["询问。当前设置为2D。试玩基线 v7", "制作玩法：风桥。当前设置为2D。试玩基线 v7a"] {
+        for plain in [
+            "询问。当前设置为2D。试玩基线 v7",
+            "制作玩法：风桥。当前设置为2D。试玩基线 v7a",
+        ] {
             assert_eq!(chat_request(plain), plain);
         }
     }
@@ -800,6 +961,7 @@ mod tests {
             std::fs::create_dir(&root).unwrap();
             let book = Book::open(&root, project, "main").unwrap();
             let c = Candidate {
+                ui: None,
                 project,
                 branch: "main".into(),
                 source: "s".into(),
@@ -1094,6 +1256,7 @@ mod tests {
         let mut p = Panel::new(
             Book::open(&root, project, "main").unwrap(),
             Some(Candidate {
+                ui: None,
                 project,
                 branch: "main".into(),
                 source: "s".into(),
@@ -1164,6 +1327,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let book = Book::open(&root, project, "main").unwrap();
         let c = Candidate {
+            ui: None,
             project,
             branch: "main".into(),
             source: "s".into(),
@@ -1244,8 +1408,10 @@ impl Panel {
         } else {
             (book.current().ok_or(STALE)?.spec.clone(), book.resume()?)
         };
+        let interface = hud::State::open(&book, preview.as_ref(), &spec)?;
         let saved = session.cursor().sequence;
         Ok(Self {
+            interface,
             book,
             preview,
             starts: spec.chapter_starts()?,
@@ -1256,7 +1422,7 @@ impl Panel {
             acc: 0.,
             edge: None,
             pending_keys: [false; 3],
-            online:None,
+            online: None,
             sheet: None,
             conversation: None,
             touch: HashMap::new(),
@@ -1301,6 +1467,7 @@ impl Panel {
             Some(p) => p.spec.game(p.project, p.proposal)?.start(Uuid::new_v4())?,
             None => self.book.restart()?,
         };
+        self.interface.reset();
         self.played = false;
         self.selection = None;
         self.saved = u32::MAX;
@@ -1313,10 +1480,42 @@ impl Panel {
             if !self.played || !self.twice("采用玩法") {
                 return Ok(());
             }
-            self.book.adopt(c.base, &c.source, c.proposal, c.spec)?;
+            // 纯界面修改只发布附属修订，不触碰既有进度。联合候选最后才发布玩法簿可见指针。
+            match c.ui.or_else(|| {
+                self.interface
+                    .draft
+                    .definition
+                    .is_some()
+                    .then(|| self.interface.draft.clone())
+            }) {
+                Some(Draft {
+                    joint: false,
+                    revision,
+                    definition,
+                }) => {
+                    if self.book.current().is_none_or(|e| e.spec != c.spec) {
+                        return Err(STALE);
+                    }
+                    self.book
+                        .adopt_ui(c.base, revision, c.proposal, definition)?;
+                }
+                Some(Draft {
+                    joint: true,
+                    definition: Some(v),
+                    ..
+                }) => {
+                    self.book
+                        .adopt_with_ui(c.base, &c.source, c.proposal, c.spec, v)?;
+                }
+                _ => {
+                    self.book.adopt(c.base, &c.source, c.proposal, c.spec)?;
+                }
+            }
+            self.interface = hud::State::open(&self.book, None, &self.spec)?;
             self.session = self.book.resume()?;
             self.selection = None;
             self.preview = None;
+            self.confirm = None;
         } else {
             self.book.checkpoint(&self.session)?
         }
@@ -1462,12 +1661,17 @@ impl Panel {
         }
     }
     fn chapter_index(&self) -> usize {
-        self.starts.partition_point(|&start| start <= self.session.scene_index()) - 1
+        self.starts
+            .partition_point(|&start| start <= self.session.scene_index())
+            - 1
     }
     fn open_flow(&mut self) -> Result<()> {
         self.pause();
         self.confirm = None;
-        self.sheet = Some(flow_panel::Sheet::open(&self.spec, self.chapter_index() + 1)?);
+        self.sheet = Some(flow_panel::Sheet::open(
+            &self.spec,
+            self.chapter_index() + 1,
+        )?);
         Ok(())
     }
     fn draw(&mut self, ui: &mut Ui, i: usize, writable: bool) -> bool {
@@ -1490,11 +1694,30 @@ impl Panel {
             level.title,
             gameplay::genre::label(level.genre, i)
         );
-        let flow_width=(w*0.28).clamp(80.,116.);
-        text(ui, rect(x, y, w - flow_width-94., 37.), &heading, 16., true, INK);
-        if button(ui,rect(a.right()-86.-flow_width,y,flow_width,44.),"play-flow",gameplay::flow_copy::tr(i,"flow"),false,true) {
-            if let Err(e) = self.open_flow() { self.error = Some(e); }
+        let flow_width = (w * 0.28).clamp(80., 116.);
+        text(
+            ui,
+            rect(x, y, w - flow_width - 94., 37.),
+            &heading,
+            16.,
+            true,
+            INK,
+        );
+        if button(
+            ui,
+            rect(a.right() - 86. - flow_width, y, flow_width, 44.),
+            "play-flow",
+            gameplay::flow_copy::tr(i, "flow"),
+            false,
+            true,
+        ) {
+            if let Err(e) = self.open_flow() {
+                self.error = Some(e);
+            }
             return false;
+        }
+        if let Some(leave) = self.show_pages(ui, a, i, writable) {
+            return leave;
         }
         let mut note = if self.preview.is_some() {
             if !self.played {
@@ -1522,7 +1745,22 @@ impl Panel {
         let msg = if let Some(e) = self.error {
             format!("{} · {e}", l("暂不可用"))
         } else {
-            format!("{}   {}", l(note), self.session.readout_in(i))
+            if let Some(p) = self.interface.draft.definition.as_ref() {
+                if let Some(status) = p.message(&self.session, stage) {
+                    format!("{} · {status}", l(note))
+                } else if p.fields.contains(&gameplay::hud::Field::Status) {
+                    format!(
+                        "{} · {} v{}",
+                        l(note),
+                        gameplay::hud::copy::tr(i, "ui"),
+                        self.interface.draft.revision
+                    )
+                } else {
+                    format!("{}   {}", l(note), self.session.readout_in(i))
+                }
+            } else {
+                format!("{}   {}", l(note), self.session.readout_in(i))
+            }
         };
         text(
             ui,
@@ -1535,7 +1773,14 @@ impl Panel {
         let h = (a.height() * 0.21).clamp(90., 142.);
         let bottom = a.bottom() - 44.;
         let ctrl = rect(x, bottom - h - 9., w, h);
-        let scene = rect(x, y + 66., w, (ctrl.top() - y - 74.).max(24.));
+        let scene = self.interface.band(
+            ui,
+            rect(x, y + 66., w, (ctrl.top() - y - 74.).max(24.)),
+            &self.session,
+            &self.spec,
+            stage,
+            i,
+        );
         if let Some(pick) = field::draw(
             ui,
             scene,
@@ -1737,7 +1982,9 @@ impl Panel {
             done.is_none() && !self.session.talking(),
         ) {
             if self.running {
-                self.pause()
+                self.pause();
+                self.interface.pause();
+                return false;
             } else {
                 self.clock = Instant::now();
                 self.running = true;
@@ -1772,14 +2019,21 @@ impl Panel {
             ui,
             rect(x + 2. * bw + 16., bottom, bw, 44.),
             "play-save",
-            title(
-                if preview {
-                    "采用玩法"
-                } else {
-                    "保存进度"
-                },
-                self.confirm,
-            ),
+            if preview
+                && !self.interface.draft.joint
+                && !self.confirm.is_some_and(|(k, _)| k == "采用玩法")
+            {
+                gameplay::hud::copy::tr(i, "apply")
+            } else {
+                title(
+                    if preview {
+                        "采用玩法"
+                    } else {
+                        "保存进度"
+                    },
+                    self.confirm,
+                )
+            },
             true,
             writable && (if preview { self.played } else { self.dirty() }),
         ) && let Err(e) = self.save()
@@ -1860,7 +2114,15 @@ impl Panel {
             }
             Pad::default()
         } else {
-            field::controls(ui, ctrl, &self.session, i, &mut self.touch, scene)
+            field::controls(
+                ui,
+                ctrl,
+                &self.session,
+                i,
+                &mut self.touch,
+                scene,
+                self.interface.draft.definition.as_ref(),
+            )
         };
         if let Some(verdict) = done {
             let banner = Rect::from_center_size(
@@ -2000,7 +2262,11 @@ fn guide_pad(
     let width = (ctrl.width() - 8. * (count - 1) as f32) / count as f32;
     let height = (ctrl.height() - 46.).clamp(44., 62.);
     let top = ctrl.center().y - (height + 46.) * 0.5;
-    let asked = state.guide_read.get(&state.actor_home()).copied().unwrap_or(0);
+    let asked = state
+        .guide_read
+        .get(&state.actor_home())
+        .copied()
+        .unwrap_or(0);
     for (k, topic) in guide.topics.iter().enumerate() {
         let area = rect(ctrl.left() + k as f32 * (width + 8.), top, width, height);
         let active = state.guide_topic == Some(k as u8);

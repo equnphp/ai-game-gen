@@ -37,16 +37,21 @@ impl Game {
     pub fn new(id: &str, spec: Spec) -> Result<Self> {
         let root = crate::android_entry::world_slot(false)?;
         let (slot, sim) = Slot::open(&root, id, spec)?;
-        Ok(Self::from_sim(sim,Some(slot),None,&root))
+        Ok(Self::from_sim(sim, Some(slot), None, &root))
     }
-    pub fn cooperative(spec:Spec)->Result<Self>{
+    pub fn cooperative(spec: Spec) -> Result<Self> {
         // 探索联机建立独立运行代，连 Slot::open 都不调用，不产生、读入或覆盖任何单人进度。
-        let sim=Sim::new(spec,State::default())?;
-        let root=crate::android_entry::world_slot(false)?;
-        let party=team::Party::new(&sim.spec);
-        Ok(Self::from_sim(sim,None,Some(party),&root))
+        let sim = Sim::new(spec, State::default())?;
+        let root = crate::android_entry::world_slot(false)?;
+        let party = team::Party::new(&sim.spec);
+        Ok(Self::from_sim(sim, None, Some(party), &root))
     }
-    fn from_sim(sim:Sim,slot:Option<Slot>,party:Option<team::Party>,root:&std::path::Path)->Self{
+    fn from_sim(
+        sim: Sim,
+        slot: Option<Slot>,
+        party: Option<team::Party>,
+        root: &std::path::Path,
+    ) -> Self {
         let yaw = if sim.spec.view == View::Iso {
             std::f32::consts::FRAC_PI_4
         } else {
@@ -75,8 +80,14 @@ impl Game {
             navigate: false,
         }
     }
-    fn finish(&mut self,ui:&egui::Ui)->bool{
-        if let Some(team)=&mut self.party{
+    pub(super) fn prime(&mut self) {
+        // 联机位置由入场首个服务端帧决定，不猜测出生位置。
+        if self.party.is_none() {
+            self.land.prime(&self.sim);
+        }
+    }
+    fn finish(&mut self, ui: &egui::Ui) -> bool {
+        if let Some(team) = &mut self.party {
             team.exit();
             ui.ctx().request_repaint();
             return false;
@@ -84,7 +95,9 @@ impl Game {
         self.save()
     }
     pub fn save(&mut self) -> bool {
-        let Some(slot)=&mut self.slot else {return self.party.is_some();};
+        let Some(slot) = &mut self.slot else {
+            return self.party.is_some();
+        };
         match slot.save(&self.sim) {
             Ok(()) => {
                 self.last_save = self.sim.state.tick;
@@ -157,13 +170,18 @@ impl Game {
         let waiting_for_focus = self.sim.state.tick == 0 && !focused;
         let interruption = self.sim.state.tick > 0 && (epoch != self.epoch || !focused);
         // Android 生命周期切换后丢弃内存凭据和旧接收端，重新进入时服务端恢复同队角色。
-        if self.party.is_some() && epoch!=self.epoch {
-            if self.rect.is_some(){return Ok(true);}
+        if self.party.is_some() && epoch != self.epoch {
+            if self.rect.is_some() {
+                return Ok(true);
+            }
             // 首帧横屏切换可能已经触发过暂停，尚未出现登录页时用新代次初始化。
-            self.party=Some(team::Party::new(&self.sim.spec));
+            self.party = Some(team::Party::new(&self.sim.spec));
         }
         self.epoch = epoch;
-        let playing=self.party.as_ref().is_none_or(|team|team.entered && !team.quitting);
+        let playing = self
+            .party
+            .as_ref()
+            .is_none_or(|team| team.entered && !team.quitting);
         let resized = self.rect.replace(r).is_some_and(|v| v != r);
         if interruption && !self.clock.paused() {
             self.clock.pause();
@@ -180,7 +198,8 @@ impl Game {
             self.clock.pause();
             self.save();
         }
-        if playing && !waiting_for_focus
+        if playing
+            && !waiting_for_focus
             && !interruption
             && !resized
             && !self.clock.paused()
@@ -201,7 +220,11 @@ impl Game {
                             self.control = Input::default();
                             self.save();
                             if exit.contains(at) && self.error.is_none() {
-                                return Ok(if self.party.is_some(){self.finish(ui)}else{true});
+                                return Ok(if self.party.is_some() {
+                                    self.finish(ui)
+                                } else {
+                                    true
+                                });
                             }
                             break;
                         }
@@ -238,25 +261,41 @@ impl Game {
         if self.control.motion.length() > 0.08 {
             self.navigate = false
         }
-        if let Some(team)=&mut self.party{
+        if let Some(team) = &mut self.party {
             if !focused {
-                self.control=Input::default();
+                self.control = Input::default();
                 self.land.set_suspended(true);
             } else if playing && !self.clock.paused() {
                 team.steer(&mut self.sim, manual, &mut self.navigate);
             }
-            let old_count=self.sim.state.collected.len();
-            if let Some(close)=team.sync(ui,locale,&mut self.sim,self.clock.paused() || !focused,back)? {
-                self.control=Input::default();
+            let old_count = self.sim.state.collected.len();
+            if let Some(close) = team.sync(
+                ui,
+                locale,
+                &mut self.sim,
+                self.clock.paused() || !focused,
+                back,
+            )? {
+                self.control = Input::default();
                 self.land.set_suspended(true);
-                self.navigate=false;
-                self.ambience.update(self.sim.spec.weather.unwrap_or_default(),self.sim.state.tick,self.sim.spec.seed,0,false,false);
+                self.navigate = false;
+                self.ambience.update(
+                    self.sim.spec.weather.unwrap_or_default(),
+                    self.sim.state.tick,
+                    self.sim.spec.seed,
+                    0,
+                    false,
+                    false,
+                );
                 return Ok(close);
             }
-            if old_count!=self.sim.state.collected.len() && self.navigate {
+            if old_count != self.sim.state.collected.len() && self.navigate {
                 // 队友已拿走当前目标时重新寻路，绝不继续追逐已从服务端消失的拾取物。
                 self.sim.route.clear();
-                self.navigate=self.sim.nearest().is_some_and(|target|self.sim.plan(target));
+                self.navigate = self
+                    .sim
+                    .nearest()
+                    .is_some_and(|target| self.sim.plan(target));
             }
         }
         // 服务端帧已经给出人物坐标与收集状态，联机时不能再运行本地固定步。
@@ -267,8 +306,17 @@ impl Game {
         };
         // 出生和读档先装入活动圈。单步不足一格，跨区时目标邻域也已在旧 5×5 圈内。
         // 在下一步和保存前更新窗口，碰撞与导航仍由同一全局整数格规则权威判定。
-        self.land.set_suspended(!focused || self.clock.paused() || self.sim.state.completed);
-        if self.land.loaded == 0 { self.land.prepare(&self.sim); }
+        self.land
+            .set_suspended(!focused || self.clock.paused() || self.sim.state.completed);
+        self.land.begin_frame(
+            dt,
+            playing && !resized && !interruption,
+            self.sim.state.pos,
+            self.yaw,
+        );
+        if self.land.loaded == 0 {
+            self.land.prepare(&self.sim);
+        }
         for _ in 0..steps {
             let old = sim::chunk(self.sim.state.pos);
             let got = self.sim.step(manual);
@@ -276,11 +324,10 @@ impl Game {
                 self.navigate = false;
             }
             let crossed = sim::chunk(self.sim.state.pos) != old;
-            if crossed { self.land.prepare(&self.sim); }
-            if got
-                || crossed
-                || self.sim.state.tick.saturating_sub(self.last_save) >= 600
-            {
+            if crossed {
+                self.land.prepare(&self.sim);
+            }
+            if got || crossed || self.sim.state.tick.saturating_sub(self.last_save) >= 600 {
                 if !self.save() {
                     break;
                 }
@@ -300,16 +347,35 @@ impl Game {
             crate::weather_paint::paint(painter, r, weather, s.state.tick, s.spec.seed);
         } else {
             self.land.pose(s);
-            if let Some(team)=&self.party{self.land.pose_peers(s,&team.peers);}
+            if let Some(team) = &self.party {
+                self.land.pose_peers(s, &team.peers);
+            }
             self.land.scene.presentation.sky = Some(sky);
             self.land.scene.presentation.weather = weather;
             self.land.scene.presentation.weather_tick = s.state.tick;
             let (eye, vp) = land::camera(s, self.yaw, r.aspect_ratio()).ok_or(BAD)?;
             let physical = (r.size() * ui.ctx().pixels_per_point()).round();
             let state = state.ok_or(BAD)?;
-            viewport
-                .ensure_target(state, [physical.x as u32, physical.y as u32])
-                .ok_or("WORLD_GPU")?;
+            let target = self.land.tier().target(
+                [physical.x as u32, physical.y as u32],
+                state.device.limits().max_texture_dimension_2d,
+            );
+            let target = viewport.ensure_target(state, target).ok_or("WORLD_GPU")?;
+            // 普通编辑器缩窗需缩至一半才释放旧纹理。这里已有慢/快帧滞回，
+            // 不能让 85% 和 70% 两档仍向原尺寸纹理绘制。
+            if !resized
+                && self.land.tier() != budget::Tier::Full
+                && let Some(gpu) = viewport.gpu.as_mut()
+                && gpu.size != target
+            {
+                if let Err(reason) = gpu.resize(&state.device, &state.renderer, target) {
+                    viewport.reason = Some(reason);
+                    viewport.gpu = None;
+                    return Err("WORLD_GPU");
+                }
+                viewport.generation += 1;
+                viewport.frame = None;
+            }
             let gpu = viewport.gpu.as_mut().ok_or(BAD)?;
             let (_, limited) = gpu.render(
                 &state.device,
@@ -342,10 +408,22 @@ impl Game {
         };
         let active = focused && !self.clock.paused() && !s.state.completed;
         // 取角色耳位而非追踪相机。俯视地图没有屋顶几何，按露天处理。
-        let indoor = active && s.spec.view != View::Flat && self.land.scene.objects.first().is_some_and(|actor| {
-            super::super::canopy::sheltered(&self.land.scene, actor.world.transform_point([0., 1.45, 0.]))
-        });
-        self.ambience.update(s.spec.weather.unwrap_or_default(), s.state.tick, s.spec.seed, 0, indoor, active);
+        let indoor = active
+            && s.spec.view != View::Flat
+            && self.land.scene.objects.first().is_some_and(|actor| {
+                super::super::canopy::sheltered(
+                    &self.land.scene,
+                    actor.world.transform_point([0., 1.45, 0.]),
+                )
+            });
+        self.ambience.update(
+            s.spec.weather.unwrap_or_default(),
+            s.state.tick,
+            s.spec.seed,
+            0,
+            indoor,
+            active,
+        );
         if !self.clock.paused() && !s.state.completed {
             let width = r.width().min(410.) - 144.;
             let hud =
@@ -370,7 +448,9 @@ impl Game {
                 text.push_str(&format!("{:.0} m", d.length()))
             }
             label(hud.center(), &text, 16., gold);
-            if let Some(team)=&self.party {team.markers(s,r,painter,self.yaw,scale(r),locale);}
+            if let Some(team) = &self.party {
+                team.markers(s, r, painter, self.yaw, scale(r), locale);
+            }
             if editor {
                 painter.rect_filled(exit, 14, panel);
                 label(exit.center(), "×", 26., C::WHITE);
@@ -456,8 +536,9 @@ impl Game {
             if !completed && button(ui, -19., resume) && self.save() {
                 self.clock.resume();
             }
-            if let Some(slot)=&mut self.slot
-                && button(ui, if completed { -12. } else { 30. }, restart) {
+            if let Some(slot) = &mut self.slot
+                && button(ui, if completed { -12. } else { 30. }, restart)
+            {
                 let fresh = Sim::new(self.sim.spec.clone(), State::default())?;
                 if slot.save(&fresh).is_ok() {
                     // 重开独占新代，不复用旧读盘回调。
@@ -476,8 +557,12 @@ impl Game {
                     self.error = Some(data::STORAGE)
                 }
             }
-            let back_y=if self.party.is_some(){if completed{0.}else{41.}}else{77.};
-            if editor && button(ui,back_y,tr(locale, "back")) {
+            let back_y = if self.party.is_some() {
+                if completed { 0. } else { 41. }
+            } else {
+                77.
+            };
+            if editor && button(ui, back_y, tr(locale, "back")) {
                 return Ok(self.finish(ui));
             }
             if !self.clock.paused() && !self.sim.state.completed {
@@ -491,12 +576,12 @@ fn scale(r: Rect) -> f32 {
     (r.height() / 22.).max(6.)
 }
 // 同一存档切换表现维度时，日照、云量、灯光均取相同的已提交步数。
-fn world_sky(tick:u64)->crate::sky_cycle::Sky{
-    let hour=15.5+crate::sky_cycle::phase(tick);
-    let cloud=0.24+0.18*((tick%7200) as f32 * std::f32::consts::TAU/7200.).sin();
-    let mut sky=crate::sky_cycle::sample(hour,cloud);
-    for (value,floor) in sky.ambient.iter_mut().zip(land::AMBIENT_LINEAR){
-        *value=value.max(floor*0.42);
+fn world_sky(tick: u64) -> crate::sky_cycle::Sky {
+    let hour = 15.5 + crate::sky_cycle::phase(tick);
+    let cloud = 0.24 + 0.18 * ((tick % 7200) as f32 * std::f32::consts::TAU / 7200.).sin();
+    let mut sky = crate::sky_cycle::sample(hour, cloud);
+    for (value, floor) in sky.ambient.iter_mut().zip(land::AMBIENT_LINEAR) {
+        *value = value.max(floor * 0.42);
     }
     sky
 }
@@ -510,69 +595,174 @@ fn ground_weather(base: C, weather: crate::weather::Weather) -> C {
     let snow = weather.frost.clamp(0., 1.);
     let channel = |value: u8, ice: f32| {
         let damp = f32::from(value) * (1. - 0.22 * wet);
-        (damp + (ice - damp) * (0.72 * snow)).round().clamp(0., 255.) as u8
+        (damp + (ice - damp) * (0.72 * snow))
+            .round()
+            .clamp(0., 255.) as u8
     };
-    C::from_rgb(channel(base.r(), 224.), channel(base.g(), 235.), channel(base.b(), 238.))
+    C::from_rgb(
+        channel(base.r(), 224.),
+        channel(base.g(), 235.),
+        channel(base.b(), 238.),
+    )
 }
 
-fn flat(s: &Sim, land: &Landscape, r: Rect, p: &egui::Painter, weather: crate::weather::Weather, sky: crate::sky_cycle::Sky) {
-    let k = scale(r);
+// 平面地表、地物、树冠分层提交。同类图元共用网格，避免每格新建一条矩形或圆形绘制命令。
+fn flat_quad(mesh: &mut egui::Mesh, points: [Pos2; 4], colors: [C; 4]) {
+    let n = mesh.vertices.len() as u32;
+    for (p, c) in points.into_iter().zip(colors) {
+        mesh.colored_vertex(p, c);
+    }
+    mesh.add_triangle(n, n + 1, n + 2);
+    mesh.add_triangle(n, n + 2, n + 3);
+}
+
+fn flat_crown(mesh: &mut egui::Mesh, at: Pos2, k: f32, phase: f32, detail: bool) {
+    let count: u32 = if detail { 12 } else { 7 };
+    let shadow = C::from_black_alpha(53);
+    let dark = C::from_rgb(18, 91, 66);
+    let lit = C::from_rgb(101, 176, 89);
+    let mid = C::from_rgb(49, 139, 77);
+    // 同一格的树冠轮廓只取决于种子。近处保留叶缝和朝光面，远处只交一个渐变三角扇。
+    for layer in 0..=if detail { 2 } else { 1 } {
+        let (shift, radius, center, edge) = match layer {
+            0 => (0.16, 0.55, shadow, shadow),
+            1 => (-0.02, 0.55, if detail { mid } else { lit }, dark),
+            _ => (-0.14, 0.37, lit, mid),
+        };
+        let base = mesh.vertices.len() as u32;
+        let pos = at + Vec2::splat(k * shift);
+        mesh.colored_vertex(pos - Vec2::splat(k * 0.08), center);
+        for j in 0..count {
+            let angle = phase + j as f32 * std::f32::consts::TAU / count as f32;
+            let (u, v) = angle.sin_cos();
+            let lobe = if detail && layer != 0 && j % 2 == 0 {
+                0.87
+            } else {
+                1.
+            };
+            mesh.colored_vertex(pos + Vec2::new(u, v) * (k * radius * lobe), edge);
+            mesh.add_triangle(base, base + j + 1, base + (j + 1) % count + 1);
+        }
+    }
+}
+
+fn flat_layers(
+    s: &Sim,
+    land: &Landscape,
+    r: Rect,
+    k: f32,
+    field: &mut crate::light_field::Field,
+    weather: crate::weather::Weather,
+) -> [egui::Mesh; 3] {
     let at = |v: Point| r.center() + (pos(v) - pos(s.state.pos)) * k;
     let (x, z) = sim::cell(s.state.pos);
-    let n = (r.width() * 0.5 / k).ceil() as i32 + 1;
+    let radius = s.spec.bound();
+    let n = ((r.width() * 0.5 / k).ceil() as i32).min(radius * 2) + 3;
+    let m = ((r.height() * 0.5 / k).ceil() as i32).min(radius * 2) + 3;
     let rgb = C::from_rgb;
-    p.rect_filled(r, 0, rgb(32, 97, 121));
-    // 正交 2D 用平面格绘制，没有第三人称投影和透视缩放。地块、路线、拾取、角色逐层叠加。
-    let mut trees = Vec::new();
-    let mut field=crate::light_field::Field::new(r,k);
-    // 视野外三格参与投影，移动相机时避免边缘阴影突现。
-    for j in z - 14..=z + 14 {
-        for i in x - n - 2..=x + n + 2 {
-            if !sim::valid(&s.spec, (i, j)) {
+    let mut soil = egui::Mesh::default();
+    let mut details = egui::Mesh::default();
+    let mut canopy = egui::Mesh::default();
+    let area = r.expand(k * 0.78);
+    let detail_radius = land.tier().flat_radius();
+    let half = Vec2::splat(k * 0.5 + 0.5);
+    // 屏幕外三格仍可投下阴影，但不提交完全落在窗口外的几何。
+    for j in (z - m).max(-radius)..=(z + m).min(radius) {
+        for i in (x - n).max(-radius)..=(x + n).min(radius) {
+            let a = at(sim::point((i, j)));
+            let ground = land.ground(&s.spec, (i, j));
+            if let Some(shape) = ground.shape {
+                let (sin, cos) = shape.yaw.sin_cos();
+                let [hx, hz] = shape.half;
+                let extent = if shape.rock {
+                    Vec2::new(
+                        hx * cos.abs() + hz * sin.abs(),
+                        hz * cos.abs() + hx * sin.abs(),
+                    )
+                } else {
+                    Vec2::splat(0.38)
+                };
+                field.block(Rect::from_center_size(a, extent * (2. * k)));
+            }
+            if !area.contains(a) {
                 continue;
             }
-            let v = sim::point((i, j));
-            let a = at(v);
-            let ground = land.ground(&s.spec, (i, j));
-            let h = ground.h;
             let [f, b] = ground.tint;
-            let tile = if h < 2.3 {
+            let close = (i - x).abs().max((j - z).abs()) <= detail_radius && k >= 9.;
+            let tile = if ground.h < 2.3 {
                 rgb(202, 182, 125)
-            } else if h > 4.3 {
+            } else if ground.h > 4.3 {
                 rgb(93, 164, 104)
             } else {
                 rgb(135 + (f * 9.) as u8, 187 + (b * 8.) as u8, 111)
             };
-            p.rect_filled(Rect::from_center_size(a, Vec2::splat(k + 1.)), 0, ground_weather(tile, weather));
-            if b > 0.75 {
-                p.line_segment(
-                    [a, a + Vec2::new(k * 0.18, -k * 0.19)],
-                    Stroke::new(1.35, rgb(87, 146, 82)),
-                );
-            }
+            let top = ground_weather(tile, weather);
+            let shade = ground_weather(rgb(tile.r() - 4, tile.g() - 6, tile.b() - 3), weather);
+            let cell = Rect::from_min_max(a - half, a + half);
+            flat_quad(
+                &mut soil,
+                [
+                    cell.left_top(),
+                    cell.right_top(),
+                    cell.right_bottom(),
+                    cell.left_bottom(),
+                ],
+                [top, top, shade, shade],
+            );
             if let Some(shape) = ground.shape {
-                // 平面光场用旋转岩石的包围盒、树冠的收缩足印，实际通行仍由物理轮廓判断。
-                let (sin,cos)=shape.yaw.sin_cos();
-                let [hx,hz]=shape.half;
-                let half=if shape.rock {
-                    Vec2::new(hx*cos.abs()+hz*sin.abs(),hz*cos.abs()+hx*sin.abs())
-                } else {Vec2::splat(0.38)};
-                field.block(Rect::from_center_size(a,half*(2.*k)));
                 if shape.rock {
-                    // 俯视图保留同一块岩石的旋转轮廓，不再把所有障碍都绘成树。
-                    let [x, z] = shape.half;
-                    let points = [[-x, -z], [x, -z], [x, z], [-x, z]]
+                    // 外轮廓与 3D 的旋转盒同向，亮面只向盒内收缩。
+                    let [hx, hz] = shape.half;
+                    let corners = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]]
                         .map(|v| a + pos(land::orient(shape.yaw, v)) * k);
-                    p.add(egui::Shape::convex_polygon(
-                        points.to_vec(),
-                        rgb(92, 116, 130),
-                        Stroke::new(1., rgb(67, 83, 98)),
-                    ));
-                    p.line_segment([points[0], points[1]], Stroke::new(1.5, rgb(173, 191, 188)));
+                    let lit = rgb(123, 149, 158);
+                    let dark = rgb(73, 96, 113);
+                    flat_quad(&mut details, corners, [lit, lit, dark, dark]);
+                    if close {
+                        let rim = corners.map(|q| a + (q - a) * 0.84);
+                        flat_quad(
+                            &mut details,
+                            [corners[0], corners[1], rim[1], rim[0]],
+                            [rgb(173, 191, 188), lit, lit, lit],
+                        );
+                    }
                 } else {
-                    trees.push(a)
+                    flat_crown(&mut canopy, a, k, f * 6., close);
+                }
+            } else if close && b > 0.75 {
+                for blade in [-1., 1.] {
+                    let base = details.vertices.len() as u32;
+                    let foot = a + Vec2::new(f - 0.5, 0.22) * k * 0.65;
+                    details.colored_vertex(foot, rgb(64, 120, 67));
+                    details.colored_vertex(foot + Vec2::X * k * 0.075, rgb(81, 139, 79));
+                    details.colored_vertex(
+                        foot + Vec2::new(blade * 0.13, -0.16 - f * 0.16) * k,
+                        ground_weather(rgb(164, 208, 102), weather),
+                    );
+                    details.add_triangle(base, base + 1, base + 2);
                 }
             }
+        }
+    }
+    [soil, details, canopy]
+}
+
+fn flat(
+    s: &Sim,
+    land: &Landscape,
+    r: Rect,
+    p: &egui::Painter,
+    weather: crate::weather::Weather,
+    sky: crate::sky_cycle::Sky,
+) {
+    let k = scale(r);
+    let at = |v: Point| r.center() + (pos(v) - pos(s.state.pos)) * k;
+    let rgb = C::from_rgb;
+    p.rect_filled(r, 0, rgb(32, 97, 121));
+    let mut field = crate::light_field::Field::new(r, k);
+    for layer in flat_layers(s, land, r, k, &mut field, weather) {
+        if !layer.indices.is_empty() {
+            p.add(egui::Shape::mesh(layer));
         }
     }
     let edge = s.spec.radius as f32;
@@ -582,20 +772,14 @@ fn flat(s: &Sim, land: &Landscape, r: Rect, p: &egui::Painter, weather: crate::w
         Stroke::new(k * 0.30, rgb(77, 98, 118)),
         egui::StrokeKind::Outside,
     );
-    for a in trees {
-        p.circle_filled(a + Vec2::splat(k * 0.18), k * 0.56, C::from_black_alpha(51));
-        p.circle_filled(a, k * 0.55, rgb(20, 93, 70));
-        p.circle_filled(a - Vec2::splat(k * 0.1), k * 0.4, rgb(41, 132, 77));
-        p.circle_filled(a - Vec2::splat(k * 0.18), k * 0.21, rgb(105, 174, 87));
-    }
     // 指引线与玩家标记在光照之后绘制，夜间仍能辨别路线。
-    field.lamp(r.center(),4.2,[1.9,1.1,0.48],None);
-    for (i,&c) in s.goals.iter().enumerate(){
+    field.lamp(r.center(), 4.2, [1.9, 1.1, 0.48], None);
+    for (i, &c) in s.goals.iter().enumerate() {
         if !s.state.collected.contains(&i) {
-            field.lamp(at(sim::point(c)),2.75,[2.4,1.22,0.12],None);
+            field.lamp(at(sim::point(c)), 2.75, [2.4, 1.22, 0.12], None);
         }
     }
-    field.paint(p,sky);
+    field.paint(p, sky);
     // 跨区路线可能跨越上千格，只为屏内路点创建绘制命令。
     let visible = r.expand(k * 0.12);
     for &c in &s.route {
@@ -607,6 +791,9 @@ fn flat(s: &Sim, land: &Landscape, r: Rect, p: &egui::Painter, weather: crate::w
     for (i, &c) in s.goals.iter().enumerate() {
         if !s.state.collected.contains(&i) {
             let a = at(sim::point(c));
+            if !r.expand(k * 0.66).contains(a) {
+                continue;
+            }
             p.circle_filled(a, k * 0.65, C::from_black_alpha(130));
             p.add(egui::Shape::convex_polygon(
                 vec![
@@ -633,25 +820,95 @@ mod weather_tests {
     use super::*;
 
     #[test]
+    fn flat_geometry_scales_with_view_not_world_area() {
+        let mut spec = super::super::data::fixture();
+        spec.view = View::Flat;
+        spec.radius = 512;
+        let game = Sim::new(spec, State::default()).unwrap();
+        let mut land = Landscape::default();
+        land.prepare(&game);
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(880., 440.));
+        let k = scale(r);
+        let mut field = crate::light_field::Field::new(r, k);
+        let layers = flat_layers(&game, &land, r, k, &mut field, Default::default());
+        assert!(layers[0].vertices.len() <= 46 * 24 * 4);
+        for mesh in layers {
+            assert!(!mesh.indices.is_empty());
+            assert!(
+                mesh.indices
+                    .iter()
+                    .all(|&i| (i as usize) < mesh.vertices.len())
+            );
+            assert!(mesh.vertices.iter().all(|v| v.pos.is_finite()));
+        }
+    }
+
+    #[test]
+    fn flat_tier_limits_decorations_without_changing_land_or_shadow_blockers() {
+        let mut spec = super::super::data::fixture();
+        spec.view = View::Flat;
+        let game = Sim::new(spec, State::default()).unwrap();
+        let mut land = Landscape::default();
+        land.prepare(&game);
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(880., 440.));
+        let k = scale(r);
+        let layers = |land: &Landscape| {
+            let mut field = crate::light_field::Field::new(r, k);
+            flat_layers(&game, land, r, k, &mut field, Default::default())
+        };
+        let full = layers(&land);
+        for i in 0..55 {
+            land.begin_frame(0.035, true, [i as f32 * 0.1, 0.], 0.);
+            land.prepare(&game);
+        }
+        let lean = layers(&land);
+        assert_eq!(lean[0].indices, full[0].indices);
+        assert!(
+            lean[0]
+                .vertices
+                .iter()
+                .zip(&full[0].vertices)
+                .all(|(a, b)| a.pos == b.pos && a.color == b.color)
+        );
+        assert!(lean[1].vertices.len() < full[1].vertices.len());
+        assert!(lean[2].vertices.len() < full[2].vertices.len());
+    }
+
+    #[test]
     fn weather_uses_seed_and_committed_tick_deterministically() {
-        let mut spec=super::super::data::fixture();
+        let mut spec = super::super::data::fixture();
         for tick in [0, 1, 5400, u64::MAX] {
-            let expected=crate::weather::Settings::default().sample(tick,spec.seed);
+            let expected = crate::weather::Settings::default().sample(tick, spec.seed);
             for view in [View::Flat, View::Iso, View::Third] {
-                spec.view=view;
-                assert_eq!(world_weather(&spec,tick),expected);
+                spec.view = view;
+                assert_eq!(world_weather(&spec, tick), expected);
             }
         }
-        spec.weather=Some(crate::weather::Settings{mode:5,..Default::default()});
-        assert!(world_weather(&spec,123).snow>0.);
+        spec.weather = Some(crate::weather::Settings {
+            mode: 5,
+            ..Default::default()
+        });
+        assert!(world_weather(&spec, 123).snow > 0.);
     }
 
     #[test]
     fn flat_ground_preserves_clear_color_and_shows_wet_and_snow() {
         let base = C::from_rgb(100, 140, 90);
         assert_eq!(ground_weather(base, Default::default()), base);
-        let wet = ground_weather(base, crate::weather::Weather { wet: 1., ..Default::default() });
-        let snow = ground_weather(base, crate::weather::Weather { frost: 1., ..Default::default() });
+        let wet = ground_weather(
+            base,
+            crate::weather::Weather {
+                wet: 1.,
+                ..Default::default()
+            },
+        );
+        let snow = ground_weather(
+            base,
+            crate::weather::Weather {
+                frost: 1.,
+                ..Default::default()
+            },
+        );
         assert!(wet.r() < base.r() && wet.g() < base.g());
         assert!(snow.r() > base.r() && snow.b() > base.b());
     }

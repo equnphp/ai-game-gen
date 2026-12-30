@@ -742,6 +742,14 @@ fn stride(
     let dir = math::normalize([travel[0], 0., travel[2]]).unwrap_or(Z);
     // 接近正侧移时迈小步，加倍踏频，双脚分开，避免一米大跨步时腿部交叉。
     let side_mix = ease((dir[0].abs() - 0.52) / 0.36);
+    // 行进方向已由固定步限速；转身时把支撑脚的朝向和侧向锚点留在行进轴，
+    // 避免视线转动直接让脚绕骨盆滑行。侧移/倒走保持原本分腿，且不改变世界位移。
+    let facing_travel = if dir[2] >= 0. {
+        dir[0].atan2(dir[2])
+    } else {
+        (-dir[0]).atan2(-dir[2])
+    };
+    let foot_turn = facing_travel * motion * (1. - side_mix);
     let cycle = std::f32::consts::PI;
     let mut steps = [0., cycle].map(|shift| {
         Step::at(s.phase + shift, 5.).blend(Step::at(2. * s.phase + shift, 10.), side_mix)
@@ -781,6 +789,7 @@ fn stride(
         );
         let sole = [ankle[0], 0., ankle[2]];
         let foot = Mat4::translation(move_by)
+            * turn(HIP, Y, foot_turn)
             * turn(sole, Y, motion * (0.18 * dir[0] + side * 0.08))
             * around(sole, pitch);
         legs[4 + i] = foot;
@@ -914,9 +923,8 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
         let Some(r) = s.reaction.filter(|r| r.zone == zone && r.tick <= s.tick) else {
             return 0.;
         };
-        let life = if r.heavy { 18. } else { 13. };
-        let w = (1. - (s.tick - r.tick) as f32 / life).max(0.);
-        w * w * (if r.heavy { 1. } else { 0.68 }) * active
+        let life = if r.heavy { 18 } else { 13 };
+        super::reaction_power(r, s.tick, life) * active
     };
     let motion = s.motion.clamp(0., 1.) * active;
     let style = actor
@@ -940,14 +948,17 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
     let aim = ease(s.aim_blend) * active;
     let toss = s.throwing.clamp(0., 1.);
     let casting = ease(toss / 0.26) * ease((1. - toss) / 0.28) * active;
-    let breath = (s.tick as f32 * 0.032).sin() * 0.012 * (1. - motion) * active;
+    // 模拟时钟先取模再转 f32，长时间试玩仍能连续呼吸而不受浮点精度损失。
+    let breath = ((s.tick % 196) as f32 * std::f32::consts::TAU / 196.).sin()
+        * 0.012 * (1. - motion) * active;
     let windup = casting * (0.37 - 0.72 * ease((toss - 0.32) / 0.30));
     let upper = body.torso
         * turn(HIP, Z, style.torso_roll * active)
         * around(HIP, style.torso_pitch * active)
         * turn(HIP, Y, windup)
         * around(HIP, breath - 0.26 * hit(Zone::Torso) + 0.32 * buckle);
-    let look = (s.tick as f32 * 0.042).sin() * 0.185 * (1. - aim) * active * (1. - casting);
+    let look = ((s.tick % 150) as f32 * std::f32::consts::TAU / 150.).sin()
+        * 0.185 * (1. - aim) * active * (1. - casting);
     let head = upper
         * turn(
             [0., 1.50, 0.],
@@ -960,7 +971,7 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
         );
     let aim_pitch = (1.425 - to[1]).atan2(to[0].hypot(to[2])).clamp(-0.42, 0.41);
     let pitch = (0.314 + 0.064 * body.swing) * (1. - aim) + aim_pitch * aim;
-    let recoil = (s.flash_until.saturating_sub(s.tick) as f32 / 8.).min(1.) * active;
+    let recoil = ease((s.flash_until.saturating_sub(s.tick) as f32 / 8.).min(1.)) * active;
     // 枪托带动两只手的目标。投掷时托枪手下压，另一手越肩出手后回握。
     let carry = upper
         * turn(SHOULDER, Y, -0.45 * casting)
@@ -1261,6 +1272,82 @@ mod tests {
                     .world
                     .transform_point([0.1472, 0., -0.032]);
                 assert!(lifted[1] > 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn planted_foot_stays_near_world_anchor_during_aim_turn() {
+        let outfit = Outfit::read(&json!({"outfit":"human_urban"}));
+        let mut scene = scene::Scene::default();
+        let first = spawn(&mut scene, "actor", outfit);
+        let mut s = state(outfit);
+        s.travel = [0., 0., 1.];
+        s.motion = 1.;
+        let mut previous = None;
+        // 支撑相位内沿实际路程前进，同时让上身向侧方转动并瞄准。
+        for k in 1..=5 {
+            let yaw = k as f32 * 0.10;
+            s.tick = k;
+            s.phase = k as f32 * 0.11;
+            s.at = [0., 0., s.phase / 5.];
+            s.player = add(s.at, [yaw.sin() * 5., 1.6, yaw.cos() * 5.]);
+            s.aim_blend = k as f32 / 5.;
+            pose(&mut scene.objects, s);
+            let sole = scene.objects[first + 18].world.transform_point([-0.1472, 0., 0.032]);
+            assert!(sole[1].abs() < 1e-5);
+            if let Some(old) = previous {
+                assert!(math::length(sub(sole, old)) < 0.004, "转身时支撑脚漂移: {sole:?} {old:?}");
+            }
+            previous = Some(sole);
+        }
+        // 同一姿态跨 LOD 只替换网格，脚底、枪口与命中槽不应改变。
+        let planted = previous.unwrap();
+        let muzzle = super::super::muzzle(&scene, first).unwrap();
+        for distance in [3., 12., 30.] {
+            residency::select(&mut scene, first, distance);
+            pose(&mut scene.objects, s);
+            let sole = scene.objects[first + 18].world.transform_point([-0.1472, 0., 0.032]);
+            assert!(math::length(sub(sole, planted)) < 1e-5);
+            assert!(math::length(sub(super::super::muzzle(&scene, first).unwrap(), muzzle)) < 1e-5);
+            assert!(scene.objects[first..first + 24].iter().all(|o| o.pickable));
+        }
+    }
+
+    #[test]
+    fn moving_fire_hit_and_stop_keep_hands_attached_and_poses_finite() {
+        let outfit = Outfit::read(&json!({"outfit":"human_desert"}));
+        let mut scene = scene::Scene::default();
+        let first = spawn(&mut scene, "actor", outfit);
+        let mut s = state(outfit);
+        s.travel = [0., 0., 1.];
+        let mut previous_tip = None;
+        // 起步、边走边开火、躯干受击与收步都走实际姿态、枪口和蒙皮入口。
+        for tick in 0..24u64 {
+            s.tick = tick;
+            s.motion = if tick < 6 { tick as f32 / 6. }
+                else if tick < 15 { 1. } else { (24 - tick) as f32 / 9. };
+            s.phase = tick.min(15) as f32 * 0.11;
+            s.at = [0., 0., s.phase / 5.];
+            s.player = add(s.at, [0.4, 1.6, 5.]);
+            s.aim_blend = (tick as f32 / 6.).min(1.);
+            s.flash_until = if (8..16).contains(&tick) { 16 } else { 0 };
+            s.reaction = (tick >= 11).then_some(super::super::Reaction {
+                zone: Zone::Torso, tick: 11, heavy: true,
+            });
+            super::super::pose(&mut scene, first, s);
+            let tip = super::super::muzzle(&scene, first).unwrap();
+            if let Some(previous) = previous_tip {
+                assert!(math::length(sub(tip, previous)) < 0.18);
+            }
+            previous_tip = Some(tip);
+            for (hand_slot, bind) in [(10, arm_bind(0)[2]), (11, PALM)] {
+                let hand = scene.objects[first + hand_slot].world.transform_point(bind);
+                let grip = scene.objects[first + 12].world.transform_point(bind);
+                assert!(math::length(sub(hand, grip)) < 0.001);
+            }
+            for object in &scene.objects[first..first + 24] {
+                assert!(object.world.is_finite() && object.pickable);
             }
         }
     }

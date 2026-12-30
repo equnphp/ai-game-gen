@@ -175,67 +175,11 @@ impl Board<'_> {
         })
     }
 
-    // 只枚举执行器给出的可达落点和原地，先比较本回合能否击倒，再看余下打击数、
-    // 对方整轮火力和射程。同分时保留行动点，最后按单位号和格号裁决。
-    fn enemy_attack(&self, actor: &tactics::Unit, range: &[(u16, u16)]) -> Option<Turn> {
-        let s = self.state;
-        let w = u16::from(self.rules.width);
-        let mut best = None;
-        let mut action = None;
-        for (to, cost) in std::iter::once((actor.cell, 0)).chain(range.iter().copied()) {
-            let shots = (s.remaining - cost) / actor.strike_cost;
-            if shots == 0 {
-                continue;
-            }
-            for target in s.roster.iter().filter(|u| u.hp > 0 && u.team != actor.team) {
-                let d = (to / w).abs_diff(target.cell / w) + (to % w).abs_diff(target.cell % w);
-                if d > u16::from(actor.reach) {
-                    continue;
-                }
-                let hits = target.hp.div_ceil(actor.power);
-                let threat = u32::from(target.power) * u32::from(target.ap / target.strike_cost);
-                let rank = (
-                    hits.saturating_sub(shots),
-                    hits,
-                    Reverse(threat),
-                    Reverse(target.reach),
-                    target.hp,
-                    cost,
-                    d <= u16::from(target.reach),
-                    target.id,
-                    to,
-                );
-                if best.is_some_and(|prev| prev <= rank) {
-                    continue;
-                }
-                // 仅为排名更好的候选做预演。先按正式路径扣费，再用移动后的占位检查射线。
-                let mut probe = s.clone();
-                let step = Turn::Move {
-                    unit: actor.id,
-                    to,
-                    expected_cost: cost,
-                };
-                if cost != 0 && probe.apply(self.rules, &step).is_err() {
-                    continue;
-                }
-                let hit = Turn::Strike {
-                    unit: actor.id,
-                    target: target.id,
-                };
-                if probe.apply(self.rules, &hit).is_err() {
-                    continue;
-                }
-                best = Some(rank);
-                action = Some(if cost == 0 { hit } else { step });
-            }
-        }
-        action
-    }
-
     fn enemy_turn(&self, actor: &tactics::Unit) -> Option<Turn> {
         let mut range = self.state.range(self.rules, actor.id).ok()?;
         range.sort_unstable_by_key(|&(cell, cost)| (cost, cell));
-        if let Some(action) = self.enemy_attack(actor, &range) {
+        // 单独战棋和战役遭遇共用同一决策。日志记录最终动作，读档不重新选敌。
+        if let Some(action) = self.state.counterplay(self.rules, actor.id, &range) {
             return Some(action);
         }
         if range.is_empty() {
@@ -659,6 +603,22 @@ mod tests {
         assert_eq!(b.roster.iter().find(|u| u.id == 1).unwrap().hp, 16);
         assert_eq!(b.roster.iter().find(|u| u.id == 2).unwrap().hp, 4);
         assert_eq!(b.remaining, 1);
+    }
+
+    #[test]
+    fn enemy_holds_a_safe_line_when_the_final_point_cannot_pay_for_another_shot() {
+        let archer = tactics::Unit { reach: 2, ..piece(101, 0, 20) };
+        let r = Rules::Tactics(field(3, vec![archer, piece(1, 2, 20)]));
+        let mut f = r.start().unwrap();
+        let hit = auto(&r, &f).unwrap();
+        assert!(matches!(hit, Action::Tactics(Turn::Strike { target: 1, .. })));
+        r.perform(&mut f, &hit).unwrap();
+        let end = auto(&r, &f).unwrap();
+        assert!(matches!(end, Action::Tactics(Turn::End { unit: 101 })));
+        r.perform(&mut f, &end).unwrap();
+        let Frame::Tactics(state) = f else { panic!() };
+        assert_eq!(state.active, 1);
+        assert_eq!(state.roster.iter().find(|u| u.id == 101).unwrap().cell, 0);
     }
 
     #[test]

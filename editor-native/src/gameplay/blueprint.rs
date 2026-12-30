@@ -24,6 +24,8 @@ pub(crate) mod chain_edit;
 pub(crate) mod encounter_edit;
 #[path = "blueprint/guide_edit.rs"]
 pub(crate) mod guide_edit;
+#[path = "blueprint/ui_edit.rs"]
+pub(crate) mod ui_edit;
 #[path = "blueprint/resident_edit.rs"]
 pub(crate) mod resident_edit;
 #[cfg(test)]
@@ -61,6 +63,7 @@ pub(crate) enum ReceiptSchema {
     Chain(chain_edit::Mode),
     Encounter(encounter_edit::Mode),
     Guide(guide_edit::Mode),
+    Ui(ui_edit::Mode),
     Resident(resident_edit::Mode),
 }
 impl ReceiptSchema {
@@ -92,12 +95,13 @@ impl ReceiptSchema {
                 .map(Self::Chain)
                 .or_else(|| encounter_edit::identify(hash).map(Self::Encounter))
                 .or_else(|| guide_edit::identify(hash).map(Self::Guide))
-                .or_else(|| resident_edit::identify(hash).map(Self::Resident)),
+                .or_else(|| resident_edit::identify(hash).map(Self::Resident))
+                .or_else(|| ui_edit::identify(hash).map(Self::Ui)),
         }
     }
 }
 pub fn requested(text: &str) -> bool {
-    resident_edit::mode(text).is_some() || guide_edit::mode(text).is_some()
+    ui_edit::mode(text).is_some() || resident_edit::mode(text).is_some() || guide_edit::mode(text).is_some()
         || encounter_edit::mode(text).is_some()
         || chain_edit::mode(text).is_some()
         || append::mode(text).is_some()
@@ -178,7 +182,7 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
     // 追加回执必须与确认时的原案合并，绝不能按一份全新的完整游戏处理。
     if matches!(
         revision,
-        ReceiptSchema::Append(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_) | ReceiptSchema::Resident(_)
+        ReceiptSchema::Append(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_) | ReceiptSchema::Resident(_) | ReceiptSchema::Ui(_)
     ) {
         return Err(BAD);
     }

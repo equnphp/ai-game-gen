@@ -1,4 +1,5 @@
 //! 确定性的居民公开事件关系网；不接收对话正文，也不产生奖励。
+use super::social::Shared;
 use serde::Serialize;
 
 // 故事最多 32 幕，事件只有三种取值，因此去重记录有固定上界。
@@ -27,6 +28,20 @@ struct Event {
     actor: u16,
     region: u16,
     delta: i16,
+    // 旧首份委托沿用 0。续约与上一份同地同结果也必须有独立的去重键。
+    #[serde(skip_serializing_if = "initial")]
+    stage: u8,
+}
+fn initial(stage: &u8) -> bool {
+    *stage == 0
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Introduction {
+    from: u16,
+    to: u16,
+    region: u16,
+    tick: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -39,10 +54,12 @@ struct Inbox {
 #[derive(Default, Clone, Debug, Serialize)]
 pub(crate) struct Relations {
     // 初始化后绑定同一组居民身份与公开关系配置；跨版本不得混合记账。
-    people: Vec<Person>,
-    bonds: Vec<Bond>,
-    inboxes: Vec<Inbox>,
-    seen: Vec<Event>,
+    people: Shared<Vec<Person>>,
+    bonds: Shared<Vec<Bond>>,
+    inboxes: Shared<Vec<Inbox>>,
+    seen: Shared<Vec<Event>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    introductions: Shared<Vec<Introduction>>,
 }
 
 impl Relations {
@@ -53,27 +70,63 @@ impl Relations {
         region: u16,
         delta: i16,
     ) {
-        if actor >= PERSON_IDS || region >= SCENES || !matches!(delta, -1 | 1 | 3) {
+        self.observe_stage(guides, actor, region, delta, 0)
+    }
+
+    // 只有收件人亲自听到话题，才认可来信方。反向信誉不能凭对称阵营推断。
+    pub(super) fn introduce(&mut self, from: u16, to: u16, region: u16, tick: u32) {
+        if region >= SCENES || self.bond(from, to) <= 0 || self.trusts(from, to) {
+            return;
+        }
+        self.introductions.push(Introduction {
+            from,
+            to,
+            region,
+            tick,
+        });
+    }
+    pub(super) fn trusts(&self, from: u16, to: u16) -> bool {
+        self.introductions
+            .iter()
+            .any(|v| v.from == from && v.to == to)
+    }
+    pub(super) fn introduced_by(&self, from: u16) -> impl Iterator<Item = (u16, u16, u32)> + '_ {
+        self.introductions
+            .iter()
+            .filter(move |v| v.from == from)
+            .map(|v| (v.to, v.region, v.tick))
+    }
+
+    pub(super) fn observe_stage(
+        &mut self,
+        guides: &[super::guide::Guide],
+        actor: u16,
+        region: u16,
+        delta: i16,
+        stage: u8,
+    ) {
+        if stage > 2 || actor >= PERSON_IDS || region >= SCENES || !matches!(delta, -1 | 1 | 3) {
             return;
         }
         let Some(people) = people(guides) else { return };
         let Ok(origin) = people.binary_search_by_key(&actor, |p| p.id) else {
             return;
         };
-        if !self.people.is_empty() && self.people != people {
+        if !self.people.is_empty() && self.people.as_slice() != people.as_slice() {
             return;
         }
         let event = Event {
             actor,
             region,
             delta,
+            stage,
         };
-        // 接口未提供事件号：完全相同的三元组保守视作重放，不能识别同内容的新事件。
+        // 接口未提供事件号：同一阶段完全相同的三元组保守视作重放，不能识别同内容的新事件。
         if self.seen.contains(&event) {
             return;
         }
         if self.people.is_empty() {
-            self.people = people;
+            self.people = people.into();
             self.inboxes = self
                 .people
                 .iter()
@@ -82,8 +135,9 @@ impl Relations {
                     influence: 0,
                     recent: Vec::new(),
                 })
-                .collect();
-            // 双边边按居民编号顺序存储，避免 JSON 对象使用元组键。
+                .collect::<Vec<_>>()
+                .into();
+            // 双边按居民编号顺序存储，避免 JSON 对象使用元组键。
             for (i, a) in self.people.iter().enumerate() {
                 for b in &self.people[i + 1..] {
                     let link = direction(a, b);

@@ -75,6 +75,8 @@ impl story::State {
                         .heard(r, home, self.scene);
                 }
                 *read |= 1 << id;
+                // 话题访问和限时传话在同一候选帧结算；交谈正文不触发此路径。
+                self.deliver_topic(r, home, id);
             }
             Command::Accept | Command::Decline if self.guide_open => {
                 self.choose(r, guide, matches!(command, Command::Accept))?;

@@ -1,0 +1,440 @@
+//! 工作流中的界面编辑器使用独立草稿。对话和手改均经过同一规则检查与隔离试跑。
+use super::*;
+use gameplay::hud::{Dock, Field, UiProgram, copy::tr};
+#[derive(Default)]
+pub(super) struct EditorUi {
+    pub original: Option<UiProgram>,
+    pub current: Option<UiProgram>,
+    history: Vec<Option<UiProgram>>,
+    future: Vec<Option<UiProgram>>,
+    initialized: bool,
+    pub data: bool,
+    pub open: bool,
+}
+impl EditorUi {
+    pub fn begin(&mut self, old: Option<UiProgram>) {
+        if self.initialized {
+            self.open = true;
+            return;
+        }
+        self.initialized = true;
+        self.original = old.clone();
+        self.current = old;
+        self.open = true;
+    }
+    pub fn changed(&self) -> bool {
+        self.original != self.current
+    }
+    pub fn undo(&mut self) {
+        if let Some(v) = self.history.pop() {
+            self.future.push(std::mem::replace(&mut self.current, v));
+        }
+    }
+    pub fn redo(&mut self) {
+        if let Some(v) = self.future.pop() {
+            self.history.push(std::mem::replace(&mut self.current, v));
+        }
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+    pub fn reset(&mut self) {
+        let old = std::mem::replace(&mut self.current, self.original.clone());
+        self.keep(old);
+    }
+    fn keep(&mut self, old: Option<UiProgram>) {
+        if self.current != old {
+            if self.history.len() >= 48 {
+                self.history.remove(0);
+            }
+            self.history.push(old);
+            self.future.clear();
+        }
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        s: &Spec,
+        i: usize,
+        enabled: bool,
+        panel: &Panel,
+    ) {
+        let old = self.current.clone();
+        let l = |k| tr(i, k);
+        scroll(ui, area, ("game-ui-panel", self.data), |u| {
+            let Some(p) = self.current.as_mut() else {
+                if timeline::button_row(u, "add-game-ui", l("add"), true, enabled) {
+                    self.current = Some(UiProgram {
+                        title: s.title.chars().take(28).collect(),
+                        start: l("start").chars().take(12).collect(),
+                        ..Default::default()
+                    });
+                }
+                return;
+            };
+            let w = u.available_width();
+            let r = u.allocate_space(vec2(w, 128.)).1;
+            let ink = hud::color(&p.ink);
+            let accent = hud::color(&p.accent);
+            fill(u, r, p.corner, hud::color(&p.surface));
+            center(
+                u,
+                rect(r.left() + 8., r.top() + 11., w - 16., 44.),
+                if p.title.is_empty() {
+                    &s.title
+                } else {
+                    &p.title
+                },
+                f32::from(p.size) + 5.,
+                true,
+                ink,
+            );
+            let b = r.shrink2(vec2(18., 0.));
+            let b = rect(b.left(), r.top() + 68., b.width(), 42.);
+            fill(u, b, p.corner, accent);
+            center(
+                u,
+                b,
+                if p.start.is_empty() {
+                    l("start")
+                } else {
+                    &p.start
+                },
+                p.size as f32,
+                true,
+                hud::color(&p.surface),
+            );
+            if !enabled {
+                return;
+            }
+            if let Err(e) = p.check(s) {
+                timeline::paragraph(
+                    u,
+                    match e {
+                        "PLAY_UI_CONTRAST" => l("contrast"),
+                        "PLAY_UI_BINDING" => l("binding"),
+                        _ => e,
+                    },
+                    14.,
+                    AMBER,
+                );
+            }
+            let tools = u.allocate_space(vec2(w, 46.)).1;
+            let half = (w - 6.) / 2.;
+            for (n, k) in ["design", "fields"].into_iter().enumerate() {
+                if button(
+                    u,
+                    rect(
+                        tools.left() + n as f32 * (half + 6.),
+                        tools.top(),
+                        half,
+                        44.,
+                    ),
+                    k,
+                    l(k),
+                    self.data == (n == 1),
+                    true,
+                ) {
+                    self.data = n == 1;
+                }
+            }
+            if !self.data {
+                timeline::paragraph(u, l("theme"), 14., INK);
+                let palettes = [
+                    ("#10263B", "#F5FAFF", "#56E5BE"),
+                    ("#261948", "#F9F8FF", "#F4B0F1"),
+                    ("#36151A", "#FFF5EB", "#FFBD60"),
+                    ("#F4F1DE", "#2E3443", "#285946"),
+                    ("#101213", "#FAFAFA", "#B9F04A"),
+                ];
+                let row = u.allocate_space(vec2(w, 46.)).1;
+                for (n, (a, b, c)) in palettes.into_iter().enumerate() {
+                    let r = rect(row.left() + w * n as f32 / 5., row.top(), w / 5. - 4., 44.);
+                    fill(u, r, 9, hud::color(a));
+                    fill(u, r.shrink2(vec2(10., 15.)), 4, hud::color(c));
+                    if hit(u, r, ("palette", n), a, true) {
+                        p.surface = a.into();
+                        p.ink = b.into();
+                        p.accent = c.into();
+                    }
+                }
+                for (key, name, txt, max) in [
+                    ("ui-name", "name", &mut p.title, 28),
+                    ("ui-intro", "intro", &mut p.intro, 88),
+                    ("ui-start", "start", &mut p.start, 12),
+                    ("ui-win", "win", &mut p.win, 30),
+                    ("ui-lose", "lose", &mut p.lose, 30),
+                ] {
+                    let _ = cast::field(u, key, l(name), txt, max);
+                }
+                for (key, n, min, max) in [
+                    ("size", &mut p.size, 12, 22),
+                    ("columns", &mut p.columns, 1, 3),
+                    ("corner", &mut p.corner, 0, 20),
+                ] {
+                    let r = u.allocate_space(vec2(w, 48.)).1;
+                    text(
+                        u,
+                        rect(r.left(), r.top(), w - 102., 44.),
+                        &format!("{}  {}", l(key), n),
+                        15.,
+                        true,
+                        INK,
+                    );
+                    if button(
+                        u,
+                        rect(r.right() - 96., r.top(), 44., 44.),
+                        &format!("less-{key}"),
+                        "−",
+                        false,
+                        *n > min,
+                    ) {
+                        *n -= 1
+                    }
+                    if button(
+                        u,
+                        rect(r.right() - 46., r.top(), 44., 44.),
+                        &format!("more-{key}"),
+                        "+",
+                        false,
+                        *n < max,
+                    ) {
+                        *n += 1
+                    }
+                }
+                let bottom = p.dock == Dock::Bottom;
+                if timeline::button_row(
+                    u,
+                    "ui-dock",
+                    &format!(
+                        "{}   {}",
+                        l("dock"),
+                        l(if bottom { "bottom" } else { "top" })
+                    ),
+                    false,
+                    true,
+                ) {
+                    p.dock = if bottom { Dock::Top } else { Dock::Bottom };
+                }
+                if timeline::button_row(
+                    u,
+                    "ui-motion",
+                    &format!(
+                        "{}   {}",
+                        l("motion"),
+                        l(if p.motion { "on" } else { "off" })
+                    ),
+                    false,
+                    true,
+                ) {
+                    p.motion ^= true;
+                }
+            } else {
+                timeline::paragraph(u, l("fields"), 15., INK);
+                for key in Field::ALL {
+                    let pos = p.fields.iter().position(|v| *v == key);
+                    if !key.accepts(s) && pos.is_none() {
+                        continue;
+                    }
+                    let code = serde_json::to_value(key).unwrap();
+                    let name = tr(i, code.as_str().unwrap());
+                    let tag = pos
+                        .map_or_else(|| format!("+   {name}"), |n| format!("{}   {name}", n + 1));
+                    let valid = if pos.is_some() {
+                        p.fields.len() > 1
+                    } else {
+                        p.fields.len() < 6
+                    };
+                    if timeline::button_row(
+                        u,
+                        &format!("ui-field-{key:?}"),
+                        &tag,
+                        pos.is_some(),
+                        valid,
+                    ) {
+                        if let Some(index) = pos {
+                            p.fields.remove(index);
+                        } else {
+                            p.fields.push(key);
+                        }
+                    }
+                }
+                rules_panel(u, p, s, panel, i);
+            }
+            if timeline::button_row(u, "ui-remove", l("remove"), false, true) {
+                self.current = None;
+            }
+        });
+        self.keep(old)
+    }
+}
+
+// 面板内只演算当前试玩帧，不发送事件、不推进关卡。规则的名字保持稳定，不能删除仍被引用的上游。
+fn rules_panel(u: &mut Ui, p: &mut UiProgram, spec: &Spec, panel: &Panel, i: usize) {
+    use gameplay::hud::conditions::{Op, Rule};
+    let t = |k| tr(i, k);
+    let title = [
+        "Conditions",
+        "条件提示",
+        "條件提示",
+        "条件付きヒント",
+        "조건부 안내",
+        "Avisos condicionales",
+        "Conseils conditionnels",
+    ][i];
+    timeline::paragraph(u, title, 16., INK);
+    let labels = [
+        "hint-a", "hint-b", "hint-c", "hint-d", "hint-e", "hint-f", "hint-g", "hint-h",
+    ];
+    let trace = p.trace(&panel.session, panel.chapter_index());
+    let choices = Field::ALL
+        .into_iter()
+        .filter(|f| f.numeric() && f.accepts(spec))
+        .collect::<Vec<_>>();
+    let mut drop = None;
+    for idx in 0..p.rules.len() {
+        let (before, tail) = p.rules.split_at_mut(idx);
+        let (r, after) = tail.split_first_mut().unwrap();
+        let name = serde_json::to_value(r.field).unwrap();
+        let word = tr(i, name.as_str().unwrap());
+        let read = r
+            .field
+            .value(&panel.session, panel.chapter_index())
+            .map_or_else(|| "—".into(), |n| n.to_string());
+        let result = if trace[idx] { "✓" } else { "–" };
+        timeline::paragraph(
+            u,
+            &format!(
+                "{result}  {}    {word}  {read}  {}  {}",
+                r.id,
+                r.op.label(),
+                r.value
+            ),
+            15.,
+            if trace[idx] { LINK } else { INK },
+        );
+        let row = u.allocate_space(vec2(u.available_width(), 48.)).1;
+        let y = row.top();
+        let left = (row.width() - 152.).max(44.);
+        if button(
+            u,
+            rect(row.left(), y, left, 44.),
+            &format!("rule-source-{idx}"),
+            word,
+            false,
+            true,
+        ) {
+            let next = choices
+                .iter()
+                .position(|f| *f == r.field)
+                .map_or(0, |n| (n + 1) % choices.len());
+            r.field = choices[next];
+            r.value = 1;
+        }
+        let x = row.right() - 146.;
+        if button(
+            u,
+            rect(x, y, 44., 44.),
+            &format!("rule-op-{idx}"),
+            r.op.label(),
+            false,
+            true,
+        ) {
+            r.op = r.op.next();
+        }
+        let max = if r.field == Field::Chapter {
+            spec.chapters.len() as u32 + 1
+        } else {
+            1_000_000
+        };
+        if button(
+            u,
+            rect(x + 51., y, 44., 44.),
+            &format!("rule-dec-{idx}"),
+            "−",
+            false,
+            r.value > u32::from(r.field == Field::Chapter),
+        ) {
+            r.value -= 1;
+        }
+        if button(
+            u,
+            rect(x + 102., y, 44., 44.),
+            &format!("rule-inc-{idx}"),
+            "+",
+            false,
+            r.value < max,
+        ) {
+            r.value += 1;
+        }
+        if !before.is_empty() {
+            let dep = if r.requires.is_empty() {
+                "—"
+            } else {
+                &r.requires
+            };
+            let prefix = [
+                "Requires",
+                "前置条件",
+                "前置條件",
+                "前提条件",
+                "선행 조건",
+                "Requisito",
+                "Prérequis",
+            ][i];
+            if timeline::button_row(
+                u,
+                &format!("rule-after-{idx}"),
+                &format!("{prefix}   {dep}"),
+                false,
+                true,
+            ) {
+                let next = before
+                    .iter()
+                    .position(|a| a.id == r.requires)
+                    .map_or(0, |n| n + 1);
+                r.requires = before.get(next).map(|b| b.id.clone()).unwrap_or_default();
+            }
+        }
+        cast::field(u, labels[idx], title, &mut r.text, 24);
+        if timeline::button_row(
+            u,
+            &format!("drop-rule-{idx}"),
+            &format!("−   {}", r.id),
+            false,
+            after.iter().all(|a| a.requires != r.id),
+        ) {
+            drop = Some(idx);
+        }
+    }
+    if let Some(k) = drop {
+        p.rules.remove(k);
+    }
+    if timeline::button_row(
+        u,
+        "add-rule",
+        &format!("+   {title}"),
+        false,
+        p.rules.len() < 8,
+    ) {
+        let id = (1..=8)
+            .map(|j| format!("r{j}"))
+            .find(|id| p.rules.iter().all(|r| r.id != *id))
+            .unwrap();
+        p.rules.push(Rule {
+            id,
+            field: Field::Chapter,
+            op: Op::Eq,
+            value: 1,
+            requires: String::new(),
+            text: String::new(),
+        });
+    }
+    if let Some(msg) = p.message(&panel.session, panel.chapter_index()) {
+        timeline::paragraph(u, &format!("{}   {msg}", t("preview")), 14., LINK);
+    }
+}

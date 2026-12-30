@@ -3,14 +3,79 @@ use super::{
     Cursor, Frame, Pad, Session,
     platform::{Action, Rules, State},
 };
+use std::collections::VecDeque;
 const HORIZON: usize = 96;
 const WAIT_LIMIT: usize = 144;
+const ROUTE_NODES: usize = 16;
+const ROUTE_LEGS: usize = 8;
 
 pub(crate) fn plan(r: &Rules, s: &State, target: usize) -> Option<Vec<Action>> {
-    plan_with_wait(r, s, target, r.pendulums > 0)
+    r.blocks.get(target)?;
+    let support = s.support?;
+    // 原入口的输入边界必须在中转搜索之前执行，不能把点当前台变成绕路跳回。
+    if support == target || s.stomped.contains(&target) || s.jump_held
+        || s.foot[1] <= r.kill_y || r.speed <= 0
+    {
+        return None;
+    }
+    let mut budget = 65536 / r.blocks.len();
+    let allow_wait = r.pendulums > 0;
+    if let Some((actions, _)) = leg(r, s, target, allow_wait, &mut budget) {
+        return Some(actions);
+    }
+    // 原有单跳失败后才搜索中转。节点携带正式执行后的完整状态，不能仅按几何连通推断安全。
+    let mut visited = vec![false; r.blocks.len()];
+    *visited.get_mut(support)? = true;
+    let mut queue = VecDeque::from([(s.clone(), Vec::<Action>::new(), 0usize)]);
+    let mut expanded = 0;
+    while let Some((state, prefix, depth)) = queue.pop_front() {
+        if budget == 0 || expanded == ROUTE_NODES || depth >= ROUTE_LEGS {
+            break;
+        }
+        expanded += 1;
+        let mut candidates: Vec<_> = (0..r.blocks.len())
+            .filter(|&i| !visited[i] && !state.stomped.contains(&i))
+            .collect();
+        // 距当前脚点近的候选先尝试，避免远目标把预算全部消耗在明显不可达的节点上。
+        candidates.sort_unstable_by_key(|&i| {
+            let b = &r.blocks[i];
+            let p = b.origin(state.tick);
+            let x = i64::from(p[0]) + i64::from(b.max[0] - b.min[0]) / 2 - i64::from(state.foot[0]);
+            let z = if r.depth {
+                i64::from(p[2]) + i64::from(b.max[2] - b.min[2]) / 2 - i64::from(state.foot[2])
+            } else { 0 };
+            (x * x + z * z, i)
+        });
+        for next in candidates {
+            if budget == 0 { break; }
+            // 初始节点已经试过目标；重复试会平白损耗同一笔预算。
+            if depth == 0 && next == target { continue; }
+            if let Some((actions, end)) = leg(r, &state, next, allow_wait, &mut budget) {
+                let mut route = prefix.clone();
+                route.extend(actions);
+                if next == target { return Some(route); }
+                visited[next] = true;
+                queue.push_back((end, route, depth + 1));
+            }
+        }
+    }
+    None
 }
 
+#[cfg(test)]
 fn plan_with_wait(r: &Rules, s: &State, target: usize, allow_wait: bool) -> Option<Vec<Action>> {
+    r.blocks.get(target)?;
+    let mut budget = 65536 / r.blocks.len();
+    leg(r, s, target, allow_wait, &mut budget).map(|(actions, _)| actions)
+}
+
+fn leg(
+    r: &Rules,
+    s: &State,
+    target: usize,
+    allow_wait: bool,
+    budget: &mut usize,
+) -> Option<(Vec<Action>, State)> {
     r.blocks.get(target)?;
     let support = s.support?;
     if support == target
@@ -22,15 +87,15 @@ fn plan_with_wait(r: &Rules, s: &State, target: usize, allow_wait: bool) -> Opti
         return None;
     }
     // 所有等待与预测共用旧版的执行预算，不因摆锤增加每次点击的工作上限。
-    let mut budget = 65536 / r.blocks.len();
     let mut waiting = s.clone();
     let mut prefix = Vec::new();
     for wait in 0..=if allow_wait { WAIT_LIMIT } else { 0 } {
-        if let Some(jump) = jump_from(r, &waiting, target, &mut budget, allow_wait) {
+        // 摆锤的后续等待相位仍优先保留预算；起始相位额外尝试平台边缘。
+        if let Some((jump, end)) = jump_from(r, &waiting, target, budget, allow_wait, !allow_wait || wait == 0) {
             prefix.extend(jump);
-            return Some(prefix);
+            return Some((prefix, end));
         }
-        if wait == WAIT_LIMIT || !allow_wait || budget == 0 {
+        if wait == WAIT_LIMIT || !allow_wait || *budget == 0 {
             break;
         }
         let idle = Action {
@@ -39,7 +104,7 @@ fn plan_with_wait(r: &Rules, s: &State, target: usize, allow_wait: bool) -> Opti
             drop: false,
             strike: false,
         };
-        budget -= 1;
+        *budget -= 1;
         waiting.apply(r, &idle).ok()?;
         // 等待也是实际物理步；危险复位、踩碎平台或离开支撑都不能隐藏。
         if waiting.failures != s.failures
@@ -59,7 +124,8 @@ fn jump_from(
     target: usize,
     budget: &mut usize,
     charge_estimate: bool,
-) -> Option<Vec<Action>> {
+    alternatives: bool,
+) -> Option<(Vec<Action>, State)> {
     let b = r.blocks.get(target)?;
     // 抛物线只用来估计拦截移动台的时刻。可达性必须由同版本执行器逐步证实。
     let mut y = s.foot[1];
@@ -90,7 +156,8 @@ fn jump_from(
     }
     let (ticks, point) = intercept?;
     // 匀速接近、提前对正，以及最后一段跟随平台。限制大地图单次点击的碰撞工作。
-    for strategy in 0..3 {
+    let count = if alternatives { if r.depth { 13 } else { 5 } } else { 3 };
+    for strategy in 0..count {
         let mut f = s.clone();
         let mut inputs = Vec::with_capacity(ticks);
         for i in 0..HORIZON {
@@ -98,12 +165,34 @@ fn jump_from(
                 return None;
             }
             *budget -= 1;
-            let aim = if strategy == 2 {
+            let aim = if strategy >= 2 {
                 let o = b.origin(f.tick.checked_add(1)?);
-                [
-                    o[0] + (b.max[0] - b.min[0]) / 2,
-                    o[2] + (b.max[2] - b.min[2]) / 2,
-                ]
+                // 中心受墙遮挡时尝试台面的不同内侧落点，最终必须由真实碰撞验证。
+                let width = b.max[0] - b.min[0];
+                let depth = b.max[2] - b.min[2];
+                let inset_x = (r.radius + 1).max(width / 5).min(width / 2);
+                let inset_z = (r.radius + 1).max(depth / 5).min(depth / 2);
+                let (x, z) = match strategy {
+                    3 if r.depth => (width / 2, inset_z),
+                    4 if r.depth => (width / 2, depth - inset_z),
+                    3 | 5 => (inset_x, depth / 2),
+                    4 | 6 => (width - inset_x, depth / 2),
+                    7 => (width / 2, inset_z),
+                    8 => (width / 2, depth - inset_z),
+                    9 => (inset_x, inset_z),
+                    10 => (inset_x, depth - inset_z),
+                    11 => (width - inset_x, inset_z),
+                    12 => (width - inset_x, depth - inset_z),
+                    _ => (width / 2, depth / 2),
+                };
+                let mut aim = [o[0] + x, o[2] + z];
+                if matches!(strategy, 7 | 8)
+                    && (i64::from(aim[1]) - i64::from(f.foot[2])).abs() > i64::from(r.speed) / 2
+                {
+                    // 可达的侧边绕行先对齐深度，再横过墙头；仍由真实固定步判定。
+                    aim[0] = f.foot[0];
+                }
+                aim
             } else {
                 point
             };
@@ -126,7 +215,8 @@ fn jump_from(
                 strike: false,
             };
             let old_velocity = f.vertical;
-            f.apply(r, &a).ok()?;
+            // 一个候选的错误只淘汰该候选，不吞掉其他可验证路线。
+            if f.apply(r, &a).is_err() { break; }
             if f.failures != s.failures
                 || f.stomped != s.stomped
                 || (i > 0 && f.vertical > 0 && old_velocity <= 0)
@@ -136,7 +226,7 @@ fn jump_from(
             inputs.push(a);
             if let Some(landed) = f.support {
                 if landed == target && i > 0 {
-                    return Some(inputs);
+                    return Some((inputs, f));
                 }
                 break;
             }
@@ -353,5 +443,84 @@ mod pad_tests {
         let mut order = Flight::begin(&s, 1);
         s.control(Pad::default()).unwrap();
         assert!(Flight::next(&mut order, &s, false).is_none() && order.is_none());
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use crate::gameplay::platform::{Block, Kind};
+
+    fn deck(x: i32, width: i32) -> Block {
+        Block {
+            min: [x, -200, 0], max: [x + width, 0, 1600],
+            kind: Kind::Solid, travel: [0; 3], half: 0,
+        }
+    }
+
+    fn rules(depth: bool) -> Rules {
+        Rules {
+            spawn: [700, 0, 800], radius: 150, height: 550, kill_y: -900,
+            depth, jump: 186, speed: 105, gravity: 10, grace: 5, buffer: 6,
+            pickups: 0, pendulums: 0, respawn_index: 0, combat: None,
+            blocks: vec![deck(0, 1200), deck(2100, 1200), deck(4800, 1200)],
+        }
+    }
+
+    fn follow(r: &Rules, start: &State, actions: &[Action]) -> State {
+        let mut state = start.clone();
+        for action in actions {
+            state.apply(r, action).unwrap();
+            assert_eq!(state.failures, start.failures);
+            assert_eq!(state.stomped, start.stomped);
+        }
+        state
+    }
+
+    #[test]
+    fn distant_clicked_deck_uses_verified_intermediate_and_collects() {
+        for depth in [false, true] {
+            let mut r = rules(depth);
+            r.pickups = 1;
+            let s = State::start(&r).unwrap();
+            let before = format!("{s:?}");
+            // 固定速度与飞行时间不足以直接跨越 3950 毫米，但第一块中间台可抵达。
+            assert!(plan_with_wait(&r, &s, 2, false).is_none());
+            let actions = plan(&r, &s, 2).expect("应先落到真实中间台");
+            assert_eq!(before, format!("{s:?}"));
+            assert_eq!(serde_json::to_vec(&actions).unwrap(), serde_json::to_vec(&plan(&r, &s, 2).unwrap()).unwrap());
+            let end = follow(&r, &s, &actions);
+            assert_eq!(end.support, Some(2));
+            assert!(end.collected.contains(&1));
+            let mut held = false;
+            let mut presses = 0;
+            for action in &actions {
+                if action.jump && !held { presses += 1; }
+                held = action.jump;
+            }
+            assert_eq!(presses, 2);
+            assert!(plan(&r, &s, 0).is_none());
+        }
+    }
+
+    #[test]
+    fn depth_route_can_land_around_center_barrier_but_not_through_it() {
+        let mut r = rules(true);
+        r.blocks = vec![deck(0, 1200), deck(2600, 2400), Block {
+            min: [2200, -400, 600], max: [4600, 3000, 1000],
+            kind: Kind::Solid, travel: [0; 3], half: 0,
+        }];
+        let s = State::start(&r).unwrap();
+        let mut budget = 65536 / r.blocks.len();
+        assert!(jump_from(&r, &s, 1, &mut budget, false, false).is_none());
+        let route = plan(&r, &s, 1).expect("可从墙侧通过并落在目标台");
+        let end = follow(&r, &s, &route);
+        assert_eq!(end.support, Some(1));
+        assert!(end.foot[2] + r.radius <= 600 || end.foot[2] - r.radius >= 1000);
+
+        // 扩成跨越整个深度的高墙后，不得把受阻或复位当作成功路线。
+        r.blocks[2].min[2] = -10000;
+        r.blocks[2].max[2] = 10000;
+        assert!(plan(&r, &s, 1).is_none());
     }
 }

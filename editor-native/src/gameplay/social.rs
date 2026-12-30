@@ -7,13 +7,43 @@ use super::{
     story,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+// 预览和每个固定步都先克隆候选帧。人口关系图与私有对话仅在改动时分离；
+// 对外仍按原字段和值序列化，不让指针、引用数或共享方式影响重放。
+#[derive(Default, Clone, Debug)]
+pub(super) struct Shared<T>(Arc<T>);
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+}
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_ref()
+    }
+}
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.0)
+    }
+}
+impl<T: Serialize> Serialize for Shared<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(s)
+    }
+}
+#[path = "social_assignments.rs"]
+mod assignments;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub(crate) enum Goal {
     Defeat,
     Collect,
     Arrive,
+    Relay,
+    Work,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -33,13 +63,21 @@ pub(crate) struct Task {
     pub reward: u16,
     pub status: Status,
     pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<assignments::Window>,
+    #[serde(skip)]
+    display_tick: u32,
 }
 impl Task {
     pub(crate) fn description(&self, i: usize) -> String {
+        if let Some(line) = self.appointment(i) {
+            return line;
+        }
         let label = match self.goal {
             Goal::Defeat => "defeat",
             Goal::Collect => "collect",
             Goal::Arrive => "arrive",
+            Goal::Work | Goal::Relay => "task",
         };
         let status = match self.status {
             Status::Offered => "task",
@@ -62,6 +100,9 @@ impl Task {
 struct Contact {
     affinity: i16,
     task: Option<Task>,
+    // 已结算合同与当前合同分开。每位居民只保留最多两份旧约，不以换班或重试刷新领取次数。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    history: Vec<Task>,
     memory: Vec<(String, String)>,
     // 仅从已接受的对话日志派生，不允许外部直接改索引。移动帧共享，只在交谈时分离。
     #[serde(skip)]
@@ -70,9 +111,9 @@ struct Contact {
 #[derive(Clone, Default, Serialize)]
 pub struct Social {
     // 按常驻幕号与班次形成的居民身份分账，与委托发生地分离。
-    by_scene: BTreeMap<u16, Contact>,
+    by_scene: Shared<BTreeMap<u16, Shared<Contact>>>,
     pub(crate) links: super::relations::Relations,
-    factions: BTreeMap<String, i16>,
+    factions: Shared<BTreeMap<String, i16>>,
     rewards: u16,
 }
 impl Social {
@@ -152,12 +193,18 @@ impl story::State {
         }
         let life = guide.life.as_ref()?;
         if let Some(t) = self
+            .scheduled_task(home)
+            .or_else(|| self.continuation(r, guide))
+        {
+            return Some(t);
+        }
+        if let Some(t) = self
             .social
             .as_ref()
             .and_then(|s| s.by_scene.get(&home))
             .and_then(|c| c.task.as_ref())
         {
-            return Some(t.clone());
+            return Some(t.during(self.community.as_ref().map_or(0, |w| w.tick)));
         }
         let (Rules::Platform(cfg), Frame::Platform(body)) = (
             &r.scenes.get(self.scene as usize)?.rules,
@@ -219,6 +266,8 @@ impl story::State {
             reward,
             status: Status::Offered,
             count: 0,
+            window: None,
+            display_tick: 0,
         })
     }
 
@@ -230,18 +279,35 @@ impl story::State {
         }
         let home = guide.chapter - 1;
         let social = self.social.get_or_insert_with(Default::default);
+        let c = social.by_scene.entry(home).or_default();
+        if c.task
+            .as_ref()
+            .is_some_and(|prior| prior.status != Status::Done || c.history.len() >= 2)
+        {
+            return None;
+        }
+        if let Some(prior) = c.task.take() {
+            c.history.push(prior);
+        }
+        let stage = c.history.len() as u8;
         if accept {
             task.status = Status::Active;
         } else {
             task.status = Status::Declined;
             social.shift(life, -1);
             social.by_scene.entry(home).or_default().affinity -= 1;
-            social.observe(r, home, self.scene, -1);
+            if let Some(rows) = &r.guides {
+                social
+                    .links
+                    .observe_stage(rows, home, self.scene, -1, stage);
+            }
         }
         social.by_scene.entry(home).or_default().task = Some(task);
         Some(())
     }
     pub(super) fn progress_resident(&mut self, r: &story::Rules, alive: u8) {
+        self.progress_window(r);
+        let tick = self.community.as_ref().map_or(0, |w| w.tick);
         let Frame::Platform(body) = self.current.as_ref() else {
             return;
         };
@@ -250,41 +316,43 @@ impl story::State {
         for guide in r.guides.iter().flatten().flat_map(|g| g.members()) {
             let Some(life) = &guide.life else { continue };
             let home = guide.chapter - 1;
-            let Some(c) = s.by_scene.get_mut(&home) else {
-                continue;
-            };
-            let Some(t) = c
-                .task
-                .as_mut()
-                .filter(|t| t.status == Status::Active && t.region == self.scene)
+            let Some(t) = s
+                .by_scene
+                .get(&home)
+                .and_then(|c| c.task.as_ref())
+                .filter(|t| {
+                    t.status == Status::Active && t.region == self.scene && t.window.is_none()
+                })
             else {
                 continue;
             };
-            t.targets.retain(|&i| {
-                let reached = match t.goal {
-                    Goal::Defeat => {
-                        i < 8
-                            && alive & (1 << i) != 0
-                            && body
-                                .battle
-                                .as_ref()
-                                .and_then(|b| b.enemies.get(i))
-                                .is_some_and(|e| e.guard.hp == 0)
-                    }
-                    Goal::Collect => body.collected.contains(&i),
-                    Goal::Arrive => body.support == Some(i),
-                };
-                if reached {
-                    t.count = (t.count + 1).min(t.required)
+            let goal = t.goal;
+            let reached = |&i: &usize| match goal {
+                Goal::Defeat => {
+                    i < 8
+                        && alive & (1 << i) != 0
+                        && body
+                            .battle
+                            .as_ref()
+                            .and_then(|b| b.enemies.get(i))
+                            .is_some_and(|e| e.guard.hp == 0)
                 }
-                !reached
-            });
+                Goal::Collect => body.collected.contains(&i),
+                Goal::Arrive => body.support == Some(i),
+                Goal::Relay | Goal::Work => false,
+            };
+            // 只读匹配后再拿写权限。普通移动不能复制所有人的记忆页或目标列表。
+            if !t.targets.iter().any(reached) {
+                continue;
+            }
+            let Some(t) = s.by_scene.get_mut(&home).and_then(|c| c.task.as_mut()) else {
+                continue;
+            };
+            let initial = t.targets.len();
+            t.targets.retain(|i| !reached(i));
+            t.count = (t.count + initial - t.targets.len()).min(t.required);
             if t.count == t.required {
-                t.status = Status::Done;
-                c.affinity += 3;
-                s.rewards += t.reward;
-                s.shift(life, 2);
-                s.observe(r, home, self.scene, 3);
+                s.finish(r, home, life, tick);
             }
         }
     }
@@ -305,8 +373,9 @@ impl story::State {
             return None;
         }
         // 所属居民与实际交谈区域可不同。以本局提交步定位来源，不读设备时钟。
-        let tick=match self.current.as_ref(){
-            Frame::Platform(p)=>self.resident_tick(p.tick),_=>return None,
+        let tick = match self.current.as_ref() {
+            Frame::Platform(p) => self.resident_tick(p.tick),
+            _ => return None,
         };
         // 只追加纯文本。即使模型自称已发奖、切换阵营或完成委托，也没有执行路径。
         let c = self
@@ -315,7 +384,12 @@ impl story::State {
             .by_scene
             .entry(guide.chapter - 1)
             .or_default();
-        std::sync::Arc::make_mut(&mut c.recall).record_at(question, guide.chapter - 1, self.scene, tick);
+        std::sync::Arc::make_mut(&mut c.recall).record_at(
+            question,
+            guide.chapter - 1,
+            self.scene,
+            tick,
+        );
         if c.memory.len() == 3 {
             c.memory.remove(0);
         }
@@ -332,6 +406,14 @@ impl super::Session {
         let (Rules::Story(r), Frame::Story(s)) = (&self.game.rules, self.frame()) else {
             return None;
         };
+        // 探索时仍追踪下一份预约，换班不能让玩家丢失倒计时。对话与接取只看眼前居民。
+        if !s.guide_open
+            && let Some(v) = &s.social
+            && let Some(w) = &s.community
+            && let Some(task) = v.next_reservation(s.scene, w.tick)
+        {
+            return Some(task);
+        }
         s.task(r, self.local_guide()?.0)
     }
 }

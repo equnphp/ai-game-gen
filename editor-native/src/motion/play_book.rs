@@ -3,6 +3,8 @@
 use super::slot_store::SlotStore;
 #[path = "play_replay.rs"]
 mod play_replay;
+#[path = "play_book/ui.rs"]
+mod ui;
 use crate::gameplay::{Cursor, Session, blueprint::Spec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -35,6 +37,8 @@ pub(crate) struct Book {
     project: Uuid,
     key: String,
     head: Option<Edition>,
+    // 仅用于复核联合采用前读过的界面头，不参与 Edition 序列化或进度寻址。
+    observed_ui: Mutex<Option<(Uuid, u64, String)>>,
     // 同一 Book 最近一次成功打开的局才可保存。另一 Book 还须通过磁盘代次比较。
     writer: Mutex<Option<Writer>>,
 }
@@ -172,11 +176,19 @@ struct Log {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Replay {
     format: String,
     binding: [u8; 32],
     run: Uuid,
     entries: Vec<Span>,
+    // 旧档省略策略号。显式 null 不能把新版小队逻辑伪装成旧版。
+    #[serde(default, deserialize_with = "read_squad_ai")]
+    squad_ai: Option<u8>,
+}
+
+fn read_squad_ai<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    u8::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -194,11 +206,12 @@ fn action_digest<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[u8; 32],
 }
 
 impl Progress {
-    fn checked_entries(&self, writer: &Writer) -> Result<Vec<Span>, &'static str> {
+    fn checked_replay(&self, writer: &Writer) -> Result<Replay, &'static str> {
         let log = serde_json::from_str::<Log>(&self.replay)
             .map_err(|_| INVALID)?
             .replay;
         if log.format != "gg-gameplay-replay/1"
+            || log.squad_ai.is_some_and(|version| version != 2)
             || log.binding != writer.binding
             || log.run != writer.run
             || log.run != self.cursor.run
@@ -215,11 +228,11 @@ impl Progress {
         if steps != Some(self.cursor.sequence) {
             return Err(INVALID);
         }
-        Ok(log.entries)
+        Ok(log)
     }
 
     fn check_extension(&self, writer: &Writer, prior: Option<&Self>) -> Result<(), &'static str> {
-        let entries = self.checked_entries(writer)?;
+        let next = self.checked_replay(writer)?;
         let Some(old) = prior.filter(|p| p.cursor.run == self.cursor.run) else {
             // 只有显式 restart 或原先无进度时，才持有与旧存档不同的运行号。
             return Ok(());
@@ -227,8 +240,13 @@ impl Progress {
         if old.cursor.sequence >= self.cursor.sequence {
             return Err(OLD_RUN);
         }
-        let previous = old.checked_entries(writer)?;
-        if let Some((last, prefix)) = previous.split_last() {
+        let previous = old.checked_replay(writer)?;
+        // 同一局即便输入前缀相同，小队决策算法改变也会重算出不同后果。
+        if previous.squad_ai != next.squad_ai {
+            return Err(OLD_RUN);
+        }
+        let entries = next.entries;
+        if let Some((last, prefix)) = previous.entries.split_last() {
             // 连续相同动作会合并计数，旧末项可增长，之前各项必须完全相同。
             if !entries.starts_with(prefix)
                 || entries
@@ -248,19 +266,25 @@ impl Book {
             return Err(INVALID);
         }
         let key = key(&("gg-play-book/1", project, branch))?;
-        let head = history(&SlotStore::open(root, &key)?, &key)?.pop();
-        Ok(Self {
+        let store = SlotStore::open(root, &key)?;
+        let head = history(&store, &key)?.pop();
+        let book = Self {
             root: root.to_owned(),
             project,
             key,
             head,
+            observed_ui: Mutex::new(None),
             writer: Mutex::new(None),
-        })
+        };
+        // 联合候选可能直接从预览采用。打开时在同一玩法锁下记住当前 UI 头。
+        ui::observe_open(&book)?;
+        Ok(book)
     }
 
     // 试玩中的模型回合不能跨工程或分支复用，已采用版本也要检查。
-    pub(crate) fn matches_scope(&self, project:Uuid,branch:&str)->bool{
-        project==self.project && key(&("gg-play-book/1",project,branch)).is_ok_and(|k|k==self.key)
+    pub(crate) fn matches_scope(&self, project: Uuid, branch: &str) -> bool {
+        project == self.project
+            && key(&("gg-play-book/1", project, branch)).is_ok_and(|k| k == self.key)
     }
     pub(crate) fn current(&self) -> Option<&Edition> {
         self.head.as_ref()
@@ -278,8 +302,12 @@ impl Book {
         }
         spec.validate()?;
         let store = SlotStore::open(&self.root, &self.key)?;
-        let mut editions = history(&store, &self.key)?;
+        let editions = history(&store, &self.key)?;
         let version = expected.checked_add(1).ok_or(STALE)?;
+        // 同一原号不能把准备中的联合提案降级为单独玩法采用。
+        if ui::prepared(self, proposal)?.is_some() {
+            return Err(CONFLICT);
+        }
         if let Some(old) = editions.iter().find(|v| v.proposal == proposal) {
             if old.source != source || old.spec != spec {
                 return Err(CONFLICT);
@@ -298,22 +326,39 @@ impl Book {
         if expected != editions.len() as u64 || editions.last() != self.current() {
             return Err(STALE);
         }
+        ui::allow_plain_change(self)?;
         let snapshot = Uuid::new_v4();
         // 规则能生成且能真正开局，才允许替换当前采用版。
         spec.game(self.project, snapshot)?.start(Uuid::new_v4())?;
-        editions.push(Edition {
-            version,
-            source: source.into(),
-            proposal,
-            spec,
-            snapshot,
-        });
-        let written = Slot::write(&store, &self.key, version, editions)?;
-        let mut check = history(&store, &self.key)?;
+        self.publish(
+            &store,
+            editions,
+            Edition {
+                version,
+                source: source.into(),
+                proposal,
+                spec,
+                snapshot,
+            },
+        )
+    }
+
+    // 玩法簿是唯一可见切换点。调用者已验证并一直持有同一把玩法簿锁。
+    fn publish(
+        &mut self,
+        store: &SlotStore,
+        mut editions: Vec<Edition>,
+        next: Edition,
+    ) -> Result<(), &'static str> {
+        let version = next.version;
+        editions.push(next);
+        let written = Slot::write(store, &self.key, version, editions)?;
+        let mut check = history(store, &self.key)?;
         if check != written.value {
             return Err(INVALID);
         }
         self.head = check.pop();
+        self.observed_ui = Mutex::new(None);
         self.writer = Mutex::new(None);
         Ok(())
     }
@@ -443,6 +488,61 @@ mod tests {
                 action: Action::Campaign(campaign::Action::Advance { minutes }),
             })
             .unwrap();
+    }
+
+    #[test]
+    fn squad_policy_is_part_of_the_same_run_prefix() {
+        use crate::gameplay::Pad;
+        let root = TempRoot::new();
+        let mut book = Book::open(&root.0, Uuid::new_v4(), "main").unwrap();
+        let mut level = Spec { genre: 6, ..spec() };
+        level.parameters.squad = Some(2);
+        book.adopt(0, "squad", Uuid::new_v4(), level.clone())
+            .unwrap();
+        let game = level
+            .game(book.project, book.current().unwrap().snapshot)
+            .unwrap();
+        let run = Uuid::new_v4();
+        // 构造没有 squad_ai 的真实旧档，按旧序列化字段顺序封存。
+        #[derive(Serialize)]
+        struct Legacy {
+            format: &'static str,
+            binding: [u8; 32],
+            run: Uuid,
+            entries: Vec<()>,
+        }
+        let replay = Legacy {
+            format: "gg-gameplay-replay/1",
+            binding: Sha256::digest(json(&game).unwrap()).into(),
+            run,
+            entries: Vec::new(),
+        };
+        let checksum: [u8; 32] = Sha256::digest(json(&replay).unwrap()).into();
+        let old = Progress {
+            cursor: Cursor { run, sequence: 0 },
+            replay: serde_json::json!({"replay": replay, "checksum":checksum}).to_string(),
+        };
+        {
+            let (_lock, saves, key) = book.slots().unwrap();
+            Slot::write(&saves, &key, 1, old).unwrap();
+        }
+        let mut legacy = book.resume().unwrap();
+        let mut modern = game.start(run).unwrap();
+        assert!(modern.control(Pad::default()).unwrap());
+        assert_eq!(book.checkpoint(&modern), Err(OLD_RUN));
+        assert!(legacy.control(Pad::default()).unwrap());
+        book.checkpoint(&legacy).unwrap();
+        assert_eq!(
+            book.resume().unwrap().save().unwrap(),
+            legacy.save().unwrap()
+        );
+        let mut fresh = book.restart().unwrap();
+        assert!(fresh.control(Pad::default()).unwrap());
+        book.checkpoint(&fresh).unwrap();
+        assert_eq!(
+            book.resume().unwrap().save().unwrap(),
+            fresh.save().unwrap()
+        );
     }
 
     #[test]

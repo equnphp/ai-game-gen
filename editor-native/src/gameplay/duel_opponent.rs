@@ -1,5 +1,7 @@
 //! 对手从已提交帧选择意图，不保存私有计时器，也不观察本步玩家输入。
 use super::duel::{Contact, Input, Phase, Rules, State, Strike};
+#[path = "duel_forecast.rs"]
+mod forecast;
 
 fn can_reach(r: &Rules, strike: &Strike, from: i32, to: i32, dy: i32) -> bool {
     let distance = i64::from((to - from).abs());
@@ -31,11 +33,11 @@ pub(super) fn decide(r: &Rules, s: &State) -> Input {
                 if attack.contact == Some(Contact::Hit) {
                     if let Some(cancel) = &strike.cancel {
                         if (u32::from(cancel.first)..u32::from(cancel.end)).contains(&age) {
-                            input.attack = cancel.into.iter().copied().find(|&id| {
-                                r.strikes.get(usize::from(id)).is_some_and(|next_strike| {
-                                    can_reach(r, next_strike, foe.x, player.x, player.y - foe.y)
-                                })
-                            });
+                            input.attack = cancel
+                                .into
+                                .iter()
+                                .copied()
+                                .find(|&id| forecast::confirms(r, s, id));
                         }
                     }
                 }
@@ -70,7 +72,14 @@ pub(super) fn decide(r: &Rules, s: &State) -> Input {
                     > i64::from(strike.height[0])
                 && i64::from(foe.y - player.y) < i64::from(strike.height[1])
             {
-                input.guard = true;
+                // 能用一次后撤让整段重击落空时保留反击空间；被墙挤住或撤不开则格挡。
+                if age < u32::from(strike.startup)
+                    && forecast::step_clear(r, s, -toward, active_end - age)
+                {
+                    input.axis = -toward;
+                } else {
+                    input.guard = true;
+                }
                 return input;
             }
         }
@@ -81,10 +90,14 @@ pub(super) fn decide(r: &Rules, s: &State) -> Input {
     let committed_range = (i64::from(jab.forward[1]) + i64::from(r.hurt_radius)
         - i64::from(r.speed))
     .max(i64::from(2 * r.push_radius) + 1);
-    let player_recovering = player
-        .attack
-        .is_some_and(|attack| attack.phase == Phase::Recovery)
-        || next < player.hit_until
+    let player_recovering = player.attack.is_some_and(|attack| {
+        r.strikes.get(usize::from(attack.strike)).is_some_and(|k| {
+            // 按即将执行的一步计算窗口，不能在收招首帧仍沿用上帧的有效段标记。
+            let age = next.saturating_sub(attack.started);
+            let end = u32::from(k.startup) + u32::from(k.active);
+            (attack.phase == Phase::Recovery || age >= end) && age < end + u32::from(k.recovery)
+        })
+    }) || next < player.hit_until
         || next < player.block_until;
     if player.guarding
         && !player_recovering
@@ -114,22 +127,20 @@ pub(super) fn decide(r: &Rules, s: &State) -> Input {
         // 已看到轻击时不再抢先开招；重击防御在上面单独裁决。
         return input;
     }
-    if reachable && distance < committed_range && next >= player.protected_until {
-        // 收招或硬直给足前摇时使用重击，其他情况使用轻击。
-        // 空档中的有限反应间隔由已提交时钟决定；明确反击不受间隔限制。
-        if !player_recovering && s.tick % 12 != 0 {
-            return input;
+    if player_recovering {
+        if let Some(reply) = forecast::punish(r, s) {
+            return reply;
         }
-        input.attack = Some(
-            if player_recovering
-                && r.strikes.len() > 1
-                && can_reach(r, &r.strikes[1], foe.x, player.x, player.y - foe.y)
-            {
-                1
-            } else {
-                0
-            },
-        );
+        // 硬直过短、保护未消或目标在空中时不抢出必空的重击。
+        if distance > committed_range {
+            input.axis = toward;
+        }
+        return input;
+    }
+    if reachable && distance < committed_range && next >= player.protected_until {
+        if s.tick % 12 == 0 {
+            input.attack = Some(0);
+        }
     } else if distance > i64::from(2 * r.push_radius) {
         input.axis = toward;
     }
@@ -277,3 +288,7 @@ mod tests {
         assert_eq!(a.outcome, Some(duel::Outcome::Win(1)));
     }
 }
+
+#[cfg(test)]
+#[path = "duel_forecast_tests.rs"]
+mod duel_forecast_tests;

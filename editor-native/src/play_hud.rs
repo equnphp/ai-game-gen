@@ -1,0 +1,515 @@
+//! 玩家界面和编辑器外壳分开。弹页先取得输入，暂停时不向模拟器补帧。
+use super::*;
+use gameplay::hud::{Dock, Field, UiProgram, copy::tr, rgb};
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Page {
+    #[default]
+    Cover,
+    Game,
+    Pause,
+    Settings,
+    Help,
+    Result,
+}
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) draft: Draft,
+    page: Page,
+    from: Page,
+    large: bool,
+    still: bool,
+}
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            joint: false,
+            definition: None,
+        }
+    }
+}
+pub(super) fn color(s: &str) -> Color32 {
+    let [r, g, b] = rgb(s).unwrap_or_default();
+    Color32::from_rgb(r, g, b)
+}
+impl State {
+    pub(super) fn open(book: &Book, c: Option<&Candidate>, s: &Spec) -> Result<Self> {
+        let draft = match c {
+            Some(c) => {
+                let (previous_revision, previous) = book.read_ui()?;
+                let d = c.ui.clone().unwrap_or(Draft {
+                    joint: true,
+                    revision: 0,
+                    definition: previous,
+                });
+                if d.joint
+                    && d.definition.is_none()
+                    && previous_revision > 0
+                    && book.read_ui()?.1.is_some()
+                {
+                    return Err(STALE);
+                }
+                if !d.joint
+                    && (book.current().is_none_or(|v| v.spec != *s)
+                        || previous_revision != d.revision)
+                {
+                    return Err(STALE);
+                }
+                d
+            }
+            None => {
+                let (revision, definition) = book.read_ui()?;
+                Draft {
+                    revision,
+                    joint: false,
+                    definition,
+                }
+            }
+        };
+        if let Some(u) = &draft.definition {
+            u.check(s)?;
+        }
+        Ok(Self {
+            draft,
+            ..Default::default()
+        })
+    }
+    pub(super) fn reset(&mut self) {
+        self.page = Page::Cover;
+    }
+    pub(super) fn pause(&mut self) {
+        if self.draft.definition.is_some() {
+            self.page = Page::Pause;
+        }
+    }
+    pub(super) fn back(&mut self) -> bool {
+        if self.draft.definition.is_none() {
+            return false;
+        }
+        self.page = match self.page {
+            Page::Settings | Page::Help => self.from,
+            Page::Game => Page::Pause,
+            Page::Pause => Page::Game,
+            _ => return false,
+        };
+        true
+    }
+    pub(super) fn band(
+        &self,
+        ui: &Ui,
+        area: Rect,
+        s: &Session,
+        spec: &Spec,
+        stage: usize,
+        i: usize,
+    ) -> Rect {
+        let Some(p) = &self.draft.definition else {
+            return area;
+        };
+        let size = f32::from(p.size) + if self.large { 3. } else { 0. };
+        let h = size + 15.;
+        let anchor = p.dock == Dock::Bottom;
+        let max_h = (area.height() - 112.).min(area.height() * 0.33);
+        let cols = usize::from(p.columns)
+            .min(p.fields.len())
+            .min(((area.width() + 5.) / 80.) as usize)
+            .max(1);
+        let rows = p.fields.len().div_ceil(cols);
+        let extent = rows as f32 * (h + 5.);
+        // 窄屏优先保留实际操作场地，完整读数始终可从暂停页滚动查看。
+        let compact = extent > max_h;
+        let fields: &[Field] = if compact { &[Field::Status] } else { &p.fields };
+        let Some(slots) = gameplay::hud_layout::arrange(
+            [area.left(), area.top(), area.width(), area.height()],
+            fields.len(),
+            if compact { 1 } else { cols },
+            h,
+            5.,
+            anchor,
+        ) else {
+            return area;
+        };
+        let used = if compact { h + 5. } else { extent };
+        if area.height() < used + 80. {
+            return area;
+        }
+        let mut remaining = area;
+        if anchor {
+            remaining.max.y -= used
+        } else {
+            remaining.min.y += used
+        }
+        for (&field, [x, y, w, h]) in fields.iter().zip(slots) {
+            let r = rect(x, y, w, h);
+            fill(ui, r, p.corner, color(&p.surface));
+            let ink = color(&p.ink);
+            let accent = color(&p.accent);
+            fill(ui, rect(x + 6., y + 8., 3., h - 16.), 2, accent);
+            if let Some(value) = field.read(s, spec, stage, i) {
+                text(
+                    ui,
+                    r.shrink2(vec2(12., 0.)),
+                    &value,
+                    size,
+                    true,
+                    if field == Field::Chapter { accent } else { ink },
+                );
+            }
+        }
+        remaining
+    }
+}
+fn caption<'a>(s: &'a str, fallback: &'a str) -> &'a str {
+    if s.is_empty() { fallback } else { s }
+}
+fn tile(ui: &mut Ui, k: &str, word: &str, p: &UiProgram, primary: bool) -> bool {
+    let r = ui.allocate_space(vec2(ui.available_width().max(1.), 46.)).1;
+    let bg = color(&p.surface);
+    let accent = color(&p.accent);
+    let tint = if primary {
+        accent
+    } else {
+        blend(bg, color(&p.ink), 0.09)
+    };
+    fill(ui, r, p.corner, tint);
+    center(
+        ui,
+        r.shrink(3.),
+        word,
+        p.size as f32,
+        true,
+        if primary { bg } else { color(&p.ink) },
+    );
+    hit(ui, r, ("game-page", k), word, true)
+}
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |u: u8, v: u8| (u as f32 + (v as f32 - u as f32) * t) as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+impl Panel {
+    pub(super) fn show_pages(
+        &mut self,
+        ui: &mut Ui,
+        a: Rect,
+        i: usize,
+        writable: bool,
+    ) -> Option<bool> {
+        let mut p = self.interface.draft.definition.clone()?;
+        let l = |k| tr(i, k);
+        let t = |k| label(k, i);
+        let completed = self.session.verdict();
+        if self.interface.page == Page::Game {
+            if completed.is_none() {
+                return None;
+            }
+            self.pause();
+            self.interface.page = Page::Result;
+        }
+        let page = self.interface.page;
+        let cover = page == Page::Cover;
+        let paused = page == Page::Pause;
+        let b = rect(
+            a.left(),
+            a.top() + 50.,
+            a.width(),
+            (a.height() - 52.).max(50.),
+        );
+        let bg = color(&p.surface);
+        let accent = color(&p.accent);
+        let ink = color(&p.ink);
+        fill(ui, b, p.corner, bg);
+        if self.interface.large {
+            p.size = p.size.saturating_add(3)
+        }
+        // 保留编辑器退出入口，任何自定义菜单都不能挡住退出。
+        let leave = if self
+            .confirm
+            .is_some_and(|(k, at)| k == "退出试玩" && at.elapsed().as_secs() < 5)
+        {
+            t("再点确认")
+        } else {
+            t("退出试玩")
+        };
+        if button(
+            ui,
+            rect(a.right() - 82., a.top(), 82., 44.),
+            "ui-exit",
+            leave,
+            false,
+            true,
+        ) {
+            return Some(self.leave());
+        }
+        let default_title = self.spec.title.clone();
+        let headline = match page {
+            Page::Result => match completed {
+                Some("失败") => caption(&p.lose, l("lose")),
+                Some("平局") => t("平局"),
+                _ => caption(&p.win, l("win")),
+            },
+            Page::Pause => t("暂停"),
+            Page::Help => l("help"),
+            Page::Settings => l("settings"),
+            _ => caption(&p.title, &default_title),
+        };
+        let gutter = (b.width() * 0.065).clamp(12., 50.);
+        let mut choice = "";
+        flow_panel::scroll(
+            ui,
+            b.shrink2(vec2(gutter, 12.)),
+            ("game-page", page as u8),
+            |u| {
+                let w = u.available_width();
+                let h = if cover {
+                    (b.height() * 0.17).clamp(48., 118.)
+                } else {
+                    32.
+                };
+                let top = u.allocate_space(vec2(w, h)).1;
+                let c = top.center();
+                if cover {
+                    let scale = if p.motion && !self.interface.still {
+                        u.ctx().request_repaint_after(Duration::from_millis(42));
+                        u.input(|q| (q.time * 2.3).sin() as f32) * 0.06 + 1.
+                    } else {
+                        1.
+                    };
+                    for n in [1., 0.7, 0.38] {
+                        let v = h * 0.39 * scale * n;
+                        let pts = vec![
+                            c - vec2(v, 0.),
+                            c - vec2(0., v),
+                            c + vec2(v, 0.),
+                            c + vec2(0., v),
+                        ];
+                        u.painter().add(egui::Shape::closed_line(
+                            pts,
+                            Stroke::new(2., blend(bg, accent, n)),
+                        ));
+                    }
+                } else {
+                    text(
+                        u,
+                        top,
+                        caption(&p.title, &self.spec.title),
+                        14.,
+                        true,
+                        accent,
+                    );
+                }
+                timeline::paragraph(u, headline, (f32::from(p.size) + 12.).min(34.), ink);
+                let r = u.allocate_space(vec2(w, 14.)).1;
+                fill(u, rect(r.left(), r.top() + 2., w.min(54.), 3.), 2, accent);
+                if let Some(e) = self.error {
+                    timeline::paragraph(u, e, 14., accent);
+                }
+                if cover || page == Page::Help {
+                    if !p.intro.is_empty() {
+                        timeline::paragraph(u, &p.intro, f32::from(p.size), ink);
+                    }
+                    let level = self.spec.level(self.chapter_index());
+                    timeline::paragraph(
+                        u,
+                        &format!(
+                            "{}  ·  {}",
+                            level.title,
+                            gameplay::genre::label(level.genre, i)
+                        ),
+                        14.,
+                        accent,
+                    );
+                }
+                if paused || page == Page::Result {
+                    for &field in &p.fields {
+                        if let Some(v) =
+                            field.read(&self.session, &self.spec, self.chapter_index(), i)
+                        {
+                            timeline::paragraph(u, &v, p.size as f32, ink);
+                        }
+                    }
+                }
+                u.add_space(8.);
+                if page == Page::Help {
+                    for s in self.session.commands() {
+                        timeline::paragraph(u, label(s, i), 16., ink);
+                    }
+                } else if page == Page::Settings {
+                    for (key, v) in [
+                        ("large", self.interface.large),
+                        ("motion", p.motion && !self.interface.still),
+                    ] {
+                        if key == "motion" && !p.motion {
+                            continue;
+                        }
+                        if tile(
+                            u,
+                            key,
+                            &format!("{}    {}", l(key), l(if v { "on" } else { "off" })),
+                            &p,
+                            false,
+                        ) {
+                            choice = key;
+                        }
+                    }
+                } else {
+                    let name = if cover {
+                        caption(&p.start, l("start"))
+                    } else if paused {
+                        l("continue")
+                    } else {
+                        t("重新开始")
+                    };
+                    if tile(u, "start", name, &p, true) {
+                        choice = "start"
+                    }
+                    if paused || page == Page::Result {
+                        if self
+                            .confirm
+                            .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(5))
+                        {
+                            self.confirm = None;
+                        }
+                        let adopt = self.preview.is_some();
+                        if writable && if adopt { self.played } else { self.dirty() } {
+                            let key = if adopt {
+                                "采用玩法"
+                            } else {
+                                "保存进度"
+                            };
+                            let word = if self.confirm.is_some_and(|(k, _)| k == key) {
+                                t("再点确认")
+                            } else if adopt && !self.interface.draft.joint {
+                                l("apply")
+                            } else {
+                                t(key)
+                            };
+                            if tile(u, "save", word, &p, false) {
+                                choice = "save"
+                            }
+                        }
+                    }
+                    for key in ["help", "settings"] {
+                        if tile(u, key, l(key), &p, false) {
+                            choice = key;
+                        }
+                    }
+                    if !cover && tile(u, "menu", l("menu"), &p, false) {
+                        choice = "menu"
+                    }
+                }
+                if matches!(page, Page::Help | Page::Settings)
+                    && tile(u, "back", l("back"), &p, true)
+                {
+                    choice = "back"
+                }
+            },
+        );
+        match choice {
+            "start" if page == Page::Result => {
+                if self.dirty() && !self.twice("重新开始") {
+                    self.error = Some(t("再点确认"));
+                } else if let Err(e) = self.restart() {
+                    self.error = Some(e)
+                }
+            }
+            "start" => {
+                self.interface.page = Page::Game;
+                self.clock = Instant::now();
+                self.running = completed.is_none() && !self.boundary();
+                self.confirm = None;
+            }
+            "menu" => self.interface.page = Page::Cover,
+            "help" | "settings" => {
+                self.interface.from = page;
+                self.interface.page = if choice == "help" {
+                    Page::Help
+                } else {
+                    Page::Settings
+                };
+            }
+            "back" => self.interface.page = self.interface.from,
+            "large" => self.interface.large ^= true,
+            "motion" => self.interface.still ^= true,
+            "save" => {
+                if let Err(e) = self.save() {
+                    self.error = Some(e)
+                }
+            }
+            _ => {}
+        }
+        Some(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn world() -> Spec {
+        blueprint::parse(
+            r#"{"title":"山海","genre":5,"view":"Side","seed":7,"length":2,"difficulty":1}"#,
+        )
+        .unwrap()
+    }
+    fn candidate(project: Uuid, revision: u64, joint: bool) -> Candidate {
+        Candidate {
+            project,
+            source: "confirmed".into(),
+            branch: "main".into(),
+            base: if joint { 0 } else { 1 },
+            comparison: None,
+            proposal: Uuid::new_v4(),
+            spec: world(),
+            ui: Some(Draft {
+                revision,
+                joint,
+                definition: Some(UiProgram {
+                    title: format!("新装{revision}"),
+                    ..UiProgram::default()
+                }),
+            }),
+        }
+    }
+    #[test]
+    fn preview_then_change_only_ui_keeps_published_progress() {
+        let project = Uuid::new_v4();
+        let path = std::env::temp_dir().join(format!("panel-ui-{project}"));
+        std::fs::create_dir(&path).unwrap();
+        let open = || Book::open(&path, project, "main").unwrap();
+        let mut p = Panel::new(open(), Some(candidate(project, 0, true))).unwrap();
+        p.save().unwrap();
+        assert!(p.preview.is_some() && p.book.current().is_none());
+        let jump = Pad {
+            press: Some(0),
+            held: [true, false, false, false],
+            ..Pad::default()
+        };
+        p.input_step(jump).unwrap();
+        assert!(p.played);
+        p.save().unwrap();
+        assert!(p.preview.is_some());
+        p.save().unwrap();
+        assert!(p.preview.is_none());
+        p.input_step(jump).unwrap();
+        p.save().unwrap();
+        let old = p.session.save().unwrap();
+        let edition = p.book.current().cloned().unwrap();
+        drop(p);
+        let mut q = Panel::new(open(), Some(candidate(project, 1, false))).unwrap();
+        assert_eq!(q.session.cursor().sequence, 0);
+        q.input_step(jump).unwrap();
+        q.input_step(Pad::default()).unwrap();
+        q.save().unwrap();
+        q.save().unwrap();
+        assert!(q.preview.is_none());
+        assert_eq!(q.session.save().unwrap(), old);
+        assert_eq!(q.book.current(), Some(&edition));
+        drop(q);
+        assert!(Panel::new(open(), Some(candidate(project, 1, false))).is_err());
+        let r = Panel::new(open(), None).unwrap();
+        assert_eq!(r.interface.draft.revision, 2);
+        assert_eq!(r.interface.draft.definition.unwrap().title, "新装1");
+        assert_eq!(r.session.save().unwrap(), old);
+        drop(r.book);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}

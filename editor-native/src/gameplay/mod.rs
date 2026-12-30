@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub(crate) mod balance;
+pub mod hud;
+pub(crate) mod hud_layout;
 mod activities;
 #[cfg(test)]
 mod arena_pad_tests;
@@ -105,6 +108,8 @@ pub mod platform;
 mod presentation;
 #[cfg(test)]
 mod squad_tests;
+#[cfg(test)]
+mod squad_replay_tests;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod tap_jump;
 pub use presentation::{ObjectKind, Pose};
@@ -214,7 +219,25 @@ struct Replay {
     binding: [u8; 32],
     run: Uuid,
     entries: Vec<Entry>,
+    // 旧回放省略字段。显式 null 和未知策略都不能被当成旧版本。
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_squad_ai")]
+    squad_ai: Option<u8>,
 }
+fn read_squad_ai<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<u8>, D::Error> {
+    u8::deserialize(d).map(Some)
+}
+
+// 小队目标分配在固定步内部计算，无法像战棋和格斗那样从已记录的动作直接恢复。
+// 跨幕对局在开始时绑定整部作品，不能等到第一次进入战场才改变存档身份。
+fn squad_version(rules: &Rules) -> Option<u8> {
+    let enabled = |r: &Rules| matches!(r, Rules::Arena(a) if a.squad.is_some());
+    let active = match rules {
+        Rules::Story(story) => story.scenes.iter().any(|scene| enabled(&scene.rules)),
+        r => enabled(r),
+    };
+    active.then_some(2)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Save {
@@ -228,6 +251,7 @@ pub struct Session {
     cursor: Cursor,
     binding: [u8; 32],
     entries: Vec<Entry>,
+    squad_ai: Option<u8>,
     ends: Vec<u32>,
     size: usize,
     last: Vec<u8>,
@@ -258,6 +282,7 @@ impl Game {
         }
         let frame = self.rules.start()?;
         Ok(Session {
+            squad_ai: squad_version(&self.rules),
             game: Arc::new(self),
             frame,
             cursor: Cursor { run, sequence: 0 },
@@ -276,10 +301,13 @@ impl Game {
         if log.format != FORMAT
             || log.binding != result.binding
             || log.run != run
+            || (log.squad_ai.is_some() && log.squad_ai != result.squad_ai)
             || digest(&log)? != save.checksum
         {
             return Err(WRONG);
         }
+        // 旧局续玩仍沿用原策略，避免升级后下一次读档重算出另一份击杀或结局。
+        result.squad_ai = log.squad_ai;
         let mut total = 0;
         for entry in &log.entries {
             if entry.count == 0 || entry.count > MAX_STEPS - total {
@@ -292,9 +320,12 @@ impl Game {
             // 所有物理、AI、发奖和失败检查仍按原顺序逐步执行，不能跳步或信任输入分段。
             let encoded = bytes(&action)?;
             let growth = result.log_growth(&encoded, count)?;
-            for _ in 0..count {
-                result.game.rules.perform(&mut result.frame, &action)?;
-            }
+            arena::State::with_legacy_squad(result.squad_ai.is_none(), || -> Result<()> {
+                for _ in 0..count {
+                    result.game.rules.perform(&mut result.frame, &action)?;
+                }
+                Ok(())
+            })?;
             result.record_run(&action, encoded, count, growth);
         }
         Ok(result)
@@ -331,7 +362,9 @@ impl Session {
     }
     fn candidate(&self, input: &Action) -> Result<Frame> {
         let mut next = self.frame.clone();
-        self.game.rules.perform(&mut next, input)?;
+        arena::State::with_legacy_squad(self.squad_ai.is_none(), || {
+            self.game.rules.perform(&mut next, input)
+        })?;
         Ok(next)
     }
     pub fn execute_json(&mut self, raw: &[u8]) -> Result<Receipt> {
@@ -411,6 +444,8 @@ impl Session {
             binding: [u8; 32],
             run: Uuid,
             entries: &'a [Entry],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            squad_ai: Option<u8>,
         }
         #[derive(Serialize)]
         struct Output<'a> {
@@ -422,6 +457,7 @@ impl Session {
             binding: self.binding,
             run: self.cursor.run,
             entries: &self.entries,
+            squad_ai: self.squad_ai,
         };
         let checksum = digest(&replay)?;
         bytes(&Output { replay, checksum })
@@ -445,3 +481,6 @@ impl Session {
         s.preview(r, unit, to)
     }
 }
+
+#[cfg(test)]
+mod genre_series_tests;

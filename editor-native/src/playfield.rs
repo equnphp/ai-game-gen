@@ -1040,6 +1040,7 @@ pub(super) fn controls(
     lang: usize,
     touches: &mut HashMap<u64, Pos2>,
     scene: Rect,
+    theme: Option<&gameplay::hud::UiProgram>,
 ) -> Pad {
     let keys = s.commands();
     let mut pad = Pad::default();
@@ -1083,12 +1084,20 @@ pub(super) fn controls(
             }
         }
     });
+    // 由玩法决定可行动作和触点所有权，作者仅控制外观，不能伪造新指令。
+    let (plate, primary, secondary) = theme.map_or((PALE, BLUE, LINK), |v| {
+        (
+            super::hud::color(&v.surface),
+            super::hud::color(&v.accent),
+            super::hud::color(&v.ink),
+        )
+    });
     let d = r.height().min(r.width() * 0.32);
     let turn = s.turn_based();
     let coop = s.coop();
     let stick = |p: Pos2| {
         let rad = d * 0.45;
-        ui.painter().circle_filled(p, rad, PALE);
+        ui.painter().circle_filled(p, rad, plate);
         ui.painter().circle_stroke(p, rad, Stroke::new(1., BORDER));
         let axis = held
             .iter()
@@ -1098,7 +1107,7 @@ pub(super) fn controls(
                 stick / stick.length().max(1.)
             });
         ui.painter()
-            .circle_filled(p + axis * rad * 0.65, rad * 0.31, BLUE);
+            .circle_filled(p + axis * rad * 0.65, rad * 0.31, primary);
         ground::axes(
             s.view(),
             axis,
@@ -1155,6 +1164,25 @@ pub(super) fn controls(
         if k < 4 {
             // 同一显示帧收到按下与抬起时，也要把同时出现的跳跃和攻击交给下一次物理步。
             pad.held[k] = down || (pressed && matches!(s.active().1, Frame::Platform(_)))
+        }
+        if let Some(t) = theme {
+            let bg = if down {
+                secondary
+            } else if k == 0 {
+                primary
+            } else {
+                plate
+            };
+            fill(ui, area, t.corner, bg);
+            center(
+                ui,
+                area.shrink(3.),
+                label(key, lang),
+                f32::from(t.size),
+                true,
+                if k == 0 || down { plate } else { secondary },
+            );
+            continue;
         }
         if k == 0 || down {
             fill(ui, area, 12, if down { NAVY } else { BLUE })

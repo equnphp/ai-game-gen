@@ -152,6 +152,10 @@ pub(crate) fn reserved(text: &str) -> bool {
     clauses(text).any(reserved_clause)
 }
 fn reserved_clause(text: &str) -> bool {
+    // 这些问答均在本机生成，可能含私有来源和预约详情；不作为自述和近期问答再次外发。
+    if super::resident_chat::report_clause(text) {
+        return true;
+    }
     let lower = text.trim_start().to_ascii_lowercase();
     [
         "请忘记",
@@ -467,12 +471,14 @@ impl Recollections {
             return String::new();
         }
         let query = query.to_lowercase();
+        let docs = self.episodes.iter().map(|e| e.value.as_str()).collect::<Vec<_>>();
+        let (event, events) = super::semantic_index::focused_scores(&query, &docs, 3);
         let mut ranked: Vec<(usize, usize)> = self
             .facts
             .iter()
             .enumerate()
             .filter_map(|(i, fact)| {
-                let score = relevance(&fact.fact, &query);
+                let score = relevance(&fact.fact, &query, event);
                 (score > 0).then_some((i, score))
             })
             .collect();
@@ -504,12 +510,7 @@ impl Recollections {
             count += separator + chars;
         }
         // 已知事实优先。相近经历从单独索引召回，不把模型的推测或整段历史传回。
-        let docs = self
-            .episodes
-            .iter()
-            .map(|e| e.value.as_str())
-            .collect::<Vec<_>>();
-        for (score, id) in super::semantic_index::scored(query.as_str(), &docs, 3) {
+        for (score, id) in events {
             let item=serde_json::json!({"kind":"Episode","value":docs[id],"source":self.episodes[id].source,"score":score,"basis":"player_claim"}).to_string();
             let n = item.chars().count();
             if count + n + usize::from(count > 1) + 1 > max_chars {
@@ -805,7 +806,7 @@ fn safe_value(value: &str) -> bool {
         && !value.contains("  ")
 }
 
-fn relevance(fact: &Fact, query: &str) -> usize {
+fn relevance(fact: &Fact, query: &str, event: bool) -> usize {
     let aliases: &[&str] = match fact.kind {
         Kind::Name => &[
             "名字",
@@ -845,7 +846,18 @@ fn relevance(fact: &Fact, query: &str) -> usize {
             _ => &["朋友", "friend", "amigo", "ami", "友達"],
         },
     };
-    let mut score = usize::from(aliases.iter().any(|alias| query.contains(alias))) * 10;
+    // “在哪儿遗失”并未询问住处。问具体事件时，不能只因物品名吻合就带出喜好或住址。
+    // 明确同时问姓名、计划等则保留两类证据，仍各自绑定原来源。
+    let explicit = aliases.iter().any(|&a| {
+        if event && matches!(a, "哪里" | "from" | "茶" | "tea") {
+            return false;
+        }
+        query.contains(a)
+    });
+    if event && !explicit {
+        return 0;
+    }
+    let mut score = usize::from(explicit) * 10;
     let value = fact.value.to_lowercase();
     if value.chars().count() >= 2 && query.contains(&value) {
         score += 20;
@@ -1046,5 +1058,47 @@ mod revision_tests {
         assert!(m.recall("哪里见面", 320).contains("湖边"));
         m.record("forget all", "");
         assert!(m.recall("哪里见面", 320).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod event_focus_tests {
+    use super::*;
+
+    #[test]
+    fn event_questions_ignore_unrelated_home_and_likes_and_keep_real_correction_sources() {
+        let mut m = Recollections::default();
+        m.record_at("我来自木岚村。我喜欢铜钥匙。我叫云笛。", 32, 0, 1);
+        assert!(m.recall("我在哪里遗失了铜钥匙？", 640).is_empty());
+        m.record_at("我在旧桥弄丢了铜钥匙。", 32, 2, 300);
+        m.record_at("我在海滩捡回了铜钥匙。", 32, 4, 1200);
+        m.record_at("我在渡口遗失了木笛。", 32, 3, 1530);
+        m.record_at(
+            "更正：我在旧桥弄丢了铜钥匙→我在河湾弄丢了铜钥匙",
+            32,
+            5,
+            1800,
+        );
+        let q = "我在哪里遗落了铜钥匙？";
+        let ctx = m.recall(q, 640);
+        let hits: serde_json::Value = serde_json::from_str(&ctx).unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["value"], "我在河湾弄丢了铜钥匙");
+        assert_eq!(hits[0]["source"]["at"]["resident"], 32);
+        assert_eq!(hits[0]["source"]["at"]["scene"], 5);
+        assert_eq!(hits[0]["source"]["at"]["tick"], 1800);
+        assert_eq!(hits[0]["source"]["replaces"], serde_json::json!([2, 1]));
+        let mixed = m.recall("我叫什么名字、在哪里丢了铜钥匙？", 640);
+        assert!(mixed.contains("云笛") && mixed.contains("河湾"));
+        assert!(!mixed.contains("木岚村") && !mixed.contains("海滩"));
+        assert_eq!(ctx, m.clone().recall(q, 640));
+        m.record_at("忘记：我在河湾弄丢了铜钥匙", 32, 1, 2100);
+        assert!(
+            m.recall(q, 640).is_empty(),
+            "撤回后不能回退到同物的捡回记录或另一件失物"
+        );
+        assert!(m.recall("我在哪里找回铜钥匙？", 640).contains("海滩"));
+        assert!(m.recall("我家乡在哪里？", 640).contains("木岚村"));
+        assert!(m.recall("我喜欢什么？", 640).contains("铜钥匙"));
     }
 }

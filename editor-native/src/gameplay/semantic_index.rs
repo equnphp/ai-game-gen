@@ -3,7 +3,8 @@ const MAX_CHARS: usize = 120;
 const MAX_DOCS: usize = 96;
 // 常见疑问与虚词：中文按最长匹配丢弃，英文整词丢弃，避免“还记得/我/之前/什么”把所有自述拉成相关。
 const NOISE: &[&str] = &[
-    "记得", "东西", "地方", "事情", "一样", "请问", "告诉", "现在", "多少",
+    "记得", "东西", "地方", "事情", "一样", "请问", "告诉", "现在", "多少", "物品", "物件", "何处",
+    "曾经", "当时", "之前", "上次", "名字", "姓名",
 ];
 const NOISE_CHARS: &str = "的了着过得地是不没在有和与跟就都也还更最又再才被把给让使会能可要我你您他她它咱这那哪谁什怎为何么呢吗啊呀吧啦哦哈嘛之乎者或及并且其等对从到向往个些位条只件种次回块双一二三四五六七八九十几上下中后前左右内外边里时候来说讲看做拿用走跑站坐放开关变成以于而所已";
 const NOISE_EN: &[&str] = &[
@@ -100,6 +101,10 @@ const NOISE_EN: &[&str] = &[
     "time",
     "please",
     "remember",
+    "item",
+    "name",
+    "object",
+    "previously",
 ];
 // 同义概念组：中文最长匹配，英文去后缀后查表；只收事件动词与伴随关系，不含人名或整句。
 const CONCEPTS: &[&[&str]] = &[
@@ -108,6 +113,7 @@ const CONCEPTS: &[&[&str]] = &[
         "弄丢",
         "丢失",
         "遗失",
+        "遗落",
         "失去",
         "不见",
         "找不到",
@@ -117,19 +123,32 @@ const CONCEPTS: &[&[&str]] = &[
         "miss",
     ],
     &[
-        "找", "找到", "找回", "捡到", "发现", "find", "found", "search",
+        "找", "找到", "找回", "寻回", "寻获", "捡回", "捡到", "发现", "find", "found", "search",
+        "recover", "retriev",
     ],
     &[
-        "修", "修好", "修复", "修理", "修补", "fix", "repair", "mend",
+        "修", "修好", "修复", "修理", "修补", "修缮", "维修", "fix", "repair", "mend", "restor",
     ],
     &[
         "一起", "一同", "陪着", "陪伴", "陪同", "和谁", "跟谁", "同谁", "与谁", "together",
     ],
     &[
-        "遇到", "遇见", "碰到", "碰见", "见过", "见面", "meet", "met", "encount",
+        "遇到",
+        "遇见",
+        "相遇",
+        "碰到",
+        "碰见",
+        "见过",
+        "见面",
+        "meet",
+        "met",
+        "encount",
+        "encounter",
     ],
-    &["送", "送给", "给了", "交给", "giv", "gav", "given", "gift"],
-    &["收到", "拿到", "get", "got", "receiv"],
+    &[
+        "送", "送给", "赠送", "送出", "赠予", "给了", "交给", "giv", "gav", "given", "gift",
+    ],
+    &["收到", "拿到", "获赠", "收下", "get", "got", "receiv"],
     &["买", "购买", "buy", "bought", "purchas"],
     &["吃", "品尝", "eat", "ate"],
     &["喝", "drink", "drank"],
@@ -173,6 +192,20 @@ const CONCEPTS: &[&[&str]] = &[
     ],
 ];
 
+// 同一物品可能先遗失再找回，也可能一送一收。对方向明确的事件保留动作键，
+// 避免物品多个重叠 ngram 的总分盖过反义动作。“和谁”等伴随词单独不作动作约束。
+fn concept(id: usize) -> String {
+    let directed = matches!(
+        CONCEPTS[id][0],
+        "丢" | "找" | "修" | "遇到" | "送" | "收到" | "买" | "建造" | "坏了" | "答应" | "完成"
+    );
+    if directed {
+        format!("#event{id}")
+    } else {
+        format!("#{id}")
+    }
+}
+
 /// 返回相关文档下标：相关度降序，同分新近在前。只接受覆盖查询有效权重一半以上的文档，
 /// 纯疑问或仅单字泛词重合不算命中；每条文本最多处理 120 字、最多取最新 96 条，时间内存有界且逐位确定。
 pub(crate) fn ranked(query: &str, documents: &[&str], limit: usize) -> Vec<usize> {
@@ -184,11 +217,31 @@ pub(crate) fn ranked(query: &str, documents: &[&str], limit: usize) -> Vec<usize
 
 /// 排序分只在本次已获准语料内可比较，既不是置信概率，也不授予新的访问范围。
 pub(crate) fn scored(query: &str, documents: &[&str], limit: usize) -> Vec<(usize, usize)> {
+    focused_scores(query, documents, limit).1
+}
+
+// 事实和经历共用这一次分词。即使经历列表为空，也须保留问事件的意图，防止回退到住处。
+pub(super) fn focused_scores(
+    query: &str,
+    documents: &[&str],
+    limit: usize,
+) -> (bool, Vec<(usize, usize)>) {
     let skip = documents.len().saturating_sub(MAX_DOCS);
     let q = terms(query);
-    if limit == 0 || q.is_empty() {
-        return Vec::new();
+    let action = |j: usize| q[j].0.starts_with("#event");
+    let directed = (0..q.len()).any(action);
+    if limit == 0 || q.is_empty() || documents.is_empty() {
+        return (directed, Vec::new());
     }
+    let specificity = q
+        .iter()
+        .filter(|(w, _)| !w.starts_with('#'))
+        .map(|(_, n)| *n)
+        .max()
+        .unwrap_or(0);
+    // 优先完整的三字短词，不能仅凭“钥匙”把铜钥匙和银钥匙混在一起。
+    let topic = |j: usize| q[j].1 >= 2 && q[j].1 == specificity && !q[j].0.starts_with('#');
+    let concrete = directed && (0..q.len()).any(topic);
     let mut df = vec![0usize; q.len()];
     // 第一遍只留下每条文档命中的查询词下标并统计文档频率；文档词条用后即弃。
     let hits: Vec<Vec<usize>> = documents[skip..]
@@ -215,6 +268,13 @@ pub(crate) fn scored(query: &str, documents: &[&str], limit: usize) -> Vec<(usiz
         .iter()
         .enumerate()
         .filter_map(|(i, h)| {
+            // 限定动作与具体对象时，两者必须在同一条自述出现。若唯一的对应证据
+            // 已被撤回，不用同地的另一件事或同一物品的相反动作补位。
+            if directed && !h.iter().copied().any(action)
+                || concrete && !h.iter().copied().any(topic)
+            {
+                return None;
+            }
             let got: usize = h.iter().map(|&j| q[j].1 as usize * weight(df[j])).sum();
             // 匹配权重在查询中使用实际出现过的词。不能凭一个共同的汉字泄露无关旧话题。
             let strong = h.iter().any(|&j| q[j].1 >= 2);
@@ -222,7 +282,7 @@ pub(crate) fn scored(query: &str, documents: &[&str], limit: usize) -> Vec<(usiz
         })
         .collect();
     ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    ranked.into_iter().take(limit).collect()
+    (directed, ranked.into_iter().take(limit).collect())
 }
 
 /// 切出排序去重后的 (词, 基础权重)：汉字单字 1、双字 2、三字 3，概念与英文词干 3。
@@ -263,7 +323,7 @@ fn word(out: &mut Vec<(String, u32)>, w: &str) {
         return;
     }
     if let Some(id) = CONCEPTS.iter().position(|g| g.contains(&s)) {
-        out.push((format!("#{id}"), 3))
+        out.push((concept(id), 3))
     } else if s.chars().count() >= 3 {
         out.push((s.to_owned(), 3))
     }
@@ -278,7 +338,7 @@ fn han_terms(out: &mut Vec<(String, u32)>, run: &str) {
             Some((n, id)) => {
                 ngrams(out, &std::mem::take(&mut raw));
                 if let Some(id) = id {
-                    out.push((format!("#{id}"), 3));
+                    out.push((concept(usize::from(id)), 3));
                 }
                 rest = &rest[n..];
             }
@@ -349,4 +409,42 @@ fn keep(best: &mut Option<(usize, Option<u16>)>, n: usize, id: Option<u16>) {
 
 fn is_han(c: char) -> bool {
     matches!(u32::from(c), 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    #[test]
+    fn a_common_noun_or_the_same_action_alone_cannot_replace_a_lost_event() {
+        let docs = [
+            "我在河湾弄丢了铜钥匙",
+            "我在船上遗落了银钥匙",
+            "我在山脚寻回了铜钥匙",
+            "我给阿叶送出铜钥匙",
+        ];
+        assert_eq!(ranked("我在哪里遗失了铜钥匙？", &docs, 3), vec![0]);
+        assert_eq!(ranked("我在哪里找回铜钥匙？", &docs, 3), vec![2]);
+        assert!(ranked("我在哪里遗失铜钥匙？", &docs[1..], 3).is_empty());
+        assert!(ranked("我在哪里维修过铜钥匙？", &docs, 3).is_empty());
+        assert_eq!(ranked("我上次遗失了什么？", &docs, 1), vec![1]);
+    }
+
+    #[test]
+    fn multilingual_event_direction_and_ties_use_only_the_authorized_rows() {
+        let docs = [
+            "I gave a compass to Lily",
+            "I received a compass",
+            "I gifted a compass to Lee",
+        ];
+        assert_eq!(ranked("我把 compass 赠送给谁了？", &docs, 3), vec![2, 0]);
+        assert_eq!(ranked("When did I receive my compass?", &docs, 3), vec![1]);
+        assert!(ranked("When did I lose my compass?", &docs, 3).is_empty());
+        let docs = [
+            "I lost my scarf on Tuesday",
+            "I recovered my scarf on Friday",
+        ];
+        assert_eq!(ranked("Where did I misplace the scarf?", &docs, 2), vec![0]);
+        assert_eq!(ranked("Where did I find my scarf?", &docs, 2), vec![1]);
+    }
 }
