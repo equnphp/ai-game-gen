@@ -87,6 +87,7 @@ fn merge(prior: &Spec, answer: &str, with_quest: bool) -> Result<Spec> {
         || chapter.parameters.has_quest()
         || chapter.parameters.quest_chain.is_some()
         || chapter.parameters.encounters.is_some()
+        || chapter.parameters.guides.is_some()
     {
         return Err(BAD);
     }
@@ -106,6 +107,9 @@ fn merge(prior: &Spec, answer: &str, with_quest: bool) -> Result<Spec> {
 }
 
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<Spec> {
+    if super::guide_edit::mode(text).is_some() || matches!(revision, ReceiptSchema::Guide(_)) {
+        return super::guide_edit::resolve(text, answer, revision);
+    }
     if super::encounter_edit::mode(text).is_some()
         || matches!(revision, ReceiptSchema::Encounter(_))
     {
@@ -129,6 +133,7 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
             {
                 let prior: Spec = serde_json::from_str(raw).map_err(|_| BAD)?;
                 // 全案指令无权删除对话或改道。合并后再核对每个目的地、必做任务和容量。
+                spec.parameters.guides = prior.parameters.guides;
                 spec.parameters.encounters = prior.parameters.encounters;
                 spec.parameters.quest_chain = prior.parameters.quest_chain;
                 spec.validate()?;

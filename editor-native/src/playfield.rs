@@ -90,6 +90,48 @@ impl Cam {
         self.p
             .line_segment([self.point(a), self.point(b)], Stroke::new(width, color));
     }
+    // 向导不是敌军，不生成判伤体。脚底、手杖与身躯用同一世界锚点，按固定步呼吸和招手。
+    fn guide(&self, [x, y, z]: P, name: &str, near: bool, tick: u32) {
+        let phase = f64::from(tick % 180) * std::f64::consts::TAU / 180.;
+        let lift = 10. * phase.sin();
+        let coat = Color32::from_rgb(18, 117, 99);
+        let skin = Color32::from_rgb(252, 199, 143);
+        let foot = self.point([x, y, z]);
+        let head = self.point([x, y + 520. + lift, z]);
+        let unit = (foot.distance(head) / 18.).clamp(0.6, 3.);
+        let neck = [x, y + 395. + lift, z];
+        let hip = [x, y + 223. + lift, z];
+        for dx in [-72., 72.] {
+            self.line(hip, [x + dx, y + 32., z], 3.0 * unit, NAVY);
+        }
+        self.line(hip, neck, 7.5 * unit, coat);
+        self.line(neck, [x + 132., y + 270. + lift, z], 3. * unit, coat);
+        self.line([x + 135., y, z], [x + 135., y + 430., z], 1.6 * unit, NAVY);
+        let elbow = [x - 125., y + 317. + lift, z];
+        let hand = [x - 194. + (phase * 3.).sin() * 44., y + 465. + lift, z];
+        self.line(neck, elbow, 3. * unit, coat);
+        self.line(elbow, hand, 2.2 * unit, coat);
+        self.p.circle_filled(self.point(hand), 1.7 * unit, skin);
+        self.p.circle_filled(head, 4.6 * unit, NAVY);
+        self.p
+            .circle_filled(head + vec2(-0.6, 0.5) * unit, 3.6 * unit, skin);
+        self.p
+            .circle_filled(head + vec2(-2., 0.) * unit, 0.75 * unit, NAVY);
+        self.p.line_segment(
+            [head - vec2(5.8, 3.0) * unit, head + vec2(4.6, -3.) * unit],
+            Stroke::new(2.9 * unit, GOLD),
+        );
+        self.p.circle_filled(self.point(neck), 1.7 * unit, GOLD);
+        if near {
+            let text = self
+                .p
+                .layout_no_wrap(name.to_owned(), font(12., true), WHITE);
+            let center = head - vec2(0., 15. + 6. * unit);
+            let nameplate = Rect::from_center_size(center, text.size() + vec2(12., 4.));
+            self.p.rect_filled(nameplate, 6, coat);
+            self.p.galley(nameplate.min + vec2(6., 2.), text, WHITE);
+        }
+    }
     fn tile(&self, [x, y, z]: P, [w, h, d]: P, c: Color32) {
         let points = [
             [x, y, z],
@@ -810,6 +852,9 @@ pub(super) fn draw(
     }
     if let (Rules::Platform(cfg), Frame::Platform(state)) = (r, f) {
         c.challenges(cfg, state);
+        if let Some((guide, pos, near)) = s.local_guide() {
+            c.guide(pos.map(f64::from), &guide.speaker, near, state.tick);
+        }
         c.sentries(cfg, state);
     }
     for p in poses {
@@ -1025,6 +1070,20 @@ pub(super) fn controls(
             h,
         )
         .shrink(3.);
+        // 交谈与攻击共用控制区，但必须是按钮自身的一次完整点击，不能从摇杆滑入触发。
+        if s.talk_slot() == Some(k) {
+            if button(
+                ui,
+                area,
+                "guide-open",
+                gameplay::guide_copy::talk(lang),
+                false,
+                true,
+            ) {
+                pad.press = Some(k);
+            }
+            continue;
+        }
         let pressed = presses.iter().any(|p| area.contains(*p));
         let down = held.iter().any(|p| area.contains(*p));
         if pressed {

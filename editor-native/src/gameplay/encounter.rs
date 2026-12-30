@@ -20,7 +20,7 @@ pub struct Choice {
 }
 
 // serde 的派生结构体默认也接受位置数组；此入口要求真正的对象。
-fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(super) fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -87,7 +87,7 @@ fn hidden(c: char) -> bool {
         0xe0020..=0xe007f | 0xe0100..=0xe01ef)
 }
 
-fn text(s: &str, max: usize) -> bool {
+pub(super) fn text(s: &str, max: usize) -> bool {
     s.trim() == s
         && (1..=max).contains(&s.chars().count())
         && !s.chars().any(|c| hidden(c) || matches!(c, '"' | '\\' | '@'))

@@ -31,6 +31,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
     // 整份作品共享同一运行日志。仅凭必须打满的赛时和出口就超额的组合不可开局。
     let mut minimum_steps = 0u64;
     let mut levels = levels.peekable();
+    let mut guides = levels.peek().and_then(|s| s.parameters.guides.clone());
     let mut encounters = levels.peek().and_then(|s| s.parameters.encounters.clone());
     let mut chain = levels.peek().and_then(|s| s.parameters.quest_chain.clone());
     let quest = levels.peek().and_then(|spec| spec.parameters.quest());
@@ -104,6 +105,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
         && quest.is_none()
         && chain.is_none()
         && encounters.is_none()
+        && guides.is_none()
         && !matches!(scenes.as_slice(),[Scene{rules:Rules::Arena(a),..}] if a.arena_xp.is_some())
     {
         return Err(BAD);
@@ -121,6 +123,11 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
                 (start + 1) as u16
             };
         }
+    }
+    // 同一作者关可以展开成平台和决斗两幕，向导只在该关首幕出现。
+    for row in guides.iter_mut().flatten() {
+        let i = usize::from(row.chapter.checked_sub(1).ok_or(BAD)?);
+        row.chapter = (*starts.get(i).ok_or(BAD)? + 1) as u16;
     }
     // 出口对话属于作者关最后一幕。目的地必须从目标关第一幕进入，不能跳过前置战斗。
     if let Some(rows) = &mut encounters {
@@ -162,6 +169,7 @@ pub(super) fn compile<'a>(levels: impl Iterator<Item = &'a Spec>) -> Result<(Rul
             quest,
             chain,
             encounters,
+            guides,
         }),
         starts,
     ))

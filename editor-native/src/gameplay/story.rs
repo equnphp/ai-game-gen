@@ -47,6 +47,9 @@ pub struct Rules {
     // 文本、选项顺序和目的地也绑定存档规则摘要。关号及非零目标均为一开始的幕号。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encounters: Option<Vec<super::encounter::Encounter>>,
+    // 编译后的向导使用从 1 起的首幕号，随规则摘要绑定，旧作品不补字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guides: Option<Vec<super::guide::Guide>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +100,10 @@ pub enum Action {
     Retry {
         scene: u16,
     },
+    Guide {
+        scene: u16,
+        command: super::guide::Command,
+    },
 }
 #[derive(Clone, Serialize)]
 pub struct State {
@@ -109,6 +116,13 @@ pub struct State {
     // 只记录真实出口命令。即使分路后来会合，读档也能还原当时的回答。
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<u16, u16>,
+    // 仅靠真实问询动作重放，场景内对话不占用出口、不写任务事实。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub guide_open: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide_topic: Option<u8>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub guide_read: BTreeMap<u16, u8>,
     // 只在有奖励的作品中建立账本。历史作品的帧与回放继续沿用原字节表示。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expedition: Option<super::expedition::Expedition>,
@@ -404,6 +418,15 @@ impl Rules {
             }
             s.rules.start()?;
         }
+        if let Some(rows) = &self.guides
+            && (!super::guide::validate(rows, self.scenes.len())
+                || rows.iter().any(|g| {
+                    let scene = &self.scenes[usize::from(g.chapter - 1)];
+                    !matches!(&scene.rules, super::Rules::Platform(p) if super::guide_runtime::anchor(p).is_some())
+                }))
+        {
+            return Err(INVALID);
+        }
         if self.chain.is_some() || self.encounters.is_some() {
             self.check_routes()?;
         }
@@ -463,6 +486,9 @@ impl State {
             complete: false,
             transitions: 0,
             answers: BTreeMap::new(),
+            guide_open: false,
+            guide_topic: None,
+            guide_read: BTreeMap::new(),
             quest: r.quest.map(|_| quest::Progress::default()),
             chain: r.chain.as_ref().map(|_| Default::default()),
             expedition: (r.quest.is_some()
@@ -609,6 +635,16 @@ impl State {
         if self.complete {
             return Err("STORY_COMPLETE");
         }
+        // 对话不推进物理时钟，不走击杀/交信结算。回放与手机都要逐次复核当前位置和话题。
+        if let Action::Guide { scene, command } = a {
+            if *scene != self.scene {
+                return Err(LOCKED);
+            }
+            return self.converse(r, *command).ok_or(LOCKED);
+        }
+        if self.guide_open {
+            return Err(LOCKED);
+        }
         // 已经打开对话时，只能使用这一幕真实解锁的出口；底层回放也不能用重试或移动跳过选择。
         if !self.available.is_empty()
             && r.encounter(self.scene).is_some()
@@ -709,6 +745,7 @@ mod arena_reward_tests {
             quest: None,
             chain: None,
             encounters: None,
+            guides: None,
             scenes: vec![Scene {
                 view: View::Top,
                 rules: GameRules::Arena(arena),

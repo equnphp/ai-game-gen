@@ -203,6 +203,7 @@ fn cross_game(first: arena::Rules) -> Game {
         rules: Rules::Story(story::Rules {
             chain: None,
             encounters: None,
+            guides: None,
             quest: None,
             scenes: vec![
                 story::Scene {

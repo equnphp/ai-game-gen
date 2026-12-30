@@ -39,6 +39,11 @@ mod playable_tests;
 mod playbook_regression;
 pub(crate) mod encounter;
 pub(crate) mod encounter_copy;
+pub(crate) mod guide;
+mod guide_runtime;
+pub(crate) mod guide_copy;
+#[cfg(test)]
+mod guide_flow_tests;
 #[cfg(test)]
 mod encounter_flow_tests;
 pub(crate) mod chain;

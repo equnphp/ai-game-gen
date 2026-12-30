@@ -108,6 +108,9 @@ impl Session {
         if self.verdict().is_some() {
             return vec![];
         }
+        if self.talking() && let Some((guide, _, _)) = self.local_guide() {
+            return guide.topics.iter().map(|t| t.label.as_str()).chain(["告辞"]).collect();
+        }
         if let Frame::Story(s) = self.frame() {
             if !s.available.is_empty() {
                 if let Some(row) = self.encounter() {
@@ -129,8 +132,16 @@ impl Session {
         }
         let (r, f) = self.active();
         match f {
-            Frame::Platform(s) if s.battle.is_some() => vec!["跳跃", "下落", "攻击"],
-            Frame::Platform(_) => vec!["跳跃", "下落"],
+            Frame::Platform(s) => {
+                let mut keys = vec!["跳跃", "下落"];
+                if s.battle.is_some() {
+                    keys.push("攻击");
+                }
+                if self.talk_slot().is_some() {
+                    keys.push("交谈");
+                }
+                keys
+            }
             Frame::Arena(_) => vec!["射击"],
             Frame::Campaign(_) | Frame::Tactics(_) => {
                 turns::options(r, f).into_iter().map(|v| v.0).collect()
@@ -202,7 +213,11 @@ impl Session {
         } else {
             None
         };
-        let next = if let Some(s) = story.filter(|s| !s.available.is_empty()) {
+        let next = if let Some(talk) = p.press.and_then(|k| self.guide_input(k)) {
+            Some(Action::Story(talk))
+        } else if self.talking() {
+            None
+        } else if let Some(s) = story.filter(|s| !s.available.is_empty()) {
             p.press.and_then(|i| s.available.get(i)).map(|&index| {
                 Action::Story(story::Action::Exit {
                     scene: s.scene,

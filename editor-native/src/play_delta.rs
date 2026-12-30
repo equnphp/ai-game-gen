@@ -202,6 +202,35 @@ fn describe(saved: &Edition, proposed: &Spec, i: usize) -> String {
 }
 pub(super) fn summary(saved: &Edition, proposed: &Spec, values: &Resolved, i: usize) -> String {
     let mut rows = vec![];
+    // 同名向导也可能只改变一句提示。逐关核对完整的问答内容，不只比较话题数。
+    let describe = |row: Option<&crate::gameplay::guide::Guide>| {
+        row.map_or_else(
+            || "—".to_string(),
+            |g| {
+                let topics = g
+                    .topics
+                    .iter()
+                    .map(|t| format!("{} → {}", t.label, t.reply))
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                format!("{} · {}  〔{}〕", g.speaker, g.greeting, topics)
+            },
+        )
+    };
+    let old = saved.spec.parameters.guides.as_deref().unwrap_or_default();
+    let new = proposed.parameters.guides.as_deref().unwrap_or_default();
+    for chapter in 1..=32 {
+        let a = old.iter().find(|g| g.chapter == chapter);
+        let b = new.iter().find(|g| g.chapter == chapter);
+        if a != b {
+            rows.push(format!(
+                "{}  {} → {}",
+                crate::gameplay::guide_copy::heading(i, chapter),
+                describe(a),
+                describe(b)
+            ));
+        }
+    }
     // 以作者关号对齐。即使分支数量不变也要展示台词、回答顺序与跳往的关卡。
     let before = saved
         .spec
@@ -467,7 +496,7 @@ fn level_diff(
     macro_rules! compare {
         ($($field:ident => $names:expr),+ $(,)?)=>{
             // 链是整案的有序步骤，在 summary 中逐项比较，其余参数仍须完整列举。
-            let Parameters { quest_chain: _, encounters: _, $($field),+ }=before.parameters;
+            let Parameters { quest_chain: _, encounters: _, guides: _, $($field),+ }=before.parameters;
             $(if (scene==0 && $field!=proposed.parameters.$field) || values.0.get(stringify!($field))!=values.1.get(stringify!($field)) {
                 diff($names,value(stringify!($field),if scene==0{$field}else{None},values.0),value(stringify!($field),if scene==0{proposed.parameters.$field}else{None},values.1));
             })+

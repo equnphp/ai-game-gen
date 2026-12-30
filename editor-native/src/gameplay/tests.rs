@@ -13,6 +13,7 @@ fn score_limit_is_not_a_victory_for_the_losing_team_or_a_tie() {
         let mut s = start(Rules::Story(story::Rules {
             chain: None,
             encounters: None,
+            guides: None,
             quest: None,
             scenes: vec![last],
         }));
@@ -35,6 +36,7 @@ fn chapters() -> story::Rules {
     story::Rules {
         chain: None,
         encounters: None,
+        guides: None,
         quest: None,
         scenes: vec![
             Scene {

@@ -29,6 +29,8 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
             if s.parameters.quest_xp.is_some()
                 || s.parameters.quest_chain.is_some()
                 || s.parameters.encounters.is_some()
+                || s.parameters.guides.is_some()
+                || blueprint::guide_edit::mode(clean).is_some()
                 || blueprint::encounter_edit::mode(clean).is_some()
                 || blueprint::chain_edit::mode(clean).is_some()
                 || quest_edit(clean).is_some()
@@ -380,6 +382,14 @@ impl Editor {
                 steps.iter().map(|s| s.xp).sum(),
             ));
         }
+        if let Some(rows) = &spec.parameters.guides {
+            msg.push_str(" · ");
+            msg.push_str(&gameplay::guide_copy::summary(
+                lang,
+                rows.len(),
+                rows.iter().map(|row| row.topics.len()).sum(),
+            ));
+        }
         if let Some(rows) = &spec.parameters.encounters {
             msg.push_str(" · ");
             msg.push_str(&gameplay::encounter_copy::summary(
@@ -561,6 +571,107 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guide_edit_is_bound_and_does_not_take_over_the_covering_chapter() {
+        use blueprint::{ReceiptSchema, append, guide_edit};
+        let raw = r#"{"title":"旅人","genre":5,"view":"Side","seed":1,"difficulty":1,"length":2}"#;
+        let prior = blueprint::parse(raw).unwrap();
+        let request = bind_prompt("设置第1关场景向导：问路", Some(&prior), 2, "2D");
+        let mode = guide_edit::Mode::SetOne;
+        assert!(blueprint::requested(&request) && guide_edit::check(&request));
+        assert_eq!(
+            crate::project_dialogue::production::instructions(&request),
+            guide_edit::instructions(mode)
+        );
+        let answer = r#"{"guides":[{"chapter":1,"speaker":"小羽","greeting":"你好","topics":[{"label":"方向","reply":"向东"}]}]}"#;
+        let revision = ReceiptSchema::identify(&guide_edit::schema(mode)).unwrap();
+        let spec = append::resolve(&request, answer, revision).unwrap();
+        let forged = serde_json::to_string(&spec).unwrap();
+        assert!(blueprint::parse(&forged).is_err());
+        assert!(append::resolve(&request, answer, ReceiptSchema::Current).is_err());
+        let change = bind_prompt("调整玩法：难度提高", Some(&spec), 2, "2D");
+        assert!(append::resolve(&change, answer, revision).is_err());
+        let next = append::resolve(
+            &change,
+            &raw.replace("difficulty\":1", "difficulty\":2"),
+            ReceiptSchema::Current,
+        )
+        .unwrap();
+        assert_eq!(next.parameters.guides, spec.parameters.guides);
+        assert_eq!(next.difficulty, 2);
+    }
+
+    #[test]
+    fn guide_pauses_motion_and_clears_latched_combat_on_every_exchange() {
+        // 用现行手机面板走完一次短按和离开；第一帧没有固定步也必须接住，不能残留攻击。
+        for (genre, index) in [(4, 3), (5, 2)] {
+            let raw = format!(
+                r#"{{"title":"晨星","genre":{genre},"view":"Isometric","seed":3,"difficulty":2,"length":2}}"#
+            );
+            let mut spec = blueprint::parse(&raw).unwrap();
+            if genre == 4 {
+                spec.parameters.guard_count = Some(1);
+            }
+            let request = bind_prompt("设置第1关场景向导：问路", Some(&spec), 0, "2.5D");
+            let answer = r#"{"guides":[{"chapter":1,"speaker":"小羽","greeting":"你好","topics":[{"label":"方向","reply":"向东"},{"label":"信件","reply":"在桥上"}]}]}"#;
+            let spec = blueprint::append::resolve(
+                &request,
+                answer,
+                blueprint::ReceiptSchema::Guide(blueprint::guide_edit::Mode::SetOne),
+            )
+            .unwrap();
+            let project = Uuid::new_v4();
+            let root = std::env::temp_dir().join(format!("playroom-{project}"));
+            std::fs::create_dir(&root).unwrap();
+            let book = Book::open(&root, project, "main").unwrap();
+            let c = Candidate {
+                project,
+                branch: "main".into(),
+                source: "s".into(),
+                base: 0,
+                comparison: None,
+                proposal: Uuid::new_v4(),
+                spec,
+            };
+            let mut p = Panel::new(book, Some(c)).unwrap();
+            let tick = |s: &Session| match s.active().1 {
+                gameplay::Frame::Platform(body) => body.tick,
+                _ => panic!(),
+            };
+            let start = tick(&p.session);
+            assert_eq!(p.session.talk_slot(), Some(index));
+            p.pending_keys = [true; 3];
+            p.flight = Flight::begin(&p.session, 1);
+            for (k, open) in [
+                (index, true),
+                (0, true),
+                (1, true),
+                (2, false),
+                (index, true),
+            ] {
+                p.running = true;
+                p.advance_by(
+                    Pad {
+                        press: Some(k),
+                        ..Pad::default()
+                    },
+                    0.,
+                );
+                assert!(p.error.is_none() && !p.running);
+                assert!(p.flight.is_none() && p.pending_keys == [false; 3]);
+                assert_eq!(p.session.talking(), open);
+                assert_eq!(tick(&p.session), start);
+            }
+            let gameplay::Frame::Story(st) = p.session.frame() else {
+                panic!()
+            };
+            assert_eq!(st.guide_read.get(&0), Some(&3));
+            assert_eq!(st.guide_topic, None);
+            drop(p);
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
     #[test]
     fn encounter_receipts_preserve_older_edits_and_reject_unconfirmed_rerouting() {
         use blueprint::{ReceiptSchema, append, encounter_edit as edit};
@@ -1093,6 +1204,7 @@ impl Panel {
     }
     fn boundary(&self) -> bool {
         self.session.retry_scene()
+            || self.session.talking()
             || matches!(self.session.frame(),gameplay::Frame::Story(st) if !st.available.is_empty())
     }
     fn advance(&mut self, pad: Pad) {
@@ -1110,7 +1222,8 @@ impl Panel {
             return;
         }
         // 出口和重试是离散命令。暂停后第一帧 dt 可能为零，此时等固定步会丢掉按下沿。
-        if self.boundary() {
+        // 交谈是一次离散点击。按下时就按当前已提交位置复核，避免先补物理步再误触攻击。
+        if self.boundary() || (pad.press.is_some() && self.session.talk_slot() == pad.press) {
             if pad.press.is_some()
                 && let Err(e) = self.input_step(pad)
             {
@@ -1243,6 +1356,7 @@ impl Panel {
             self.flight.as_ref(),
         ) && self.session.verdict().is_none()
             && self.session.encounter().is_none()
+            && !self.session.talking()
         {
             self.confirm = None;
             match pick {
@@ -1428,7 +1542,7 @@ impl Panel {
                 l("继续")
             },
             !self.running,
-            done.is_none(),
+            done.is_none() && !self.session.talking(),
         ) {
             if self.running {
                 self.pause()
@@ -1489,7 +1603,12 @@ impl Panel {
                 .iter()
                 .find(|e| usize::from(e.chapter) == stage + 1)
         });
-        let pad = if let Some(row) = encounter {
+        let pad = if let (Some((guide, _, _)), gameplay::Frame::Story(st)) =
+            (self.session.local_guide(), self.session.frame())
+            && st.guide_open
+        {
+            guide_pad(ui, scene, ctrl, guide, st, i)
+        } else if let Some(row) = encounter {
             encounter_pad(ui, scene, ctrl, row, i)
         } else if let Some(selected) = self.selection.as_ref() {
             // 预览不消费行动点。确认时仍用原来的运行号与序号，棋盘变化后旧操作必定失效。
@@ -1586,30 +1705,7 @@ fn encounter_pad(
     talk: &gameplay::encounter::Encounter,
     lang: usize,
 ) -> Pad {
-    let width = (scene.width() - 20.).max(32.);
-    let panel_width = width.min(500.);
-    let body_width = (panel_width - 24.).max(8.);
-    let mut job =
-        egui::text::LayoutJob::simple(talk.line.clone(), font(15., false), INK, body_width);
-    job.wrap.break_anywhere = true;
-    let body = ui.painter().layout_job(job);
-    let height = 42. + body.size().y;
-    let panel = rect(
-        scene.center().x - panel_width / 2.,
-        scene.bottom() - height - 10.,
-        panel_width,
-        height,
-    );
-    card(ui, panel, 12, LINE);
-    text(
-        ui,
-        rect(panel.left() + 12., panel.top() + 6., body_width, 22.),
-        &talk.speaker,
-        14.,
-        true,
-        LINK,
-    );
-    ui.painter().galley(panel.min + vec2(12., 30.), body, INK);
+    speech(ui, scene, &talk.speaker, &talk.line);
     let mut pad = Pad::default();
     let count = talk.choices.len();
     let w = (ctrl.width() - 8. * (count - 1) as f32) / count as f32;
@@ -1652,6 +1748,107 @@ fn encounter_pad(
         ) {
             pad.press.get_or_insert(i);
         }
+    }
+    pad
+}
+
+// 问候与每个回答都使用出口剧情的排版，离开只关闭面板，不改变所在关。
+fn speech(ui: &Ui, scene: Rect, speaker: &str, line: &str) {
+    let width = (scene.width() - 20.).max(32.);
+    let panel_width = width.min(500.);
+    let body_width = (panel_width - 24.).max(8.);
+    let mut job = egui::text::LayoutJob::simple(line.to_owned(), font(15., false), INK, body_width);
+    job.wrap.break_anywhere = true;
+    let body = ui.painter().layout_job(job);
+    let height = 42. + body.size().y;
+    let panel = rect(
+        scene.center().x - panel_width / 2.,
+        scene.bottom() - height - 10.,
+        panel_width,
+        height,
+    );
+    card(ui, panel, 12, LINE);
+    text(
+        ui,
+        rect(panel.left() + 12., panel.top() + 6., body_width, 22.),
+        speaker,
+        14.,
+        true,
+        LINK,
+    );
+    ui.painter().galley(panel.min + vec2(12., 30.), body, INK);
+}
+
+fn guide_pad(
+    ui: &Ui,
+    scene: Rect,
+    ctrl: Rect,
+    guide: &gameplay::guide::Guide,
+    state: &gameplay::story::State,
+    lang: usize,
+) -> Pad {
+    let line = state
+        .guide_topic
+        .and_then(|n| guide.topics.get(usize::from(n)))
+        .map_or(guide.greeting.as_str(), |topic| topic.reply.as_str());
+    speech(ui, scene, &guide.speaker, line);
+    let mut pad = Pad::default();
+    let count = guide.topics.len();
+    let width = (ctrl.width() - 8. * (count - 1) as f32) / count as f32;
+    let height = (ctrl.height() - 46.).clamp(44., 62.);
+    let top = ctrl.center().y - (height + 46.) * 0.5;
+    let asked = state.guide_read.get(&state.scene).copied().unwrap_or(0);
+    for (k, topic) in guide.topics.iter().enumerate() {
+        let area = rect(ctrl.left() + k as f32 * (width + 8.), top, width, height);
+        let active = state.guide_topic == Some(k as u8);
+        if active {
+            fill(ui, area, 12, BLUE);
+        } else {
+            card(ui, area, 12, BORDER);
+        }
+        let ink = if active { WHITE } else { LINK };
+        let read = asked & (1 << k) != 0;
+        let mut title = topic.label.clone();
+        if read {
+            let hint = gameplay::guide_copy::read(lang);
+            center(
+                ui,
+                rect(area.left() + 4., area.top() + 1., width - 8., height * 0.55),
+                &topic.label,
+                14.,
+                true,
+                ink,
+            );
+            center(
+                ui,
+                rect(
+                    area.left() + 4.,
+                    area.top() + height * 0.55,
+                    width - 8.,
+                    height * 0.42,
+                ),
+                hint,
+                12.,
+                false,
+                ink,
+            );
+            title.push_str(&format!(" · {hint}"));
+        } else {
+            center(ui, area.shrink(4.), &topic.label, 14., true, ink);
+        }
+        if hit(ui, area, ("guide-topic", state.scene, k), &title, true) {
+            pad.press.get_or_insert(k);
+        }
+    }
+    if button(
+        ui,
+        rect(ctrl.left(), top + height + 2., ctrl.width(), 44.),
+        "guide-leave",
+        gameplay::guide_copy::leave(lang),
+        false,
+        true,
+    ) {
+        pad.press.get_or_insert(count);
     }
     pad
 }

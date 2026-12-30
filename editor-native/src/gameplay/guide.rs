@@ -1,0 +1,194 @@
+//! 作者关起点向导的数据约束；关卡类型由调用方校验。
+use super::encounter::{object, text};
+use serde::{Deserialize, Deserializer, Serialize};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum Command {
+    Open,
+    Ask(u8),
+    Leave,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Guide {
+    pub chapter: u16,
+    pub speaker: String,
+    pub greeting: String,
+    pub topics: Vec<Topic>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Topic {
+    pub label: String,
+    pub reply: String,
+}
+
+// 必须是闭合对象，不能通过位置数组、重复键或未知字段改变含义。
+impl<'de> Deserialize<'de> for Guide {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            chapter: u16,
+            speaker: String,
+            greeting: String,
+            topics: Vec<Topic>,
+        }
+        let row: Fields = object(deserializer)?;
+        Ok(Self {
+            chapter: row.chapter,
+            speaker: row.speaker,
+            greeting: row.greeting,
+            topics: row.topics,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Topic {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            label: String,
+            reply: String,
+        }
+        let row: Fields = object(deserializer)?;
+        Ok(Self {
+            label: row.label,
+            reply: row.reply,
+        })
+    }
+}
+
+/// 章号从一开始，语义只涉及向导本身；平台类型在外层核对。
+pub(super) fn validate(rows: &[Guide], chapters: usize) -> bool {
+    let Ok(last) = u16::try_from(chapters) else {
+        return false;
+    };
+    if last == 0 || !(1..=8).contains(&rows.len()) {
+        return false;
+    }
+    let mut previous = 0;
+    for row in rows {
+        if row.chapter <= previous
+            || row.chapter > last
+            || !text(&row.speaker, 8)
+            || !text(&row.greeting, 40)
+            || !(1..=2).contains(&row.topics.len())
+            || row
+                .topics
+                .iter()
+                .any(|topic| !text(&topic.label, 8) || !text(&topic.reply, 40))
+            || (row.topics.len() == 2 && row.topics[0].label == row.topics[1].label)
+        {
+            return false;
+        }
+        previous = row.chapter;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guide(chapter: u16) -> Guide {
+        Guide {
+            chapter,
+            speaker: "林舟".into(),
+            greeting: "准备好了吗？".into(),
+            topics: vec![Topic {
+                label: "路线".into(),
+                reply: "沿路前进。".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn guide_count_and_chapters_are_strictly_ordered() {
+        assert!(!validate(&[], 3));
+        assert!(!validate(&[guide(1)], 0));
+        assert!(!validate(&[guide(0)], 3));
+        assert!(!validate(&[guide(4)], 3));
+        assert!(!validate(&[guide(1), guide(1)], 3));
+        assert!(!validate(&[guide(2), guide(1)], 3));
+        assert!(validate(&[guide(1), guide(3)], 3));
+        assert!(validate(&(1..=8).map(guide).collect::<Vec<_>>(), 8));
+        assert!(!validate(&(1..=9).map(guide).collect::<Vec<_>>(), 9));
+        assert!(!validate(&[guide(1)], usize::from(u16::MAX) + 1));
+    }
+
+    #[test]
+    fn topics_are_nonempty_distinct_and_bounded() {
+        let mut g = guide(1);
+        g.topics.clear();
+        assert!(!validate(&[g.clone()], 1));
+        g = guide(1);
+        g.topics.push(Topic {
+            label: "敌人".into(),
+            reply: "注意躲避。".into(),
+        });
+        assert!(validate(&[g.clone()], 1));
+        g.topics[1].label = "路线".into();
+        assert!(!validate(&[g.clone()], 1));
+        g.topics.push(Topic {
+            label: "其他".into(),
+            reply: "继续。".into(),
+        });
+        assert!(!validate(&[g], 1));
+    }
+
+    #[test]
+    fn text_uses_shared_unicode_and_length_rules() {
+        let mut g = guide(1);
+        g.speaker = "一二三四五六七八".into();
+        g.greeting = "字".repeat(40);
+        g.topics[0].label = "一二三四五六七八".into();
+        g.topics[0].reply = "字".repeat(40);
+        assert!(validate(&[g.clone()], 1));
+        for s in [
+            "",
+            " 林",
+            "林 ",
+            "林\n舟",
+            "林\u{202e}舟",
+            "林\u{200b}舟",
+            "一二三四五六七八九",
+        ] {
+            let mut invalid = g.clone();
+            invalid.speaker = s.into();
+            assert!(!validate(&[invalid], 1));
+        }
+        let mut invalid = g.clone();
+        invalid.greeting.push('字');
+        assert!(!validate(&[invalid], 1));
+        let mut invalid = g.clone();
+        invalid.topics[0].label.push('字');
+        assert!(!validate(&[invalid], 1));
+        g.topics[0].reply.push('字');
+        assert!(!validate(&[g], 1));
+    }
+
+    #[test]
+    fn serde_requires_closed_objects_and_unique_keys() {
+        let good = r#"{"chapter":1,"speaker":"林舟","greeting":"走吗？","topics":[{"label":"路线","reply":"向前走。"}]}"#;
+        let value: Guide = serde_json::from_str(good).unwrap();
+        assert!(validate(&[value.clone()], 1));
+        assert_eq!(
+            serde_json::from_str::<Guide>(&serde_json::to_string(&value).unwrap()).unwrap(),
+            value
+        );
+        for bad in [
+            r#"[1,"林舟","走吗？",[{"label":"路线","reply":"向前走。"}]]"#,
+            r#"{"chapter":1,"speaker":"林舟","greeting":"走吗？","topics":[["路线","向前走。"]]}"#,
+            r#"{"chapter":1,"chapter":1,"speaker":"林舟","greeting":"走吗？","topics":[{"label":"路线","reply":"走。"}]}"#,
+            r#"{"chapter":1,"speaker":"林舟","greeting":"走吗？","topics":[{"label":"路线","label":"路线","reply":"走。"}]}"#,
+            r#"{"chapter":1,"speaker":"林舟","greeting":"走吗？","topics":[{"label":"路线","reply":"走。","extra":1}]}"#,
+            r#"{"chapter":1,"speaker":"林舟","greeting":"走吗？","topics":[],"extra":1}"#,
+            r#"{"chapter":true,"speaker":"林舟","greeting":"走吗？","topics":[]}"#,
+            r#"{"chapter":1,"speaker":"林舟","topics":[]}"#,
+        ] {
+            assert!(serde_json::from_str::<Guide>(bad).is_err(), "{bad}");
+        }
+    }
+}
