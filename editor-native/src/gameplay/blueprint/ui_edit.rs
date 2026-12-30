@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Design,
+    Layout,
     Conditions,
     Remove,
 }
@@ -21,6 +22,9 @@ pub(crate) fn mode(text: &str) -> Option<Mode> {
     match cmd.trim().to_ascii_lowercase().as_str() {
         "设计游戏ui" | "修改游戏ui" | "生成游戏ui" | "设计游戏界面" | "修改游戏界面"
         | "生成游戏界面" => Some(Mode::Design),
+        "设置界面布局" | "调整界面布局" | "调整游戏布局" | "设置游戏布局" | "设置hud布局" => {
+            Some(Mode::Layout)
+        }
         "设置界面规则" | "设置游戏提示" | "设置界面提示" => {
             Some(Mode::Conditions)
         }
@@ -32,6 +36,9 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
     match m {
         Mode::Design => {
             r##"你是游戏内界面设计器。仅回一行紧凑JSON，不要代码块。根据用户意图和作品风格设计可玩界面。可用字段示例{"title":"星港","intro":"点亮信标，找到归途","start":"启航","win":"抵达","lose":"再试一次","surface":"#102638","ink":"#FFFFFF","accent":"#F8CE54","size":15,"corner":10,"columns":2,"dock":"top","motion":true,"fields":["chapter","status"]}。修改已有界面只回变化字段，不要回复原案。文字长度上限依次28、88、12、30、30字。surface是底色，ink和accent均需与底色高对比，建议深底浅字。字号12至22，圆角0至20，列数1至3，dock为top或bottom。fields为1至6个不同读数，可用chapter、title、genre、status（实时玩法数据）、steps。仅所有关都适用时可用平台跳跃failures和pickups、战场health、赛车speed和laps、攀爬stamina。禁改玩法、操作、工程或增加字段。"##
+        }
+        Mode::Layout => {
+            r#"只修改已有游戏HUD的排版。只返回一行紧凑JSON，只回变化项，不能改数据绑定、颜色、提示、关卡或玩法。例{"gap":6,"landscapeColumns":3,"tiles":[{"field":"chapter","dock":"top","meter":true},{"field":"status","dock":"bottom","wide":true,"center":true}]}。gap间距0到12，landscapeColumns横屏列数1到3或0跟随通用列数。tiles为局部修改数组，仅用现有ui.definition.fields中的英文id，标题title、状态status、收集数pickups、关卡号chapter。每项必须给field且不重复，dock可为top顶部、bottom底部、inherit随全局，wide独占整行，center居中，meter在文字下画实时进度条（仅chapter、pickups、stamina、health玩家合计生命）。未要求的属性省略。明确要求重排时才给order数组，完整排列所有原有fields。恢复默认排版只回{"reset":true}。不得复制示例中未要求的更改。"#
         }
         Mode::Conditions => {
             r#"只为已有游戏界面设置条件提示。仅回一行JSON，例{"rules":[{"id":"a","field":"chapter","op":"eq","value":1,"text":"出发"},{"id":"b","field":"pickups","op":"ge","value":1,"requires":"a","text":"已收集"}]}。这是完整替换，空数组表示明确清空，最多8项。id为1至16位唯一英文数字下划线。field为chapter(从1起的关号)或steps(操作数)，所有关适用时还可用平台failures或pickups、战场health、赛车speed或laps、攀爬stamina。op为eq相等/ge至少/le至多；value为非负整数，text为1至24字，requires可省略，只能引用前面一项的id。多项满足时显示最后一条。仅界面显示，不能操作游戏。"#
@@ -46,7 +53,7 @@ pub(crate) fn schema(m: Mode) -> String {
     )
 }
 pub(super) fn identify(hash: &str) -> Option<Mode> {
-    [Mode::Design, Mode::Remove, Mode::Conditions]
+    [Mode::Design, Mode::Remove, Mode::Conditions, Mode::Layout]
         .into_iter()
         .find(|m| hash == schema(*m))
 }
@@ -134,6 +141,11 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
         return Err(BAD);
     }
     let next = match m {
+        Mode::Layout => {
+            let def = crate::gameplay::hud_tiles::modify(ui.definition.as_ref().ok_or(BAD)?, raw)?;
+            def.check(&spec)?;
+            Some(def)
+        }
         Mode::Conditions => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -161,7 +173,9 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
         }
         Mode::Design => {
             let change: Patch = serde_json::from_str(raw).map_err(|_| BAD)?;
-            let def = change.apply(ui.definition.clone().unwrap_or_default())?;
+            let mut def = change.apply(ui.definition.clone().unwrap_or_default())?;
+            // 读数重排保留局部布局，已删字段不能留在布局里或在以后添加时复活。
+            def.layout.tiles.retain(|t| def.fields.contains(&t.field));
             def.check(&spec)?;
             Some(def)
         }
@@ -264,6 +278,121 @@ mod tests {
             .definition,
             None
         );
+    }
+    #[test]
+    fn layout_delta_preserves_old_receipts_and_does_not_patch_game() {
+        let spec = program(5, View::Side);
+        let mut u = UiProgram {
+            fields: vec![Field::Title, Field::Pickups, Field::Chapter],
+            ..Default::default()
+        };
+        let original = serde_json::to_string(&u).unwrap();
+        assert!(!original.contains("layout"));
+        assert_eq!(serde_json::from_str::<UiProgram>(&original).unwrap(), u);
+        let edit = |u: &UiProgram, raw: &str| {
+            let prompt = bind(
+                "设置界面布局：调整收集条",
+                &spec,
+                Draft {
+                    revision: 4,
+                    joint: false,
+                    definition: Some(u.clone()),
+                },
+                9,
+            );
+            let schema = ReceiptSchema::identify(&schema(Mode::Layout)).unwrap();
+            assert!(check(&prompt));
+            let (game, draft) = resolve(&prompt, raw, schema).unwrap();
+            assert_eq!(game, spec);
+            assert_eq!(draft.revision, 4);
+            draft.definition.unwrap()
+        };
+        u = edit(
+            &u,
+            r#"{"tiles":[{"field":"pickups","dock":"bottom","wide":true,"meter":true}],"gap":7,"landscapeColumns":3}"#,
+        );
+        u = edit(
+            &u,
+            r#"{"tiles":[{"field":"pickups","center":true}],"order":["pickups","chapter","title"]}"#,
+        );
+        assert_eq!(u.fields[0], Field::Pickups);
+        let t = u.layout.tile(Field::Pickups);
+        assert!(t.wide && t.center && t.meter && t.bottom(Dock::Top));
+        assert_eq!(u.layout.gap, 7);
+        assert_eq!(u.layout.landscape_columns, 3);
+        let d = Draft {
+            revision: 4,
+            joint: false,
+            definition: Some(u.clone()),
+        };
+        let prompt = bind("修改游戏界面：移除收集数字", &spec, d, 9);
+        let changed = resolve(
+            &prompt,
+            r#"{"fields":["chapter","title"]}"#,
+            ReceiptSchema::Ui(Mode::Design),
+        )
+        .unwrap()
+        .1
+        .definition
+        .unwrap();
+        assert!(changed.layout.tiles.is_empty());
+        assert_eq!(changed.layout.gap, 7);
+        let cleared = edit(&u, r#"{"reset":true}"#);
+        assert_eq!(cleared.fields, u.fields);
+        assert!(!serde_json::to_string(&cleared).unwrap().contains("layout"));
+    }
+    #[test]
+    fn layout_delta_is_closed_and_never_swallows_invalid_fields() {
+        let spec = program(5, View::Side);
+        let u = UiProgram::default();
+        let msg = bind(
+            "设置界面布局：只动第一个",
+            &spec,
+            Draft {
+                revision: 0,
+                joint: true,
+                definition: Some(u.clone()),
+            },
+            0,
+        );
+        for invalid in [
+            r#"{}"#,
+            r#"{"gap":5}"#,
+            r#"{"gap":null}"#,
+            r#"{"gap":13}"#,
+            r#"{"gap":2,"gap":3}"#,
+            r#"{"landscapeColumns":4}"#,
+            r#"{"reset":true,"gap":0}"#,
+            r#"{"order":["chapter"]}"#,
+            r#"{"order":["status","status"]}"#,
+            r#"{"order":["status","title"]}"#,
+            r#"{"tiles":[{"field":"status","meter":true}]}"#,
+            r#"{"gap":2,"tiles":[]}"#,
+            r#"{"tiles":[{"field":"health","center":true}]}"#,
+            r#"{"tiles":[["chapter","bottom",true,false,true]]}"#,
+            r#"{"tiles":[{"field":"chapter","wide":true},{"field":"chapter","meter":true}]}"#,
+            r#"{"tiles":[{"field":"chapter","center":null}]}"#,
+            r#"{"tiles":[{"field":"chapter","wide":true,"action":"start"}]}"#,
+            r#"{"gap":1,"fields":["chapter"]}"#,
+            r#"{"gap":4,"rules":[]}"#,
+        ] {
+            assert!(
+                resolve(&msg, invalid, ReceiptSchema::Ui(Mode::Layout)).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(resolve(&msg, r#"{"gap":2}"#, ReceiptSchema::Ui(Mode::Design)).is_err());
+        let bare = bind(
+            "设置界面布局：改间距",
+            &spec,
+            Draft {
+                revision: 0,
+                joint: true,
+                definition: None,
+            },
+            0,
+        );
+        assert!(!check(&bare));
     }
     #[test]
     fn compatible_fields_read_from_each_real_session() {

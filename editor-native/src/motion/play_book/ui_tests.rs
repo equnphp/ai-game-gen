@@ -37,6 +37,40 @@ fn saved(book: &Book) -> (String, Vec<u8>) {
 }
 
 #[test]
+fn layout_readback_has_its_own_revision_not_a_new_game() {
+    use crate::gameplay::hud::{Dock, Field};
+    use crate::gameplay::hud_tiles::{Anchor, Tile};
+    let root = TempRoot::new();
+    let mut book = fresh(&root);
+    let project = book.project;
+    let run = book.resume().unwrap();
+    book.checkpoint(&run).unwrap();
+    let before = saved(&book);
+    let mut ui = hud("风谷");
+    let mut tile = Tile::plain(Field::Chapter);
+    tile.dock = Anchor::Bottom;
+    tile.meter = true;
+    ui.layout.put(tile);
+    let id = Uuid::new_v4();
+    assert_eq!(book.adopt_ui(1, 0, id, Some(ui.clone())), Ok(1));
+    drop(book);
+    let mut reopened = Book::open(&root.0, project, "main").unwrap();
+    let (revision, definition) = reopened.read_ui().unwrap();
+    assert_eq!(revision, 1);
+    assert_eq!(definition, Some(ui.clone()));
+    assert!(
+        definition
+            .unwrap()
+            .layout
+            .tile(Field::Chapter)
+            .bottom(Dock::Top)
+    );
+    ui.layout.gap = 6;
+    assert_eq!(reopened.adopt_ui(1, 0, id, Some(ui)), Err(CONFLICT));
+    assert_eq!(saved(&reopened), before);
+}
+
+#[test]
 fn edit_reopen_remove_and_old_receipt_leave_progress_untouched() {
     let root = TempRoot::new();
     let mut book = fresh(&root);

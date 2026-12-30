@@ -109,6 +109,8 @@ pub struct UiProgram {
     pub fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<conditions::Rule>,
+    #[serde(default, skip_serializing_if = "super::hud_tiles::Layout::is_default")]
+    pub layout: super::hud_tiles::Layout,
 }
 impl Default for UiProgram {
     fn default() -> Self {
@@ -128,6 +130,7 @@ impl Default for UiProgram {
             motion: true,
             fields: vec![Field::Chapter, Field::Status],
             rules: vec![],
+            layout: Default::default(),
         }
     }
 }
@@ -152,6 +155,7 @@ fn lum(v: &str) -> Result<f64> {
 impl UiProgram {
     pub fn validate(&self) -> Result<()> {
         self.check_rules(None)?;
+        self.layout.check(&self.fields)?;
         let base = lum(&self.surface)?;
         for c in [&self.ink, &self.accent] {
             let c = lum(c)?;

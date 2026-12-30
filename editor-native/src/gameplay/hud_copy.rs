@@ -1,6 +1,15 @@
 //! 游戏界面短文案：英语、简中、繁中、日语、韩语、西班牙语、法语。
 
 const WORDS: &[(&str, [&str; 7])] = &[
+    ("replay", ["Replay to refresh the preview", "重新试玩后刷新预览", "重新試玩後更新預覽", "再プレイで更新", "다시 플레이하여 갱신", "Vuelve a jugar para actualizar la vista", "Rejouez pour actualiser l’aperçu"]),
+    ("layout", ["HUD layout","读数布局","讀數配置","表示の配置","표시 배치","Diseño del HUD","Disposition ATH"]),
+    ("gap", ["Gap","间距","間距","間隔","간격","Espaciado","Espacement"]),
+    ("landscape", ["Landscape columns","横屏列数","橫向欄數","横画面の列数","가로 화면 열","Columnas en horizontal","Colonnes en paysage"]),
+    ("inherit", ["Default","跟随全局","跟隨全域","既定","기본값","General","Par défaut"]),
+    ("wide", ["Full row","独占一行","獨占一行","一行全体","한 줄 전체","Fila entera","Ligne entière"]),
+    ("center", ["Center","居中","置中","中央","가운데","Centrar","Centrer"]),
+    ("meter", ["Progress","进度条","進度條","進捗バー","진행 바","Progreso","Progression"]),
+    ("resetLayout", ["Reset HUD layout","恢复默认布局","恢復預設配置","配置を戻す","기본 배치 복원","Restablecer diseño","Rétablir la disposition"]),
     ("ui", ["Game UI", "游戏界面", "遊戲介面", "ゲーム画面", "게임 화면", "Interfaz de juego", "Interface de jeu"]),
     ("design", ["Edit UI", "编辑界面", "編輯介面", "画面を編集", "화면 편집", "Editar interfaz", "Modifier l’interface"]),
     ("add", ["Add UI", "添加界面", "新增介面", "画面を追加", "화면 추가", "Añadir interfaz", "Ajouter une interface"]),
@@ -59,7 +68,7 @@ mod tests {
 
     #[test]
     fn every_requested_key_has_seven_values_and_english_fallback() {
-        let keys = ["ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
+        let keys = ["replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
         assert_eq!(WORDS.len(), keys.len());
         let mut seen = BTreeSet::new();
         for key in keys {

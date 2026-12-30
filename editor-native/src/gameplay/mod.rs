@@ -8,6 +8,9 @@ use uuid::Uuid;
 pub(crate) mod balance;
 pub mod hud;
 pub(crate) mod hud_layout;
+pub(crate) mod hud_tiles;
+pub(crate) mod hud_bands;
+pub(crate) mod hud_meter;
 mod activities;
 #[cfg(test)]
 mod arena_pad_tests;

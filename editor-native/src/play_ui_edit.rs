@@ -77,37 +77,53 @@ impl EditorUi {
                 return;
             };
             let w = u.available_width();
-            let r = u.allocate_space(vec2(w, 128.)).1;
-            let ink = hud::color(&p.ink);
-            let accent = hud::color(&p.accent);
-            fill(u, r, p.corner, hud::color(&p.surface));
-            center(
-                u,
-                rect(r.left() + 8., r.top() + 11., w - 16., 44.),
-                if p.title.is_empty() {
-                    &s.title
+            // 对应同一玩法修订时复用试玩绘制器。工作流刚改过玩法时不沿用旧会话数据。
+            if self.data {
+                timeline::paragraph(u, l("preview"), 14., INK);
+                if s == &panel.spec && p.check(s).is_ok() {
+                    let r = u.allocate_space(vec2(w, 280.)).1;
+                    fill(u, r, 10, OFF);
+                    let mut preview = hud::State::default();
+                    preview.draft.definition = Some(p.clone());
+                    let stage = panel.chapter_index();
+                    let scene = preview.band(u, r.shrink(5.), &panel.session, s, stage, i);
+                    center(u, scene, &s.level(stage).title, 15., true, MUTED);
                 } else {
-                    &p.title
-                },
-                f32::from(p.size) + 5.,
-                true,
-                ink,
-            );
-            let b = r.shrink2(vec2(18., 0.));
-            let b = rect(b.left(), r.top() + 68., b.width(), 42.);
-            fill(u, b, p.corner, accent);
-            center(
-                u,
-                b,
-                if p.start.is_empty() {
-                    l("start")
-                } else {
-                    &p.start
-                },
-                p.size as f32,
-                true,
-                hud::color(&p.surface),
-            );
+                    timeline::paragraph(u, l("replay"), 14., MUTED);
+                }
+            } else {
+                let r = u.allocate_space(vec2(w, 128.)).1;
+                let ink = hud::color(&p.ink);
+                let accent = hud::color(&p.accent);
+                fill(u, r, p.corner, hud::color(&p.surface));
+                center(
+                    u,
+                    rect(r.left() + 8., r.top() + 11., w - 16., 44.),
+                    if p.title.is_empty() {
+                        &s.title
+                    } else {
+                        &p.title
+                    },
+                    f32::from(p.size) + 5.,
+                    true,
+                    ink,
+                );
+                let b = r.shrink2(vec2(18., 0.));
+                let b = rect(b.left(), r.top() + 68., b.width(), 42.);
+                fill(u, b, p.corner, accent);
+                center(
+                    u,
+                    b,
+                    if p.start.is_empty() {
+                        l("start")
+                    } else {
+                        &p.start
+                    },
+                    p.size as f32,
+                    true,
+                    hud::color(&p.surface),
+                );
+            }
             if !enabled {
                 return;
             }
@@ -258,11 +274,13 @@ impl EditorUi {
                     ) {
                         if let Some(index) = pos {
                             p.fields.remove(index);
+                            p.layout.tiles.retain(|v| v.field != key);
                         } else {
                             p.fields.push(key);
                         }
                     }
                 }
+                layout_panel(u, p, i);
                 rules_panel(u, p, s, panel, i);
             }
             if timeline::button_row(u, "ui-remove", l("remove"), false, true) {
@@ -270,6 +288,152 @@ impl EditorUi {
             }
         });
         self.keep(old)
+    }
+}
+
+// 属性写入和对话复用相同的绑定。只编辑草稿，撤销或取消不触发试玩输入。
+fn layout_panel(u: &mut Ui, p: &mut UiProgram, i: usize) {
+    use gameplay::hud_tiles::Anchor;
+    let l = |k| tr(i, k);
+    let w = u.available_width();
+    let title = |f: Field| {
+        let key = serde_json::to_value(f).unwrap();
+        tr(i, key.as_str().unwrap())
+    };
+    timeline::paragraph(u, l("layout"), 15., INK);
+    for (key, n, max) in [
+        ("gap", &mut p.layout.gap, 12),
+        ("landscape", &mut p.layout.landscape_columns, 3),
+    ] {
+        let r = u.allocate_space(vec2(w, 48.)).1;
+        let value = if key == "landscape" && *n == 0 {
+            l("inherit").to_string()
+        } else {
+            n.to_string()
+        };
+        text(
+            u,
+            rect(r.left(), r.top(), w - 102., 44.),
+            &format!("{}  {value}", l(key)),
+            15.,
+            true,
+            INK,
+        );
+        if button(
+            u,
+            rect(r.right() - 96., r.top(), 44., 44.),
+            &format!("layout-less-{key}"),
+            "−",
+            false,
+            *n > 0,
+        ) {
+            *n -= 1;
+        }
+        if button(
+            u,
+            rect(r.right() - 46., r.top(), 44., 44.),
+            &format!("layout-more-{key}"),
+            "+",
+            false,
+            *n < max,
+        ) {
+            *n += 1;
+        }
+    }
+    let mut swap = None;
+    for (idx, &field) in p.fields.iter().enumerate() {
+        let mut t = p.layout.tile(field);
+        let r = u.allocate_space(vec2(w, 48.)).1;
+        text(
+            u,
+            rect(r.left(), r.top(), w - 102., 44.),
+            &format!("{}  {}", idx + 1, title(field)),
+            15.,
+            true,
+            INK,
+        );
+        if button(
+            u,
+            rect(r.right() - 96., r.top(), 44., 44.),
+            &format!("layout-up-{field:?}"),
+            "↑",
+            false,
+            idx > 0,
+        ) {
+            swap = Some((idx, idx - 1));
+        }
+        if button(
+            u,
+            rect(r.right() - 46., r.top(), 44., 44.),
+            &format!("layout-down-{field:?}"),
+            "↓",
+            false,
+            idx + 1 < p.fields.len(),
+        ) {
+            swap = Some((idx, idx + 1));
+        }
+        let dock = match t.dock {
+            Anchor::Top => "top",
+            Anchor::Bottom => "bottom",
+            Anchor::Inherit => "inherit",
+        };
+        let mut opts = vec![
+            (dock, t.dock != Anchor::Inherit),
+            ("wide", t.wide),
+            ("center", t.center),
+        ];
+        if gameplay::hud_meter::supports(field) {
+            opts.push(("meter", t.meter));
+        }
+        // 窄栏优先换行，不压缩触控尺寸；每次改变都进入工作流原有撤销栈。
+        let cols = if w >= 350. {
+            opts.len()
+        } else if w >= 174. {
+            2
+        } else {
+            1
+        };
+        for (row, items) in opts.chunks(cols).enumerate() {
+            let r = u.allocate_space(vec2(w, 48.)).1;
+            let unit = (w + 5.) / items.len() as f32;
+            for (index, &(key, on)) in items.iter().enumerate() {
+                let k = row * cols + index;
+                if button(
+                    u,
+                    rect(r.left() + unit * index as f32, r.top(), unit - 5., 44.),
+                    &format!("layout-{field:?}-{k}"),
+                    l(key),
+                    on,
+                    true,
+                ) {
+                    match k {
+                        0 => {
+                            t.dock = match t.dock {
+                                Anchor::Inherit => Anchor::Top,
+                                Anchor::Top => Anchor::Bottom,
+                                Anchor::Bottom => Anchor::Inherit,
+                            }
+                        }
+                        1 => t.wide = !t.wide,
+                        2 => t.center = !t.center,
+                        _ => t.meter = !t.meter,
+                    }
+                    p.layout.put(t);
+                }
+            }
+        }
+    }
+    if let Some((a, b)) = swap {
+        p.fields.swap(a, b);
+    }
+    if timeline::button_row(
+        u,
+        "reset-ui-layout",
+        l("resetLayout"),
+        false,
+        !p.layout.is_default(),
+    ) {
+        p.layout = Default::default();
     }
 }
 
@@ -290,7 +454,12 @@ fn rules_panel(u: &mut Ui, p: &mut UiProgram, spec: &Spec, panel: &Panel, i: usi
     let labels = [
         "hint-a", "hint-b", "hint-c", "hint-d", "hint-e", "hint-f", "hint-g", "hint-h",
     ];
-    let trace = p.trace(&panel.session, panel.chapter_index());
+    let matching = spec == &panel.spec;
+    let trace = if matching {
+        p.trace(&panel.session, panel.chapter_index())
+    } else {
+        [false; 8]
+    };
     let choices = Field::ALL
         .into_iter()
         .filter(|f| f.numeric() && f.accepts(spec))
@@ -301,11 +470,17 @@ fn rules_panel(u: &mut Ui, p: &mut UiProgram, spec: &Spec, panel: &Panel, i: usi
         let (r, after) = tail.split_first_mut().unwrap();
         let name = serde_json::to_value(r.field).unwrap();
         let word = tr(i, name.as_str().unwrap());
-        let read = r
-            .field
-            .value(&panel.session, panel.chapter_index())
+        let read = matching
+            .then(|| r.field.value(&panel.session, panel.chapter_index()))
+            .flatten()
             .map_or_else(|| "—".into(), |n| n.to_string());
-        let result = if trace[idx] { "✓" } else { "–" };
+        let result = if !matching {
+            "…"
+        } else if trace[idx] {
+            "✓"
+        } else {
+            "–"
+        };
         timeline::paragraph(
             u,
             &format!(
@@ -434,7 +609,7 @@ fn rules_panel(u: &mut Ui, p: &mut UiProgram, spec: &Spec, panel: &Panel, i: usi
             text: String::new(),
         });
     }
-    if let Some(msg) = p.message(&panel.session, panel.chapter_index()) {
+    if matching && let Some(msg) = p.message(&panel.session, panel.chapter_index()) {
         timeline::paragraph(u, &format!("{}   {msg}", t("preview")), 14., LINK);
     }
 }

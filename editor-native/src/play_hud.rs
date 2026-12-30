@@ -108,6 +108,43 @@ impl State {
         };
         let size = f32::from(p.size) + if self.large { 3. } else { 0. };
         let h = size + 15.;
+        // 新作品按稳定读数身份分区。场地不足时压回单区或状态摘要，保留暂停页完整读数。
+        if !p.layout.is_default() {
+            let screen = ui.ctx().content_rect();
+            let cols = if screen.width() > screen.height() && p.layout.landscape_columns > 0 {
+                p.layout.landscape_columns
+            } else {
+                p.columns
+            };
+            let tiles: Vec<_> = p.fields.iter().map(|&f| p.layout.tile(f)).collect();
+            let bands: Vec<_> = tiles.iter().map(|v| (v.bottom(p.dock), v.wide)).collect();
+            if let Some(layout) = gameplay::hud_bands::arrange(
+                [area.left(), area.top(), area.width(), area.height()],
+                &bands,
+                usize::from(cols),
+                h,
+                f32::from(p.layout.gap),
+            ) {
+                for (tile, [x, y, w, h]) in tiles.iter().zip(layout.slots) {
+                    let value = tile.field.read(s, spec, stage, i);
+                    let meter = tile
+                        .meter
+                        .then(|| gameplay::hud_meter::read(tile.field, s, spec, stage))
+                        .flatten();
+                    draw_tile(
+                        ui,
+                        rect(x, y, w, h),
+                        p,
+                        *tile,
+                        value.as_deref(),
+                        meter,
+                        size,
+                    );
+                }
+                let [x, y, w, h] = layout.remaining;
+                return rect(x, y, w, h);
+            }
+        }
         let anchor = p.dock == Dock::Bottom;
         let max_h = (area.height() - 112.).min(area.height() * 0.33);
         let cols = usize::from(p.columns)
@@ -158,6 +195,49 @@ impl State {
         }
         remaining
     }
+}
+// 数字始终可见，轨道只表达此帧的真实比例。零分母不画满条，读取失败不保留上一帧的数值。
+fn draw_tile(
+    ui: &Ui,
+    r: Rect,
+    p: &UiProgram,
+    tile: gameplay::hud_tiles::Tile,
+    value: Option<&str>,
+    meter: Option<(u64, u64)>,
+    size: f32,
+) {
+    let accent = color(&p.accent);
+    let bg = color(&p.surface);
+    fill(ui, r, p.corner, bg);
+    let mut bounds = r.shrink2(vec2(12., 0.));
+    if let Some((now, max)) = meter.filter(|(_, max)| *max > 0) {
+        let track = rect(bounds.left(), r.bottom() - 7., bounds.width(), 3.);
+        fill(ui, track, 2, blend(bg, accent, 0.24));
+        let width = track.width() * (now.min(max) as f32 / max as f32);
+        if width > 0. {
+            fill(
+                ui,
+                rect(track.left(), track.top(), width, track.height()),
+                2,
+                accent,
+            );
+        }
+        bounds.max.y -= 6.;
+    } else {
+        fill(
+            ui,
+            rect(r.left() + 6., r.top() + 8., 3., r.height() - 16.),
+            2,
+            accent,
+        );
+    }
+    let ink = if tile.field == Field::Chapter {
+        accent
+    } else {
+        color(&p.ink)
+    };
+    let label = if tile.center { center } else { text };
+    label(ui, bounds, value.unwrap_or("—"), size, true, ink);
 }
 fn caption<'a>(s: &'a str, fallback: &'a str) -> &'a str {
     if s.is_empty() { fallback } else { s }
