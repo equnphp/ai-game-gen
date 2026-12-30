@@ -9,6 +9,26 @@ fn heading(from: V, to: V) -> V {
     math::normalize([to[0] - from[0], 0., to[2] - from[2]]).unwrap_or([0., 0., 1.])
 }
 
+// 头部观察点由固定步角色高度决定，不受模型细节等级和渲染插帧影响。
+// 同一个哨兵的枪、手、头共用 ID，整个人都要跳过，不能把伸出墙外的枪当成眼睛。
+const EYES: V = [0., 1.68, 0.];
+fn clear_segment(
+    scene: &scene::Scene,
+    bounds: &pick::BoundsCache,
+    owner: &str,
+    from: V,
+    to: V,
+) -> bool {
+    Ray::between(from, to).is_some_and(|r| {
+        let distance = math::length(math::sub(to, from));
+        distance.is_finite()
+            && matches!(
+                bounds.segment(scene, &r, distance, Some(owner)).0,
+                pick::PickOutcome::Miss
+            )
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Vision,
@@ -36,27 +56,50 @@ struct Position {
 struct Order {
     last: Option<Contact>,
     visible: bool,
+    clear_shot: bool,
+    safe_throw: bool,
     tracking: u16,
     first_heard: u64,
     lock: u16,
     ready: u64,
     conceal_until: u64,
     route: Option<Position>,
+    investigate: Option<Cell>,
+    scout_changed: bool,
+    checked_report: Option<(V, Option<Cell>)>,
     moved_from: V,
     check_motion: u64,
     reverse: bool,
     last_step: Option<u64>,
 }
 
+impl Order {
+    fn listening(&self, tick: u64) -> bool {
+        self.last.is_some_and(|m| {
+            m.source == Source::Noise && tick.saturating_sub(self.first_heard) < 16
+        })
+    }
+
+    fn searching(&self, tick: u64) -> bool {
+        !self.visible
+            && !self.listening(tick)
+            && self
+                .last
+                .is_some_and(|m| m.source == Source::Noise || tick.saturating_sub(m.tick) > 66)
+    }
+}
+
 pub(super) struct Squad {
     orders: Vec<Order>,
+    eye_to_torso: f32,
     support: Option<usize>,
     handoff: u64,
 }
 
 impl Squad {
-    pub(super) fn new(count: usize) -> Self {
+    pub(super) fn new(count: usize, player_height: f32) -> Self {
         Self {
+            eye_to_torso: player_height * (EYE_RATIO - 0.62),
             orders: (0..count)
                 .map(|i| Order {
                     ready: 78 + i as u64 * 13,
@@ -76,6 +119,10 @@ impl Squad {
         self.orders[index].visible
     }
 
+    pub(super) fn safe_throw(&self, index: usize) -> bool {
+        self.orders[index].safe_throw
+    }
+
     pub(super) fn observe(
         &mut self,
         arena: &Arena,
@@ -86,19 +133,32 @@ impl Squad {
         tick: u64,
         noise: Option<(V, bool)>,
     ) {
-        for (b, o) in bots.iter().zip(&mut self.orders) {
+        let torso = math::sub(eye, [0., self.eye_to_torso, 0.]);
+        for (i, (b, o)) in bots.iter().zip(&mut self.orders).enumerate() {
             let chest = math::add(b.at, [0., 1.20, 0.]);
-            let distance = math::length(math::sub(eye, chest));
-            let ahead = math::dot(heading(b.at, b.sense.gaze()), heading(b.at, eye));
+            let eyes = math::add(b.at, EYES);
+            let distance = math::length(math::sub(eye, eyes));
+            // 朝向取上一步已经转到的方向。收到身后的通报不能立刻获得背后的视野。
+            let facing = b.locomotion.target(b.at, b.sense.gaze());
+            let ahead = math::dot(heading(b.at, facing), heading(b.at, eye));
             o.visible = b.hp > 0
                 && distance <= 22.
                 && (distance < 1.3 || ahead > 0.24)
-                && Ray::between(eye, chest).is_some_and(|r| {
-                    matches!(
-                        bounds.segment(scene, &r, distance + 0.35, None).0,
-                        pick::PickOutcome::Hit(h) if h.object_id == b.id
-                    )
+                && clear_segment(scene, bounds, &b.id, eyes, eye);
+            // 眼睛越过矮墙不等于枪口能越过。队友横穿也要打断瞄准，实际命中仍由弹丸判定。
+            o.clear_shot = o.visible
+                && sentinel::muzzle(scene, b.slot).is_some_and(|muzzle| {
+                    clear_segment(scene, bounds, &b.id, chest, muzzle)
+                        && clear_segment(scene, bounds, &b.id, muzzle, torso)
                 });
+            // 准备投掷前只评估本步已知的目标区。反弹及离手后队友的走位仍按原规则结算。
+            o.safe_throw = o.visible
+                && !bots.iter().enumerate().any(|(j, ally)| {
+                    j != i && ally.hp > 0 && ground(ally.at, eye) < BLAST_RADIUS + SENTINEL_RADIUS
+                });
+            if !o.clear_shot {
+                o.lock = 0;
+            }
             if !o.visible || o.last_step.and_then(|t| t.checked_add(1)) != Some(tick) {
                 o.tracking = 0;
                 o.lock = 0;
@@ -156,7 +216,7 @@ impl Squad {
             }
             if self.orders[i]
                 .last
-                .is_some_and(|m| tick.saturating_sub(m.tick) < 16)
+                .is_some_and(|m| m.source != Source::Noise && tick.saturating_sub(m.tick) < 16)
             {
                 continue;
             }
@@ -171,16 +231,67 @@ impl Squad {
                 });
             }
         }
-        // 掩护位要求有真实视野。轮换不依赖容器遍历副作用，伤亡/失联时立即补位。
-        let eligible = |i: usize| {
-            self.orders[i].visible && tick >= bots[i].hurt && tick >= bots[i].disarm_until
+        // 开火后正在回掩体、受伤、投掷或被挡枪时交棒，不能把压制任务留给暂时无法开火的人。
+        let able = |i: usize| {
+            self.orders[i].clear_shot
+                && tick >= bots[i].hurt
+                && tick >= bots[i].disarm_until
+                && bots[i].locomotion.toss.is_none()
         };
+        let eligible = |i: usize| able(i) && tick >= self.orders[i].conceal_until;
         if tick >= self.handoff || !self.support.is_some_and(eligible) {
             let start = self.support.map_or(0, |i| i + 1);
             self.support = (0..bots.len())
                 .map(|i| (start + i) % bots.len())
-                .find(|&i| eligible(i));
+                .find(|&i| eligible(i))
+                // 没有接替者也没有隐蔽位时，原掩护手保持射角，不在两枪间盲目冲锋。
+                .or_else(|| {
+                    self.support
+                        .filter(|&i| able(i) && self.orders[i].route.and_then(|p| p.hide).is_none())
+                });
             self.handoff = tick + 147;
+        }
+        // 同一处报告只派最近的可行动队员核实，其他队员在各自侧翼警戒。
+        // 只使用全队移动前的坐标，距离相同按固定槽位排序，避免遍历次序影响行动。
+        for (i, bot) in bots.iter().enumerate() {
+            let order = &self.orders[i];
+            let lead = order
+                .last
+                .filter(|_| order.searching(tick))
+                .and_then(|report| {
+                    self.orders
+                        .iter()
+                        .zip(bots)
+                        .enumerate()
+                        .filter_map(|(index, (other, ally))| {
+                            let point = other.last?.at;
+                            (ally.hp > 0
+                                && tick >= ally.hurt
+                                && tick >= ally.disarm_until
+                                && tick >= other.conceal_until
+                                && other.searching(tick)
+                                && ground(point, report.at) < 3.5)
+                                .then(|| (index, ground(ally.at, point)))
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(k, _)| k)
+                });
+            let order = &mut self.orders[i];
+            let was_scout = order.investigate.is_some();
+            order.investigate = None;
+            if lead == Some(i)
+                && let Some(report) = order.last
+            {
+                // 只在报告点变化时验证连通。场地固定，窄处不可达的结果也必须缓存。
+                if order.checked_report.is_none_or(|(at, _)| at != report.at) {
+                    let cell = arena
+                        .nearest(report.at)
+                        .filter(|&p| reachable(arena, bot.at, p));
+                    order.checked_report = Some((report.at, cell));
+                }
+                order.investigate = order.checked_report.and_then(|(_, cell)| cell);
+            }
+            order.scout_changed = was_scout != order.investigate.is_some();
         }
         // 每个掩体有独占的进出格。连续卡住就改选另一侧，不每帧重跑 A*。
         for (i, b) in bots.iter().enumerate() {
@@ -205,10 +316,14 @@ impl Squad {
             let prefer = flank_point(b.at, memory.at, side);
             let mut pos = best_cover(arena, b.at, memory.at, prefer, &self.orders, i);
             if pos.is_none() {
-                let cell = arena
-                    .nearest(prefer)
-                    .filter(|&p| reachable(arena, b.at, p))
-                    .or_else(|| arena.nearest(memory.at));
+                // 空旷地也错开落脚位。只尝试有限组侧向偏移，不能把所有人送到同一格。
+                let cell = [1., 1.5, 0.55, -1., -1.5]
+                    .into_iter()
+                    .filter_map(|factor| arena.nearest(flank_point(b.at, memory.at, side * factor)))
+                    .filter(|&cell| !reserved(arena, &self.orders, i, cell))
+                    .take(3)
+                    .find(|&cell| reachable(arena, b.at, cell))
+                    .or_else(|| arena.nearest(b.at));
                 pos = cell.map(|peek| Position {
                     peek,
                     hide: None,
@@ -232,6 +347,12 @@ impl Squad {
         tick: u64,
     ) -> (Cell, Motion, bool, bool, bool) {
         let o = &mut self.orders[i];
+        // 查探任务交接时先撤掉上一条路径，避免新旧查探者在寻路冷却期继续向同一格拥挤。
+        if o.scout_changed {
+            b.goal = None;
+            b.next_plan = 0;
+            b.waypoints.clear();
+        }
         let here = arena.nearest(b.at).expect("队员出生与位移必须在可走格");
         let Some(m) = o.last else {
             let to = b.sense.patrol(tick, b.at);
@@ -251,7 +372,7 @@ impl Squad {
         let elapsed = tick.saturating_sub(m.tick);
         let dist = ground(b.at, m.at);
         let watching = self.support == Some(i);
-        let listening = m.source == Source::Noise && tick.saturating_sub(o.first_heard) < 16;
+        let listening = o.listening(tick);
         let hurt = tick < b.hurt || tick < b.disarm_until;
         if hurt {
             o.conceal_until = o.conceal_until.max(tick + 38);
@@ -268,7 +389,7 @@ impl Squad {
             Gun::Rail => (41, 173),
         };
         let firing_lane = watching || close || o.tracking > 79 || here == peek;
-        let aiming = o.visible
+        let aiming = o.clear_shot
             && !hurt
             && !crouching
             && firing_lane
@@ -281,16 +402,11 @@ impl Squad {
             o.ready = tick + recycle;
             o.conceal_until = tick + 46;
         }
-        let searching = !o.visible && !listening && (elapsed > 66 || m.source == Source::Noise);
+        let searching = o.searching(tick);
         let goal = if crouching {
             hide.unwrap_or(here)
         } else if searching {
-            // 走到最后已知位置附近后向两侧搜索；不再用玩家当前位置规划。
-            if dist < 1.8 {
-                peek
-            } else {
-                arena.nearest(m.at).unwrap_or(here)
-            }
+            o.investigate.unwrap_or(peek)
         } else {
             peek
         };
@@ -298,7 +414,10 @@ impl Squad {
             Motion::Hold
         } else if o.visible && dist < 2.6 && !crouching {
             Motion::Retreat
-        } else if watching && o.visible && !crouching && dist < 14. {
+        } else if o.visible
+            && !crouching
+            && ((watching && dist < 14.) || (!o.clear_shot && here == peek))
+        {
             if (tick / 52 + i as u64) % 2 == 0 {
                 Motion::Left
             } else {
@@ -309,9 +428,16 @@ impl Squad {
         } else {
             Motion::Hold
         };
-        let face = if searching && dist < 2.5 {
-            // 失去视线后做有限弧度扫视，面向探查方向而不透视目标。
-            let dir = heading(b.at, arena.center(peek));
+        let face = if searching && ground(b.at, arena.center(goal)) < 1.1 {
+            // 查探者扫视外圈，侧翼队员以报告点为中心扫视，不能跟踪墙后的玩家。
+            let dir = heading(
+                b.at,
+                if o.investigate.is_some() {
+                    arena.center(peek)
+                } else {
+                    m.at
+                },
+            );
             let angle = (elapsed as f32 * 0.039).sin() * 1.2;
             let (s, c) = angle.sin_cos();
             math::add(
@@ -374,6 +500,22 @@ fn blocked(arena: &Arena, from: V, to: V) -> bool {
     })
 }
 
+fn reserved(arena: &Arena, orders: &[Order], me: usize, cell: Cell) -> bool {
+    let point = arena.center(cell);
+    orders.iter().enumerate().any(|(i, o)| {
+        i != me
+            && (o
+                .investigate
+                .is_some_and(|p| ground(point, arena.center(p)) < 1.9)
+                || o.route.is_some_and(|route| {
+                    ground(point, arena.center(route.peek)) < 1.9
+                        || route
+                            .hide
+                            .is_some_and(|p| ground(point, arena.center(p)) < 1.9)
+                }))
+    })
+}
+
 fn best_cover(
     arena: &Arena,
     at: V,
@@ -407,11 +549,7 @@ fn best_cover(
                 if blocked(arena, mark, math::add(q, [0., 1.2, 0.])) {
                     continue;
                 }
-                if orders.iter().enumerate().any(|(i, o)| {
-                    i != me
-                        && o.route
-                            .is_some_and(|other| ground(q, arena.center(other.peek)) < 1.9)
-                }) {
+                if reserved(arena, orders, me, peek) || reserved(arena, orders, me, hide) {
                     continue;
                 }
                 let score = ground(at, p) + 0.72 * ground(q, prefer);

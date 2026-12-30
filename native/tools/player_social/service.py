@@ -305,12 +305,25 @@ def _world(db, me, body, now, digest):
             raise Refused("COURSE_MISMATCH", 409)
     elif w["room"] != body["room"] or p["lease"] != body["lease"]:
         raise Refused("ROOM_CHANGED", 409)
-    if body["id"] == p["rid"]:
+    # 每个分支选择是一次不可重复的队伍操作。即便后面的心跳已覆盖上次请求，也不允许
+    # 用同一业务号另选一条路线或在下一关继续复用。房间仅有向前出口，最多 32 条。
+    decision = w.get("decisions", {}).get(body["id"]) if me == leader else None
+    if decision is not None and decision["digest"] != digest:
+        raise Refused("ID_CONFLICT", 409)
+    repeated = body["id"] == p["rid"]
+    if repeated:
+        if explore:
+            live_explore.restore_zones(w)
         if digest != p["last"]:
             raise Refused("ID_CONFLICT", 409)
     else:
         if not entering and body["seq"] != p["seq"] + 1:
             raise Refused("INPUT_STALE", 409)
+        # 不能把提前提交的未来关卡操作，借本次服务器推进套到刚刷新的出口上。
+        if not entering and not explore and body["level"] > w["level"]:
+            raise Refused("INPUT_STALE", 409)
+        if body.get("choice") and not w["choosing"]:
+            raise Refused("INVALID_CHOICE", 409)
         if explore:
             live_explore.advance(w, now)
         else:
@@ -327,7 +340,13 @@ def _world(db, me, body, now, digest):
                     raise Refused("INVALID_CHOICE", 409)
                 if not ready:
                     raise Refused("TEAM_PAUSED", 409)
-                live_world.transition(w, w["routes"][w["level"]][choice - 1])
+                # 队长只能确认当前租约下已收到的选路窗口，不能根据另一成员的进度盲选。
+                if p.get("branchAt") != w["level"]:
+                    raise Refused("INVALID_CHOICE", 409)
+                target = w["routes"][w["level"]][choice - 1]
+                w.setdefault("decisions", {})[body["id"]] = dict(
+                    digest=digest, source=w["level"]+1, target=target, tick=w["tick"], slot=0)
+                live_world.transition(w, target)
             elif ready and not w["won"] and not w["choosing"]:
                 if explore:
                     p.update(vx=body["dx"], vy=body["dz"], intent=15)
@@ -336,6 +355,11 @@ def _world(db, me, body, now, digest):
                     if body["jump"]:
                         p["buffer"] = w["levels"][w["level"]][7] + 1
         p.update(seen=now, rid=body["id"], last=digest)
+    # 重放可能拿到更新的权威快照，只登记这次实际发出的选路窗口，不续心跳、不再模拟。
+    branch = w["level"] if w["choosing"] else None
+    if not repeated or (not explore and p.get("branchAt") != branch):
+        if not explore:
+            p["branchAt"] = branch
         db.execute("INSERT OR REPLACE INTO live_rooms VALUES (?,?)", (team, json.dumps(w, separators=(",", ":"))))
     if explore:
         return encode(dict(ok=True, id=body["id"], me=me, game=body["game"], room=w["room"], lease=p["lease"],

@@ -222,7 +222,67 @@ def _step(row, p):
     return x, z
 
 
+# 与原生 sim::chunk 的 16 米左闭右开分区一致。归属使用已投影坐标，避免在
+# 负数边界上由不同精度的浮点除法把同一条定位映射到两个地块。
+SIDE = 16
+
+
+def _zone(x, z):
+    return f"{math.floor(x/SIDE)},{math.floor(z/SIDE)}"
+
+
+def _owner(p):
+    return _zone(_f(_f(p["x"])/1e6), _f(_f(p["y"])/1e6))
+
+
+@lru_cache(maxsize=64)
+def _partition(goals):
+    # 配方中的目标都是奇数格，距最近边界至少 1 米，所以 .84 米拾取只查本区。
+    partitions = {}
+    for i, (x, z) in enumerate(goals):
+        partitions.setdefault(_zone(x, z), []).append((i, x, z))
+    return partitions
+
+
+def _bucket(zones, key):
+    if key not in zones:
+        zones[key] = {"slots": [], "picked": []}
+    return zones[key]
+
+
+def restore_zones(w):
+    # 持久化空间只随在场玩家和已领取目标增长，不为穿过的空白地块保留对象。
+    # 首次读旧房只重建现状，已有分区与底层帧不符则整笔拒绝，不在两份进度间任选。
+    expected = {}
+    for slot, p in enumerate(w["players"].values()):
+        _bucket(expected, _owner(p))["slots"].append(slot)
+    previous = -1
+    if len(w["goals"]) != w["map"][2] or w["won"] != (len(w["collected"]) == len(w["goals"])):
+        raise ValueError("INVALID_ZONE_GOAL")
+    for i in w["collected"]:
+        if type(i) is not int or not previous < i < len(w["goals"]):
+            raise ValueError("INVALID_ZONE_GOAL")
+        _bucket(expected, _zone(*w["goals"][i]))["picked"].append(i)
+        previous = i
+    if "zones" not in w:
+        w["zones"] = expected
+    elif w["zones"] != expected:
+        raise ValueError("INVALID_ZONE_STATE")
+
+
+def _cross(zones, slot, old, new):
+    # 同一固定步先迁出再迁入。空区可退驻，已有进度的区域回访时仍可去重。
+    source = zones[old]
+    source["slots"].remove(slot)
+    if not source["slots"] and not source["picked"]:
+        del zones[old]
+    slots = _bucket(zones, new)["slots"]
+    slots.append(slot)
+    slots.sort()
+
+
 def advance(w, now):
+    restore_zones(w)
     last, w["time"] = w["time"], now
     if w["won"] or any(now - p["seen"] > 2500 for p in w["players"].values()):
         w["carry"] = 0
@@ -230,14 +290,30 @@ def advance(w, now):
             p["intent"] = 0
         return
     count, w["carry"] = divmod(w["carry"] + min(250, now-last)*60, 1000)
+    if not count:
+        return
+    zones = w["zones"]
+    # 对同一份地图复用只读索引。缓存不放租约、玩家或进度，房间之间不会共享可写状态。
+    available = _partition(tuple(map(tuple, w["goals"])))
+    owners = [_owner(p) for p in w["players"].values()]
     collected = set(w["collected"])
     for _ in range(count):
         w["tick"] += 1
-        for p in w["players"].values():
+        for slot, p in enumerate(w["players"].values()):
             x, z = _step(w["map"], p)
-            for i, (a, b) in enumerate(w["goals"]):
+            new = _owner(p)
+            if new != owners[slot]:
+                _cross(zones, slot, owners[slot], new)
+                owners[slot] = new
+            for i, a, b in available.get(new, ()):
                 if i not in collected and abs(x-a) <= 1 and abs(z-b) <= 1:
                     if _f(math.hypot(_f(x-a), _f(z-b))) <= PICKUP:
+                        # 同步拾取只按稳定队伍槽位结算一次。以房间和目标号为唯一归属，
+                        # 与 collected 在同一事务保存，旧房间已领目标不推测归属。
+                        w.setdefault("claims", {})[str(i)] = dict(slot=slot, tick=w["tick"])
+                        picked = zones[new]["picked"]
+                        picked.append(i)
+                        picked.sort()
                         collected.add(i)
         if len(collected) == len(w["goals"]):
             w["won"] = True

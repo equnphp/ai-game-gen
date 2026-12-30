@@ -14,6 +14,8 @@ const SCOPE: &str = "UI_SCOPE_MISMATCH";
 const BAD: &str = "UI_STORE_INVALID";
 const FULL: &str = "UI_STORE_LIMIT";
 const MISSING: &str = "UI_REQUIRED";
+#[path="market.rs"]
+mod market;
 const FORMAT: &str = "gg-play-ui-revision/1";
 const PAIR: &str = "gg-play-ui-pair/1";
 

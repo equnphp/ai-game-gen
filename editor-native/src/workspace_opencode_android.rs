@@ -237,8 +237,17 @@ impl Editor {
             match reply {
                 Ok(text)=>self.chat_messages.push(ChatMessage{speaker:Speaker::Assistant,text}),
                 Err(code)=>{
-                    self.opencode_notice=Some((code.into(),crate::adventure_copy::tr(self.map_copy.locale(),
-                        if code=="PLAY_SPEC_INVALID" {"invalid"}else{"stale"}).into()));
+                    // 界面候选校验失败不代表项目版本变化。保留上一版可试玩候选，按原因提示修正。
+                    let locale = self.map_copy.locale();
+                    let reason = match code {
+                        "PLAY_MENU_INVALID" => crate::gameplay::hud::copy::tr(locale, "badMenu"),
+                        "PLAY_UI_LAYOUT" => crate::gameplay::hud::copy::tr(locale, "badLayout"),
+                        "PLAY_UI_BINDING" => crate::gameplay::hud::copy::tr(locale, "binding"),
+                        "PLAY_UI_CONTRAST" => crate::gameplay::hud::copy::tr(locale, "contrast"),
+                        "PLAY_SPEC_INVALID" | "PLAY_UI_INVALID" => crate::adventure_copy::tr(locale, "invalid"),
+                        _ => crate::adventure_copy::tr(locale, "stale"),
+                    };
+                    self.opencode_notice=Some((code.into(),reason.into()));
                     self.recover_previous_play(original);
                 }
             }

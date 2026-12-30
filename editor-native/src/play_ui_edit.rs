@@ -1,10 +1,17 @@
 //! 工作流中的界面编辑器使用独立草稿。对话和手改均经过同一规则检查与隔离试跑。
 use super::*;
 use gameplay::hud::{Dock, Field, UiProgram, copy::tr};
+#[path = "play_canvas.rs"]
+mod canvas;
+#[path = "play_menu_editor.rs"]
+mod menus;
 #[derive(Default)]
 pub(super) struct EditorUi {
     pub original: Option<UiProgram>,
     pub current: Option<UiProgram>,
+    drag: Option<canvas::Drag>,
+    menu_open: bool,
+    no_room: Option<Field>,
     history: Vec<Option<UiProgram>>,
     future: Vec<Option<UiProgram>>,
     initialized: bool,
@@ -27,11 +34,13 @@ impl EditorUi {
     }
     pub fn undo(&mut self) {
         if let Some(v) = self.history.pop() {
+            self.no_room = None;
             self.future.push(std::mem::replace(&mut self.current, v));
         }
     }
     pub fn redo(&mut self) {
         if let Some(v) = self.future.pop() {
+            self.no_room = None;
             self.history.push(std::mem::replace(&mut self.current, v));
         }
     }
@@ -44,6 +53,7 @@ impl EditorUi {
     }
     fn keep(&mut self, old: Option<UiProgram>) {
         if self.current != old {
+            self.no_room = None;
             if self.history.len() >= 48 {
                 self.history.remove(0);
             }
@@ -77,17 +87,45 @@ impl EditorUi {
                 return;
             };
             let w = u.available_width();
+            let mut canvas_bounds = [0., 0., w - 10., 270.];
             // 对应同一玩法修订时复用试玩绘制器。工作流刚改过玩法时不沿用旧会话数据。
             if self.data {
                 timeline::paragraph(u, l("preview"), 14., INK);
                 if s == &panel.spec && p.check(s).is_ok() {
                     let r = u.allocate_space(vec2(w, 280.)).1;
                     fill(u, r, 10, OFF);
-                    let mut preview = hud::State::default();
-                    preview.draft.definition = Some(p.clone());
-                    let stage = panel.chapter_index();
-                    let scene = preview.band(u, r.shrink(5.), &panel.session, s, stage, i);
-                    center(u, scene, &s.level(stage).title, 15., true, MUTED);
+                    if !p.layout.pins.is_empty() {
+                        let bounds = r.shrink(5.);
+                        canvas_bounds =
+                            [bounds.left(), bounds.top(), bounds.width(), bounds.height()];
+                        canvas::canvas(u, bounds, p, &mut self.drag, panel, s, i, enabled);
+                    } else {
+                        let mut preview = hud::State::default();
+                        preview.draft.definition = Some(p.clone());
+                        let stage = panel.chapter_index();
+                        let scene = preview.band(u, r.shrink(5.), &panel.session, s, stage, i);
+                        center(u, scene, &s.level(stage).title, 15., true, MUTED);
+                    }
+                    if enabled
+                        && timeline::button_row(
+                            u,
+                            "toggle-free",
+                            if p.layout.pins.is_empty() {
+                                l("useCanvas")
+                            } else {
+                                l("useBands")
+                            },
+                            false,
+                            true,
+                        )
+                    {
+                        if p.layout.pins.is_empty() {
+                            p.layout.pin_all(&p.fields)
+                        } else {
+                            p.layout.pins.clear()
+                        }
+                        self.drag = None;
+                    }
                 } else {
                     timeline::paragraph(u, l("replay"), 14., MUTED);
                 }
@@ -132,6 +170,7 @@ impl EditorUi {
                     u,
                     match e {
                         "PLAY_UI_CONTRAST" => l("contrast"),
+                        "PLAY_MENU_INVALID" => l("badMenu"),
                         "PLAY_UI_BINDING" => l("binding"),
                         _ => e,
                     },
@@ -159,6 +198,7 @@ impl EditorUi {
                 }
             }
             if !self.data {
+                menus::editor(u, p, i, &mut self.menu_open, self.original.as_ref());
                 timeline::paragraph(u, l("theme"), 14., INK);
                 let palettes = [
                     ("#10263B", "#F5FAFF", "#56E5BE"),
@@ -275,9 +315,13 @@ impl EditorUi {
                         if let Some(index) = pos {
                             p.fields.remove(index);
                             p.layout.tiles.retain(|v| v.field != key);
-                        } else {
-                            p.fields.push(key);
+                            p.layout.pins.retain(|v| v.field != key);
+                        } else if !p.try_add_readout(key, canvas_bounds) {
+                            self.no_room = Some(key);
                         }
+                    }
+                    if self.no_room == Some(key) {
+                        timeline::paragraph(u, l("noRoom"), 14., AMBER);
                     }
                 }
                 layout_panel(u, p, i);
@@ -372,6 +416,32 @@ fn layout_panel(u: &mut Ui, p: &mut UiProgram, i: usize) {
         ) {
             swap = Some((idx, idx + 1));
         }
+        if let Some(n) = p.layout.pins.iter().position(|v| v.field == field) {
+            let pos = p.layout.pins[n].pos;
+            let r = u.allocate_space(vec2(w, 48.)).1;
+            text(
+                u,
+                rect(r.left(), r.top(), w - 102., 44.),
+                &format!("{}  {}%", l("width"), pos[2] / 10),
+                14.,
+                true,
+                INK,
+            );
+            for (k, step) in [-50i32, 50].into_iter().enumerate() {
+                let mut candidate = p.layout.clone();
+                candidate.pins[n].pos[2] = (i32::from(pos[2]) + step).clamp(200, 1000) as u16;
+                if button(
+                    u,
+                    rect(r.right() - 96. + 50. * k as f32, r.top(), 44., 44.),
+                    &format!("pin-width-{idx}-{k}"),
+                    if k == 0 { "−" } else { "+" },
+                    false,
+                    candidate != p.layout && candidate.valid_pins(&p.fields),
+                ) {
+                    p.layout = candidate;
+                }
+            }
+        }
         let dock = match t.dock {
             Anchor::Top => "top",
             Anchor::Bottom => "bottom",
@@ -404,7 +474,7 @@ fn layout_panel(u: &mut Ui, p: &mut UiProgram, i: usize) {
                     &format!("layout-{field:?}-{k}"),
                     l(key),
                     on,
-                    true,
+                    k >= 2 || p.layout.pins.is_empty(),
                 ) {
                     match k {
                         0 => {

@@ -6,18 +6,25 @@ use std::collections::BTreeMap;
 
 thread_local! {
     // 回放由同步固定步执行。只在该次调用栈临时切到旧规则，避免历史存档重算出不同敌情。
-    static OLD: Cell<bool> = const { Cell::new(false) };
+    static POLICY: Cell<Option<u8>> = const { Cell::new(Some(3)) };
 }
-struct Restore(bool);
+struct Restore(Option<u8>);
 impl Drop for Restore {
     fn drop(&mut self) {
-        OLD.set(self.0);
+        POLICY.set(self.0);
     }
 }
 impl State {
-    pub(in crate::gameplay) fn with_legacy_squad<T>(old: bool, run: impl FnOnce() -> T) -> T {
-        let _restore = Restore(OLD.replace(old));
+    pub(in crate::gameplay) fn with_squad_policy<T>(
+        policy: Option<u8>,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let _restore = Restore(POLICY.replace(policy));
         run()
+    }
+    #[cfg(test)]
+    pub(in crate::gameplay) fn with_legacy_squad<T>(old: bool, run: impl FnOnce() -> T) -> T {
+        Self::with_squad_policy((!old).then_some(2), run)
     }
 }
 
@@ -26,7 +33,10 @@ pub(super) struct TeamFire {
     assigned: RefCell<BTreeMap<(u8, u16), u32>>,
 }
 pub(super) fn modern() -> bool {
-    !OLD.get()
+    POLICY.get().is_some()
+}
+pub(super) fn adaptive() -> bool {
+    POLICY.get() == Some(3)
 }
 
 impl TeamFire {

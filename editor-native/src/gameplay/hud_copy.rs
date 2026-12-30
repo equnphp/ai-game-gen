@@ -1,6 +1,38 @@
 //! 游戏界面短文案：英语、简中、繁中、日语、韩语、西班牙语、法语。
 
 const WORDS: &[(&str, [&str; 7])] = &[
+    ("useCanvas", ["Drag to place","开启自由拖拽","開啟自由拖曳","自由に配置","자유 배치","Mover libremente","Placement libre"]),
+    ("useBands", ["Back to rows","恢复分区布局","恢復分區配置","行配置に戻す","행 배치로 복귀","Volver a filas","Revenir aux rangées"]),
+    ("noRoom", ["Not enough space","空间不足，使用分区显示","空間不足，使用分區顯示","スペース不足","공간 부족","Espacio insuficiente","Espace insuffisant"]),
+    ("width", ["Width","宽度","寬度","幅","너비","Ancho","Largeur"]),
+    ("menuBind", ["Menu actions","菜单与按钮事件","選單與按鈕事件","メニュー操作","메뉴 동작","Acciones de menú","Actions du menu"]),
+    ("popup", ["Notice","弹窗","彈窗","お知らせ","안내","Aviso","Message"]),
+    ("body", ["Message","弹窗正文","彈窗內文","本文","본문","Mensaje","Contenu"]),
+    ("buttonLabel", ["Button text","按钮文字","按鈕文字","ボタン名","버튼 이름","Texto del botón","Texte du bouton"]),
+    ("item", ["Item","商品","商品","商品","상품","Artículo","Article"]),
+    ("material", ["Material","材料","材料","素材","재료","Material","Matériau"]),
+    ("bag", ["Inventory","背包","背包","持ち物","가방","Mochila","Inventaire"]),
+    ("shop", ["Shop","商店","商店","ショップ","상점","Tienda","Boutique"]),
+    ("wallet", ["Starting coins","初始金币","初始金幣","初期コイン","시작 코인","Monedas iniciales","Solde initial"]),
+    ("coins", ["Coins","金币","金幣","コイン","코인","Monedas","Pièces"]),
+    ("price", ["Price","单价","單價","単価","가격","Precio","Prix"]),
+    ("stock", ["Stock","库存","庫存","在庫","재고","Existencias","Stock"]),
+    ("owned", ["Owned","持有","持有","所持数","보유","En posesión","Possédés"]),
+    ("buy", ["Buy","购买","購買","買う","구매","Comprar","Acheter"]),
+    ("sell", ["Sell","出售","出售","売る","판매","Vender","Vendre"]),
+    ("bought", ["Purchased","购买成功","購買成功","購入しました","구매 완료","Compra realizada","Achat effectué"]),
+    ("sold", ["Sold","出售成功","出售成功","売却しました","판매 완료","Venta realizada","Vente effectuée"]),
+    ("noCoins", ["Not enough coins","金币不足","金幣不足","コイン不足","코인 부족","Faltan monedas","Solde insuffisant"]),
+    ("tradeLimit", ["Transaction limit reached","交易记录已满","交易紀錄已滿","取引上限に達しました","거래 한도에 도달했습니다","Límite de operaciones alcanzado","Limite de transactions atteinte"]),
+    ("stockEmpty", ["Sold out","已售罄","已售罄","売り切れ","품절","Agotado","Épuisé"]),
+    ("bagEmpty", ["No items yet","背包暂无物品","背包暫無物品","持ち物なし","빈 가방","Mochila vacía","Inventaire vide"]),
+    ("confirmTrade", ["Confirm exchange","确认交易","確認交易","取引を確定","거래 확인","Confirmar intercambio","Confirmer la transaction"]),
+    ("cancelTrade", ["Cancel","取消交易","取消交易","キャンセル","취소","Cancelar","Annuler"]),
+    ("shopChanged", ["Reopen to check the balance","请重新打开核对余额","請重新開啟核對餘額","再度開いて残高を確認","다시 열어 잔액 확인","Abre de nuevo para ver el saldo","Rouvrez pour vérifier le solde"]),
+    ("lockedTrade", ["Trading unavailable","当前只能查看，无法交易","目前僅能檢視","現在は閲覧のみ","현재 보기 전용","Solo consulta","Consultation seule"]),
+    ("trialMoney", ["Trial only · not saved","试玩交易不写入正式背包","試玩交易不寫入正式背包","体験版では保存されません","체험 거래는 저장되지 않음","Prueba sin guardar","Essai sans sauvegarde"]),
+    ("badLayout", ["No layout change. Check positions, overlap and readouts.","布局未更改，请检查读数、位置及重叠","佈局未更改，請檢查讀數、位置及重疊","変更なし。項目・位置・重なりを確認","배치 변경 없음. 항목, 위치와 겹침 확인","Sin cambios. Revisa campos, posición y solapamientos.","Disposition inchangée. Vérifiez les champs et leur position."]),
+    ("badMenu", ["Check button and item details","请检查按钮、弹窗和商品设置","請檢查按鈕與商品","ボタンと商品を確認","버튼과 상품 확인","Revisa botones y artículos","Vérifiez les boutons et articles"]),
     ("replay", ["Replay to refresh the preview", "重新试玩后刷新预览", "重新試玩後更新預覽", "再プレイで更新", "다시 플레이하여 갱신", "Vuelve a jugar para actualizar la vista", "Rejouez pour actualiser l’aperçu"]),
     ("layout", ["HUD layout","读数布局","讀數配置","表示の配置","표시 배치","Diseño del HUD","Disposition ATH"]),
     ("gap", ["Gap","间距","間距","間隔","간격","Espaciado","Espacement"]),
@@ -37,7 +69,7 @@ const WORDS: &[(&str, [&str; 7])] = &[
     ("laps", ["Laps", "圈数", "圈數", "周回数", "바퀴 수", "Vueltas", "Tours"]),
     ("stamina", ["Stamina", "体力", "體力", "スタミナ", "스태미나", "Resistencia", "Endurance"]),
     ("start", ["Start game", "开始游戏", "開始遊戲", "ゲーム開始", "게임 시작", "Iniciar juego", "Démarrer le jeu"]),
-    ("settings", ["Display settings", "显示设置", "顯示設定", "表示設定", "화면 설정", "Ajustes de pantalla", "Affichage"]),
+    ("settings", ["Display settings", "显示设置", "顯示設定", "表示設定", "화면 설정", "Pantalla", "Affichage"]),
     ("large", ["Large text", "大字", "大字", "大きな文字", "큰 글씨", "Texto grande", "Grand texte"]),
     ("help", ["How to play", "玩法说明", "玩法說明", "遊び方", "게임 방법", "Cómo jugar", "Comment jouer"]),
     ("menu", ["Main menu", "主菜单", "主選單", "メインメニュー", "메인 메뉴", "Menú principal", "Menu principal"]),
@@ -68,7 +100,7 @@ mod tests {
 
     #[test]
     fn every_requested_key_has_seven_values_and_english_fallback() {
-        let keys = ["replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
+        let keys = ["useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
         assert_eq!(WORDS.len(), keys.len());
         let mut seen = BTreeSet::new();
         for key in keys {

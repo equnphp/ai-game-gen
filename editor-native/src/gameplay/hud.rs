@@ -111,6 +111,8 @@ pub struct UiProgram {
     pub rules: Vec<conditions::Rule>,
     #[serde(default, skip_serializing_if = "super::hud_tiles::Layout::is_default")]
     pub layout: super::hud_tiles::Layout,
+    #[serde(default, skip_serializing_if = "super::hud_menu::Menu::empty")]
+    pub menu: super::hud_menu::Menu,
 }
 impl Default for UiProgram {
     fn default() -> Self {
@@ -131,6 +133,7 @@ impl Default for UiProgram {
             fields: vec![Field::Chapter, Field::Status],
             rules: vec![],
             layout: Default::default(),
+            menu: Default::default(),
         }
     }
 }
@@ -156,6 +159,7 @@ impl UiProgram {
     pub fn validate(&self) -> Result<()> {
         self.check_rules(None)?;
         self.layout.check(&self.fields)?;
+        self.menu.check()?;
         let base = lum(&self.surface)?;
         for c in [&self.ink, &self.accent] {
             let c = lum(c)?;

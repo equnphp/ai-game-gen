@@ -49,6 +49,8 @@ pub struct Layout {
     pub gap: u8,
     pub landscape_columns: u8,
     pub tiles: Vec<Tile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<super::hud_canvas::Pin>,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -56,6 +58,7 @@ impl Default for Layout {
             gap: 5,
             landscape_columns: 0,
             tiles: Vec::new(),
+            pins: Vec::new(),
         }
     }
 }
@@ -79,7 +82,8 @@ impl Layout {
         }
     }
     pub fn check(&self, fields: &[Field]) -> Result<()> {
-        if self.gap > 12
+        if !self.valid_pins(fields)
+            || self.gap > 12
             || self.landscape_columns > 3
             || self.tiles.len() > fields.len()
             || self

@@ -1,6 +1,8 @@
 //! 玩家界面和编辑器外壳分开。弹页先取得输入，暂停时不向模拟器补帧。
 use super::*;
 use gameplay::hud::{Dock, Field, UiProgram, copy::tr, rgb};
+#[path = "play_shop.rs"]
+mod shop;
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Page {
     #[default]
@@ -18,6 +20,7 @@ pub(super) struct State {
     from: Page,
     large: bool,
     still: bool,
+    modal: shop::Modal,
 }
 impl Default for Draft {
     fn default() -> Self {
@@ -74,7 +77,11 @@ impl State {
             ..Default::default()
         })
     }
+    pub(super) fn has_modal(&self) -> bool {
+        self.modal.index.is_some()
+    }
     pub(super) fn reset(&mut self) {
+        self.modal = Default::default();
         self.page = Page::Cover;
     }
     pub(super) fn pause(&mut self) {
@@ -86,6 +93,9 @@ impl State {
         if self.draft.definition.is_none() {
             return false;
         }
+        if self.modal.close() {
+            return true;
+        }
         self.page = match self.page {
             Page::Settings | Page::Help => self.from,
             Page::Game => Page::Pause,
@@ -93,6 +103,61 @@ impl State {
             _ => return false,
         };
         true
+    }
+    // 画布在玩法画面内按安全区缩放，避开玩法参数、人物对话和控制行。
+    // 若当前设备容纳不了全部组件，本帧统一回退到自适应分区，不在挤压后覆盖别的读数。
+    pub(super) fn floating(&self, area: Rect, s: &Session) -> Option<Vec<Rect>> {
+        let p = self.draft.definition.as_ref()?;
+        if p.layout.pins.is_empty() {
+            return None;
+        }
+        let top = if area.height() > 210. {
+            if s.local_guide().is_some() { 132. } else { 76. }
+        } else if area.height() >= 160. && s.local_guide().is_some() {
+            130.
+        } else {
+            4.
+        };
+        let bottom = if s.talking() || s.encounter().is_some() {
+            98.
+        } else {
+            6.
+        };
+        let bounds = [
+            area.left() + 4.,
+            area.top() + top,
+            area.width() - 8.,
+            area.height() - top - bottom,
+        ];
+        let slots = p.layout.pin_rects(bounds, 44.)?;
+        Some(
+            slots
+                .into_iter()
+                .map(|[x, y, w, h]| rect(x, y, w, h))
+                .collect(),
+        )
+    }
+    pub(super) fn overlay(
+        &self,
+        ui: &Ui,
+        slots: &[Rect],
+        s: &Session,
+        spec: &Spec,
+        stage: usize,
+        i: usize,
+    ) {
+        if let Some(p) = &self.draft.definition {
+            let size = f32::from(p.size) + if self.large { 3. } else { 0. };
+            for (pin, &r) in p.layout.pins.iter().zip(slots) {
+                let t = p.layout.tile(pin.field);
+                let text = t.field.read(s, spec, stage, i);
+                let meter = t
+                    .meter
+                    .then(|| gameplay::hud_meter::read(t.field, s, spec, stage))
+                    .flatten();
+                draw_tile(ui, r, p, t, text.as_deref(), meter, size)
+            }
+        }
     }
     pub(super) fn band(
         &self,
@@ -197,7 +262,7 @@ impl State {
     }
 }
 // 数字始终可见，轨道只表达此帧的真实比例。零分母不画满条，读取失败不保留上一帧的数值。
-fn draw_tile(
+pub(super) fn draw_tile(
     ui: &Ui,
     r: Rect,
     p: &UiProgram,
@@ -320,6 +385,10 @@ impl Panel {
         ) {
             return Some(self.leave());
         }
+        if self.draw_modal(ui, b, &p, i, writable) {
+            return Some(false);
+        }
+        let mut custom = None;
         let default_title = self.spec.title.clone();
         let headline = match page {
             Page::Result => match completed {
@@ -468,7 +537,18 @@ impl Panel {
                             }
                         }
                     }
+                    if cover || paused {
+                        for (index, row) in p.menu.buttons.iter().enumerate() {
+                            if tile(u, &format!("custom-{index}"), &row.label, &p, false) {
+                                custom = Some(index);
+                            }
+                        }
+                    }
                     for key in ["help", "settings"] {
+                        if (cover || paused) && p.menu.buttons.iter().any(|b| b.action.key() == key)
+                        {
+                            continue;
+                        }
                         if tile(u, key, l(key), &p, false) {
                             choice = key;
                         }
@@ -484,6 +564,10 @@ impl Panel {
                 }
             },
         );
+        if let Some(index) = custom {
+            self.open_menu_action(index, &p.menu);
+            return Some(false);
+        }
         match choice {
             "start" if page == Page::Result => {
                 if self.dirty() && !self.twice("重新开始") {

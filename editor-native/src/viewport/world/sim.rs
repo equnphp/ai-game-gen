@@ -126,6 +126,27 @@ impl Default for State {
         }
     }
 }
+// 一次规划复用同一份局部代价格。当前障碍只可能位于偶数交点，奇数走廊整批
+// 填为可通行。负坐标按欧几里得余数找起点，分段裁剪不能改变全局格的奇偶性。
+const LEG: i32 = 96;
+const MARGIN: i32 = 5;
+const SEARCH_SIDE: usize = (LEG + 2 * MARGIN + 1) as usize;
+fn route_costs(spec: &Spec, (x0, z0): Cell, (x1, z1): Cell, costs: &mut Vec<u8>) {
+    let width = (x1 - x0 + 1) as usize;
+    let height = (z1 - z0 + 1) as usize;
+    debug_assert!(width <= SEARCH_SIDE && height <= SEARCH_SIDE);
+    costs.clear();
+    costs.resize(width * height, 1);
+    for z in ((z0 + z0.rem_euclid(2))..=z1).step_by(2) {
+        let row = (z - z0) as usize * width;
+        for x in ((x0 + x0.rem_euclid(2))..=x1).step_by(2) {
+            if obstacle(spec, x, z) {
+                costs[row + (x - x0) as usize] = 0;
+            }
+        }
+    }
+}
+
 pub struct Sim {
     pub spec: Spec,
     pub state: State,
@@ -198,7 +219,7 @@ impl Sim {
         }
         best.map(|(_, c)| c)
     }
-    // 长距离按 96 格分段，局部 A* 最多 113×113。所有段确认可达后一起发布。
+    // 长距离按 96 格分段，两侧各留 5 格绕障，局部 A* 最多 107×107。全部验证后一起发布。
     pub fn plan(&mut self, dest: Cell) -> bool {
         self.route.clear();
         if !valid(&self.spec, dest) || self.blocked(point(dest)) {
@@ -208,18 +229,24 @@ impl Sim {
             return false;
         };
         let mut a = from;
-        let mut planned = VecDeque::new();
+        let distance = (dest.0 - from.0).abs().max((dest.1 - from.1).abs());
+        let mut planned = VecDeque::with_capacity(distance as usize + 1);
+        let side = (distance.min(LEG) + 2 * MARGIN + 1) as usize;
+        let mut costs = Vec::with_capacity(side * side);
         if self.state.pos != point(a) {
             planned.push_back(a);
         }
-        for _ in 0..=12 {
+        // 临时路标落在障碍上时只沿本段退一格，每轮最大轴至少推进 LEG-1。
+        // 最后保留一次到达检查，段数取决于行程，不和世界半径绑在一起。
+        let legs = (distance + LEG - 2) / (LEG - 1);
+        for _ in 0..=legs {
             if a == dest {
                 self.route = planned;
                 return true;
             }
             let mut b = (
-                a.0 + (dest.0 - a.0).clamp(-96, 96),
-                a.1 + (dest.1 - a.1).clamp(-96, 96),
+                a.0 + (dest.0 - a.0).clamp(-LEG, LEG),
+                a.1 + (dest.1 - a.1).clamp(-LEG, LEG),
             );
             if obstacle(&self.spec, b.0, b.1) {
                 if a.0 != b.0 {
@@ -229,17 +256,12 @@ impl Sim {
                 }
             }
             let r = self.spec.bound() - 1;
-            let x0 = (a.0.min(b.0) - 5).max(-r);
-            let z0 = (a.1.min(b.1) - 5).max(-r);
-            let x1 = (a.0.max(b.0) + 5).min(r);
-            let z1 = (a.1.max(b.1) + 5).min(r);
+            let x0 = (a.0.min(b.0) - MARGIN).max(-r);
+            let z0 = (a.1.min(b.1) - MARGIN).max(-r);
+            let x1 = (a.0.max(b.0) + MARGIN).min(r);
+            let z1 = (a.1.max(b.1) + MARGIN).min(r);
             let index = |c: Cell| ((c.0 - x0) as usize, (c.1 - z0) as usize);
-            let mut costs = Vec::with_capacity(((x1 - x0 + 1) * (z1 - z0 + 1)) as usize);
-            for z in z0..=z1 {
-                for x in x0..=x1 {
-                    costs.push(u8::from(!obstacle(&self.spec, x, z)))
-                }
-            }
+            route_costs(&self.spec, (x0, z0), (x1, z1), &mut costs);
             let Some(path) = crate::navigation::grid::route(
                 (x1 - x0 + 1) as usize,
                 (z1 - z0 + 1) as usize,
@@ -312,6 +334,31 @@ impl Sim {
 mod tests {
     use super::super::data::{View, fixture};
     use super::*;
+    #[test]
+    fn segmented_cost_grid_reuses_one_window_and_matches_every_global_cell() {
+        let mut w = fixture();
+        w.radius = 512;
+        let mut costs = Vec::with_capacity(SEARCH_SIDE * SEARCH_SIDE);
+        let original = costs.as_ptr();
+        for (lo, hi) in [
+            ((-511, -510), (-405, -404)),
+            ((-16, -19), (14, 16)),
+            ((1, 1), (1, 1)),
+            ((405, 404), (511, 510)),
+        ] {
+            route_costs(&w, lo, hi, &mut costs);
+            assert_eq!(original, costs.as_ptr());
+            assert!(costs.len() <= 107 * 107);
+            let mut rows = costs.iter().copied();
+            for z in lo.1..=hi.1 {
+                for x in lo.0..=hi.0 {
+                    assert_eq!(rows.next(), Some(u8::from(!obstacle(&w, x, z))));
+                }
+            }
+            assert_eq!(rows.next(), None);
+        }
+    }
+
     #[test]
     fn ground_tap_checks_real_bounds_before_snapping_to_the_interior() {
         let mut w = fixture();

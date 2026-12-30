@@ -125,8 +125,15 @@ def advance(world, now):
         old = deck(row, t - 1)
         new = deck(row, t)
         swings = [(pendulum(row, i, t - 1), pendulum(row, i, t)) for i in range(1, row[6] + 1)]
-        for p in players.values():
+        for slot, p in enumerate(players.values()):
+            before = world["letters"]
             step(p, world, row, old, new, swings)
+            # 同步到达同一信件时只让首次置位的角色取得归属。跨关重置的是当前位图，
+            # 历史归属以房间内关号、信件号为键，永远不从客户端接收。
+            gained = world["letters"] & ~before
+            if gained:
+                key = f"{world['level'] + 1}/{gained.bit_length()}"
+                world.setdefault("claims", {})[key] = dict(slot=slot, tick=t)
         world["tick"] = t
         if world["letters"] == (1 << row[5]) - 1 and all(p["support"] == len(new) - 1 for p in players.values()):
             if world["routes"][world["level"]]:

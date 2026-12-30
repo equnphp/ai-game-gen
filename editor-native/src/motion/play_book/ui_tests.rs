@@ -37,6 +37,142 @@ fn saved(book: &Book) -> (String, Vec<u8>) {
 }
 
 #[test]
+fn store_confirm_reopen_and_prevent_double_spend_across_handles() {
+    use crate::gameplay::hud_menu::{Menu, Trade};
+    let root = TempRoot::new();
+    let mut book = fresh(&root);
+    let project = book.project;
+    let mut u = hud("秋田");
+    u.menu=Menu::default().apply(r#"{"buttons":[{"label":"商店","action":"shop"},{"label":"道具","action":"bag"}],"coins":20,"items":[{"id":2,"name":"灯","price":9,"stock":2}]}"#).unwrap();
+    book.adopt_ui(1, 0, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    let open = || Book::open(&root.0, project, "main").unwrap();
+    let other = open();
+    let w = book.market(1, &u.menu, None).unwrap();
+    let prior = other.market(1, &u.menu, None).unwrap();
+    let a = book.market(1, &u.menu, Some((&w, Trade::Buy(2)))).unwrap();
+    assert_eq!(a.balance, 11);
+    assert!(
+        other
+            .market(1, &u.menu, Some((&prior, Trade::Buy(2))))
+            .is_err()
+    );
+    assert_eq!(open().market(1, &u.menu, None).unwrap(), a);
+    u.title = "冬城".into();
+    book.adopt_ui(1, 1, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    assert!(
+        other
+            .market(1, &u.menu, Some((&a, Trade::Sell(2))))
+            .is_err()
+    );
+    let owner = open();
+    assert_eq!(owner.market(2, &u.menu, None).unwrap(), a);
+    let out = owner
+        .market(2, &u.menu, Some((&a, Trade::Sell(2))))
+        .unwrap();
+    assert_eq!((out.balance, out.count(2)), (15, 0));
+    let foreign = Book::open(&root.0, project, "dev").unwrap();
+    assert!(foreign.market(2, &u.menu, None).is_err());
+}
+
+#[test]
+fn market_follows_only_contiguous_economic_revisions() {
+    use crate::gameplay::hud_menu::{Menu, Trade, Wallet};
+    let root = TempRoot::new();
+    let mut book = fresh(&root);
+    let project = book.project;
+    let reopen = || Book::open(&root.0, project, "main").unwrap();
+    let mut u = hud("海岸");
+    u.menu=Menu::default().apply(r#"{"buttons":[{"label":"商店","action":"shop"},{"label":"道具","action":"bag"}],"coins":30,"items":[{"id":1,"name":"灯","price":10,"stock":3},{"id":2,"name":"纸","price":2,"stock":4}]}"#).unwrap();
+    book.adopt_ui(1, 0, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    let buy = |b: &Book, r, m: &Menu| {
+        b.market(r, m, Some((&Wallet::new(m), Trade::Buy(1))))
+            .unwrap()
+    };
+    let owned = buy(&book, 1, &u.menu);
+    u.corner = 8;
+    u.menu.items[0].name = "灯笼".into();
+    u.menu.items.reverse();
+    u.menu.buttons.reverse();
+    book.adopt_ui(1, 1, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    assert_eq!(reopen().market(2, &u.menu, None).unwrap(), owned);
+
+    // 连续两个采用回执之间商店确实消失过。新商品即使编号、售价、库存都相同也不能自动入包。
+    let mut removed = u.clone();
+    removed.menu = Menu::default();
+    book.adopt_ui(1, 2, Uuid::new_v4(), Some(removed)).unwrap();
+    u.menu.items[1].name = "粮袋".into();
+    book.adopt_ui(1, 3, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    assert_eq!(
+        reopen().market(4, &u.menu, None).unwrap(),
+        Wallet::new(&u.menu)
+    );
+    assert!(
+        book.market(4, &u.menu, Some((&owned, Trade::Sell(1))))
+            .is_err()
+    );
+    let second = buy(&book, 4, &u.menu);
+    assert_eq!(reopen().market(4, &u.menu, None).unwrap(), second);
+
+    // 改价再恢复同样会结束原经济配置的有效区间。
+    u.menu.items[1].price = 11;
+    book.adopt_ui(1, 4, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    u.menu.items[1].price = 10;
+    book.adopt_ui(1, 5, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    assert_eq!(
+        reopen().market(6, &u.menu, None).unwrap(),
+        Wallet::new(&u.menu)
+    );
+}
+
+#[test]
+fn legacy_market_import_is_read_only_until_confirm_and_never_crosses_removal() {
+    use crate::gameplay::hud_menu::{Menu, Trade, Wallet};
+    let root = TempRoot::new();
+    let mut book = fresh(&root);
+    let mut u = hud("港口");
+    u.menu=Menu::default().apply(r#"{"buttons":[{"label":"商店","action":"shop"},{"label":"道具","action":"bag"}],"coins":30,"items":[{"id":1,"name":"灯","price":10,"stock":3}]}"#).unwrap();
+    book.adopt_ui(1, 0, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    let edition = book.current().unwrap();
+    let legacy = key(&(
+        "gg-local-market/1",
+        &book.key,
+        edition.snapshot,
+        30_u32,
+        std::collections::BTreeMap::from([(1_u16, (10_u16, 3_u16))]),
+    ))
+    .unwrap();
+    let first = {
+        let _lock = SlotStore::open(&book.root, &book.key).unwrap();
+        current_rows(&book, edition).unwrap().pop().unwrap()
+    };
+    let current = key(&("gg-local-market/2", &legacy, 1_u64, &first.plan_hash)).unwrap();
+    {
+        let store = SlotStore::open(&book.root, &legacy).unwrap();
+        Slot::write(&store, &legacy, 1, vec![Trade::Buy(1)]).unwrap();
+    }
+    let old = book.market(1, &u.menu, None).unwrap();
+    assert_eq!((old.balance, old.count(1)), (20, 1));
+    assert!(!book.root.join(current).exists());
+    let next = book
+        .market(1, &u.menu, Some((&old, Trade::Buy(1))))
+        .unwrap();
+    assert_eq!((next.balance, next.count(1)), (10, 2));
+    assert_eq!(book.market(1, &u.menu, None).unwrap(), next);
+    book.adopt_ui(1, 1, Uuid::new_v4(), None).unwrap();
+    book.adopt_ui(1, 2, Uuid::new_v4(), Some(u.clone()))
+        .unwrap();
+    assert_eq!(book.market(3, &u.menu, None).unwrap(), Wallet::new(&u.menu));
+}
+
+#[test]
 fn layout_readback_has_its_own_revision_not_a_new_game() {
     use crate::gameplay::hud::{Dock, Field};
     use crate::gameplay::hud_tiles::{Anchor, Tile};

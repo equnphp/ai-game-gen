@@ -31,6 +31,7 @@ fn incoming_damage(gun: Gun) -> u8 {
 }
 
 const SENTINEL_RADIUS: f32 = 0.46;
+const BLAST_RADIUS: f32 = 5.;
 const SENTINEL_HEIGHT: f32 = 1.95;
 pub(super) const EYE_RATIO: f32 = 0.89;
 
@@ -214,7 +215,7 @@ pub(super) struct Battle {
 impl Battle {
     /// 只在构造本局时启用。旧关卡继续使用原巡逻与交战逻辑。
     pub(super) fn enable_squad(&mut self, on: bool) {
-        self.squad = on.then(|| tactical_cover::Squad::new(self.bots.len()));
+        self.squad = on.then(|| tactical_cover::Squad::new(self.bots.len(), self.player_size[1]));
     }
 
     pub(super) fn equip_squad(&mut self, scene: &mut scene::Scene, guns: &[Gun], grenades: bool) {
@@ -257,7 +258,7 @@ impl Battle {
     ) {
         let damage = |target: V, skip: Option<&str>| -> u8 {
             let d = math::length(math::sub(target, center));
-            if !d.is_finite() || d >= 5. {
+            if !d.is_finite() || d >= BLAST_RADIUS {
                 return 0;
             }
             if d > 0.001 {
@@ -271,7 +272,7 @@ impl Battle {
                     return 0;
                 }
             }
-            ((5. - d) * 30.).ceil().min(100.) as u8
+            ((BLAST_RADIUS - d) * 30.).ceil().min(100.) as u8
         };
         let body = math::sub(eye, [0., self.player_size[1] * (EYE_RATIO - 0.6), 0.]);
         let power = damage(body, None);
@@ -696,6 +697,7 @@ impl Battle {
             let gear = &mut self.equipment[i];
             if gear.grenade
                 && visible
+                && (self.mission.is_some() || self.squad.as_ref().is_none_or(|s| s.safe_throw(i)))
                 && (6.0..=12.5).contains(&dist)
                 && tick >= b.hurt
                 && tick >= b.disarm_until

@@ -107,6 +107,9 @@ pub(crate) struct Online {
     text: String,
     pending: Option<(Call, Receiver<String>)>,
     uncertain: Option<Call>,
+    // 网络重试恢复时，先用零输入读回当前房间，再允许客户端重新采样。
+    aligning: bool,
+    sent_at: Instant,
     retries:u8,
     retry_at:Option<Instant>,
     state: Option<View>,
@@ -131,6 +134,8 @@ impl Online {
             status: None,
             pending: None,
             uncertain: None,
+            aligning: false,
+            sent_at: Instant::now(),
             retries:0,
             retry_at:None,
             refresh: Instant::now(),
@@ -190,6 +195,7 @@ impl Online {
         })
     }
     fn dispatch(&mut self, c: Call) {
+        self.sent_at = Instant::now();
         #[cfg(target_os = "android")]
         let result = crate::android_entry::player_post(
             self.endpoint.clone(),
@@ -204,11 +210,41 @@ impl Online {
             None => self.unknown(c),
         }
     }
+    fn discard_input(&mut self) {
+        if let Some(r) = &mut self.relay { r.discard_input(); }
+        if let Some(e) = &mut self.expedition { e.discard_input(); }
+    }
+    // 失联后仅对账原请求；对账成功也不把过期的摇杆、跳跃或分支决定带入队伍。
+    fn accepted_live(&mut self, op: &str) {
+        self.refresh = Instant::now() + Duration::from_secs(5);
+        if let Some(step) = self.next_probe(op) {
+            self.call(step);
+        }
+    }
+    fn next_probe(&mut self, op: &str) -> Option<&'static str> {
+        let lag = self.sent_at.elapsed();
+        let resuming = self.retries != 0 || lag >= Duration::from_millis(2500);
+        if self.aligning || resuming || lag >= Duration::from_millis(250) {
+            self.discard_input();
+        }
+        let explore = op.starts_with("explore_");
+        let finished = if explore {
+            self.expedition.as_ref().is_none_or(explore::Expedition::finished)
+        } else {
+            self.relay.as_ref().is_none_or(live::Relay::finished)
+        };
+        self.aligning = resuming && !finished;
+        self.aligning.then_some(if explore { "explore_step" } else { "world_step" })
+    }
     fn unknown(&mut self, c: Call) {
+        self.discard_input();
         // 实时通道只重试原序号和原正文，不给消息、邀请等普通社交操作增加自动重发。
-        if matches!(c.op,"world_step"|"world_enter"|"explore_step"|"explore_enter") && self.retries<3 {
-            self.retry_at=Some(Instant::now()+Duration::from_millis(500_u64<<self.retries));
-            self.retries+=1;
+        if matches!(c.op, "world_step" | "world_enter" | "explore_step" | "explore_enter") {
+            self.aligning = true;
+            if self.retries < 3 {
+                self.retry_at = Some(Instant::now() + Duration::from_millis(500_u64 << self.retries));
+                self.retries += 1;
+            }
         }
         self.status = Some(String::new());
         // 写调用结果不明时只允许对原正文和原请求号对账，不自动新建重复消息。
@@ -236,13 +272,13 @@ impl Online {
             if matches!(c.op,"explore_enter" | "explore_step") {
                 if let (Some(e), Some(view))=(&mut self.expedition,&self.state)
                     && e.accept(&raw,&c,&self.game,view) {
-                    self.refresh=Instant::now()+Duration::from_secs(5);
+                    self.accepted_live(c.op);
                     return;
                 }
             } else if matches!(c.op,"world_enter" | "world_step") {
                 if let (Some(r), Some(view))=(&mut self.relay,&self.state)
                     && r.accept(&raw,&c,&self.game,view) {
-                    self.refresh=Instant::now()+Duration::from_secs(5);
+                    self.accepted_live(c.op);
                     return;
                 }
             } else if let Some(state) = View::read(
@@ -279,6 +315,18 @@ impl Online {
                     self.unknown(c);
                     return;
                 }
+                // 权威已明确拒绝本次选择，事务没有前进。保留房间，用同一序号的新心跳恢复，
+                // 不把玩家的旧选择再发一次。只有真正被拒绝的选择可走此分支。
+                if c.op == "world_step" && e.code == "TEAM_PAUSED"
+                    && serde_json::from_str::<serde_json::Value>(&c.body)
+                        .ok().is_some_and(|v| v["choice"].as_u64().is_some_and(|n| n > 0))
+                {
+                    self.discard_input();
+                    self.aligning = true;
+                    self.call("world_step");
+                    return;
+                }
+                self.aligning = false;
                 if let Some(e)=&mut self.expedition{e.close();}
                 if let Some(r) = &mut self.relay {r.close();}
                 if matches!(e.code.as_str(),"NOT_IN_PARTY" | "ROOM_CHANGED" | "NEED_TEAM"){
@@ -307,7 +355,7 @@ impl Online {
         let blocked = self.uncertain.is_some();
         if let Some(when)=self.retry_at{ui.ctx().request_repaint_after(when.saturating_duration_since(Instant::now()));}
         if !blocked && let Some(relay)=&mut self.relay && relay.active() {
-            match relay.draw(ui,i,busy) {
+            match relay.draw(ui,i,busy,self.aligning) {
                 Some("close") => {
                     // 离开实时页只丢弃临时操作，服务端会在心跳超时后暂停。绝不重发旧移动。
                     relay.close();

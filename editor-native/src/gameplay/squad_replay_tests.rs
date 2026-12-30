@@ -170,8 +170,15 @@ fn plain_games_keep_their_bytes_and_reject_foreign_or_unknown_policies() {
             assert_eq!(current, historical(&game, run, &action, 0));
         }
         let mut save: Save = serde_json::from_slice(&current).unwrap();
-        assert_eq!(save.replay.squad_ai, squad.map(|_| 2));
-        save.replay.squad_ai = Some(if squad.is_none() { 2 } else { 3 });
+        assert_eq!(
+            save.replay.squad_ai,
+            squad.map(|s| if s == 2 { 3 } else { 2 })
+        );
+        save.replay.squad_ai = Some(match squad {
+            None => 2,
+            Some(1) => 3,
+            _ => 4,
+        });
         save.checksum = digest(&save.replay).unwrap();
         assert!(matches!(
             game.clone().resume(run, &bytes(&save).unwrap()),
@@ -214,7 +221,7 @@ fn world_play_clock_and_later_squad_select_independent_replay_rules() {
     let run = Uuid::from_u128(777);
     let mut current = game.clone().start(run).unwrap();
     assert!(current.control(Pad::default()).unwrap());
-    assert_eq!(current.squad_ai, Some(2));
+    assert_eq!(current.squad_ai, Some(3));
     let initial = &current.entries[0].action;
     assert!(matches!(
         initial,
@@ -238,4 +245,69 @@ fn world_play_clock_and_later_squad_select_independent_replay_rules() {
         bytes(current.frame()).unwrap(),
         bytes(legacy.frame()).unwrap()
     );
+}
+
+// 用同一场地的已记录首帧验证第二版确实按原决策继续。只检查版本号无法发现偷偷切换新策略的错误。
+#[test]
+fn v2_and_v3_campaigns_resume_their_actual_movement() {
+    let run = Uuid::from_u128(628);
+    for nested in [false, true] {
+        let (mut game, action) = battle(nested, Some(2));
+        let r = match &mut game.rules {
+            Rules::Story(story) => &mut story.scenes[0].rules,
+            other => other,
+        };
+        let Rules::Arena(board) = r else { panic!() };
+        for a in &mut board.actors {
+            a.hp = 500;
+            if a.team == 2 {
+                a.speed = 80;
+            }
+        }
+        board.actors[2].spawn = [5500, 3000];
+        let mut modern = game.clone().start(run).unwrap();
+        let mut saved: Save = serde_json::from_slice(&modern.save().unwrap()).unwrap();
+        assert_eq!(saved.replay.squad_ai, Some(3));
+        saved.replay.squad_ai = Some(2);
+        saved.replay.entries.push(Entry {
+            count: 1,
+            action: action.clone(),
+        });
+        saved.checksum = digest(&saved.replay).unwrap();
+        let archive = bytes(&saved).unwrap();
+        let mut old = game.clone().resume(run, &archive).unwrap();
+        let position = |s: &Session| {
+            let Frame::Arena(b) = s.active().1 else {
+                panic!()
+            };
+            b.bodies[&10].position
+        };
+        modern
+            .advance(&Request {
+                expected: modern.cursor(),
+                action: action.clone(),
+            })
+            .unwrap();
+        assert_eq!(old.save().unwrap(), archive);
+        assert_eq!(position(&old), [5580., 3000.]);
+        assert_eq!(position(&modern), [5500., 3000.]);
+        for s in [&mut old, &mut modern] {
+            for _ in 0..8 {
+                let request = Request {
+                    expected: s.cursor(),
+                    action: action.clone(),
+                };
+                let expected = bytes(&s.preview(&request).unwrap()).unwrap();
+                s.advance(&request).unwrap();
+                assert_eq!(expected, bytes(s.frame()).unwrap());
+            }
+            let raw = s.save().unwrap();
+            let again = game.clone().resume(run, &raw).unwrap();
+            assert_eq!(raw, again.save().unwrap());
+            assert_eq!(again.squad_ai, s.squad_ai);
+            assert_eq!(bytes(again.frame()).unwrap(), bytes(s.frame()).unwrap());
+        }
+        assert_eq!(old.squad_ai, Some(2));
+        assert_eq!(modern.squad_ai, Some(3));
+    }
 }

@@ -11,6 +11,9 @@ pub(crate) mod hud_layout;
 pub(crate) mod hud_tiles;
 pub(crate) mod hud_bands;
 pub(crate) mod hud_meter;
+pub(crate) mod hud_menu;
+pub(crate) mod hud_drag;
+pub(crate) mod hud_canvas;
 mod activities;
 #[cfg(test)]
 mod arena_pad_tests;
@@ -233,12 +236,15 @@ fn read_squad_ai<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
 // 小队目标分配在固定步内部计算，无法像战棋和格斗那样从已记录的动作直接恢复。
 // 跨幕对局在开始时绑定整部作品，不能等到第一次进入战场才改变存档身份。
 fn squad_version(rules: &Rules) -> Option<u8> {
-    let enabled = |r: &Rules| matches!(r, Rules::Arena(a) if a.squad.is_some());
-    let active = match rules {
-        Rules::Story(story) => story.scenes.iter().any(|scene| enabled(&scene.rules)),
-        r => enabled(r),
+    // 只有高级协同改变决策。基础小队仍写第二版，混合作品按全篇需要取最高版本。
+    let policy = |r: &Rules| match r {
+        Rules::Arena(a) => a.squad.map(|style| if style == 2 { 3 } else { 2 }),
+        _ => None,
     };
-    active.then_some(2)
+    match rules {
+        Rules::Story(story) => story.scenes.iter().filter_map(|s| policy(&s.rules)).max(),
+        r => policy(r),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -304,7 +310,10 @@ impl Game {
         if log.format != FORMAT
             || log.binding != result.binding
             || log.run != run
-            || (log.squad_ai.is_some() && log.squad_ai != result.squad_ai)
+            // 第三版作品可以恢复历史第二版输入，但整局都必须留在原策略上。
+            || (log.squad_ai.is_some()
+                && log.squad_ai != result.squad_ai
+                && (log.squad_ai, result.squad_ai) != (Some(2), Some(3)))
             || digest(&log)? != save.checksum
         {
             return Err(WRONG);
@@ -323,7 +332,7 @@ impl Game {
             // 所有物理、AI、发奖和失败检查仍按原顺序逐步执行，不能跳步或信任输入分段。
             let encoded = bytes(&action)?;
             let growth = result.log_growth(&encoded, count)?;
-            arena::State::with_legacy_squad(result.squad_ai.is_none(), || -> Result<()> {
+            arena::State::with_squad_policy(result.squad_ai, || -> Result<()> {
                 for _ in 0..count {
                     result.game.rules.perform(&mut result.frame, &action)?;
                 }
@@ -365,7 +374,7 @@ impl Session {
     }
     fn candidate(&self, input: &Action) -> Result<Frame> {
         let mut next = self.frame.clone();
-        arena::State::with_legacy_squad(self.squad_ai.is_none(), || {
+        arena::State::with_squad_policy(self.squad_ai, || {
             self.game.rules.perform(&mut next, input)
         })?;
         Ok(next)

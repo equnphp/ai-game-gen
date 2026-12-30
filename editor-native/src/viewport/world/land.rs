@@ -13,6 +13,8 @@ use super::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
+#[path = "horizon.rs"]
+mod horizon;
 type V = [f32; 3];
 /// 探索世界的线性 RGB 环境光；渲染侧应在色调映射前读取，避免重复叠加旧环境项。
 pub const AMBIENT_LINEAR: V = [0.18, 0.20, 0.24];
@@ -89,6 +91,7 @@ fn tile(w: &Spec, k: Cell) -> Vec<DrawObject> {
 #[derive(Default)]
 pub struct Landscape {
     tiles: BTreeMap<Cell, Page>,
+    horizon: horizon::Horizon,
     source: Option<Spec>,
     stream: Option<Stream>,
     suspended: bool,
@@ -281,6 +284,13 @@ impl Landscape {
         }
         let mut retired = Vec::new();
         let moved = self.center != Some(center);
+        let adjacent = moved
+            && !self.suspended
+            && self.stream.is_some()
+            && self
+                .center
+                .is_some_and(|(x, z)| (center.0 - x).abs().max((center.1 - z).abs()) == 1);
+        let mut revisit = stream::Revisit::default();
         if moved {
             if self.center.is_none() {
                 self.loaded = self.tiles.len();
@@ -288,13 +298,19 @@ impl Landscape {
             let (a, b) = center;
             // 先解除旧场景对淘汰网格的引用；保留重叠区 Page，不在相机转动时重复建模。
             self.scene = Scene::default();
-            self.tiles.retain(|&(x, z), page| {
-                if (x - a).abs() <= 2 && (z - b).abs() <= 2 {
-                    return true;
+            // 只保留一步可折返的外沿。跳转或服务器重定位时不能让旧区继续占用网格缓存。
+            for (k, mut page) in self
+                .tiles
+                .extract_if(.., |&(x, z), _| (x - a).abs() > 2 || (z - b).abs() > 2)
+            {
+                if !self.suspended && self.stream.is_some() {
+                    retired.push((k, Arc::clone(&page.grid)));
                 }
-                retired.push(((x, z), Arc::clone(&page.grid)));
-                false
-            });
+                if adjacent {
+                    page.near = None;
+                    revisit.bases.insert(k, page);
+                }
+            }
             // 先构成整个待激活窗口。预取没赶上或后台资源耗尽时同步补齐缺块，
             // 不提交空白区域，不在异步回调里写入玩家、碰撞或收集状态。
             let mut window = BTreeMap::new();
@@ -332,8 +348,12 @@ impl Landscape {
             self.waiting = false;
             if rebuild {
                 for (&(x, z), page) in &mut self.tiles {
-                    if !tier.decorated((x - center.0, z - center.1)) {
-                        page.near = None;
+                    if !tier.decorated((x - center.0, z - center.1))
+                        && let Some(layer) = page.near.take()
+                        && adjacent
+                        && tier == super::budget::Tier::Full
+                    {
+                        revisit.details.insert((x, z), layer);
                     }
                 }
             }
@@ -383,6 +403,9 @@ impl Landscape {
         if !self.suspended
             && let Some(loader) = &mut self.stream
         {
+            if moved {
+                loader.revisit = revisit;
+            }
             loader.request(w, game.state.pos, &game.route, &self.tiles, retired);
         }
     }
@@ -425,6 +448,12 @@ impl Landscape {
                 self.scene.objects.extend(near.iter().cloned());
             }
         }
+        // 地表细节升级时只共享远景网格，近景命中仍仅查活动窗口。
+        let tier = self.tier();
+        let center = sim::chunk(game.state.pos);
+        self.scene
+            .objects
+            .extend(self.horizon.parts(&game.spec, center, tier).iter().cloned());
         self.goals.clear();
         for (i, &c) in game.goals.iter().enumerate() {
             if !self.tiles.contains_key(&sim::chunk(sim::point(c))) {
@@ -583,6 +612,9 @@ pub fn camera(sim: &Sim, yaw: f32, aspect: f32) -> Option<(V, Mat4)> {
 #[cfg(test)]
 #[path = "budget_tests.rs"]
 mod budget_tests;
+#[cfg(test)]
+#[path = "residency_tests.rs"]
+mod residency_tests;
 
 #[cfg(test)]
 mod tests {
@@ -712,6 +744,11 @@ mod tests {
                     land.prepare(&game);
                     crossed += 1;
                     assert!(land.tiles.len() <= 25);
+                    land.stream.as_ref().unwrap().assert_resident_limits();
+                    // 真实跨区场景包含地形、近景草木、远景、角色和目标，不能依靠渲染器截断。
+                    assert!(
+                        land.scene.objects.len() <= super::super::super::draw::MAX_SLOTS as usize
+                    );
                     assert!(!game.blocked(game.state.pos));
                     let c = sim::cell(game.state.pos);
                     assert_eq!(

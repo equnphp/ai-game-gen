@@ -114,3 +114,138 @@ fn blocked_partner_changes_lane_without_pushing_the_leader() {
     assert_eq!(s.bodies[&1].position, [1500., 3500.]);
     assert!(distance(s.bodies[&3].position, s.bodies[&1].position) < 1100.);
 }
+
+// 同一份前帧、同一份报告和不同阵营；测试通过固定步输入获得目击，绝不直接写入记忆。
+#[test]
+fn investigation_fans_out_but_stops_on_the_shared_deadline() {
+    let mut player = unit(1, 1, Role::Player { slot: 0 }, [1500, 3500]);
+    player.speed = 500;
+    player.hp = 800;
+    let mut observer = unit(10, 2, Role::Guard, [4500, 3500]);
+    observer.sight = 3000;
+    let patrol = |id, y| {
+        let mut a = unit(id, 2, Role::Guard, [5500, y]);
+        a.sight = 300;
+        a.speed = 70;
+        a
+    };
+    let r = arena(vec![
+        player,
+        observer,
+        patrol(11, 2500),
+        patrol(12, 4500),
+        patrol(13, 5500),
+    ]);
+    let mut reversed = r.clone();
+    reversed.actors.reverse();
+    let mut a = State::start(&r).unwrap();
+    let mut b = State::start(&reversed).unwrap();
+    let depart = Action {
+        inputs: vec![Input {
+            slot: 0,
+            actor: 1,
+            stick: [-1000, 0],
+            shoot: None,
+        }],
+    };
+    a.apply(&r, &depart).unwrap();
+    b.apply(&reversed, &depart).unwrap();
+    let last = [1500., 3500.];
+    let orders = [11, 12, 13].map(|id| a.bodies[&id].order.as_ref().unwrap().goal);
+    assert_eq!(orders[0], last);
+    assert!(orders[1][1] < last[1] && orders[2][1] > last[1]);
+    for tick in 1..=7 {
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::to_value(&b).unwrap()
+        );
+        for &id in &[11, 12, 13] {
+            let body = &a.bodies[&id];
+            if tick < 6 {
+                assert_eq!(body.mode, Mode::Investigate);
+                assert_eq!(body.last_known, Some((last, 6)));
+            } else {
+                assert!(body.last_known.is_none());
+                assert_eq!(body.mode, Mode::Idle);
+            }
+            assert_eq!(body.ready, 0);
+            assert!(!a.hits.iter().any(|v| v.0 == id));
+        }
+        idle(&mut a, &r);
+        idle(&mut b, &reversed);
+    }
+}
+
+// 真实伤害触发支援位轮换，首个行动者不能永远占住支援位。
+#[test]
+fn injured_support_is_replaced_by_the_healthy_wing() {
+    let mut player = unit(1, 1, Role::Player { slot: 0 }, [1500, 3500]);
+    player.hp = 500;
+    player.power = 8;
+    let mut front = unit(10, 2, Role::Guard, [4500, 3500]);
+    front.speed = 80;
+    let mut wing = unit(11, 2, Role::Guard, [4500, 2500]);
+    wing.speed = 80;
+    let r = arena(vec![player, front, wing]);
+    let mut s = State::start(&r).unwrap();
+    s.apply(
+        &r,
+        &Action {
+            inputs: vec![Input {
+                slot: 0,
+                actor: 1,
+                stick: [0, 0],
+                shoot: Some(10),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(s.bodies[&10].hp, 2);
+    assert_eq!(s.bodies[&10].order.as_ref().unwrap().task, Task::Range);
+    let pos = s.bodies[&11].position;
+    idle(&mut s, &r);
+    assert_eq!(s.bodies[&10].order.as_ref().unwrap().task, Task::Flank);
+    assert_eq!(s.bodies[&11].order.as_ref().unwrap().task, Task::Range);
+    assert_eq!(s.bodies[&11].position, pos);
+}
+
+// 不等挤到障碍物跟前才侧移；首个目的节点就要避开真实队员的占位圆。
+#[test]
+fn occupied_navigation_chooses_a_clear_leg_before_jamming() {
+    let leader = unit(1, 1, Role::Player { slot: 0 }, [1500, 3500]);
+    let blocker = unit(2, 1, Role::Player { slot: 1 }, [3500, 3500]);
+    let mut follower = unit(3, 1, Role::Partner { leader: 1 }, [5500, 3500]);
+    follower.speed = 100;
+    let r = arena(vec![leader, blocker, follower]);
+    let mut s = State::start(&r).unwrap();
+    let origin = s.bodies[&3].position;
+    idle(&mut s, &r);
+    let order = s.bodies[&3].order.as_ref().unwrap();
+    assert_eq!(order.task, Task::Follow);
+    assert_ne!(order.goal, order.via);
+    assert!(!overlaps(origin, order.via, s.bodies[&2].position));
+    assert!(s.space.clear(origin, order.via, R));
+}
+
+#[test]
+fn player_reporting_does_not_take_the_support_slot() {
+    let mut target = unit(1, 1, Role::Player { slot: 0 }, [1500, 3500]);
+    target.hp = 1000;
+    let mut reporter = unit(2, 2, Role::Player { slot: 1 }, [4500, 6000]);
+    reporter.sight = 8000;
+    let mut support = unit(10, 2, Role::Guard, [4500, 3500]);
+    support.speed = 80;
+    let mut wing = unit(11, 2, Role::Guard, [4500, 2500]);
+    wing.speed = 80;
+    let r = arena(vec![target, reporter, support, wing]);
+    let mut s = State::start(&r).unwrap();
+    idle(&mut s, &r);
+    assert_eq!(s.bodies[&10].position, [4500., 3500.]);
+    assert!(s.bodies[&11].position[1] < 2500.);
+    assert_eq!(s.hits.len(), 2);
+    assert!(
+        s.hits
+            .iter()
+            .all(|&(source, victim, _)| source >= 10 && victim == 1)
+    );
+}

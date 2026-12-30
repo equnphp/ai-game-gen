@@ -211,7 +211,7 @@ impl Progress {
             .map_err(|_| INVALID)?
             .replay;
         if log.format != "gg-gameplay-replay/1"
-            || log.squad_ai.is_some_and(|version| version != 2)
+            || log.squad_ai.is_some_and(|version| !matches!(version,2|3))
             || log.binding != writer.binding
             || log.run != writer.run
             || log.run != self.cursor.run

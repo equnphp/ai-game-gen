@@ -103,12 +103,19 @@ impl Relay {
     pub(super) fn active(&self) -> bool {
         self.current.is_some()
     }
-    pub(super) fn close(&mut self) {
-        self.current = None;
-        self.previous = None;
+    // 只撤销未发出的操作。网络层仍持有原请求，必须先按原号对账。
+    pub(super) fn discard_input(&mut self) {
         self.axis = 0;
         self.jump = false;
         self.choice = 0;
+        self.previous = None;
+    }
+    pub(super) fn finished(&self) -> bool {
+        self.current.as_ref().is_none_or(|f| f.won)
+    }
+    pub(super) fn close(&mut self) {
+        self.current = None;
+        self.discard_input();
         self.quitting = false;
     }
     pub(super) fn accept(&mut self, raw: &str, c: &Call, game: &str, view: &View) -> bool {
@@ -153,7 +160,16 @@ impl Relay {
             let Some(prev) = self.current.as_ref() else {
                 return false;
             };
-            if frame.room != prev.room
+            // 同一关、同一逻辑步只有在线状态可变化；最后的出口选择允许同一步结算。
+            let same_step = frame.level == prev.level && frame.tick == prev.tick;
+            let finish_choice = prev.choosing && frame.won && !frame.choosing;
+            if c.op != "world_step"
+                || prev.won
+                || (same_step
+                    && (frame.letters != prev.letters
+                        || ((frame.won != prev.won || frame.choosing != prev.choosing) && !finish_choice)
+                        || frame.players.iter().zip(&prev.players).any(|(p, q)| p.x != q.x || p.y != q.y)))
+                || frame.room != prev.room
                 || frame.lease != prev.lease
                 || frame.seq != prev.seq + 1
                 || frame.level < prev.level
@@ -165,6 +181,10 @@ impl Relay {
             {
                 return false;
             }
+        }
+        // 等待队友期间不可缓存旧动作，尤其不能在恢复后的第一个固定步补跳。
+        if frame.players.iter().any(|p| !p.online) {
+            self.discard_input();
         }
         if frame.choosing
             || frame.won
@@ -182,7 +202,11 @@ impl Relay {
         self.previous = self
             .current
             .take()
-            .filter(|p| p.level == frame.level && frame.tick - p.tick <= 15);
+            .filter(|p| {
+                p.level == frame.level
+                    && frame.tick - p.tick <= 15
+                    && p.players.iter().chain(&frame.players).all(|actor| actor.online)
+            });
         self.current = Some(frame);
         self.received = Instant::now();
         true
@@ -300,11 +324,11 @@ impl Relay {
         }
     }
 
-    pub(super) fn draw(&mut self, ui: &mut Ui, i: usize, busy: bool) -> Option<&'static str> {
+    pub(super) fn draw(&mut self, ui: &mut Ui, i: usize, busy: bool, aligning: bool) -> Option<&'static str> {
         let frame = self.current.as_ref()?;
         let a = ui.max_rect().shrink(12.);
         let online = frame.players.iter().filter(|p| p.online).count();
-        let ready = online == frame.players.len();
+        let ready = !aligning && online == frame.players.len();
         let status = if frame.won {
             "complete"
         } else if !ready {
@@ -337,6 +361,9 @@ impl Relay {
             true,
         ) {
             self.quitting = true;
+            self.jump = false;
+            self.axis = 0;
+            self.choice = 0;
         }
         if self.quitting && !busy && self.choice == 0 && !self.jump && self.axis == 0 {
             return Some("close");
@@ -487,9 +514,71 @@ mod tests {
         frame["players"][1]["id"] = "outside".into();
         assert!(!r.accept(&frame.to_string(), &next, "g", &view));
         frame["players"][1]["id"] = "b".into();
+        frame["players"][1]["x"] = 610.into();
+        assert!(!r.accept(&frame.to_string(), &next, "g", &view));
+        frame["players"][1]["x"] = 600.into();
         frame["won"] = true.into();
         assert!(!r.accept(&frame.to_string(), &next, "g", &view));
         frame["letters"] = 1.into();
+        // 同一步变更已收集物或坐标不构成可接受的权威推进。
+        assert!(!r.accept(&frame.to_string(), &next, "g", &view));
+        frame["tick"] = 15.into();
         assert!(r.accept(&frame.to_string(), &next, "g", &view));
+    }
+
+    #[test]
+    fn lost_receipt_preserves_original_call_and_reconnect_discards_local_intents() {
+        let spec = gameplay::blueprint::parse(
+            r#"{"title":"桥","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2}"#,
+        ).unwrap();
+        let mut r = Relay::course(&spec).unwrap();
+        let view = View::read(
+            r#"{"ok":true,"game":"g","id":"x","me":"a","party":["a","b"],"friends":[],"blocked":[],"messages":[],"requests":[],"invites":[]}"#,
+            "g", "x", None,
+        ).unwrap();
+        let join = r.next("g");
+        let mut f = serde_json::json!({
+            "ok":true,"id":join.id,"game":"g","room":"a".repeat(32),"lease":"b".repeat(32),
+            "me":"a","seq":0,"levels":r.levels,"routes":[[]],"choosing":false,
+            "level":0,"letters":0,"tick":0,"won":false,
+            "players":[{"id":"a","x":600,"y":0,"online":true},{"id":"b","x":600,"y":0,"online":true}]
+        });
+        assert!(r.accept(&f.to_string(), &join, "g", &view));
+        r.axis = 1;
+        let pending = r.next("g");
+        let original = pending.body.clone();
+        r.jump = true;
+        r.axis = -1;
+        r.choice = 2;
+        let mut online = Online::base("g".into(), Some(r));
+        online.unknown(pending);
+        assert!(online.aligning);
+        let replay = online.uncertain.take().unwrap();
+        assert_eq!(replay.body, original);
+        let r = online.relay.as_mut().unwrap();
+        assert_eq!((r.jump, r.axis, r.choice), (false, 0, 0));
+        f["id"] = replay.id.clone().into();
+        f["seq"] = 1.into();
+        f["tick"] = 105.into();
+        assert!(r.accept(&f.to_string(), &replay, "g", &view));
+        assert!(r.previous.is_none());
+        assert_eq!(online.next_probe(replay.op), Some("world_step"));
+        assert!(online.aligning);
+        let r = online.relay.as_mut().unwrap();
+        let probe = r.next("g");
+        let body: serde_json::Value = serde_json::from_str(&probe.body).unwrap();
+        assert_eq!(body["seq"], 2);
+        assert_eq!(body["axis"], 0);
+        assert_eq!(body["choice"], 0);
+        assert_eq!(body["jump"], false);
+        f["id"] = probe.id.clone().into();
+        f["seq"] = 2.into();
+        f["players"][1]["online"] = false.into();
+        assert!(r.accept(&f.to_string(), &probe, "g", &view));
+        assert!(r.previous.is_none());
+        online.retries = 0;
+        online.sent_at = Instant::now();
+        assert_eq!(online.next_probe(probe.op), None);
+        assert!(!online.aligning);
     }
 }

@@ -212,25 +212,30 @@ fn forecast(at: Point) -> (Cell, Cell) {
 }
 // 只读已经完整验证的 A* 结果，最多查看前两个区宽的路点。
 // 过界前可提前加载拐弯方向，不按整条路径分配资源，也不改变路线或存档。
-fn along_route(at: Point, route: &VecDeque<Cell>) -> (Cell, Cell) {
+fn along_route(at: Point, route: &VecDeque<Cell>) -> ((Cell, Cell), Option<Cell>) {
     if route.is_empty() {
-        return forecast(at);
+        return (forecast(at), None);
     }
     let center = sim::chunk(at);
     let mut dx = 0;
     let mut dz = 0;
+    let mut first = None;
     for &(x, z) in route.iter().take(2 * SIDE as usize) {
+        let k = (x.div_euclid(SIDE), z.div_euclid(SIDE));
+        if k != center && first.is_none() {
+            first = Some(k);
+        }
         if dx == 0 {
-            dx = (x.div_euclid(SIDE) - center.0).signum();
+            dx = (k.0 - center.0).signum();
         }
         if dz == 0 {
-            dz = (z.div_euclid(SIDE) - center.1).signum();
+            dz = (k.1 - center.1).signum();
         }
         if dx != 0 && dz != 0 {
             break;
         }
     }
-    (center, (dx, dz))
+    ((center, (dx, dz)), first)
 }
 pub(super) fn inside(w: &Spec, (x, z): Cell) -> bool {
     x * SIDE <= w.bound()
@@ -255,14 +260,63 @@ fn strip(w: &Spec, ((a, b), (dx, dz)): (Cell, Cell), radius: i32) -> Vec<Cell> {
     todo
 }
 
+// 折返页和下一方向的预取共用 11 个基础槽、7 个近景槽。只复用不可变的网格，
+// 不携带收集物、队友、碰撞激活或任务状态。离开相邻块或切后台即释放。
+#[derive(Default)]
+pub(super) struct Revisit {
+    pub bases: BTreeMap<Cell, Page>,
+    pub details: BTreeMap<Cell, Vec<DrawObject>>,
+}
+
+impl Revisit {
+    // 已经预订给前进方向的槽位不能被折返页挤占。若方向反转，原页直接抵扣构建任务。
+    fn reserve<T>(cache: &mut BTreeMap<Cell, T>, desired: &[Cell], capacity: usize) {
+        let mut spare = capacity.saturating_sub(desired.len());
+        cache.retain(|k, _| {
+            if desired.contains(k) {
+                true
+            } else if spare > 0 {
+                spare -= 1;
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
 enum Built {
     Base(Page),
     Near(Vec<DrawObject>),
 }
+struct Load {
+    cell: Cell,
+    // 已驻留的基础格提升近景时直接传入只读采样；基础块才需要读盘或生成。
+    detail: Option<Arc<Grid>>,
+}
+impl Load {
+    fn priority(&self, first: Cell, after_turn: Cell) -> (u8, bool, i32) {
+        let detail = self.detail.is_some();
+        let radius = if detail { 1 } else { 2 };
+        let in_ring = |(x, z): Cell| (self.cell.0 - x).abs().max((self.cell.1 - z).abs()) <= radius;
+        let (when, center) = if in_ring(first) {
+            (0, first)
+        } else if in_ring(after_turn) {
+            (1, after_turn)
+        } else {
+            (2, after_turn)
+        };
+        (
+            when,
+            detail,
+            (self.cell.0 - center.0).abs() + (self.cell.1 - center.1).abs(),
+        )
+    }
+}
+
 struct Request {
     serial: u64,
-    todo: Vec<Cell>,
-    upgrades: Vec<(Cell, Arc<Grid>)>,
+    loads: Vec<Load>,
     retired: Vec<(Cell, Arc<Grid>)>,
 }
 struct Reply {
@@ -275,6 +329,7 @@ pub(super) struct Stream {
     request: SyncSender<Request>,
     replies: Receiver<Reply>,
     forecast: Option<(Cell, Cell)>,
+    crossing: Option<Cell>,
     previous: Option<Point>,
     ready: BTreeMap<Cell, Page>,
     near: BTreeMap<Cell, Vec<DrawObject>>,
@@ -283,6 +338,7 @@ pub(super) struct Stream {
     // 只计算本代已提交或待提交、尚未回收的构造任务，不把已取消的旧代算作压力。
     pending: usize,
     prefetch_near: bool,
+    pub revisit: Revisit,
 }
 impl Stream {
     pub fn new(w: &Spec, root: &Path) -> Option<Self> {
@@ -298,12 +354,21 @@ impl Stream {
             .spawn(move || {
                 let mut cache = Store::open(&root);
                 while let Ok(req) = jobs.recv() {
-                    // 先准备即将进入近景的已有地块，不需要再次求地形或读盘。
-                    for (cell, grid) in req.upgrades {
+                    // 按实际路径顺序供给地块。磁盘回写是可丢弃的优化，不能排在跨区首屏前面。
+                    for Load { cell, detail } in req.loads {
                         if current.load(Ordering::Acquire) != req.serial {
                             break;
                         }
-                        let page = Built::Near(super::detail::near(&w, cell, &grid));
+                        let page = match detail {
+                            Some(grid) => Built::Near(super::detail::near(&w, cell, &grid)),
+                            None => {
+                                let grid = cache
+                                    .as_mut()
+                                    .and_then(|c| c.get(&w, cell))
+                                    .unwrap_or_else(|| Grid::build(&w, cell, None));
+                                Built::Base(Page::assemble(&w, cell, grid))
+                            }
+                        };
                         if current.load(Ordering::Acquire) != req.serial {
                             break;
                         }
@@ -329,29 +394,6 @@ impl Stream {
                             break;
                         }
                     }
-                    for cell in req.todo {
-                        if current.load(Ordering::Acquire) != req.serial {
-                            break;
-                        }
-                        let grid = cache
-                            .as_mut()
-                            .and_then(|c| c.get(&w, cell))
-                            .unwrap_or_else(|| Grid::build(&w, cell, None));
-                        let page = Built::Base(Page::assemble(&w, cell, grid));
-                        if current.load(Ordering::Acquire) != req.serial {
-                            break;
-                        }
-                        if send
-                            .send(Reply {
-                                serial: req.serial,
-                                cell,
-                                page,
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
                 }
             })
             .ok()?;
@@ -360,12 +402,14 @@ impl Stream {
             request,
             replies,
             forecast: None,
+            crossing: None,
             previous: None,
             ready: Default::default(),
             near: Default::default(),
             deferred: None,
             pending: 0,
             prefetch_near: true,
+            revisit: Revisit::default(),
         })
     }
     pub fn poll(&mut self) {
@@ -381,6 +425,24 @@ impl Stream {
             }
         }
     }
+    #[cfg(test)]
+    pub(super) fn assert_resident_limits(&self) {
+        let bases = self.ready.len() + self.revisit.bases.len();
+        let details = self.near.len() + self.revisit.details.len();
+        assert!(bases <= 11 && details <= 7);
+        // pending 含本代未接收的产物，同一页不能同时占用回访和预取槽。
+        assert!(bases + details + self.pending <= 18);
+        assert!(
+            self.ready
+                .keys()
+                .all(|k| !self.revisit.bases.contains_key(k))
+        );
+        assert!(
+            self.near
+                .keys()
+                .all(|k| !self.revisit.details.contains_key(k))
+        );
+    }
     pub fn congested(&self) -> bool {
         self.deferred.is_some() || self.pending >= 4
     }
@@ -390,6 +452,7 @@ impl Stream {
             // 保留已到达的基础块。下一次 request 以新档重算需要的任务。
             self.forecast = None;
             self.near.clear();
+            self.revisit.details.clear();
             self.deferred = None;
             self.pending = 0;
             self.serial.fetch_add(1, Ordering::AcqRel);
@@ -409,20 +472,26 @@ impl Stream {
         }
     }
     pub fn take(&mut self, k: Cell) -> Option<Page> {
-        self.ready.remove(&k)
+        self.ready
+            .remove(&k)
+            .or_else(|| self.revisit.bases.remove(&k))
     }
     pub fn take_near(&mut self, k: Cell) -> Option<Vec<DrawObject>> {
-        self.near.remove(&k)
+        self.near
+            .remove(&k)
+            .or_else(|| self.revisit.details.remove(&k))
     }
     pub fn suspend(&mut self) {
         // 切入后台只保留当前可见地块。旧任务即使已经在发送结果也不能覆盖恢复后的窗口。
         self.serial.fetch_add(1, Ordering::AcqRel);
         self.forecast = None;
+        self.crossing = None;
         self.previous = None;
         self.pending = 0;
         self.deferred = None;
         self.ready.clear();
         self.near.clear();
+        self.revisit = Revisit::default();
         while self.replies.try_recv().is_ok() {}
     }
     pub fn request(
@@ -434,7 +503,7 @@ impl Stream {
         retired: Vec<(Cell, Arc<Grid>)>,
     ) {
         let last = self.previous.replace(at);
-        let mut next = along_route(at, route);
+        let (mut next, crossing) = along_route(at, route);
         if route.is_empty() {
             // 出生和恢复首帧没有移动依据，不为静止的边角额外建 11+7 块。
             // 越过分界线后，只有确实回头才预取刚卸载的反向区域。
@@ -457,32 +526,49 @@ impl Stream {
                 axis(at[1] - prev[1], next.1.1, old.1),
             );
         }
-        if self.forecast != Some(next) {
+        // 相同的东北方向可能先向东，也可能先向北。跨区顺序变化时沿用已到达的页，
+        // 仅重排未完成的请求。每帧最多看两块长的路点，不遍历上千米的整条路线。
+
+        if self.forecast != Some(next) || self.crossing != crossing {
             self.forecast = Some(next);
+            self.crossing = crossing;
             let serial = self.serial.fetch_add(1, Ordering::AcqRel) + 1;
             let mut todo = upcoming(w, next);
             self.ready.retain(|k, _| todo.contains(k));
-            todo.retain(|k| !self.ready.contains_key(k));
+            Revisit::reserve(&mut self.revisit.bases, &todo, 11);
+            todo.retain(|k| !self.ready.contains_key(k) && !self.revisit.bases.contains_key(k));
             let wanted = if w.view == View::Flat || !self.prefetch_near {
                 Vec::new()
             } else {
                 strip(w, next, 1)
             };
             self.near.retain(|k, _| wanted.contains(k));
-            let upgrades = wanted
-                .into_iter()
-                .filter(|k| !self.near.contains_key(k))
-                .filter_map(|k| active.get(&k).map(|p| (k, Arc::clone(&p.grid))))
-                .collect::<Vec<_>>();
-            self.pending = todo.len() + upgrades.len();
+            Revisit::reserve(&mut self.revisit.details, &wanted, 7);
+            let mut loads = Vec::with_capacity(wanted.len() + todo.len());
+            for cell in wanted {
+                if !self.near.contains_key(&cell)
+                    && !self.revisit.details.contains_key(&cell)
+                    && let Some(page) = active.get(&cell)
+                {
+                    loads.push(Load {
+                        cell,
+                        detail: Some(Arc::clone(&page.grid)),
+                    });
+                }
+            }
+            loads.extend(todo.into_iter().map(|cell| Load { cell, detail: None }));
+            if let Some(first) = crossing {
+                let ((x, z), (dx, dz)) = next;
+                loads.sort_by_key(|job| job.priority(first, (x + dx, z + dz)));
+            }
+            self.pending = loads.len();
             if self.pending == 0 && retired.is_empty() {
                 self.deferred = None;
                 return;
             }
             self.deferred = Some(Request {
                 serial,
-                upgrades,
-                todo,
+                loads,
                 retired,
             });
         }
@@ -557,6 +643,50 @@ mod tests {
     }
 
     #[test]
+    fn crossing_order_reprioritizes_even_with_the_same_diagonal_forecast() {
+        let w = fixture();
+        let p = [15.5, 15.5];
+        let plan = forecast(p);
+        let active = strip(&w, plan, 1)
+            .into_iter()
+            .map(|k| (k, Page::generate(&w, k)))
+            .collect();
+        let mut worker = Stream::new(&w, Path::new("")).unwrap();
+        let wait = std::time::Duration::from_secs(8);
+        let east = VecDeque::from([(16, 15), (16, 16)]);
+        let south = VecDeque::from([(15, 16), (16, 16)]);
+        worker.request(&w, p, &east, &active, vec![]);
+        let late = worker.replies.recv_timeout(wait).unwrap();
+        assert_eq!(late.cell, (3, 0));
+        assert!(matches!(&late.page, Built::Base(_)));
+        worker.request(&w, p, &south, &active, vec![]);
+        let current = worker.serial.load(Ordering::Acquire);
+        assert_ne!(late.serial, current);
+        worker.accept(late);
+        let mut accepted = Vec::new();
+        while accepted.len() < 8 {
+            let reply = worker.replies.recv_timeout(wait).unwrap();
+            if reply.serial == current {
+                accepted.push((reply.cell, matches!(&reply.page, Built::Near(_))));
+            }
+            worker.accept(reply);
+        }
+        // 第一条边缺五个基础块、三份近景，拐弯后的第二条边不能抢占这些槽位。
+        assert_eq!(accepted[0], ((0, 3), false));
+        assert!(
+            accepted[..5]
+                .iter()
+                .all(|&((_, z), detail)| z == 3 && !detail)
+        );
+        assert!(
+            accepted[5..]
+                .iter()
+                .all(|&((_, z), detail)| z == 2 && detail)
+        );
+        assert_eq!(worker.pending, 10);
+    }
+
+    #[test]
     fn planned_turns_preload_before_manual_threshold() {
         let mut w = fixture();
         w.radius = 512;
@@ -565,7 +695,8 @@ mod tests {
             .chain((-7..=1).map(|z| (19, z)))
             .collect();
         assert_eq!(forecast([8., -8.]), ((0, -1), (0, 0)));
-        let planned = along_route([8., -8.], &route);
+        let (planned, crossing) = along_route([8., -8.], &route);
+        assert_eq!(crossing, Some((1, -1)));
         assert_eq!(planned, ((0, -1), (1, 1)));
         let cells = upcoming(&w, planned);
         assert_eq!(cells.len(), 11);

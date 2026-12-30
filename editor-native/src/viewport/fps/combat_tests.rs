@@ -502,6 +502,198 @@ fn squad_covering_role_rotates_and_replaces_downed_members() {
 }
 
 #[test]
+fn squad_eyes_and_muzzle_use_separate_segments_and_reacquire_after_obstruction() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut b) = arena(&[("a", [0., 0., 6.]), ("b", [4., 0., 6.])], vec![], eye);
+    b.enable_squad(true);
+    let squad = b.squad.as_mut().unwrap();
+    // 冻结射手位置，只改变真实场景的遮挡物。玩家背后的墙不能阻挡有限视线。
+    scene
+        .objects
+        .push(box_object("behind", [0., 1.4, -1.], [2., 3., 0.2]));
+    let bounds = pick::BoundsCache::new(&scene);
+    for tick in 1..78 {
+        squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, tick, None);
+        assert_eq!(squad.support(), Some(0));
+        let (_, _, aim, fire, _) = squad.decide(0, &mut b.bots[0], &b.arena, Gun::Mp5, tick);
+        assert!(!fire);
+        if tick == 77 {
+            assert!(aim);
+        }
+    }
+    // 低墙只挡枪口，原掩护手仍能向队友报告位置，但不得继续累计开火锁定。
+    scene
+        .objects
+        .push(box_object("parapet", [0., 0.75, 3.], [1.8, 1.5, 0.25]));
+    let bounds = pick::BoundsCache::new(&scene);
+    squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, 78, None);
+    assert!(squad.visible(0));
+    assert_eq!(squad.support(), Some(1));
+    let (_, _, aim, fire, _) = squad.decide(0, &mut b.bots[0], &b.arena, Gun::Mp5, 78);
+    assert!(!aim && !fire);
+    scene.objects.pop();
+    b.bots[1].hp = 0;
+    let bounds = pick::BoundsCache::new(&scene);
+    for tick in 79..=97 {
+        squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, tick, None);
+        let (_, _, _, fire, _) = squad.decide(0, &mut b.bots[0], &b.arena, Gun::Mp5, tick);
+        assert_eq!(fire, tick == 97);
+    }
+    // 横梁只挡眼睛，胸口仍然露出。不能再从玩家挑中敌人身体就推断敌人看见玩家。
+    scene
+        .objects
+        .push(box_object("beam", [0., 1.64, 3.], [1.8, 0.18, 0.25]));
+    let bounds = pick::BoundsCache::new(&scene);
+    squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, 98, None);
+    assert!(!squad.visible(0));
+    assert_eq!(squad.support(), None);
+}
+
+#[test]
+fn squad_radio_overrides_decoy_and_one_healthy_scout_investigates_after_loss() {
+    let eye = [0., 1.6, 0.];
+    let screen = box_object("screen", [1.6, 1.5, 3.], [1.8, 3., 0.25]);
+    let (mut scene, mut b) = arena(
+        &[("a", [-3., 0., 6.]), ("b", [3., 0., 6.])],
+        vec![screen],
+        eye,
+    );
+    b.enable_squad(true);
+    let squad = b.squad.as_mut().unwrap();
+    let bounds = pick::BoundsCache::new(&scene);
+    for tick in 1..=12 {
+        squad.observe(
+            &b.arena,
+            &b.bots,
+            &scene,
+            &bounds,
+            eye,
+            tick,
+            Some(([7., 1.4, 0.], true)),
+        );
+        assert!(squad.visible(0) && !squad.visible(1));
+        let (_, _, _, fire, _) = squad.decide(1, &mut b.bots[1], &b.arena, Gun::Pulse, tick);
+        assert!(!fire);
+        assert_eq!(b.bots[1].sense.gaze() == eye, tick == 12);
+    }
+    scene
+        .objects
+        .push(box_object("shutter", [0., 1.5, 1.5], [12., 3., 0.3]));
+    let bounds = pick::BoundsCache::new(&scene);
+    let hidden = [-4., 1.6, -1.];
+    let mark = b.arena.nearest(eye).unwrap();
+    for tick in 13..=80 {
+        if tick == 80 {
+            b.bots[0].hurt = 90;
+        }
+        squad.observe(&b.arena, &b.bots, &scene, &bounds, hidden, tick, None);
+        for i in 0..2 {
+            assert!(!squad.visible(i));
+            let (goal, _, _, fire, _) = squad.decide(i, &mut b.bots[i], &b.arena, Gun::Pulse, tick);
+            assert!(!fire);
+            assert_ne!(b.bots[i].sense.gaze(), hidden);
+            if tick >= 79 {
+                assert_eq!(goal == mark, i == usize::from(tick == 80));
+            }
+        }
+    }
+}
+
+#[test]
+fn squad_protects_nearby_ally_before_spending_grenade() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut b) = arena(&[("a", [0., 0., 8.]), ("b", [3., 0., 2.])], vec![], eye);
+    b.enable_squad(true);
+    b.equipment[0].grenade = true;
+    b.equipment[0].spotted = 54;
+    b.next_throw = 1;
+    b.step(&mut scene, eye, 1);
+    assert!(b.squad.as_ref().unwrap().visible(0));
+    assert!(b.equipment[0].grenade && b.bots[0].locomotion.toss.is_none());
+    assert_eq!(b.next_throw, 1);
+    assert_eq!(b.equipment[0].spotted, 0);
+    b.bots[1].hp = 0;
+    b.equipment[0].spotted = 54;
+    b.step(&mut scene, eye, 2);
+    assert!(!b.equipment[0].grenade);
+    assert_eq!(b.bots[0].locomotion.toss, Some((2, eye)));
+}
+
+#[test]
+fn squad_message_does_not_turn_the_receiver_instantly_and_cover_passes_after_fire() {
+    let eye = [0., 1.6, 0.];
+    let (scene, mut b) = arena(&[("a", [-3., 0., 6.]), ("b", [3., 0., 6.])], vec![], eye);
+    b.enable_squad(true);
+    b.bots[1].locomotion.heading = Some(0.);
+    let squad = b.squad.as_mut().unwrap();
+    let bounds = pick::BoundsCache::new(&scene);
+    for tick in 1..=79 {
+        squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, tick, None);
+        let (_, _, _, fire, _) = squad.decide(0, &mut b.bots[0], &b.arena, Gun::Pulse, tick);
+        assert_eq!(fire, tick == 78);
+        assert_eq!(squad.support(), Some(usize::from(tick == 79)));
+        let second = &mut b.bots[1];
+        squad.decide(1, second, &b.arena, Gun::Pulse, tick);
+        if tick >= 12 {
+            assert_eq!(second.sense.gaze(), eye);
+            if tick < 16 {
+                assert!(!squad.visible(1));
+            }
+            second
+                .locomotion
+                .blend([0.; 3], false, math::sub(second.sense.gaze(), second.at));
+        }
+    }
+    assert!(squad.visible(1));
+}
+
+#[test]
+fn squad_repeated_fixed_steps_have_identical_positions_fire_and_handoffs() {
+    let play = || {
+        let eye = [0., 1.6, -2.];
+        let (mut scene, mut b) = arena(
+            &[
+                ("a", [-4., 0., 6.]),
+                ("b", [4., 0., 6.]),
+                ("c", [0., 0., 7.]),
+            ],
+            vec![box_object("wall", [0., 1.5, 2.], [2., 3., 0.4])],
+            eye,
+        );
+        b.enable_squad(true);
+        b.equipment[0].gun = Gun::Mp5;
+        b.equipment[1].gun = Gun::Ak47;
+        let mut trace = vec![];
+        for tick in 1..=160 {
+            if tick == 8 {
+                b.shot = Some(eye);
+            }
+            if tick == 95 {
+                b.bots[0].hurt = tick + 18;
+            }
+            b.step(&mut scene, eye, tick);
+            let squad = b.squad.as_ref().unwrap();
+            for (i, bot) in b.bots.iter().enumerate() {
+                let fired = bot.flash == tick + 8;
+                assert!(!fired || squad.visible(i));
+                trace.push((
+                    bot.at.map(f32::to_bits),
+                    bot.goal,
+                    bot.aiming,
+                    fired,
+                    squad.support(),
+                    b.hp,
+                ));
+            }
+        }
+        trace
+    };
+    let first = play();
+    assert!(first.iter().any(|frame| frame.3));
+    assert_eq!(first, play());
+}
+
+#[test]
 fn gait_uses_world_displacement_and_turns_across_the_wrap() {
     let mut a = Locomotion::default();
     a.blend([0.04, 0., 0.], true, [0.01, 0., -1.]);

@@ -73,7 +73,7 @@ impl Expedition {
             return false;
         }
         if let Some(prev) = &self.frame {
-            if call.op != "explore_step"
+            if prev.won || call.op != "explore_step"
                 || f.room != prev.room
                 || f.lease != prev.lease
                 || f.seq != prev.seq + 1
@@ -99,6 +99,12 @@ impl Expedition {
     }
     pub(super) fn active(&self) -> bool {
         self.frame.is_some()
+    }
+    pub(super) fn discard_input(&mut self) {
+        self.axis = [0, 0];
+    }
+    pub(super) fn finished(&self) -> bool {
+        self.frame.as_ref().is_none_or(|f| f.won)
     }
     pub(super) fn close(&mut self) {
         self.axis = [0, 0];
@@ -158,7 +164,8 @@ impl Online {
         let e = self.expedition.as_mut()?;
         let f = e.frame.as_ref()?;
         // 摇杆表示当前方向，释放或暂停必须覆盖尚未发送的旧值。已发请求仍由原序号确认。
-        e.axis = if f.players.iter().all(|p| p.online)
+        // 对账期间保留权威画面，不接受跨断线积压的手势。
+        e.axis = if !f.won && !self.aligning && f.players.iter().all(|p| p.online)
             && axis.iter().all(|v| v.is_finite())
             && axis[0].hypot(axis[1]) > 0.08
         {
@@ -206,6 +213,44 @@ impl Online {
 mod tests {
     use super::*;
     #[test]
+    fn region_rejoin_replaces_lease_and_rejects_partial_progress() {
+        // 与 test_opposite_region_pickups_and_lease_rejoin 共用同一探索配方及地块分布。
+        let mut online = Online::for_world("g", 1562, 64, 4);
+        let view = View::read(
+            r#"{"ok":true,"game":"g","id":"x","me":"b","party":["a","b"],"friends":[],"blocked":[],"messages":[],"requests":[],"invites":[]}"#,
+            "g", "x", None,
+        ).unwrap();
+        let e = online.expedition.as_mut().unwrap();
+        let join = e.next("g");
+        let mut f = serde_json::json!({
+            "ok":true,"game":"g","id":join.id,"me":"b","map":[1562,64,4],
+            "room":"a".repeat(32),"lease":"b".repeat(32),"seq":0,"tick":228,
+            "won":false,"collected":[0,1],"players":[
+                {"id":"a","x":1040000,"z":18720000,"online":true},
+                {"id":"b","x":-1040000,"z":-18720000,"online":true}]
+        });
+        assert!(e.accept(&f.to_string(), &join, "g", &view));
+        e.close();
+        let rejoin = e.next("g");
+        f["id"] = rejoin.id.clone().into();
+        f["lease"] = "c".repeat(32).into();
+        assert!(e.accept(&f.to_string(), &rejoin, "g", &view));
+        let step = e.next("g");
+        f["id"] = step.id.clone().into();
+        f["seq"] = 1.into();
+        f["tick"] = 438.into();
+        f["players"][0]["z"] = 520000.into();
+        f["players"][1]["z"] = (-520000).into();
+        f["lease"] = "b".repeat(32).into();
+        assert!(!e.accept(&f.to_string(), &step, "g", &view));
+        f["lease"] = "c".repeat(32).into();
+        f["collected"] = serde_json::json!([1]);
+        assert!(!e.accept(&f.to_string(), &step, "g", &view));
+        assert_eq!(e.frame.as_ref().unwrap().tick, 228);
+        f["collected"] = serde_json::json!([0, 1]);
+        assert!(e.accept(&f.to_string(), &step, "g", &view));
+    }
+    #[test]
     fn joystick_release_overwrites_queued_axis_and_old_rooms_never_apply() {
         let mut online = Online::for_world("g", 5, 16, 1);
         let view=View::read(r#"{"ok":true,"game":"g","id":"x","me":"a","party":["a","b"],"friends":[],"blocked":[],"messages":[],"requests":[],"invites":[]}"#,"g","x",None).unwrap();
@@ -220,6 +265,13 @@ mod tests {
         assert!(online.world_frame([1., 0.]).is_some());
         assert_eq!(online.expedition.as_ref().unwrap().axis, [1000, 0]);
         assert!(online.world_frame([0., 0.]).is_some());
+        assert_eq!(online.expedition.as_ref().unwrap().axis, [0, 0]);
+        // 明确收到重连后的空轴心跳前，即使摇杆仍按下，也不能向旧房间续发移动。
+        online.aligning = true;
+        assert!(online.world_frame([1., 1.]).is_some());
+        assert_eq!(online.expedition.as_ref().unwrap().axis, [0, 0]);
+        online.retries = 1;
+        assert_eq!(online.next_probe("explore_step"), Some("explore_step"));
         let e = online.expedition.as_mut().unwrap();
         let step = e.next("g");
         let body: serde_json::Value = serde_json::from_str(&step.body).unwrap();

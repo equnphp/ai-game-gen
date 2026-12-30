@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sqlite3
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 import ssl
 import subprocess
 import tempfile
@@ -99,6 +100,7 @@ class TlsFixture(unittest.TestCase):
         service.bind(self.db, spec)
         self.tokens = {name: service.issue(self.db, name) for name in ("alice", "bob", "carol")}
         self.serial = 0
+        self.request_lock = threading.Lock()
         server = service.SocialHTTPServer(("127.0.0.1", 0), service.Handler)
         self.server = server
         self.addCleanup(server.server_close)
@@ -149,8 +151,10 @@ class TlsFixture(unittest.TestCase):
             proc.stdout.close()
 
     def call(self, user, op, target=None, text=None, rid=None, **extra):
-        self.serial += 1
-        body = {"game": self.game, "id": rid or f"{self.serial:032x}", "op": op}
+        # 只串行分配请求号。不同玩家的 Java 进程和 TLS 请求可真正并发。
+        with self.request_lock:
+            self.serial += 1
+            body = {"game": self.game, "id": rid or f"{self.serial:032x}", "op": op}
         if target is not None:
             body["target"] = target
         if text is not None:
@@ -234,6 +238,100 @@ class JavaTlsTransportTest(TlsFixture):
 class ExploreTransportTest(TlsFixture):
     # 与原生 Spec 的规范序列化相同，不预先写入房间或玩家坐标。
     spec = b'{"format":"gg-world-player/1","mode":"explore","world":{"goal":8,"name":"Port","radius":512,"seed":5,"view":"3d"}}'
+
+    def test_four_java_processes_move_and_reconcile_replaced_lease(self):
+        party = ["alice", "bob", "carol", "dave"]
+        self.tokens["dave"] = service.issue(self.db, "dave")
+        for peer in party[1:]:
+            self.friends("alice", peer)
+            self.ok("alice", "invite", peer)
+            joined = self.ok(peer, "join", "alice")
+        self.assertEqual(joined["party"], party)
+        self.assertEqual(len({self.clients[name].pid for name in party}), 4)
+
+        # 保留原进程及信任库，新进程仅复用同一个临时账号的令牌。先完成 JVM 预热，
+        # 免得启动开销意外消耗房间的心跳窗口。此时还没有申请新租约。
+        self.tokens["alice-next"] = self.tokens["alice"]
+        self.assertEqual(self.ok("alice-next", "sync")["me"], "alice")
+        self.assertEqual(len({p.pid for p in self.clients.values()}), 5)
+        clients = party.copy()
+
+        def enter(name):
+            frame = self.call(name, "explore_enter", map=[5, 512, 8])
+            self.assertTrue(frame.get("ok"), frame.get("code"))
+            self.assertEqual(frame["seq"], 0)
+            return frame
+
+        def step(name, previous, direction):
+            dx, dz = direction
+            return self.call(name, "explore_step", room=previous["room"], lease=previous["lease"],
+                             seq=previous["seq"]+1, dx=dx, dz=dz)
+
+        still = [(0, 0)] * 4
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            frames = list(pool.map(enter, clients))
+            self.assertEqual(len({f["room"] for f in frames}), 1)
+            self.assertEqual(len({f["lease"] for f in frames}), 4)
+            room = frames[0]["room"]
+
+            def batch(axes):
+                replies = list(pool.map(step, clients, frames, axes))
+                for who, prev, f in zip(party, frames, replies):
+                    self.assertTrue(f.get("ok"), f.get("code"))
+                    self.assertEqual((f["me"], f["room"], f["seq"]), (who, room, prev["seq"]+1))
+                    self.assertEqual(f["lease"], prev["lease"])
+                    self.assertGreaterEqual(f["tick"], prev["tick"])
+                    self.assertEqual([p["id"] for p in f["players"]], party)
+                    self.assertTrue(all(p["online"] for p in f["players"]))
+                frames[:] = replies
+
+            def snapshot():
+                # 请求各自进入 SQLite 事务。停稳后核对可见状态和已提交位置，不比较墙钟 tick。
+                batch(still)
+                for f in frames[1:]:
+                    for key in ("room", "map", "players", "collected", "won"):
+                        self.assertEqual(f[key], frames[0][key])
+                with closing(sqlite3.connect(self.db)) as db:
+                    [(state,)] = db.execute("SELECT state FROM live_rooms").fetchall()
+                world = json.loads(state)
+                self.assertEqual(world["room"], room)
+                self.assertEqual(world["collected"], frames[0]["collected"])
+                self.assertEqual(world["won"], frames[0]["won"])
+                self.assertEqual(world["map"], frames[0]["map"])
+                coords = [(p["x"], p["z"]) for p in frames[0]["players"]]
+                self.assertEqual(coords, [(world["players"][n]["x"], world["players"][n]["y"])
+                                          for n in party])
+                return coords
+
+            batch([(1000, 0), (-1000, 0), (0, 1000), (0, -1000)])
+            time.sleep(.10)
+            batch(still)
+            before = snapshot()
+            self.assertGreater(before[0][0], 0)
+            self.assertLess(before[1][0], 0)
+            self.assertGreater(before[2][1], 0)
+            self.assertLess(before[3][1], 0)
+            self.assertEqual((before[0][1], before[1][1], before[2][0], before[3][0]), (0, 0, 0, 0))
+
+            old = frames[0]
+            clients[0] = "alice-next"
+            frames[0] = enter(clients[0])
+            self.assertEqual(frames[0]["room"], room)
+            self.assertNotEqual(frames[0]["lease"], old["lease"])
+            self.assertGreaterEqual(frames[0]["tick"], old["tick"])
+            # 旧 JVM 继续提交旧租约的下一条输入。另用新代的合法序号排除只是序号过期。
+            self.assertIsNone(self.clients["alice"].poll())
+            for source in (old, dict(old, seq=0)):
+                rejected = step("alice", source, (-1000, 0))
+                self.assertEqual(rejected, {"ok": False, "code": "ROOM_CHANGED"})
+            self.assertEqual(snapshot(), before)
+            batch([(0, 1000), *still[1:]])
+            time.sleep(.10)
+            batch(still)
+            after = snapshot()
+            self.assertEqual(after[1:], before[1:])
+            self.assertEqual(after[0][0], before[0][0])
+            self.assertGreater(after[0][1], before[0][1])
 
     def test_two_processes_move_rejoin_and_invalidate_previous_lease(self):
         self.friends("alice", "bob")

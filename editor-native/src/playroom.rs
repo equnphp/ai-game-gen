@@ -1716,7 +1716,7 @@ impl Panel {
             "play-flow",
             gameplay::flow_copy::tr(i, "flow"),
             false,
-            true,
+            !self.interface.has_modal(),
         ) {
             if let Err(e) = self.open_flow() {
                 self.error = Some(e);
@@ -1780,14 +1780,17 @@ impl Panel {
         let h = (a.height() * 0.21).clamp(90., 142.);
         let bottom = a.bottom() - 44.;
         let ctrl = rect(x, bottom - h - 9., w, h);
-        let scene = self.interface.band(
+        let room=rect(x,y+66.,w,(ctrl.top()-y-74.).max(24.));
+        let floating=self.interface.floating(room,&self.session);
+        let scene=if floating.is_some(){room}else{ self.interface.band(
             ui,
-            rect(x, y + 66., w, (ctrl.top() - y - 74.).max(24.)),
+            room,
             &self.session,
             &self.spec,
             stage,
             i,
-        );
+        )};
+        let hit_readout=floating.as_ref().is_some_and(|slots|ui.input(|input|input.pointer.interact_pos().is_some_and(|pt|slots.iter().any(|r|r.contains(pt)))));
         if let Some(pick) = field::draw(
             ui,
             scene,
@@ -1795,7 +1798,7 @@ impl Panel {
             self.selection.as_ref(),
             self.walk.as_ref(),
             self.flight.as_ref(),
-        ) && self.session.verdict().is_none()
+        ) && !hit_readout && self.session.verdict().is_none()
             && self.session.encounter().is_none()
             && !self.session.talking()
         {
@@ -1975,6 +1978,7 @@ impl Panel {
         }
         let done = self.session.verdict();
         resident_panel::hud(ui, scene, &self.session, i);
+        if let Some(slots)=floating{self.interface.overlay(ui,&slots,&self.session,&self.spec,stage,i);}
         let bw = (w - 16.) / 3.;
         if button(
             ui,

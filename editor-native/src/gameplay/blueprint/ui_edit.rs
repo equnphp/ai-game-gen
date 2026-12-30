@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Design,
+    Menu,
+    Canvas,
     Layout,
     Conditions,
     Remove,
@@ -22,6 +24,10 @@ pub(crate) fn mode(text: &str) -> Option<Mode> {
     match cmd.trim().to_ascii_lowercase().as_str() {
         "设计游戏ui" | "修改游戏ui" | "生成游戏ui" | "设计游戏界面" | "修改游戏界面"
         | "生成游戏界面" => Some(Mode::Design),
+        "设置自由布局" | "自由布局" | "移动界面组件" => Some(Mode::Canvas),
+        "设置游戏菜单" | "设计游戏菜单" | "修改游戏菜单" | "设置商店" | "设置游戏弹窗" => {
+            Some(Mode::Menu)
+        }
         "设置界面布局" | "调整界面布局" | "调整游戏布局" | "设置游戏布局" | "设置hud布局" => {
             Some(Mode::Layout)
         }
@@ -34,6 +40,12 @@ pub(crate) fn mode(text: &str) -> Option<Mode> {
 }
 pub(crate) fn instructions(m: Mode) -> &'static str {
     match m {
+        Mode::Canvas => {
+            r#"只输出一行位置JSON。示例{"pins":[{"field":"title","pos":[0,0,470]},{"field":"status","pos":[1000,0,470]},{"field":"pickups","pos":[1000,1000,470]}]}。仅改指定读数，field限当前fields。关名title，状态status，收集数pickups。pos是三个整数[横向,纵向,宽度]，左/中/右和上/中/下分别为0/500/1000。右对齐总是1000，不要减宽度。宽度200至1000，47%写470。避免在270点画布上重叠，行高44。首次未提及读数按fields顺序分两列。仅取消自由布局回{"pins":[]}"#
+        }
+        Mode::Menu => {
+            r#"仅输出一行紧凑JSON，设置游戏主菜单和暂停菜单的附加按钮。例{"buttons":[{"label":"介绍","action":"popup","body":"介绍文字"},{"label":"背包","action":"bag"},{"label":"商店","action":"shop"}],"coins":100,"items":[{"id":1,"name":"补给","price":10,"stock":5}]}。buttons按显示顺序完整替换，最多8个，label不重复不超过16字。action仅popup、bag、shop、help、settings，除popup外不重复。只有popup必带body，1到128字。商店须同时提供背包、非空商品和初始金币0到99999。最多12种商品，id和price为1到65535整数、stock为1到99整数、name不超过20字。省略字段保持原样。只用游戏币。开始和返回按钮已内置，不输出其他属性。"#
+        }
         Mode::Design => {
             r##"你是游戏内界面设计器。仅回一行紧凑JSON，不要代码块。根据用户意图和作品风格设计可玩界面。可用字段示例{"title":"星港","intro":"点亮信标，找到归途","start":"启航","win":"抵达","lose":"再试一次","surface":"#102638","ink":"#FFFFFF","accent":"#F8CE54","size":15,"corner":10,"columns":2,"dock":"top","motion":true,"fields":["chapter","status"]}。修改已有界面只回变化字段，不要回复原案。文字长度上限依次28、88、12、30、30字。surface是底色，ink和accent均需与底色高对比，建议深底浅字。字号12至22，圆角0至20，列数1至3，dock为top或bottom。fields为1至6个不同读数，可用chapter、title、genre、status（实时玩法数据）、steps。仅所有关都适用时可用平台跳跃failures和pickups、战场health、赛车speed和laps、攀爬stamina。禁改玩法、操作、工程或增加字段。"##
         }
@@ -53,9 +65,20 @@ pub(crate) fn schema(m: Mode) -> String {
     )
 }
 pub(super) fn identify(hash: &str) -> Option<Mode> {
-    [Mode::Design, Mode::Remove, Mode::Conditions, Mode::Layout]
-        .into_iter()
-        .find(|m| hash == schema(*m))
+    // 旧版只少了方位示例，位置数据合同未变。仅回读这份已知摘要，仍严格校验原始请求。
+    if hash == "sha256:152cdbc26cf10955b4195ea1285cce7c139378dbaea8fff180841104204a8a2c" {
+        return Some(Mode::Canvas);
+    }
+    [
+        Mode::Design,
+        Mode::Remove,
+        Mode::Conditions,
+        Mode::Layout,
+        Mode::Menu,
+        Mode::Canvas,
+    ]
+    .into_iter()
+    .find(|m| hash == schema(*m))
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -100,7 +123,9 @@ pub(super) fn bound_context(text: &str) -> Result<(&str, Context)> {
 }
 fn base(text: &str, m: Mode) -> Result<Context> {
     let (request, ctx) = bound_context(text)?;
-    if mode(request) != Some(m) || (m != Mode::Design && ctx.ui.definition.is_none()) {
+    if mode(request) != Some(m)
+        || (!matches!(m, Mode::Design | Mode::Menu) && ctx.ui.definition.is_none())
+    {
         return Err(BAD);
     }
     Ok(ctx)
@@ -141,6 +166,18 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
         return Err(BAD);
     }
     let next = match m {
+        Mode::Canvas => {
+            let mut def = ui.definition.clone().ok_or(BAD)?;
+            def.layout.patch_pins(&def.fields, raw)?;
+            def.check(&spec)?;
+            Some(def)
+        }
+        Mode::Menu => {
+            let mut def = ui.definition.clone().unwrap_or_default();
+            def.menu = def.menu.apply(raw)?;
+            def.check(&spec)?;
+            Some(def)
+        }
         Mode::Layout => {
             let def = crate::gameplay::hud_tiles::modify(ui.definition.as_ref().ok_or(BAD)?, raw)?;
             def.check(&spec)?;
@@ -176,6 +213,9 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
             let mut def = change.apply(ui.definition.clone().unwrap_or_default())?;
             // 读数重排保留局部布局，已删字段不能留在布局里或在以后添加时复活。
             def.layout.tiles.retain(|t| def.fields.contains(&t.field));
+            if !def.layout.valid_pins(&def.fields) {
+                def.layout.pins.clear()
+            }
             def.check(&spec)?;
             Some(def)
         }
@@ -277,6 +317,76 @@ mod tests {
             .1
             .definition,
             None
+        );
+    }
+    #[test]
+    fn menu_and_free_canvas_roundtrip_through_one_candidate() {
+        let s = program(5, View::Side);
+        let mut d = Draft {
+            revision: 0,
+            joint: true,
+            definition: Some(UiProgram::default()),
+        };
+        for (msg, m, answer) in [
+            (
+                "设置游戏菜单：加一个公告",
+                Mode::Menu,
+                r#"{"buttons":[{"action":"popup","label":"出行","body":"晴"}]}"#,
+            ),
+            (
+                "自由布局：章节移到右下角",
+                Mode::Canvas,
+                r#"{"pins":[{"field":"chapter","pos":[1000,1000,450]}]}"#,
+            ),
+            (
+                "设置界面规则：第一关显示提示",
+                Mode::Conditions,
+                r#"{"rules":[{"id":"r","field":"chapter","op":"eq","value":1,"text":"收集"}]}"#,
+            ),
+        ] {
+            let text = bind(msg, &s, d, 0);
+            let version = ReceiptSchema::identify(&schema(m)).unwrap();
+            let (spec, draft) = resolve(&text, answer, version).unwrap();
+            assert_eq!(s, spec);
+            d = draft;
+        }
+        let u = d.definition.unwrap();
+        assert_eq!(u.menu.buttons[0].body, "晴");
+        assert_eq!(u.layout.pins[0].pos, [1000, 1000, 450]);
+        assert_eq!(u.rules[0].text, "收集");
+    }
+    #[test]
+    fn compass_prompt_and_old_numeric_receipt_share_only_the_canvas_contract() {
+        let s = program(5, View::Side);
+        let ui = UiProgram {
+            fields: vec![Field::Title, Field::Status, Field::Pickups],
+            ..UiProgram::default()
+        };
+        let msg = bind(
+            "自由布局：关名在左上、状态在右上、收集数在右下",
+            &s,
+            Draft {
+                definition: Some(ui),
+                revision: 0,
+                joint: true,
+            },
+            0,
+        );
+        let old = "sha256:152cdbc26cf10955b4195ea1285cce7c139378dbaea8fff180841104204a8a2c";
+        let prior = ReceiptSchema::identify(old).unwrap();
+        let latest = schema(Mode::Canvas);
+        assert_ne!(old, latest);
+        let current = ReceiptSchema::identify(&latest).unwrap();
+        assert_eq!(current, prior);
+        let cmd = r#"{"pins":[{"field":"title","pos":[0,0,470]},{"field":"status","pos":[1000,0,470]},{"field":"pickups","pos":[1000,1000,470]}]}"#;
+        assert!(instructions(Mode::Canvas).contains(cmd));
+        let (_, draft) = resolve(&msg, cmd, prior).unwrap();
+        let u = draft.definition.unwrap();
+        assert_eq!(u.layout.pins[2].pos, [1000, 1000, 470]);
+        assert!(resolve(&msg, r#"{"buttons":[]}"#, prior).is_err());
+        assert_eq!(
+            resolve(&msg, &cmd.replace("[1000,0,470]", "[530,0,470]"), prior).unwrap_err(),
+            "PLAY_UI_LAYOUT"
         );
     }
     #[test]

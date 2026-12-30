@@ -3,6 +3,8 @@
 use super::*;
 #[path = "squad_coordination.rs"]
 mod coordination;
+#[path = "squad_tactics.rs"]
+mod tactics;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Task {
@@ -22,6 +24,8 @@ pub(super) struct Order {
     renew: u32,
     pub(super) aim: Option<Point>,
     observed: Option<u16>,
+    // 旧命令的调查落点和最后目击点相同。新策略必须分开记录，避免侧翼调查每步重算。
+    contact: Option<Point>,
     start: Point,
     stalled: u8,
 }
@@ -56,6 +60,7 @@ pub(super) struct Vision<'a> {
     style: u16,
     modern: bool,
     fire: coordination::TeamFire,
+    assignment: tactics::Assignments,
     rows: [std::cell::OnceCell<Observation>; MAX_ACTORS],
 }
 impl<'a> Vision<'a> {
@@ -66,6 +71,7 @@ impl<'a> Vision<'a> {
             style,
             modern: coordination::modern(),
             fire: coordination::TeamFire::default(),
+            assignment: tactics::Assignments::default(),
             rows: [const { std::cell::OnceCell::new() }; MAX_ACTORS],
         }
     }
@@ -333,6 +339,7 @@ impl State {
         } else {
             Mode::Idle
         };
+        let advanced = vision.advanced();
         let new_mode = b.mode != mode;
         b.mode = mode;
         let wait = b.ready.saturating_sub(self.tick);
@@ -357,7 +364,9 @@ impl State {
                 || (vision.modern && b.mode==Mode::Follow && matches!(a.role, Role::Partner{leader}
                     if self.bodies[&leader].hp==0 || distance(p,self.bodies[&leader].position)<1100.))
                 || (vision.modern && b.mode==Mode::Investigate && o.task==Task::Investigate
-                    && memory.is_some_and(|q|distance(q,o.goal)>350.))
+                    && memory.is_some_and(|q|distance(q, o.contact.unwrap_or(o.goal))>350.))
+                || (advanced && !cover_valid && b.mode==Mode::Chase
+                    && (aim!=o.observed || seen.zip(o.contact).is_some_and(|(q,old)| distance(q,old)>500.)))
                 || (!cover_valid
                     && (new_mode
                         || o.task == Task::Cover
@@ -366,24 +375,29 @@ impl State {
         let facing = aim.map(|id| self.bodies[&id].position).or(seen);
         let mut order = if refresh {
             let (task, goal) = if let Some(q) = seen {
-                let cover = if wait > 8 {
+                let support = advanced && wait > 8 && aim.is_some_and(|id| vision.hold_lane(a, id));
+                let cover = if wait > 8 && !support {
                     self.shelter(a, p, q, f64::from(a.speed) * f64::from(wait - 5))
                 } else {
                     None
                 };
-                if let Some(t) = cover {
+                if let Some(t) = cover.filter(|&t| !advanced || !vision.claimed(a.team, t)) {
                     (Task::Cover, t)
                 } else if aim.is_none()
                     && let Some((id, _)) = visible
                     && let Some(lane) = self.clear_lane(a, p, id, q)
                 {
                     (Task::Flank, lane)
+                } else if advanced && let Some(target) = aim {
+                    vision.combat_goal(a, p, target, q)
                 } else {
                     self.course(r, a, p, q, vision.style == 2)
                 }
             } else if let Some(q) = memory {
                 if cover_valid {
                     (Task::Cover, prior.as_ref().unwrap().goal)
+                } else if advanced {
+                    (Task::Investigate, vision.search_goal(a, p, q))
                 } else {
                     (Task::Investigate, q)
                 }
@@ -399,7 +413,9 @@ impl State {
             } else {
                 return ([0.; 2], None);
             };
-            let via = if self.space.clear(p, goal, R) {
+            let via = if advanced && let Some(next) = vision.avoid_allies(a, p, goal) {
+                next
+            } else if self.space.clear(p, goal, R) {
                 goal
             } else {
                 self.space
@@ -414,6 +430,7 @@ impl State {
                 via,
                 aim: facing,
                 observed: None,
+                contact: if advanced { seen.or(memory) } else { None },
                 start: p,
                 stalled: 0,
                 renew: self.tick + 12,
@@ -439,6 +456,9 @@ impl State {
         let step = toward(p, order.via).map(|x| x * travel);
         if travel >= distance(p, order.via) && order.via != order.goal {
             order.renew = self.tick + 1;
+        }
+        if advanced {
+            vision.reserve(a, &order);
         }
         b.order = Some(order);
         (step, shot)
