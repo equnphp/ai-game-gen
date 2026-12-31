@@ -55,6 +55,7 @@ impl Expedition {
         let edge = i64::from(self.map[1]) * 1000000 - 300000;
         if !f.ok
             || f.tick > 1 << 54
+            || f.seq > MAX_LIVE_SEQ
             || f.game != game
             || f.map != self.map
             || f.me != view.me
@@ -63,6 +64,7 @@ impl Expedition {
             || !nonce(&f.lease)
             || f.players.len() != view.party.len()
             || f.players.len() < 2
+            || f.players.len() > MAX_LIVE_PLAYERS
             || f.players.iter().zip(&view.party).any(|(p, id)| {
                 &p.id != id || i64::from(p.x).abs() > edge || i64::from(p.z).abs() > edge
             })
@@ -76,7 +78,7 @@ impl Expedition {
             if prev.won || call.op != "explore_step"
                 || f.room != prev.room
                 || f.lease != prev.lease
-                || f.seq != prev.seq + 1
+                || prev.seq.checked_add(1) != Some(f.seq)
                 || f.tick < prev.tick
                 || f.tick == prev.tick
                     && (f.collected != prev.collected
@@ -118,7 +120,8 @@ impl Expedition {
             self.moving = dx != 0 || dz != 0;
             (
                 "explore_step",
-                serde_json::json!({"lease":f.lease,"room":f.room,"seq":f.seq+1,"dx":dx,"dz":dz}),
+                // 到达边界时保留可被服务端明确拒绝的序号，不能绕回 1 后覆盖旧操作。
+                serde_json::json!({"lease":f.lease,"room":f.room,"seq":f.seq.checked_add(1).filter(|seq| *seq <= MAX_LIVE_SEQ).unwrap_or(MAX_LIVE_SEQ),"dx":dx,"dz":dz}),
             )
         } else {
             ("explore_enter", serde_json::json!({"map":self.map}))
@@ -282,5 +285,46 @@ mod tests {
         f["room"] = "c".repeat(32).into();
         assert!(!e.accept(&f.to_string(), &step, "g", &view));
         assert!(online.leave_world());
+    }
+    #[test]
+    fn party_limit_and_sequence_boundary_preserve_the_last_frame() {
+        let mut online = Online::for_world("g", 5, 16, 1);
+        let view = View::read(r#"{"ok":true,"game":"g","id":"x","me":"a","party":["a","b"],"friends":[],"blocked":[],"messages":[],"requests":[],"invites":[]}"#,"g","x",None).unwrap();
+        let e = online.expedition.as_mut().unwrap();
+        let join = e.next("g");
+        let mut f = serde_json::json!({"ok":true,"game":"g","id":join.id,"me":"a","map":[5,16,1],
+            "room":"a".repeat(32),"lease":"b".repeat(32),"seq":0,"tick":1,"won":false,
+            "collected":[],"players":[{"id":"a","x":0,"z":0,"online":true},{"id":"b","x":0,"z":0,"online":true}]});
+        assert!(e.accept(&f.to_string(), &join, "g", &view));
+        let step = e.next("g");
+        f["id"] = step.id.clone().into();
+        f["seq"] = (MAX_LIVE_SEQ + 1).into();
+        f["tick"] = 2.into();
+        assert!(!e.accept(&f.to_string(), &step, "g", &view));
+        assert_eq!(e.frame.as_ref().unwrap().seq, 0);
+        e.frame.as_mut().unwrap().seq = MAX_LIVE_SEQ;
+        let bounded = e.next("g");
+        let body: serde_json::Value = serde_json::from_str(&bounded.body).unwrap();
+        assert_eq!(body["seq"], MAX_LIVE_SEQ);
+    }
+    #[test]
+    fn social_party_above_four_cannot_enter_a_live_room() {
+        let party = serde_json::json!(["a", "b", "c", "d", "e"]).to_string();
+        let raw = format!(
+            r#"{{"ok":true,"game":"g","id":"x","me":"a","party":{party},"friends":[],"blocked":[],"messages":[],"requests":[],"invites":[]}}"#
+        );
+        let view = View::read(&raw, "g", "x", None).unwrap();
+        let mut online = Online::for_world("g", 5, 16, 1);
+        let e = online.expedition.as_mut().unwrap();
+        let join = e.next("g");
+        let players: Vec<_> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|id| serde_json::json!({"id":id,"x":0,"z":0,"online":true}))
+            .collect();
+        let f = serde_json::json!({"ok":true,"game":"g","id":join.id,"me":"a","map":[5,16,1],
+            "room":"a".repeat(32),"lease":"b".repeat(32),"seq":0,"tick":1,"won":false,"collected":[],
+            "players":players});
+        assert!(!e.accept(&f.to_string(), &join, "g", &view));
+        assert!(e.frame.is_none());
     }
 }

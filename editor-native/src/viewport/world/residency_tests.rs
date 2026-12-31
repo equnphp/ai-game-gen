@@ -3,6 +3,31 @@ use super::super::{budget::Tier, data::fixture};
 use super::*;
 
 #[test]
+fn disconnected_channels_keep_synchronous_world_complete() {
+    let mut game = Sim::new(fixture(), Default::default()).unwrap();
+    let mut map = Landscape::streaming(&game.spec, std::path::Path::new(""));
+    map.prepare(&game);
+    map.stream.as_mut().unwrap().disconnect_for_test();
+    assert!(!map.stream.as_ref().unwrap().congested());
+    // 旧异步线程随发送端退出，后续缺页只能同步补齐，仍不能提交半张地图。
+    for at in [[16., 16.], [31., 17.], [-100., 100.]] {
+        game.state.pos = at;
+        map.prepare(&game);
+        let (a, b) = sim::chunk(at);
+        let expected = (a - 2..=a + 2)
+            .flat_map(|x| (b - 2..=b + 2).map(move |z| (x, z)))
+            .filter(|&k| stream::inside(&game.spec, k))
+            .count();
+        assert_eq!(map.tiles.len(), expected);
+        assert!(
+            map.tiles
+                .keys()
+                .all(|&k| map.ground(&game.spec, k).h.is_finite())
+        );
+    }
+}
+
+#[test]
 fn immediate_diagonal_return_recovers_the_same_grid_and_decoration() {
     for view in [View::Flat, View::Iso, View::Third] {
         let mut spec = fixture();

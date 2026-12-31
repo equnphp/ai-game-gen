@@ -1,0 +1,126 @@
+{
+  "nativeBuildId": "gg-native-c81ecc83b22b7ac0c04ae9fa051fcbfe46e798b2f29320e2f7bed51f22cf2040",
+  "abi": "arm64-v8a",
+  "minimumElfLoadAlignmentBytes": {
+    "lib/arm64-v8a/libggcore.so": 16384,
+    "lib/arm64-v8a/libggartifact.so": 16384,
+    "lib/arm64-v8a/libgg_sqlite3.so": 16384,
+    "lib/arm64-v8a/libgamegen_editor_native.so": 16384,
+    "lib/arm64-v8a/libc++_shared.so": 16384,
+    "lib/arm64-v8a/libgg_opencode_bun.so": 16384
+  },
+  "files": {
+    "lib/arm64-v8a/libggcore.so": {
+      "bytes": 41574880,
+      "sha256": "sha256:3e65f6b5e8db9e2bcaf558a5f88f1a6fcf9ce36d95c78d8ba5fa60b30c4d4fc0"
+    },
+    "lib/arm64-v8a/libggartifact.so": {
+      "bytes": 49050488,
+      "sha256": "sha256:03b05a88dccfec635d682589c0b7ea3302af040088cd70509060817b39e64d7c"
+    },
+    "lib/arm64-v8a/libgg_sqlite3.so": {
+      "bytes": 7273368,
+      "sha256": "sha256:07c035f64ebbb6bff26333ce94183e62abb17b96f836b156182958d2fc16707f"
+    },
+    "lib/arm64-v8a/libgamegen_editor_native.so": {
+      "bytes": 43424824,
+      "sha256": "sha256:9523686b69a5340f3c5c1b13d94e3f8ea7bb5245f620fe3b778037d302bee67a"
+    },
+    "lib/arm64-v8a/libc++_shared.so": {
+      "bytes": 1794776,
+      "sha256": "sha256:d523468d62d9b603cb3354294d70d4b2feabf2c3f1e43b0c96c9aabf32813708"
+    },
+    "assets/native-runtime-bundle.json": {
+      "bytes": 1775,
+      "sha256": "sha256:a8b1a10f88356eeda427003a1ea9c3bffb01c01e214ed72fc015d382a2b0cccd"
+    },
+    "lib/arm64-v8a/libgg_opencode_bun.so": {
+      "bytes": 112897128,
+      "sha256": "sha256:1a0f8ebfc8c348bc3b9b00b515fd2247f9974dcf21b4337fbcd214fef595864e"
+    },
+    "assets/opencode/bootstrap.cjs": {
+      "bytes": 18836,
+      "sha256": "sha256:8d97502c56e64b57691ee64a039333020e654b2b53fa6e8a0c513b06573459a3"
+    },
+    "assets/opencode/bundle-receipt.json": {
+      "bytes": 134449,
+      "sha256": "sha256:d3be69f0847f9447a513c194da8a285727ec5e63d1b7a77007423ac4ca0c2f17"
+    },
+    "assets/opencode/closure.json": {
+      "bytes": 2034,
+      "sha256": "sha256:d3f1886e46a5453cbfc6a823a7eee9b2b6db64f67a464e3f2117037024bed932"
+    },
+    "assets/opencode/installation.json": {
+      "bytes": 1165,
+      "sha256": "sha256:54bcd7d9b3b324308645c5db6144acc88956f88225547db64f621cf51bc9eeac"
+    },
+    "assets/opencode/licenses.json": {
+      "bytes": 1812,
+      "sha256": "sha256:1f640a66c68612d633344903494349fe27196ca9da3c56369298efdd5b91f64c"
+    },
+    "assets/opencode/migrations.json": {
+      "bytes": 2318,
+      "sha256": "sha256:2db59bff4527e444eb225a38eddae53f82f51b3f908993b41de0f422eaa7ca98"
+    },
+    "assets/opencode/native-load.json": {
+      "bytes": 1225,
+      "sha256": "sha256:d890c75c9df567b1c41cc53dd01ffba39e791ad9c2476177a60df5446e7ecc15"
+    },
+    "assets/opencode/packages-receipt.json": {
+      "bytes": 668588,
+      "sha256": "sha256:15a3dc800ea92e93475b1152c0eee5c84307c71c2bb1a89b0c2f8a68e3347d66"
+    },
+    "assets/opencode/runtime.cjs": {
+      "bytes": 701078,
+      "sha256": "sha256:04db7704483ce5e6ed3ef84a638b9b68e94d692d8a72f124e9bbfe5b62ef5a11"
+    },
+    "assets/opencode/store-policy.json": {
+      "bytes": 1398,
+      "sha256": "sha256:df6bcbf72e501e0b4fea78ef8971134e4662b7deaa2350589624dc9713f40cf0"
+    },
+    "assets/opencode/licenses/zod/LICENSE": {
+      "bytes": 1072,
+      "sha256": "sha256:3f1189b28e3866e0d979968d466b78f813f76827cfdca1fbb124cc0a5c8841f8"
+    },
+    "assets/opencode/licenses/opencode/LICENSE": {
+      "bytes": 1065,
+      "sha256": "sha256:625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b"
+    },
+    "assets/opencode/licenses/drizzle-orm/LICENSE": {
+      "bytes": 11357,
+      "sha256": "sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    "assets/opencode/licenses/bun/LICENSE.md": {
+      "bytes": 14778,
+      "sha256": "sha256:362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd"
+    },
+    "assets/gamegen-turn-installation.json": {
+      "bytes": 917,
+      "sha256": "sha256:2275056c2125f265b9fa9c76c8ea408e39b0f84e01bf79b62c7c2e796fb901d9"
+    },
+    "lib/arm64-v8a/libgg_oc.so": {
+      "bytes": 162574200,
+      "sha256": "sha256:342e62078d200df2f055ac2fd21f792ef320d26c1cc725b02c4966003ca3ad25"
+    },
+    "lib/arm64-v8a/libgg_musl.so": {
+      "bytes": 723480,
+      "sha256": "sha256:42fb025bc758b76e60e7b3b0fcdcfab93b6ba1694b363244c2e8e6f51847e28c"
+    },
+    "lib/arm64-v8a/libgg_libgcc.so": {
+      "bytes": 133008,
+      "sha256": "sha256:2d945d6ce360769b41fbffc652c2440014bbd69416f13fe206fbac19d32c9431"
+    },
+    "lib/arm64-v8a/libgg_libstdcpp.so": {
+      "bytes": 2754992,
+      "sha256": "sha256:85f2cd6db79578ab58be4d12b7df7482ebc003a37496c7544956d9157f8a2b3f"
+    }
+  },
+  "opencodeInstallationSha256": "sha256:54bcd7d9b3b324308645c5db6144acc88956f88225547db64f621cf51bc9eeac",
+  "opencodeDrizzleProfile": "turn-dev",
+  "opencodeWorkerClosureAccepted": false,
+  "apk": {
+    "path": "H:\\OpenGameGen\\GameGen\\editor-native\\out\\current-capability-check\\apk-final\\gradle\\outputs\\apk\\debug\\gamegen-editor-android-debug.apk",
+    "bytes": 163414660,
+    "sha256": "sha256:0f3ffcc3d88a675d91caa4da83ec0b72a855200b2c1c2258ededacfa09a1befc"
+  }
+}

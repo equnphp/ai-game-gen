@@ -134,6 +134,8 @@ impl Relay {
             || frame.levels != self.levels
             || frame.level >= self.levels.len()
             || frame.players.len() < 2
+            || frame.players.len() > MAX_LIVE_PLAYERS
+            || frame.seq > MAX_LIVE_SEQ
             || frame.players.len() != view.party.len()
             || frame.tick > 2_000_000_000
             || frame.players.iter().zip(&view.party).any(|(p, id)| {
@@ -171,7 +173,7 @@ impl Relay {
                         || frame.players.iter().zip(&prev.players).any(|(p, q)| p.x != q.x || p.y != q.y)))
                 || frame.room != prev.room
                 || frame.lease != prev.lease
-                || frame.seq != prev.seq + 1
+                || prev.seq.checked_add(1) != Some(frame.seq)
                 || frame.level < prev.level
                 || frame.level > prev.level + 1
                     && !self.routes[prev.level].contains(&(frame.level as u16 + 1))
@@ -216,7 +218,7 @@ impl Relay {
         let (op, mut value) = if let Some(f) = &self.current {
             (
                 "world_step",
-                serde_json::json!({"room":f.room,"lease":f.lease,"seq":f.seq+1,
+                serde_json::json!({"room":f.room,"lease":f.lease,"seq":f.seq.checked_add(1).filter(|seq| *seq <= MAX_LIVE_SEQ).unwrap_or(MAX_LIVE_SEQ),
                 "level":f.level,"choice":std::mem::take(&mut self.choice),"axis":std::mem::take(&mut self.axis),"jump":std::mem::take(&mut self.jump)}),
             )
         } else {
@@ -510,6 +512,9 @@ mod tests {
         assert!(!r.jump);
         frame["id"] = next.id.clone().into();
         assert!(!r.accept(&frame.to_string(), &next, "g", &view));
+        frame["seq"] = (MAX_LIVE_SEQ + 1).into();
+        assert!(!r.accept(&frame.to_string(), &next, "g", &view));
+        assert_eq!(r.current.as_ref().unwrap().seq, 0);
         frame["seq"] = 1.into();
         frame["players"][1]["id"] = "outside".into();
         assert!(!r.accept(&frame.to_string(), &next, "g", &view));

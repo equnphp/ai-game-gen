@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn ground_inverse_in_both_orientations() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
             for view in [View::Top, View::Isometric, View::Spatial, View::Side] {
                 for size in [vec2(346., 510.), vec2(699., 197.)] {
                     let c = Cam::new(
@@ -150,6 +150,8 @@ mod tests {
                 }
             }
         });
+        // 本用例只验证坐标反解，不提交纹理；显式清理避免测试帧携带未应用增量。
+        frame.textures_delta.clear();
     }
     #[test]
     fn portrait_pitch_preserves_diagonal_stick_direction() {

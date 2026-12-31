@@ -3,7 +3,7 @@ use super::*;
 use gameplay::hud::{Dock, Field, UiProgram, copy::tr, rgb};
 #[path = "play_shop.rs"]
 mod shop;
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     #[default]
     Cover,
@@ -78,7 +78,8 @@ impl State {
         })
     }
     pub(super) fn has_modal(&self) -> bool {
-        self.modal.index.is_some()
+        // 菜单、帮助、结算和自定义弹层都占据输入，不能只拦截 draw_modal 的情况。
+        self.modal.index.is_some() || !matches!(self.page, Page::Game)
     }
     pub(super) fn reset(&mut self) {
         self.modal = Default::default();

@@ -465,6 +465,7 @@ mod tests {
         SceneFacts { document, notice, busy: false, writable: true, viewport_available: true, viewport_image: None, device_reason: None, axis_gizmo: None }
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn three_columns_follow_the_stylesheet() {
         // 1440×960、原生视口可用：无横幅；三列 166 / 余量 / 206，列间 10，等高，视口画标签与三轴示意。
@@ -558,6 +559,7 @@ mod tests {
         assert!(rect(&probes, "scene.device.block").height() >= 220., "窄屏深色块不矮于 220");
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn tree_indent_follows_hierarchy() {
         let document = make_document("v1", 1.);
@@ -684,6 +686,7 @@ mod tests {
         assert!(probes.iter().all(|(key, _)| !key.starts_with("scene.axis.enabled")), "加载时字段禁用");
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn narrow_layouts_restack() {
         let document = make_document("v1", 1.);

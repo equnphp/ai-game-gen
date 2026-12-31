@@ -345,7 +345,7 @@ mod tests {
                 let before = s.save().unwrap();
                 for size in [vec2(352., 493.), vec2(720., 163.)] {
                     let rect = Rect::from_min_size(Pos2::ZERO, size);
-                    let frame = ctx.run_ui(
+                    let mut frame = ctx.run_ui(
                         egui::RawInput {
                             screen_rect: Some(rect),
                             ..Default::default()
@@ -355,6 +355,8 @@ mod tests {
                         },
                     );
                     let meshes = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+                    // 网格检查结束，测试不向渲染器提交字体或纹理增量。
+                    frame.textures_delta.clear();
                     let mut vertices = 0;
                     for item in &meshes {
                         if let egui::epaint::Primitive::Mesh(m) = &item.primitive {

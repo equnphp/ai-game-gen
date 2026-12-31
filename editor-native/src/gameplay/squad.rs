@@ -508,6 +508,38 @@ mod tests {
         s.apply(r, &Action { inputs: vec![] }).unwrap();
     }
     #[test]
+    fn claimed_search_fallback_holds_instead_of_stacking() {
+        let actor = |id, at| Actor {
+            id, team: 2, role: Role::Guard, spawn: at, hp: 10, sight: 3000,
+            hearing: 0, speed: 70, power: 10, cooldown: 10,
+        };
+        let mut open = vec![false; 64];
+        // 只打开脚点和旧目击点，所有侧翼候选均落在关闭格，验证有界回退。
+        for (x, z) in [(1, 1), (3, 1), (1, 6), (1, 3)] {
+            open[z * 8 + x] = true;
+        }
+        let mut r = Rules {
+            width: 8, open,
+            actors: vec![actor(1, [1500, 6500]), actor(10, [1500, 1500]), actor(11, [3500, 1500])],
+            memory: 6, respawn: None, score_limit: None, squad: Some(2),
+            arena_xp: None, checkpoints: vec![],
+        };
+        r.actors[0].team = 1;
+        r.actors[0].role = Role::Player { slot: 0 };
+        let s = State::start(&r).unwrap();
+        let v = Vision::new(&s, &r, 2);
+        let known = [1500., 3500.];
+        let first = &r.actors[1];
+        v.reserve(first, &Order {
+            task: Task::Investigate, goal: known, via: known, renew: 0,
+            aim: None, observed: None, contact: Some(known), start: known, stalled: 0,
+        });
+        let second = &r.actors[2];
+        let p = s.bodies[&second.id].position;
+        assert_eq!(v.search_goal(second, p, known), p);
+        assert!(!v.claimed(2, p));
+    }
+    #[test]
     fn observations_match_independent_scans_and_expire_with_the_step() {
         let mut r = field();
         // 三个阵营，同时覆盖等距目标、射线遮挡、视野边界、倒地与换序。

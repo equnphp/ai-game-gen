@@ -53,6 +53,8 @@ fn try_edit(prompt: &str, answer: &str, s: &Spec, d: Draft) -> Result<(Spec, Dra
     let m = edit::mode(prompt).unwrap();
     let text = ui_edit::bind(prompt, s, d, 7);
     assert!(blueprint::requested(&text));
+    // 生产对话路由只随 Android 编译；结构解析与其余断言仍需在桌面回归。
+    #[cfg(target_os = "android")]
     assert_eq!(
         crate::project_dialogue::production::instructions(&text),
         edit::instructions(m)

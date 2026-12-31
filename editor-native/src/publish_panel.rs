@@ -555,6 +555,7 @@ mod tests {
         take()
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn desktop_lists_targets_and_h5_rows() {
         // 1440×960：六个目标竖排、行高 40、行间 4；H5 三行取真实快照与出包状态。

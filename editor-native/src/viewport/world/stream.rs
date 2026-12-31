@@ -443,6 +443,17 @@ impl Stream {
                 .all(|k| !self.revisit.details.contains_key(k))
         );
     }
+    #[cfg(test)]
+    pub(super) fn disconnect_for_test(&mut self) {
+        let (request, jobs) = mpsc::sync_channel(1);
+        drop(jobs);
+        self.request = request;
+        let (replies, received) = mpsc::sync_channel(2);
+        drop(replies);
+        self.replies = received;
+        self.poll();
+        debug_assert!(self.pending == 0 && self.deferred.is_none());
+    }
     pub fn congested(&self) -> bool {
         self.deferred.is_some() || self.pending >= 4
     }

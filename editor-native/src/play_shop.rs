@@ -22,9 +22,12 @@ impl Panel {
         let Some(binding) = m.buttons.get(index) else {
             return;
         };
-        self.pause();
-        self.confirm = None;
+        // 先保存来源页。pause() 会把 Game 改成 Pause，不能把该临时页当作返回目标。
         self.interface.from = self.interface.page;
+        if self.interface.page == Page::Game {
+            self.pause();
+        }
+        self.confirm = None;
         let revision = self.interface.draft.revision;
         let state = &mut self.interface.modal;
         state.pending = None;
@@ -70,9 +73,10 @@ impl Panel {
                     "sold"
                 })
             }
-            Err(_) => {
-                state.wallet = None;
-                state.note = Some("shopChanged")
+            Err(reason) => {
+                // 条件不足或账本已满不是“配置失效”。保留最后确认的钱包，让玩家能继续查看和选择。
+                state.wallet = Some(current.clone());
+                state.note = Some(reason);
             }
         }
     }
@@ -302,7 +306,9 @@ mod tests {
         let before = p.session.save().unwrap();
         p.open_menu_action(0, &m);
         assert_eq!(p.interface.modal.index, Some(0));
+        assert_eq!(p.interface.from, Page::Cover);
         assert!(p.interface.back());
+        assert_eq!(p.interface.page, Page::Cover);
         p.open_menu_action(2, &m);
         p.interface.modal.pending = Some(Trade::Buy(1));
         assert!(p.interface.back());
@@ -312,15 +318,21 @@ mod tests {
         p.interface.modal.pending = Some(Trade::Buy(1));
         p.trade(&m, Trade::Buy(1), true);
         p.trade(&m, Trade::Buy(1), true);
+        assert_eq!(p.interface.modal.note, Some("bought"));
+        p.interface.modal.pending = Some(Trade::Buy(1));
+        p.trade(&m, Trade::Buy(1), true);
+        assert_eq!(p.interface.modal.note, Some("stockEmpty"));
+        assert_eq!(p.interface.modal.wallet.as_ref().unwrap().balance, 7);
         assert!(p.interface.back());
         p.open_menu_action(1, &m);
         let w = p.interface.modal.wallet.as_ref().unwrap();
         assert_eq!((w.revision, w.balance, w.count(1)), (1, 7, 1));
         assert!(p.interface.back());
         p.open_menu_action(3, &m);
-        assert!(
-            p.interface.page == Page::Help && p.interface.back() && p.interface.page == Page::Cover
-        );
+        assert_eq!(p.interface.page, Page::Help);
+        assert_eq!(p.interface.from, Page::Cover);
+        assert!(p.interface.back());
+        assert_eq!(p.interface.page, Page::Cover);
         assert_eq!(p.session.save().unwrap(), before);
         assert!(!p.played && p.book.current().is_none());
         drop(p);

@@ -97,6 +97,12 @@ struct Call {
     body: String,
     op: &'static str,
 }
+// 社交队伍可以用于其他玩法，但实时房间只接受产品约定的四人上限。
+const MAX_LIVE_PLAYERS: usize = 4;
+// 与服务端正整数序号上限一致，客户端不能把溢出值重新解释成一次新操作。
+const MAX_LIVE_SEQ: u32 = i32::MAX as u32;
+// Android 传输有自己的十秒超时；这里再兜底，防止工作线程消失后界面永久停在等待。
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 pub(crate) struct Online {
     expedition: Option<explore::Expedition>,
     game: String,
@@ -260,7 +266,12 @@ impl Online {
         if let Some((c, rx)) = self.pending.take() {
             let raw = match rx.try_recv() {
                 Err(TryRecvError::Empty) => {
-                    self.pending = Some((c, rx));
+                    if self.sent_at.elapsed() >= REQUEST_TIMEOUT {
+                        // 丢弃接收端后，迟到回执不能覆盖新状态；实时通道只按原正文和序号对账。
+                        self.unknown(c);
+                    } else {
+                        self.pending = Some((c, rx));
+                    }
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -662,6 +673,34 @@ fn row(u: &mut Ui, key: &str, title: &str, primary: bool, enabled: bool) -> bool
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn missing_worker_reply_becomes_uncertain_without_freezing_or_duplicate_writes() {
+        for (op, retries) in [("explore_step", 1), ("direct", 0)] {
+            let mut online = Online::base("g".into(), None);
+            let (tx, rx) = std::sync::mpsc::channel();
+            online.pending = Some((
+                Call {
+                    id: "request".into(),
+                    body: "{}".into(),
+                    op,
+                },
+                rx,
+            ));
+            online.sent_at = Instant::now() - REQUEST_TIMEOUT - Duration::from_secs(1);
+            online.poll();
+            assert!(online.pending.is_none());
+            assert_eq!(
+                online.uncertain.as_ref().map(|c| c.id.as_str()),
+                Some("request")
+            );
+            assert_eq!(online.retries, retries);
+            assert_eq!(online.retry_at.is_some(), retries != 0);
+            // 原发送端迟到结果没有接收者，不会再次改变界面或发起新的社交写入。
+            assert!(tx.send(r#"{"ok":true}"#.to_string()).is_err());
+            assert!(online.uncertain.is_some());
+        }
+    }
+
     #[test]
     fn scope_and_message_recipients_are_not_interchangeable() {
         let mut v = json!({"ok":true,"id":"rid","game":"game","me":"ray","friends":["sun"],"requests":[],"invites":[],"party":[],"blocked":[],"messages":[{"seq":1,"from":"sun","to":"ray","text":"你好"}]});

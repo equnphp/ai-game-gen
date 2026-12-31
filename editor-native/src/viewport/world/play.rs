@@ -114,7 +114,8 @@ impl Game {
     fn walk_to(&mut self, screen: Pos2, r: Rect) {
         let target = if self.sim.spec.view == View::Flat {
             let v = (screen - r.center()) / scale(r);
-            Some([v.x + self.sim.state.pos[0], v.y + self.sim.state.pos[1]])
+            let at = self.party.as_ref().map_or(self.sim.state.pos, |team| team.position());
+            Some([v.x + at[0], v.y + at[1]])
         } else {
             land::camera(&self.sim, self.yaw, r.aspect_ratio()).and_then(|(_, vp)| {
                 // 拾取物浮在地面之上。先按上帧实际呈现的位置命中，再回退到地表。
@@ -336,6 +337,8 @@ impl Game {
                 break;
             }
         }
+        // 联机渲染使用独立插值投影；上一句之前的模拟、寻路和分区加载仍读权威坐标。
+        let peers = self.party.as_ref().map(|team| team.pose(&mut self.sim));
         let s = &self.sim;
         let painter = ui.painter();
         // 所有表现维度共享同一个已提交固定步，暂停和恢复不会推进天气。
@@ -348,7 +351,8 @@ impl Game {
         } else {
             self.land.pose(s);
             if let Some(team) = &self.party {
-                self.land.pose_peers(s, &team.peers);
+                self.land
+                    .pose_peers(s, peers.as_deref().unwrap_or(&team.peers));
             }
             self.land.scene.presentation.sky = Some(sky);
             self.land.scene.presentation.weather = weather;

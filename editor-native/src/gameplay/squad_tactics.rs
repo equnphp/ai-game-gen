@@ -135,14 +135,14 @@ impl Vision<'_> {
                 team == a.team && task == Task::Investigate && distance(known, intel) <= 350.
             })
             .count();
-        if peers == 0 || a.speed == 0 {
+        if a.speed == 0 || (peers == 0 && !self.claimed(a.team, known)) {
             return known;
         }
         let axis = toward(known, p);
         let lateral = [-axis[1], axis[0]];
         let preferred = if peers % 2 == 1 { -1. } else { 1. };
         for sign in [preferred, -preferred] {
-            for radius in [900., 1500., 600.] {
+            for radius in [900., 1500., 600., 2100., 2700.] {
                 let spot = shift(known, lateral, sign * radius);
                 if self.state.space.fit(spot, R)
                     && self.state.space.clear(spot, known, 50)
@@ -153,7 +153,12 @@ impl Vision<'_> {
                 }
             }
         }
-        known
+        // 所有侧翼都不可走时留在当前可站立点，不能把多人重新叠到最后目击位置。
+        if self.claimed(a.team, known) {
+            p
+        } else {
+            known
+        }
     }
 
     pub(super) fn avoid_allies(&self, a: &Actor, p: Point, goal: Point) -> Option<Point> {
