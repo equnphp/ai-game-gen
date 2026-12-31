@@ -622,6 +622,10 @@ mod tests {
     }
 
     fn render(size: egui::Vec2, phase: ChatPhase, confirm: bool, input: &str) -> Rendered {
+        render_with_stages(size, phase, confirm, input, stages())
+    }
+
+    fn render_with_stages(size: egui::Vec2, phase: ChatPhase, confirm: bool, input: &str, stages: Vec<Stage>) -> Rendered {
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| {
             for kind in [egui::TextStyle::Heading, egui::TextStyle::Body, egui::TextStyle::Button] {
@@ -630,7 +634,6 @@ mod tests {
             style.spacing.item_spacing = egui::vec2(8., 8.);
         });
         let copy = map_copy::Copy::for_test(0);
-        let stages = stages();
         let messages = [
             ChatMessage { speaker: Speaker::User, text: "Slow the guard by the gate".into() },
             ChatMessage { speaker: Speaker::Assistant, text: copy.t("chat.offline.assistant.1").into() },
@@ -692,9 +695,9 @@ mod tests {
         near(actions.top() - body.bottom(), 12., "正文与操作间距");
         near(card.bottom() - actions.bottom(), 13., "卡片下内边距");
         near(pill.height(), 22., "状态标签高");
-        near(actions.height(), 36., "操作按钮高");
+        near(actions.height(), action_height(), "操作按钮高");
         let send = rect(&view.probes, "chat.send");
-        near(send.height(), 36., "发送按钮高");
+        near(send.height(), action_height(), "发送按钮高");
         assert_eq!(flag(&view.flags, "chat.send.enabled"), "false", "空输入时发送禁用");
         let input = rect(&view.probes, "chat.input");
         near(input.height(), 57., "输入框边框盒高");
@@ -704,19 +707,20 @@ mod tests {
         let second = rect(&view.probes, "chat.kv.1");
         near(second.top() - first.bottom(), 6., "作用范围行距");
         assert!(first.height() >= 16., "作用范围行高");
-        assert_eq!(flag(&view.flags, "chat.pill.tone"), "info");
+        assert_eq!(flag(&view.flags, "chat.pill.tone"), "ok");
     }
 
     #[test]
-    fn phases_render_their_pill_tone_and_gated_actions() {
+    fn phases_with_stages_show_scene_edit_except_plan() {
+        // 有真实阶段数据时按设计展示场景编辑状态，计划阶段保留计划标签。
         for (phase, tone, key) in [
-            (ChatPhase::Consult, "info", "chat.state.consult"),
-            (ChatPhase::Scope, "info", "chat.scope.pending"),
-            (ChatPhase::Plan, "info", "chat.plan.pending"),
-            (ChatPhase::Clarify, "warn", "chat.clarify.pending"),
-            (ChatPhase::Quote, "warn", "chat.quote.pill.1"),
-            (ChatPhase::Unknown, "warn", "chat.unknown.pending"),
-            (ChatPhase::Offline, "info", "chat.offline.pending"),
+            (ChatPhase::Consult, "ok", "scene.state.edit"),
+            (ChatPhase::Scope, "ok", "scene.state.edit"),
+            (ChatPhase::Plan, "info", "chat.state.plan"),
+            (ChatPhase::Clarify, "ok", "scene.state.edit"),
+            (ChatPhase::Quote, "ok", "scene.state.edit"),
+            (ChatPhase::Unknown, "ok", "scene.state.edit"),
+            (ChatPhase::Offline, "ok", "scene.state.edit"),
         ] {
             let view = render(egui::vec2(1440., 960.), phase, false, "");
             assert_eq!(flag(&view.flags, "chat.pill.tone"), tone, "{phase:?}");
@@ -744,6 +748,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn phase_pill_without_stages_uses_phase_tones() {
+        for (phase, tone, key) in [
+            (ChatPhase::Consult, "info", "chat.state.consult"),
+            (ChatPhase::Scope, "info", "chat.scope.pending"),
+            (ChatPhase::Plan, "info", "chat.plan.pending"),
+            (ChatPhase::Clarify, "warn", "chat.clarify.pending"),
+            (ChatPhase::Quote, "warn", "chat.quote.pill.1"),
+            (ChatPhase::Unknown, "warn", "chat.unknown.pending"),
+            (ChatPhase::Offline, "info", "chat.offline.pending"),
+        ] {
+            let view = render_with_stages(egui::vec2(1440., 960.), phase, false, "", Vec::new());
+            assert_eq!(flag(&view.flags, "chat.pill.tone"), tone, "{phase:?}");
+            assert_eq!(flag(&view.flags, "chat.pill.key"), key, "{phase:?}");
+            assert_eq!(flag(&view.flags, "chat.scope.plan"), (phase == ChatPhase::Plan).to_string());
+        }
+    }
     #[test]
     fn sending_requires_text_and_clears_the_input() {
         let mut panel = ChatPanel::default();

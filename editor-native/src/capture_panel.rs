@@ -519,7 +519,7 @@ mod tests {
         near(media.width() - view.width(), 2., "取景框描边");
         let first = rect(&probes, "capture.frame.0");
         let sixth = rect(&probes, "capture.frame.5");
-        near(first.height(), 34., "帧高");
+        near(first.height(), if cfg!(target_os = "android") { 44. } else { 34. }, "帧高");
         assert!(sixth.top() > first.bottom(), "第 6 帧换到第二行");
         near(sixth.left(), first.left(), "第二行从第一列开始");
         near(rect(&probes, "capture.caption").height(), 26., "说明条高");
