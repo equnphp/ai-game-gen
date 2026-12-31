@@ -150,6 +150,14 @@ impl Functions {
                 None => native_module::load(file, &lease).map_err(|e| e.0)?,
             }
         };
+        #[cfg(target_os = "linux")]
+        let module = {
+            let (handle, hash) = host.api.apk_artifact.as_ref().ok_or("PROFILE_UNAVAILABLE")?;
+            if expected_module.strip_prefix("sha256:") != Some(hash.as_str()) {
+                return Err("PLAN_STALE".into());
+            }
+            *handle
+        };
         #[cfg(all(target_os = "android", target_arch = "aarch64"))]
         let module = {
             // 复用宿主启动时按已核 FD 装载的同一 Artifact 模块；摘要必须与安装清单一致。

@@ -163,6 +163,7 @@ impl Client {
             loaded: true,
         }
     }
+    #[cfg(target_os = "android")]
     pub fn start(ctx: egui::Context, projects: PathBuf) -> Self {
         // getNoBackupFilesDir 只取应用 Context 路径，不连接模型或启动 Binder 服务。
         let root = crate::android_entry::opencode_host().and_then(|host| host.scope_root());

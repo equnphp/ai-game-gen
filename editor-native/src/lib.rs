@@ -5,7 +5,7 @@ extern crate self as gamegen_editor_native;
 mod android_entry;
 #[cfg(target_os = "android")]
 mod android_fonts;
-#[cfg(target_os="android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod project_dialogue;
 #[cfg(target_os = "android")]
 mod android_signing_panel;

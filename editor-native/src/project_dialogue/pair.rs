@@ -420,6 +420,7 @@ impl Plan {
             .and_then(|_| fs::rename(tmp, dir.join(format!("{name}.json"))))
             .map_err(|_| OFF.to_owned())
     }
+    #[cfg(target_os = "android")]
     pub fn publish(&self, projects: &Path) -> Result<()> {
         // 消费本机刚提交的授权，不生成电脑可认领的 start.json。旧版仅能回读。
         self.offer.check(now())?;
