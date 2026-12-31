@@ -248,3 +248,7 @@ pub fn tune_prompt(item: &Item) -> Option<String> {
     }
     (text.len() + TUNE.len() + 3 <= 4096).then_some(text)
 }
+
+#[cfg(test)]
+#[path = "production_tests.rs"]
+mod production_tests;

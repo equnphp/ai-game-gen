@@ -1,0 +1,325 @@
+{
+  "version": 1,
+  "package": "com.aimeta.gamegen",
+  "scenarios": [
+    {
+      "id": "01",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/01-项目就是对话.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-1.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "02",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/02-第一句话建项目.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-2.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "03",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/03-执行中接着聊.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-3.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "04",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/04-追问与自由回答.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-4.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "05",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/05-手改回流与收起的追问.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-5.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "06",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/06-换枪方案预览与采用.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-6.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "07",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/07-采用后继续调敌人.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-7.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "08",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/08-断网后核对原任务.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-8.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "09",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/09-接着上一次继续改.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-9.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "10",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/10-本轮记住了什么.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-10.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "11",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/11-外发前先问我.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-11.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "12",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/12-收起交付物继续聊.png",
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-12.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "13",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/13至15-等待与手改保护.png",
+      "design_crop": [
+        0,
+        40,
+        860,
+        1688
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-13.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "14",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/13至15-等待与手改保护.png",
+      "design_crop": [
+        860,
+        40,
+        860,
+        1688
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-14.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "15",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/13至15-等待与手改保护.png",
+      "design_crop": [
+        1720,
+        40,
+        860,
+        1688
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-15.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "16",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/16至18-找回方案与项目记忆.png",
+      "design_crop": [
+        0,
+        40,
+        860,
+        1688
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-16.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "17",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/16至18-找回方案与项目记忆.png",
+      "design_crop": [
+        860,
+        40,
+        860,
+        1688
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-17.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "18",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/16至18-找回方案与项目记忆.png",
+      "design_crop": [
+        1720,
+        40,
+        860,
+        1688
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-18.rgba",
+        "width": 780,
+        "height": 1688
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "19",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/横屏-对话与工作区.png",
+      "design_crop": [
+        60,
+        80,
+        1688,
+        780
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-19.rgba",
+        "width": 1688,
+        "height": 780
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "20",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/横屏-对话与工作区.png",
+      "design_crop": [
+        60,
+        1000,
+        1688,
+        780
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-20.rgba",
+        "width": 1688,
+        "height": 780
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "21",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/横屏-对话与工作区.png",
+      "design_crop": [
+        60,
+        1920,
+        1688,
+        780
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-21.rgba",
+        "width": 1688,
+        "height": 780
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "22",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/横屏-对话与工作区.png",
+      "design_crop": [
+        60,
+        2840,
+        1688,
+        780
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-22.rgba",
+        "width": 1688,
+        "height": 780
+      },
+      "actions": [],
+      "threshold": 0
+    },
+    {
+      "id": "23",
+      "design": "design/android-project-dialogue-v1-draft.1/预览/横屏-对话与工作区.png",
+      "design_crop": [
+        60,
+        3760,
+        1688,
+        780
+      ],
+      "raw": {
+        "path": "editor-native/out/ui-capture/dialogue-23.rgba",
+        "width": 1688,
+        "height": 780
+      },
+      "actions": [],
+      "threshold": 0
+    }
+  ]
+}
