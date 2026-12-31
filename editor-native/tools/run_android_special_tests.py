@@ -114,10 +114,14 @@ def main() -> int:
         call(args.adb, args.serial, "pull", report_path, str(out / "motion-samples-report.log"))
         run("motion-editor", f"cd {remote} && TMPDIR={remote} LD_LIBRARY_PATH={remote} GG_MOTION_SAMPLES={report_path} ./gamegen-tests motion_snapshot --ignored --test-threads=1")
     if "dialogue" in groups:
-        run("dialogue-render", f"cd {remote} && TMPDIR={remote} LD_LIBRARY_PATH={remote} GG_UI_CAPTURE_DIR={remote}/ui-capture ./gamegen-tests --ignored --exact window::phone_dialogue::tests::render_dialogue --test-threads=1")
-        for number in range(1, 24):
-            name = f"dialogue-{number}.rgba"
-            call(args.adb, args.serial, "pull", f"{remote}/ui-capture/{name}", str(out / "ui-capture" / name))
+        try:
+            run("dialogue-render", f"cd {remote} && TMPDIR={remote} LD_LIBRARY_PATH={remote} GG_UI_CAPTURE_DIR={remote}/ui-capture ./gamegen-tests --ignored --exact window::phone_dialogue::tests::render_dialogue --test-threads=1")
+        finally:
+            # 即使像素断言失败也回传已生成的状态图，供逐页比较和修复定位。
+            (out / "ui-capture").mkdir(parents=True, exist_ok=True)
+            for number in range(1, 24):
+                name = f"dialogue-{number}.rgba"
+                call(args.adb, args.serial, "pull", f"{remote}/ui-capture/{name}", str(out / "ui-capture" / name))
     if "production" in groups:
         run("dialogue-production", f"cd {remote} && TMPDIR={remote} LD_LIBRARY_PATH={remote} ./gamegen-tests project_dialogue::production::production_tests --test-threads=1")
     if "audio" in groups:
@@ -125,8 +129,8 @@ def main() -> int:
     if "gpu" in groups:
         tests = [
             "viewport::draw::tests::device_smoke_draws_scene_into_offscreen_texture",
-            "viewport::draw::lighting_tests::device_lighting_changes_surface_and_releases_flash",
-            "viewport::draw::skin_tests::device_matches_cpu_on_cached_pose_and_fallback",
+            "viewport::draw::tests::device_lighting_changes_surface_and_releases_flash",
+            "viewport::draw::skin::tests::device_matches_cpu_on_cached_pose_and_fallback",
             "viewport::draw::actor_material_tests::device_actor_surfaces_use_light_direction_and_footprint",
             "viewport::fps::shooting_tests::device_burst_and_recovery",
             "viewport::fps::shooting_tests::device_human_gait",
@@ -144,8 +148,9 @@ def main() -> int:
                 "reason": "未提供真实 walk.bvh 与 axis.bvh；未用合成样本替代",
             })
         run("gpu", f"cd {remote} && TMPDIR={remote} LD_LIBRARY_PATH={remote} ./gamegen-tests --ignored --exact --test-threads=1 " + " ".join(tests))
-        core = file_hash(args.native_dir / "libggcore.so")
-        sqlite = file_hash(args.native_dir / "libgg_sqlite3.so")
+        # ABI 夹具合同要求 64 位十六进制；file_hash 带算法前缀，传入前去掉。
+        core = file_hash(args.native_dir / "libggcore.so").removeprefix("sha256:")
+        sqlite = file_hash(args.native_dir / "libgg_sqlite3.so").removeprefix("sha256:")
         run("actor-abi", f"cd {remote} && TMPDIR={remote} LD_LIBRARY_PATH={remote} GG_ACTOR_CORE_SHA256={core} GG_ACTOR_SQLITE_SHA256={sqlite} ./gamegen-tests --ignored --exact --test-threads=1 actor_adoption_tests::actor_v5_core_reopen")
     (out / "summary.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"特殊回归完成：{out}")

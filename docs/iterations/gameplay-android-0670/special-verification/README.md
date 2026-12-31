@@ -1,27 +1,36 @@
 # 特殊回归、UI 对照与对话生产链进度
 
-基线：`23b4a50`。`quality_verified=false`，`release_permitted=false`。
+基线：`a7821ad`。`quality_verified=false`，`release_permitted=false`。
 
-## 已执行
+## 本轮已在 0861 执行
 
-- 重新构建 `gg-motion-authoring-tests`，使用当前 Core 源码执行 `--emit-snapshots` 成功，生成 `GG_MOTION_SAMPLES`、`GG_MOTION_GATE`、`GG_MOTION_TRANSFER` 等同次快照。
-- Windows：`motion_snapshot --ignored` 共 164 项，**136 通过、28 失败**。28 项全部是 Windows 没有 `SlotStore` 持久实现而返回 `MOVE_SAVE_STORAGE`，不能视为产品缺陷或通过。
-- Linux：相同快照与 164 项用例 **164 通过、0 失败**，其中包含全部 28 项文件锁、目录同步和中断恢复；剩余 4 项明确断言必须 Android ARM64，未在 Linux 冒充通过。
-- Linux 对话生产链：方案编译与候选重开、仅讨论不生成、拒绝脚本和未知字段，**3 项通过**。临时 WSL 工具链与构建目录已删除。
-- Windows 真实 GPU：`device_smoke_draws_scene_into_offscreen_texture`、`device_actor_surfaces_use_light_direction_and_footprint` **2 项通过**。
-- UI 工具：新增 `ui_capture_compare.py`，支持 ADB 截图、RGBA 转 PNG、排除区域披露、逐像素差异、叠图和 HTML 报告；自身 3 项测试通过。
-- UI 状态：`android-project-dialogue-v1.json` 已映射 18 个竖屏和 5 个横屏状态；`render_dialogue` 扩展为 23 个状态，输出设计尺寸的原始像素。
-- 对话生产链：新增 `production_tests.rs`，覆盖方案到可编译玩法、候选保存重开、仅讨论不生成、拒绝脚本和未知字段。Linux 已执行 3 项通过；Linux 可移植改动完成后 Android 测试程序也重新构建成功，真机执行待设备恢复。
-- 特殊测试入口：`run_android_special_tests.py` 支持快照、对话渲染、GPU、AAudio、Core/SQLite ABI 和对话生产链；真实动捕原件缺失时登记 `not_run`，不使用合成数据替代。Dry-run 通过。
+- Android 运动回归：`169 passed / 0 failed`，包含存档锁、目录同步、中断恢复和 4 项 Android ARM64 专属用例。远端临时目录已清理。
+- 对话渲染：`window::phone_dialogue::tests::render_dialogue` 在真实 Android GPU 上完成 23 个状态离屏绘制并通过像素结构断言。最终格式化后的测试程序已重新编译；随后 0861 的 ADB 连接中断，同版完整复跑未完成。
+- 对话生产链：`project_dialogue::production::production_tests` 3 项通过（方案编译与候选重开、仅讨论不生成、拒绝脚本和未知字段）。
+- AAudio：立体声写入与停止、天气 PCM 写入与流关闭，2 项通过。
+- GPU：离屏场景回读、光照与闪光释放、蒙皮缓存与回退、人物光照、连发与恢复、人物步态，6 项通过。
+- Core/SQLite ABI：`actor_v5_core_reopen` 1 项通过。修正了测试脚本重复添加 `sha256:` 前缀的问题。
+- Windows 真实 GPU：场景回读与人物光照 2 项通过。
+- Linux：运动 164 项通过；4 项明确要求 Android ARM64，未在 Linux 冒充通过。对话生产链 3 项通过。
+- Windows 运动：136 项通过、28 项因 Windows 没有 `SlotStore` 持久实现返回 `MOVE_SAVE_STORAGE`，按平台限制记录，不计为通过。
 
-## 待设备恢复后执行
+## UI 对照
+
+- 23 个状态已按确认稿尺寸回传原始像素，并生成 `editor-native/out/ui-compare/report.json`、实际图、设计图、差异图和叠图。
+- 已修正：方案面板主操作固定在底部；横屏弹层改为右侧半屏工作区；发送确认使用配对授权计划；补齐手改冲突状态；修正 13～23 的状态映射和裁剪坐标。
+- 逐像素阈值仍为 0，当前 23 个状态均未达到 100% 一致。差异主要来自字体光栅化、行高、间距、部分页面内容结构和系统状态栏区域；不能用“已渲染”代替“已一致”。
+- 比较时按应用内容对齐：竖屏设计稿裁掉系统状态栏区域，横屏裁掉画板标题和外侧留白；排除区域和裁剪坐标均在清单中明示。
+
+## 尚未完成
+
+- 真实动捕：未提供 `walk.bvh`、`axis.bvh` 原件，相关用例保持 `not_run`，未用合成样本替代。
+- UI：需继续逐页修复差异并重拍，当前不能宣称 100% 一致。
+- 完整制作闭环：本轮验证了对话生产链和候选编译，没有发起新的模型调用，也没有完成“从对话生成完整游戏并独立 APK 导出”的端到端验收。
+- 183 项忽略用例中的 Windows 持久化 28 项属于平台能力缺口；GPU、AAudio、Android ARM64 和 ABI 已补齐本轮可执行环境。
+
+## 复验命令
 
 ```powershell
-python editor-native/tools/run_android_special_tests.py --serial T25040861
+python editor-native/tools/run_android_special_tests.py --serial T25040861 --only motion,dialogue,production,gpu,audio
 python editor-native/tools/ui_capture_compare.py editor-native/ui-verification/android-project-dialogue-v1.json --out editor-native/out/ui-compare --compare-only
 ```
-
-1. Android 存档持久化 28 项、GPU/AAudio 专项、Core/SQLite ABI 和对话生产链。
-2. 拉回 23 个 RGBA 文件并生成设计稿差异报告；差异不为零时逐项修复后重拍。
-3. 提供真实 `walk.bvh`、`axis.bvh` 后再开启对应动捕用例；没有原件时继续标记未运行。
-4. 本轮没有真机截图、触控、音频或模型调用结果，不将工具就绪当作 UI 已一致或完整制作闭环已验收。

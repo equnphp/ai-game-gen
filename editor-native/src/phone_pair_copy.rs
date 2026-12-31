@@ -1,5 +1,5 @@
 // 手机端发送确认与状态文案 76 条，列序：英/简中/繁中/日/韩/西/法。
-pub(super) const PAIR: [[&str; 7]; 76] = [
+pub(super) const PAIR: [[&str; 7]; 84] = [
     ["Confirm before sending", "发送前请确认", "發送前請確認", "送信前に確認します", "전송 전 확인", "Confirma antes de enviar", "Confirmez avant l'envoi"],
     ["Send via OpenCode on this device", "通过本机 OpenCode 发送", "透過本機 OpenCode 傳送", "この端末の OpenCode から送信", "이 기기의 OpenCode로 전송", "Enviar mediante OpenCode en este dispositivo", "Envoyer via OpenCode sur cet appareil"],
     ["Use only this authorization", "只用本次授权", "只用本次授權", "今回の許諾のみ使用", "이번 권한만 사용", "Usar solo esta autorización", "Utiliser uniquement cette autorisation"],
@@ -76,4 +76,12 @@ pub(super) const PAIR: [[&str; 7]; 76] = [
     ["Remove earlier inputs","移除较早的首句和回答","移除較早的首句和回答","以前の入力を除外","이전 입력 제외","Quitar entradas anteriores","Retirer les messages précédents"],
     ["Recent chat and selected inputs","最近对话和较早的输入","最近對話和較早的輸入","最近の会話と以前の入力","최근 대화 및 이전 입력","Chat reciente y entradas anteriores","Discussion récente et anciens messages"],
     ["Earlier inputs from the last 30 exchanges","最近 30 轮中较早的首句和回答","最近 30 輪中較早的首句和回答","直近30回の以前の入力","최근 30회 대화 중 이전 입력","Entradas de los últimos 30 turnos","Messages des 30 derniers échanges"],
+    ["Adopt selected changes", "采用所选修改", "採用所選修改", "選択した変更を採用", "선택한 변경 채택", "Adoptar los cambios seleccionados", "Adopter les modifications sélectionnées"],
+    ["Review manual changes", "核对手工修改", "核對手動修改", "手動変更を確認", "수동 수정 확인", "Revisar cambios manuales", "Vérifier les modifications manuelles"],
+    ["Original value", "原值", "原值", "元の値", "원래 값", "Valor original", "Valeur d'origine"],
+    ["Manual edit", "手调", "手調", "手動調整", "수동 조정", "Ajuste manual", "Réglage manuel"],
+    ["Original proposal", "原方案", "原方案", "元の案", "원래 제안", "Propuesta original", "Proposition d'origine"],
+    ["The three versions are for review only; nothing has been merged.", "三个版本的差异仅供核对，尚未合并。", "三個版本的差異僅供核對，尚未合併。", "3つの版は確認用で、まだ統合されていません。", "세 버전은 확인용이며 아직 병합되지 않았습니다.", "Las tres versiones son solo para revisar; no se ha fusionado nada.", "Les trois versions sont à vérifier ; rien n'a été fusionné."],
+    ["Cancel", "取消", "取消", "キャンセル", "취소", "Cancelar", "Annuler"],
+    ["Review differences against the new version", "按新版重新查看差异", "按新版重新查看差異", "新版で差分を再確認", "새 버전으로 차이 확인", "Revisar diferencias con la nueva versión", "Vérifier les différences avec la nouvelle version"],
 ];

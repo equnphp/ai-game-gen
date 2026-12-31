@@ -244,7 +244,8 @@ impl Editor {
                 } else if self.view.read_only {
                     c.t("pProtected").into()
                 } else {
-                    self.play_versions().unwrap_or_else(|| format!("{} v{}", t(c, 6), self.view.head))
+                    self.play_versions()
+                        .unwrap_or_else(|| format!("{} v{}", t(c, 6), self.view.head))
                 };
                 text(
                     ui,
@@ -320,7 +321,9 @@ impl Editor {
                                 if !shown_latest {
                                     for ChatMessage { speaker, text: msg } in &self.chat_messages {
                                         match speaker {
-                                            Speaker::User => bubble(ui, playroom::chat_request(msg)),
+                                            Speaker::User => {
+                                                bubble(ui, playroom::chat_request(msg))
+                                            }
                                             Speaker::Assistant => {
                                                 if assistant(ui, c, msg, true) {
                                                     self.phone.sheet = Sheet::Detail;
@@ -558,12 +561,14 @@ impl Editor {
         let id =
             egui::Id::unique("phone-dialogue-sheet").with((sheet as u8, space.width() >= 640.));
         let consent = matches!(sheet, Sheet::Privacy | Sheet::Confirm);
-        let anchor = if space.width() >= 640. && consent {
+        let wide = space.width() >= 640.;
+        // 横屏统一使用右侧工作区，主对话和输入仍留在左栏。
+        let anchor = if wide {
             Align2::RIGHT_BOTTOM
         } else {
             Align2::CENTER_BOTTOM
         };
-        let panel_width = if space.width() >= 640. && consent {
+        let panel_width = if wide {
             (space.width() * 0.5).min(476.)
         } else {
             space.width().min(476.)
@@ -594,7 +599,7 @@ impl Editor {
             } else {
                 frame
             })
-            .backdrop_color(if sheet == Sheet::Answer {
+            .backdrop_color(if wide {
                 Color32::TRANSPARENT
             } else {
                 Color32::from_rgba_unmultiplied(28, 65, 122, 76)
@@ -628,6 +633,7 @@ impl Editor {
                     Sheet::Question => t(c, 42),
                     Sheet::Answer => t(c, 42),
                     Sheet::Plan => pc(c, 19),
+                    Sheet::Conflict => pc(c, 77),
                     Sheet::Deliverables => t(c, 19),
                     Sheet::Detail => t(c, 49),
                     Sheet::History => flow(c, 31),
@@ -704,16 +710,21 @@ impl Editor {
                         ui.spacing_mut().item_spacing.y = if consent { 0. } else { 10. };
                         self.sheet_content(ui, sheet, has_project)
                     });
+                if sheet == Sheet::Plan {
+                    self.plan_actions(u);
+                }
+                if sheet == Sheet::Conflict {
+                    self.conflict_actions(u);
+                }
                 if sheet == Sheet::Confirm {
                     self.consent_actions(u);
                 }
             });
         if response.should_close() {
-            let deferred = self
-                .phone
-                .pending_text
-                .as_deref()
-                .is_some_and(|v| !crate::gameplay::resident_chat::requested(v) && crate::project_dialogue::production::requested(v));
+            let deferred = self.phone.pending_text.as_deref().is_some_and(|v| {
+                !crate::gameplay::resident_chat::requested(v)
+                    && crate::project_dialogue::production::requested(v)
+            });
             self.phone.dismiss_sheet();
             if deferred && let Some(id) = self.active_pair_id() {
                 self.phone.edited(id, &ctx);
@@ -1074,6 +1085,7 @@ impl Editor {
                 }
             }
             Sheet::History => self.phone_history(ui),
+            Sheet::Conflict => self.conflict_body(ui),
             Sheet::Answer => self.answer_or_plan(ui, true),
             Sheet::Plan => self.answer_or_plan(ui, false),
             Sheet::None => {}
@@ -1087,7 +1099,7 @@ pub(super) fn button_row(ui: &mut Ui, id: &str, s: &str, primary: bool, enabled:
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
     button(ui, r, id, s, primary, enabled)
 }
-fn text_row(ui: &mut Ui, s: &str, sz: f32, strong: bool) {
+pub(super) fn text_row(ui: &mut Ui, s: &str, sz: f32, strong: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
     text(ui, r, s, sz, strong, INK);
 }

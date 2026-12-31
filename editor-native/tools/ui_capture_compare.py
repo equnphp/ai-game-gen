@@ -153,15 +153,25 @@ def rect_mask(size: tuple[int, int], regions: list[dict[str, Any]]) -> Image.Ima
     return mask
 
 
+def crop_box(value: list[int], size: tuple[int, int], scenario: str) -> tuple[int, int, int, int]:
+    """统一按 x、y、宽、高读取，避免把宽高误当成 PIL 的右下角坐标。"""
+    if len(value) != 4:
+        raise ValueError(f"{scenario}: 裁剪必须是 [x, y, 宽, 高]")
+    x, y, width, height = value
+    if width <= 0 or height <= 0 or x < 0 or y < 0 or x + width > size[0] or y + height > size[1]:
+        raise ValueError(f"{scenario}: 裁剪越界 {value}，图像 {size}")
+    return x, y, x + width, y + height
+
+
 def compare(design_path: Path, actual_path: Path, output: Path, scenario: dict[str, Any]) -> dict[str, Any]:
     output.mkdir(parents=True, exist_ok=True)
     design = Image.open(design_path).convert("RGB")
     actual = Image.open(actual_path).convert("RGB")
     original_size = actual.size
     if scenario.get("design_crop"):
-        design = design.crop(tuple(scenario["design_crop"]))
+        design = design.crop(crop_box(scenario["design_crop"], design.size, scenario["id"]))
     if scenario.get("actual_crop"):
-        actual = actual.crop(tuple(scenario["actual_crop"]))
+        actual = actual.crop(crop_box(scenario["actual_crop"], actual.size, scenario["id"]))
     if actual.size != design.size:
         actual = actual.resize(design.size, Image.Resampling.LANCZOS)
     regions = scenario.get("ignore", [])

@@ -1,5 +1,5 @@
 //! 每次授权只绑定一个已提交的版本。任何重开、关闭和刷新都不能产生第二次调用。
-use super::timeline::{bubble, button_row, paragraph};
+use super::timeline::{bubble, button_row, paragraph, text_row};
 use super::*;
 use crate::project_dialogue::{
     Item,
@@ -7,6 +7,14 @@ use crate::project_dialogue::{
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Conflict {
+    pub object: String,
+    pub base: String,
+    pub manual: String,
+    pub proposal: String,
+}
 
 #[derive(Default)]
 pub(super) struct UiState {
@@ -23,6 +31,7 @@ pub(super) struct UiState {
     pub review: Option<Uuid>,
     pub progress: Option<pair::Progress>,
     pub stop: Option<(Uuid, bool)>,
+    pub conflict: Option<Conflict>,
 }
 fn why(code: &str) -> usize {
     match code {
@@ -54,19 +63,34 @@ impl Editor {
         })
     }
     // 同一入口按已保存的规则代次选择任务。旧双点与训练档没有隐式迁移。
-    pub(super) fn can_tune(&self)->bool {
-        self.view.head!="0" && self.view.documents.iter().filter(|d|d["kind"]=="scene3d.fps_rules").count()==1
-        && self.view.documents.iter().any(|d| d["kind"]=="scene3d.fps_rules" && matches!(d["schemaVersion"].as_u64(),Some(2|4|5)))
+    pub(super) fn can_tune(&self) -> bool {
+        self.view.head != "0"
+            && self
+                .view
+                .documents
+                .iter()
+                .filter(|d| d["kind"] == "scene3d.fps_rules")
+                .count()
+                == 1
+            && self.view.documents.iter().any(|d| {
+                d["kind"] == "scene3d.fps_rules"
+                    && matches!(d["schemaVersion"].as_u64(), Some(2 | 4 | 5))
+            })
     }
-    pub(super) fn playable_scope(&self,text:&str)->bool{
+    pub(super) fn playable_scope(&self, text: &str) -> bool {
         if crate::gameplay::resident_chat::requested(text) {
-            return self.view.range_context.is_some() && self.view.branch_id.is_some()
+            return self.view.range_context.is_some()
+                && self.view.branch_id.is_some()
                 && self.resident_scope(text);
         }
         if crate::gameplay::blueprint::requested(text) {
             return self.view.range_context.is_some() && self.view.branch_id.is_some();
         }
-        if crate::project_dialogue::production::tuning(text){self.can_tune()}else{self.view.head=="0"}
+        if crate::project_dialogue::production::tuning(text) {
+            self.can_tune()
+        } else {
+            self.view.head == "0"
+        }
     }
     pub(super) fn prepare_playable(&mut self, id: Uuid, text: String) {
         if self.active_pair_id() != Some(id) || self.view.read_only || !self.playable_scope(&text) {
@@ -346,13 +370,19 @@ impl Editor {
             }
             return;
         }
-        if !item.shell && !self.view.read_only && self.view.range_context.is_some()
-            && self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none()
-            && self.phone.input.is_empty() && !self.can_tune()
-            && !(self.view.head=="0" && self.view.documents.iter().any(|d| d["kind"]=="scene3d")
+        if !item.shell
+            && !self.view.read_only
+            && self.view.range_context.is_some()
+            && self.opencode_pending.is_none()
+            && self.opencode_unconfirmed.is_none()
+            && self.phone.input.is_empty()
+            && !self.can_tune()
+            && !(self.view.head == "0"
+                && self.view.documents.iter().any(|d| d["kind"] == "scene3d")
                 && crate::project_dialogue::production::prompt(item).is_some())
             && let Some(text) = crate::project_dialogue::production::game_prompt(item)
-            && button_row(ui,"create-play",rt(c,5),true,idle && !self.busy) {
+            && button_row(ui, "create-play", rt(c, 5), true, idle && !self.busy)
+        {
             self.prepare_playable(id, text);
             return;
         }
@@ -362,12 +392,37 @@ impl Editor {
             && !self.view.read_only
             && self.view.range_context.is_some()
             && self.view.documents.iter().any(|d| d["kind"] == "scene3d")
-            && self.range_candidate.as_ref().is_none_or(|c|c.present(&self.view))
+            && self
+                .range_candidate
+                .as_ref()
+                .is_none_or(|c| c.present(&self.view))
             && self.opencode_pending.is_none()
             && self.opencode_unconfirmed.is_none()
-            && let Some(text) = (if self.can_tune(){crate::project_dialogue::production::tune_prompt(item)}else{crate::project_dialogue::production::prompt(item)})
+            && let Some(text) = (if self.can_tune() {
+                crate::project_dialogue::production::tune_prompt(item)
+            } else {
+                crate::project_dialogue::production::prompt(item)
+            })
             && self.phone.input.is_empty()
-            && button_row(ui, "make-playable", if self.can_tune(){["Update combat from chat","根据对话调整战斗","根據對話調整戰鬥","会話から戦闘を調整","대화로 전투 조정","Ajustar combate","Ajuster le combat"][c.locale()]}else{rt(c, 5)}, true, idle && !self.busy)
+            && button_row(
+                ui,
+                "make-playable",
+                if self.can_tune() {
+                    [
+                        "Update combat from chat",
+                        "根据对话调整战斗",
+                        "根據對話調整戰鬥",
+                        "会話から戦闘を調整",
+                        "대화로 전투 조정",
+                        "Ajustar combate",
+                        "Ajuster le combat",
+                    ][c.locale()]
+                } else {
+                    rt(c, 5)
+                },
+                true,
+                idle && !self.busy,
+            )
         {
             self.prepare_playable(id, text);
             return;
@@ -421,6 +476,141 @@ impl Editor {
             _ => {}
         }
     }
+    pub(super) fn conflict_body(&mut self, ui: &mut Ui) {
+        let c = self.map_copy;
+        paragraph(ui, pc(c, 44), 14., AMBER);
+        let Some(conflict) = self.phone.pair.conflict.clone() else {
+            return;
+        };
+        text_row(ui, &conflict.object, 15., true);
+        for (label, value) in [
+            (pc(c, 78), &conflict.base),
+            (pc(c, 79), &conflict.manual),
+            (pc(c, 80), &conflict.proposal),
+        ] {
+            paragraph(ui, label, 13., MUTED);
+            paragraph(ui, value, 14., INK);
+            ui.separator();
+        }
+        paragraph(ui, pc(c, 81), 13., MUTED);
+    }
+    pub(super) fn conflict_actions(&mut self, ui: &mut Ui) {
+        let c = self.map_copy;
+        let w = ui.available_width();
+        let (actions, _) = ui.allocate_exact_size(vec2(w, 62.), Sense::hover());
+        let left = rect(
+            actions.left(),
+            actions.top() + 8.,
+            (w * 136. / 390.).max(108.),
+            44.,
+        );
+        let right = rect(
+            left.right() + 10.,
+            left.top(),
+            actions.right() - left.right() - 10.,
+            44.,
+        );
+        if button(ui, left, "conflict-cancel", pc(c, 82), false, true) {
+            ui.close();
+        }
+        if button(ui, right, "conflict-review", pc(c, 83), true, true) {
+            self.phone.sheet = Sheet::Plan;
+        }
+    }
+    pub(super) fn plan_actions(&mut self, ui: &mut Ui) {
+        let Some(id) = self.active_pair_id() else {
+            return;
+        };
+        let c = self.map_copy;
+        let w = ui.available_width();
+        let (actions, _) = ui.allocate_exact_size(vec2(w, 62.), Sense::hover());
+        if let Some(candidate) = self
+            .range_candidate
+            .clone()
+            .filter(|candidate| candidate.current(&self.view))
+        {
+            let left = rect(
+                actions.left(),
+                actions.top() + 8.,
+                (w * 123. / 390.).max(108.),
+                44.,
+            );
+            let right = rect(
+                left.right() + 10.,
+                left.top(),
+                actions.right() - left.right() - 10.,
+                44.,
+            );
+            if button(ui, left, "delivery-trial", pc(c, 53), false, true) {
+                self.open_shot_flow(ui);
+                ui.close();
+            }
+            if button(ui, right, "delivery-adopt", pc(c, 76), true, true) {
+                // 先走现有候选审阅，确认依赖和基点后再允许一次采用。
+                self.reviewing_range = true;
+                self.send(Action::InspectRange(candidate));
+                ui.close();
+            }
+            return;
+        }
+        let selected = self.phone.pair.review;
+        let Some(item) = self
+            .pair_item(id)
+            .filter(|i| i.shell && (selected.is_none() || selected == i.pair.last_id))
+        else {
+            return;
+        };
+        let origin = item.pair.last_id;
+        let reserved = item.pair.intent.is_some();
+        let ready = item.pair.pending.is_none()
+            && self.phone.edited.is_none()
+            && self.phone.storage.as_ref().is_some_and(Client::idle);
+        if reserved {
+            paragraph(ui, pc(c, 63), 14., AMBER);
+        } else if let Some(origin) = origin {
+            paragraph(ui, pc(c, 62), 13., MUTED);
+            ui.horizontal(|u| {
+                for mode in AuthoringMode::ALL {
+                    let enabled = self.phone_can_create(mode);
+                    let label = ["2D", "2.5D", "3D"][mode.index()];
+                    if u.add_enabled(
+                        enabled,
+                        egui::Button::new(label)
+                            .min_size(vec2(72., 44.))
+                            .selected(mode == self.phone.mode),
+                    )
+                    .clicked()
+                    {
+                        self.phone.mode = mode;
+                    }
+                }
+            });
+            if button_row(
+                ui,
+                "create-confirmed-plan",
+                pc(c, 61),
+                true,
+                ready && self.phone_can_create(self.phone.mode),
+            ) {
+                self.phone.queue(
+                    id,
+                    Change::Reserve(pair::Intent {
+                        origin,
+                        request: Uuid::new_v4(),
+                        settings: Uuid::new_v4(),
+                        scene: Uuid::new_v4(),
+                        mode: self.phone.mode.key().into(),
+                    }),
+                );
+                ui.ctx().request_repaint();
+            }
+        } else {
+            paragraph(ui, pc(c, 31), 13., MUTED);
+        }
+        if button_row(ui, "continue-discussion", pc(c, 12), false, true) {
+            ui.close();
+        }
+    }
     pub(super) fn answer_or_plan(&mut self, ui: &mut Ui, answer: bool) {
         let Some(id) = self.active_pair_id() else {
             return;
@@ -455,61 +645,7 @@ impl Editor {
                         paragraph(ui, row["summary"].as_str().unwrap_or_default(), 14., MUTED);
                     });
             }
-            if let Some(item) = self
-                .pair_item(id)
-                .filter(|i| i.shell && (selected.is_none() || selected == i.pair.last_id))
-            {
-                let origin = item.pair.last_id;
-                let reserved = item.pair.intent.is_some();
-                let ready = item.pair.pending.is_none()
-                    && self.phone.edited.is_none()
-                    && self.phone.storage.as_ref().is_some_and(Client::idle);
-                if reserved {
-                    paragraph(ui, pc(c, 63), 14., AMBER);
-                } else if let Some(origin) = origin {
-                    paragraph(ui, pc(c, 62), 13., MUTED);
-                    ui.horizontal(|u| {
-                        for mode in AuthoringMode::ALL {
-                            let enabled = self.phone_can_create(mode);
-                            let label = ["2D", "2.5D", "3D"][mode.index()];
-                            if u.add_enabled(
-                                enabled,
-                                egui::Button::new(label)
-                                    .min_size(vec2(72., 44.))
-                                    .selected(mode == self.phone.mode),
-                            )
-                            .clicked()
-                            {
-                                self.phone.mode = mode;
-                            }
-                        }
-                    });
-                    if button_row(
-                        ui,
-                        "create-confirmed-plan",
-                        pc(c, 61),
-                        true,
-                        ready && self.phone_can_create(self.phone.mode),
-                    ) {
-                        self.phone.queue(
-                            id,
-                            Change::Reserve(pair::Intent {
-                                origin,
-                                request: Uuid::new_v4(),
-                                settings: Uuid::new_v4(),
-                                scene: Uuid::new_v4(),
-                                mode: self.phone.mode.key().into(),
-                            }),
-                        );
-                        ui.ctx().request_repaint();
-                    }
-                }
-            } else {
-                paragraph(ui, pc(c, 31), 13., MUTED);
-            }
-            if button_row(ui, "continue-discussion", pc(c, 12), false, true) {
-                ui.close();
-            }
+            // 方案正文在滚动区内，主操作固定在面板底部，避免小屏被内容推出可见区。
             return;
         }
         let Some(questions) = body["questions"].as_array() else {

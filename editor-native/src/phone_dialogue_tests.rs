@@ -28,7 +28,8 @@ fn pending_plan(project: Uuid, conversation: Uuid) -> crate::project_dialogue::p
         "request": Uuid::new_v4(), "call": Uuid::new_v4(), "previous": null,
         "first": true, "answering": false, "included": true, "earlier": false,
         "wire": {}, "basis": {}, "plan": {}, "grant": Uuid::new_v4()
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -116,6 +117,7 @@ fn render_dialogue() {
         .insert("1".into(), "把第二关的入口挪到左侧".into());
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = egui_wgpu::Renderer::new(&device, format, Default::default());
+    let mut failures = Vec::new();
     for number in 1..=23 {
         let (width, height) = if matches!(number, 19..=23) {
             (1688, 780)
@@ -139,26 +141,25 @@ fn render_dialogue() {
         });
         let view = surface.create_view(&Default::default());
         app.phone.composing = (2..=18).contains(&number);
-        app.phone.creating = number == 3;
-        app.phone.creating_local = matches!(number, 2 | 3);
+        app.phone.creating = number == 2;
+        app.phone.creating_local = number == 2;
         app.view.name = "砂城暗影".into();
         app.view.head = "4".into();
         app.chat_messages.clear();
         app.phone.first =
             "做一个横屏 3D FPS《砂城暗影》，先有一个能玩的训练关，敌人会巡逻和追击。".into();
         app.phone.sheet = match number {
-            4 | 19 => Sheet::Question,
-            5 | 14 | 21 => Sheet::Answer,
-            6 | 16 | 20 => Sheet::Plan,
+            4 | 13 | 19 => Sheet::Answer,
+            6 | 9 | 16 | 20 => Sheet::Plan,
             8 | 15 => Sheet::Detail,
             10 | 12 | 18 => Sheet::Deliverables,
-            11 | 23 => Sheet::Privacy,
-            13 => Sheet::Confirm,
+            11 | 23 => Sheet::Confirm,
+            14 | 21 => Sheet::Conflict,
             17 | 22 => Sheet::History,
             _ => Sheet::None,
         };
-        app.phone.pending_text = matches!(number, 5 | 11 | 13 | 23)
-            .then(|| app.phone.first.clone());
+        app.phone.pending_text =
+            matches!(number, 5 | 11 | 13 | 23).then(|| app.phone.first.clone());
         if number >= 6 {
             use crate::chat_panel::{ChatMessage, Speaker};
             app.chat_messages = vec![
@@ -174,19 +175,28 @@ fn render_dialogue() {
                 },
             ];
         }
-        if number >= 5 {
+        if number >= 4 {
             use crate::project_dialogue::{Item, Record, pair};
             use serde_json::json;
             let project = Uuid::new_v4();
             let conversation = Uuid::new_v4();
             let request = Uuid::new_v4();
-            let q = if matches!(number, 4 | 5 | 9 | 10 | 14 | 15 | 19) {
+            let q = if matches!(number, 4 | 5 | 10 | 13 | 14 | 15 | 19) {
                 json!({"schema":"gg-project-dialogue-reply/1","kind":"clarification",
                 "text":"训练关的基本设置已经定好。敌人什么时候开始追击，需要你来定。",
                 "questions":[{"key":"q","prompt":"敌人发现玩家后，该怎么行动？","reason":"确认警戒行为",
                     "impact":"影响追击时机","required":true,"allowFree":true,
                     "choices":[{"key":"a","label":"立即追击"},{"key":"b","label":"先警戒，再追击"}],
                     "suggestedChoice":"b","blockedStages":[]} ]})
+            } else if matches!(number, 6 | 20) {
+                json!({"schema":"gg-project-dialogue-reply/1","kind":"plan",
+                "text":"替换当前武器，用项目里的步枪。保留伤害、后坐力和开火操作。",
+                "stages":[{"key":"weapon","title":"替换当前武器","summary":"手枪换为步枪，使用项目资源库中的配套资源。","dependsOn":[]},
+                    {"key":"reload","title":"附加换弹动作","summary":"缺少动作片段，保留原动作，仍可换枪。","dependsOn":["weapon"]}]})
+            } else if number == 9 {
+                json!({"schema":"gg-project-dialogue-reply/1","kind":"plan",
+                "text":"调查速度从 3.0 调整为 2.5 米/秒，只改第 2 个敌人。",
+                "stages":[{"key":"speed","title":"调查速度","summary":"只改调查速度，巡逻和追击速度不变。","dependsOn":[]}]})
             } else {
                 json!({"schema":"gg-project-dialogue-reply/1","kind":"plan",
                 "text":"保留手调巡逻路线，敌人先警戒再追击，换枪后继续核对原任务。",
@@ -233,14 +243,60 @@ fn render_dialogue() {
                 pair,
             }));
             app.phone.select_local(project);
+            app.phone.composing = (2..=18).contains(&number);
+            app.phone.sheet = match number {
+                4 | 13 | 19 => Sheet::Answer,
+                6 | 9 | 16 | 20 => Sheet::Plan,
+                8 | 15 => Sheet::Detail,
+                10 | 12 | 18 => Sheet::Deliverables,
+                11 | 23 => Sheet::Confirm,
+                14 | 21 => Sheet::Conflict,
+                17 | 22 => Sheet::History,
+                _ => Sheet::None,
+            };
             app.phone.pair.answers = vec!["先举枪警告，继续开火才追击。".into()];
             app.phone.pair.answer_id = Some(request);
             app.phone.pair.dirty = matches!(number, 5 | 14 | 21);
             app.phone.pair.details = matches!(number, 17 | 22);
-            app.phone.pair.error = if matches!(number, 8 | 22) { Some(43) } else { None };
+            app.phone.pair.error = if matches!(number, 8 | 22) {
+                Some(43)
+            } else {
+                None
+            };
+            app.phone.pair.conflict = matches!(number, 14 | 21).then(|| super::pair_ui::Conflict {
+                object: "训练关 / 第 2 个敌人".into(),
+                base: "巡逻点 1 → 2 → 3".into(),
+                manual: "巡逻点 1 → 3 → 2".into(),
+                proposal: "巡逻点 1 → 2 → 4".into(),
+            });
             app.phone.local_project = Some(project);
-            if number == 9 {
-                app.phone.sheet = Sheet::Answer;
+            if matches!(number, 6 | 9 | 20) {
+                // 方案面板使用已生成的本机候选，主操作固定在底部；不连接模型或工程。
+                app.view.project_id = Some(project.to_string());
+                app.view.directory = format!("{project}.ggproject");
+                app.view.branch_id = Some("main".into());
+                app.view.head = "2".into();
+                app.view.range_context = Some(("snap".into(), "manifest".into()));
+                app.view.documents = vec![
+                    json!({"id":"scene","kind":"scene3d"}),
+                    json!({"id":"rules","kind":"scene3d.fps_rules","schemaVersion":2}),
+                ];
+                app.range_candidate = Some(crate::range_adoption::Candidate {
+                    start: Uuid::new_v4(),
+                    base: "2".into(),
+                    branch: "main".into(),
+                    snapshot: "snap".into(),
+                    data: json!({"format":"local-fps-flow/1","rules":{
+                        "yawCdeg":0,"sceneDocumentId":"scene","targetObjectIds":["target"],
+                        "combat":{"weapon":"mp5","recoil":"standard"},
+                        "objective":{"fuseSeconds":30,"roundsToWin":2,"plan":"split"}}}),
+                });
+            }
+            if number == 11 {
+                // 首次外发前已有配对授权计划，允许本次发送才应可用。
+                app.view.project_id = Some(project.to_string());
+                app.phone.pair.target = Some((project, false));
+                app.phone.pair.grant = Some(pending_plan(project, conversation));
             }
         }
         for frame in 0..4 {
@@ -253,12 +309,12 @@ fn render_dialogue() {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .native_pixels_per_point = Some(2.);
-            let out = ctx.run_pass(raw, |ctx| {
+            let mut out = ctx.run_pass(raw, |ctx| {
                 ctx.root_ui(|ui| {
-                    if number >= 5 {
-                        app.phone_local(ui)
-                    } else if number < 5 {
+                    if number == 1 {
                         app.phone_projects(ui)
+                    } else if number >= 5 {
+                        app.phone_local(ui)
                     } else {
                         app.phone_conversation(ui)
                     }
@@ -269,6 +325,8 @@ fn render_dialogue() {
                     renderer.update_texture(&device, &queue, *id, change);
                 }
             }
+            // 像素已提交给 GPU；清掉本轮纹理增量，避免测试结束把未应用资源当成渲染泄漏。
+            out.textures_delta.clear();
             if frame != 3 {
                 continue;
             }
@@ -324,37 +382,39 @@ fn render_dialogue() {
                 .chunks_exact(stride as usize)
                 .flat_map(|s| s[..width as usize * 4].iter().copied())
                 .collect();
-            // 隐私说明只有正文与白色底板，按页面核验，不能要求所有底板都有主操作。
-            let count = |rgba8: [u8; 4]| rgba.chunks_exact(4).filter(|s| *s == rgba8).count();
-            assert!(
-                count(WHITE.to_array()) > 5000 && count(INK.to_array()) > 10,
-                "page {number}"
-            );
-            if matches!(number, 1..=3 | 6 | 7 | 11 | 20) {
-                assert!(count(BLUE.to_array()) > 200, "blue action {number}");
-            }
-            if matches!(number, 3..=5 | 8 | 11 | 13 | 15 | 19 | 23) {
-                assert!(count(BG.to_array()) < 2000, "no modal mask {number}");
-            }
-            if number == 5 {
-                // 无配对的确认页必须显示禁用色或正常操作区，不能被上一个弹层裁掉。
-                assert!(
-                    rgba.chunks_exact(4)
-                        .skip((height as usize - 145) * width as usize)
-                        .any(|p| p == OFF.to_array()),
-                    "confirmation footer"
-                );
-            }
             if let Some(path) = std::env::var_os("GG_UI_CAPTURE_DIR") {
                 std::fs::create_dir_all(&path).unwrap();
                 std::fs::write(
                     PathBuf::from(path).join(format!("dialogue-{number}.rgba")),
-                    rgba,
+                    &rgba,
                 )
                 .unwrap();
             }
+            // 先保存全部状态再汇总断言，单个页面缺件时仍能完成其余截图和定位。
+            let count = |rgba8: [u8; 4]| rgba.chunks_exact(4).filter(|s| *s == rgba8).count();
+            if count(WHITE.to_array()) <= 5000 || count(INK.to_array()) <= 10 {
+                failures.push(format!("page {number}"));
+            }
+            if matches!(number, 1..=3 | 6 | 7 | 9 | 11 | 13 | 14 | 19 | 20 | 21)
+                && count(BLUE.to_array()) <= 200
+            {
+                failures.push(format!("blue action {number}"));
+            }
+            if matches!(number, 4 | 8 | 11 | 13 | 14 | 15) && count(BG.to_array()) >= 2000 {
+                failures.push(format!("no modal mask {number}"));
+            }
+            if number == 5
+                && !rgba
+                    .chunks_exact(4)
+                    .skip((height as usize - 145) * width as usize)
+                    .any(|p| p == OFF.to_array())
+            {
+                // 无配对的确认页必须显示禁用色或正常操作区，不能被上一个弹层裁掉。
+                failures.push("confirmation footer".to_owned());
+            }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

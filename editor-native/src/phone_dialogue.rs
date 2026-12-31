@@ -37,14 +37,14 @@ mod sheet_copy;
 fn sheet_text(c: CopyBook, key: usize) -> &'static str {
     sheet_copy::SHEET[key][c.locale()]
 }
+#[path = "play_recovery.rs"]
+mod play_recovery;
+#[path = "playroom.rs"]
+pub(crate) mod playroom;
 #[path = "phone_projects.rs"]
 mod projects;
 #[path = "phone_timeline.rs"]
 mod timeline;
-#[path = "playroom.rs"]
-pub(crate) mod playroom;
-#[path = "play_recovery.rs"]
-mod play_recovery;
 
 pub(super) const INK: Color32 = Color32::from_rgb(23, 43, 77);
 const MUTED: Color32 = Color32::from_rgb(83, 105, 132);
@@ -73,6 +73,7 @@ enum Sheet {
     History,
     Answer,
     Plan,
+    Conflict,
 }
 
 #[derive(Default)]
@@ -111,7 +112,9 @@ impl Phone {
         if self.sheet == Sheet::Confirm
             && let Some(msg) = self.pending_text.take()
         {
-            if !crate::gameplay::resident_chat::requested(&msg) { self.input = msg; }
+            if !crate::gameplay::resident_chat::requested(&msg) {
+                self.input = msg;
+            }
         }
         self.pair.target = None;
         self.pair.grant = None;
@@ -120,7 +123,9 @@ impl Phone {
         self.expanded = false;
     }
     pub(super) fn back(&mut self) -> bool {
-        if self.sheet==Sheet::None && self.playroom.back() { return true; }
+        if self.sheet == Sheet::None && self.playroom.back() {
+            return true;
+        }
         if self.sheet != Sheet::None {
             self.dismiss_sheet();
             return true;
