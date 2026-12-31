@@ -629,22 +629,63 @@ impl Editor {
             return;
         };
         if !answer {
+            let (name, version) = self
+                .pair_item(id)
+                .map(|item| (item.name.clone(), item.version))
+                .unwrap_or_default();
             paragraph(ui, body["text"].as_str().unwrap_or_default(), 15., INK);
-            for row in body["stages"].as_array().into_iter().flatten() {
-                egui::Frame::NONE
-                    .inner_margin(14)
-                    .stroke(Stroke::new(1., BORDER))
-                    .corner_radius(12)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            egui::RichText::new(row["title"].as_str().unwrap_or_default())
-                                .font(font(16., true))
-                                .color(INK),
-                        );
-                        paragraph(ui, row["summary"].as_str().unwrap_or_default(), 14., MUTED);
-                    });
+            text_row(ui, &format!("{} · v{}", name, version), 13., false);
+            let (badge, _) = ui.allocate_exact_size(vec2(88., 25.), Sense::hover());
+            fill(ui, badge, 7, Color32::from_rgb(255, 243, 218));
+            center(ui, badge, pc(c, 40), 12., false, AMBER);
+            ui.add_space(4.);
+            let width = ui.available_width();
+            for (index, row) in body["stages"].as_array().into_iter().flatten().enumerate() {
+                let (card_rect, _) = ui.allocate_exact_size(vec2(width, 92.), Sense::hover());
+                ui.painter().rect(
+                    card_rect,
+                    12,
+                    if index == 0 { PALE } else { OFF },
+                    Stroke::new(1., if index == 0 { BLUE } else { BORDER }),
+                    egui::StrokeKind::Middle,
+                );
+                let check = rect(card_rect.left() + 16., card_rect.top() + 15., 20., 20.);
+                fill(ui, check, 5, if index == 0 { BLUE } else { OFF });
+                if index == 0 {
+                    path(
+                        ui,
+                        pos2(check.left() + 4., check.center().y),
+                        &[[0., 0.], [4., 4.], [10., -5.]],
+                        1.8,
+                        WHITE,
+                    );
+                }
+                text(
+                    ui,
+                    rect(
+                        card_rect.left() + 45.,
+                        card_rect.top() + 8.,
+                        card_rect.width() - 150.,
+                        26.,
+                    ),
+                    row["title"].as_str().unwrap_or_default(),
+                    16.,
+                    true,
+                    INK,
+                );
+                text(
+                    ui,
+                    rect(card_rect.right() - 102., card_rect.top() + 8., 88., 26.),
+                    if index == 0 { pc(c, 84) } else { pc(c, 40) },
+                    13.,
+                    false,
+                    if index == 0 { GREEN } else { AMBER },
+                );
+                paragraph(ui, row["summary"].as_str().unwrap_or_default(), 13., MUTED);
+                ui.add_space(10.);
             }
+            text_row(ui, pc(c, 85), 13., false);
+            text_row(ui, pc(c, 86), 13., false);
             // 方案正文在滚动区内，主操作固定在面板底部，避免小屏被内容推出可见区。
             return;
         }

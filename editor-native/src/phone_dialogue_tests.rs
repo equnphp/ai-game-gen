@@ -141,8 +141,8 @@ fn render_dialogue() {
         });
         let view = surface.create_view(&Default::default());
         app.phone.composing = (2..=18).contains(&number);
-        app.phone.creating = number == 2;
-        app.phone.creating_local = number == 2;
+        app.phone.creating = false;
+        app.phone.creating_local = false;
         app.view.name = "砂城暗影".into();
         app.view.head = "4".into();
         app.chat_messages.clear();
@@ -150,12 +150,12 @@ fn render_dialogue() {
             "做一个横屏 3D FPS《砂城暗影》，先有一个能玩的训练关，敌人会巡逻和追击。".into();
         app.phone.sheet = match number {
             4 | 13 | 19 => Sheet::Answer,
-            6 | 9 | 16 | 20 => Sheet::Plan,
-            8 | 15 => Sheet::Detail,
-            10 | 12 | 18 => Sheet::Deliverables,
+            6 | 9 | 20 => Sheet::Plan,
+            10 | 15 | 17 => Sheet::Detail,
+            16 => Sheet::Deliverables,
             11 | 23 => Sheet::Confirm,
             14 | 21 => Sheet::Conflict,
-            17 | 22 => Sheet::History,
+            18 | 22 => Sheet::History,
             _ => Sheet::None,
         };
         app.phone.pending_text =
@@ -246,12 +246,12 @@ fn render_dialogue() {
             app.phone.composing = (2..=18).contains(&number);
             app.phone.sheet = match number {
                 4 | 13 | 19 => Sheet::Answer,
-                6 | 9 | 16 | 20 => Sheet::Plan,
-                8 | 15 => Sheet::Detail,
-                10 | 12 | 18 => Sheet::Deliverables,
+                6 | 9 | 20 => Sheet::Plan,
+                10 | 15 | 17 => Sheet::Detail,
+                16 => Sheet::Deliverables,
                 11 | 23 => Sheet::Confirm,
                 14 | 21 => Sheet::Conflict,
-                17 | 22 => Sheet::History,
+                18 | 22 => Sheet::History,
                 _ => Sheet::None,
             };
             app.phone.pair.answers = vec!["先举枪警告，继续开火才追击。".into()];
@@ -400,7 +400,7 @@ fn render_dialogue() {
             {
                 failures.push(format!("blue action {number}"));
             }
-            if matches!(number, 4 | 8 | 11 | 13 | 14 | 15) && count(BG.to_array()) >= 2000 {
+            if matches!(number, 4 | 11 | 13 | 14) && count(BG.to_array()) >= 2000 {
                 failures.push(format!("no modal mask {number}"));
             }
             if number == 5

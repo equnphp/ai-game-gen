@@ -553,6 +553,10 @@ impl Editor {
         if sheet == Sheet::None {
             return;
         }
+        if matches!(sheet, Sheet::Detail | Sheet::Deliverables | Sheet::History) {
+            self.full_sheet(ui, sheet);
+            return;
+        }
         let c = self.map_copy;
         let has_project = self.view.project_id.is_some();
         let ctx = ui.ctx().clone();
@@ -730,6 +734,73 @@ impl Editor {
                 self.phone.edited(id, &ctx);
             }
         }
+    }
+    fn full_sheet(&mut self, ui: &mut Ui, sheet: Sheet) {
+        let c = self.map_copy;
+        let ctx = ui.ctx().clone();
+        let space = ctx.content_rect();
+        let wide = space.width() >= 640.;
+        let panel = if wide {
+            rect(
+                space.right() - space.width() * 0.5,
+                space.top(),
+                space.width() * 0.5,
+                space.height(),
+            )
+        } else {
+            space
+        };
+        let title = match sheet {
+            Sheet::Detail => pc(c, 52),
+            Sheet::Deliverables => t(c, 19),
+            _ => flow(c, 31),
+        };
+        egui::Area::new(egui::Id::unique("phone-full-sheet").with(sheet as u8))
+            .order(egui::Order::Foreground)
+            .fixed_pos(panel.min)
+            .show(&ctx, |ui| {
+                ui.set_min_size(panel.size());
+                ui.set_max_size(panel.size());
+                ui.vertical(|ui| {
+                    fill(
+                        ui,
+                        rect(panel.left(), panel.top(), panel.width(), 64.),
+                        0,
+                        WHITE,
+                    );
+                    if back(ui, rect(panel.left() + 2., panel.top() + 10., 44., 48.), c) {
+                        self.phone.dismiss_sheet();
+                    }
+                    text(
+                        ui,
+                        rect(
+                            panel.left() + 48.,
+                            panel.top() + 10.,
+                            panel.width() - 64.,
+                            40.,
+                        ),
+                        title,
+                        18.,
+                        true,
+                        INK,
+                    );
+                    rule(ui, rect(panel.left(), panel.top() + 64., panel.width(), 0.));
+                    let body = rect(
+                        panel.left(),
+                        panel.top() + 64.,
+                        panel.width(),
+                        panel.height() - 64.,
+                    );
+                    let mut scroll = block(ui, body, "full-sheet-body");
+                    egui::ScrollArea::vertical()
+                        .id_salt(("full-sheet-body", sheet as u8))
+                        .show(&mut scroll, |ui| {
+                            ui.set_width(body.width());
+                            ui.set_min_height(body.height());
+                            self.sheet_content(ui, sheet, self.view.project_id.is_some());
+                        });
+                });
+            });
     }
     pub(super) fn dialogue_row(
         ui: &mut Ui,

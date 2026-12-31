@@ -1,5 +1,5 @@
 // 手机端发送确认与状态文案 76 条，列序：英/简中/繁中/日/韩/西/法。
-pub(super) const PAIR: [[&str; 7]; 84] = [
+pub(super) const PAIR: [[&str; 7]; 87] = [
     ["Confirm before sending", "发送前请确认", "發送前請確認", "送信前に確認します", "전송 전 확인", "Confirma antes de enviar", "Confirmez avant l'envoi"],
     ["Send via OpenCode on this device", "通过本机 OpenCode 发送", "透過本機 OpenCode 傳送", "この端末の OpenCode から送信", "이 기기의 OpenCode로 전송", "Enviar mediante OpenCode en este dispositivo", "Envoyer via OpenCode sur cet appareil"],
     ["Use only this authorization", "只用本次授权", "只用本次授權", "今回の許諾のみ使用", "이번 권한만 사용", "Usar solo esta autorización", "Utiliser uniquement cette autorisation"],
@@ -84,4 +84,7 @@ pub(super) const PAIR: [[&str; 7]; 84] = [
     ["The three versions are for review only; nothing has been merged.", "三个版本的差异仅供核对，尚未合并。", "三個版本的差異僅供核對，尚未合併。", "3つの版は確認用で、まだ統合されていません。", "세 버전은 확인용이며 아직 병합되지 않았습니다.", "Las tres versiones son solo para revisar; no se ha fusionado nada.", "Les trois versions sont à vérifier ; rien n'a été fusionné."],
     ["Cancel", "取消", "取消", "キャンセル", "취소", "Cancelar", "Annuler"],
     ["Review differences against the new version", "按新版重新查看差异", "按新版重新查看差異", "新版で差分を再確認", "새 버전으로 차이 확인", "Revisar diferencias con la nueva versión", "Vérifier les différences avec la nouvelle version"],
+    ["Dependencies ready", "依赖齐全", "依賴齊全", "依存関係は完了", "의존성 준비 완료", "Dependencias listas", "Dépendances prêtes"],
+    ["Only the selected group changes; manual edits stay intact.", "只改所选的组，手调内容保持不变。", "只改所選的組，手調內容保持不變。", "選択したグループのみ変更し、手動調整は保持します。", "선택한 그룹만 변경되며 수동 수정은 유지됩니다.", "Solo cambia el grupo seleccionado; los ajustes manuales se conservan.", "Seul le groupe sélectionné change ; les réglages manuels sont conservés."],
+    ["Use the selected plan; adoption only updates this project", "使用已选套餐 · 采用仅更新本机项目", "使用已選方案 · 採用僅更新本機專案", "選択中のプランを使用 · 採用はこのプロジェクトのみ更新", "선택한 플랜 사용 · 채택 시 이 프로젝트만 업데이트", "Usa el plan seleccionado; adoptar solo actualiza este proyecto", "Utiliser le forfait sélectionné ; l'adoption ne met à jour que ce projet"],
 ];
