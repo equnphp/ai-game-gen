@@ -20,6 +20,7 @@ pub(super) struct EditorUi {
     pub data: bool,
     pub open: bool,
     page: Option<usize>,
+    widget: Option<usize>,
 }
 impl EditorUi {
     pub fn begin(&mut self, old: Option<UiProgram>) {
@@ -230,7 +231,7 @@ impl EditorUi {
                 ] {
                     let _ = cast::field(u, key, l(name), txt, max);
                 }
-                pages::editor(u, p, &mut self.page, i, enabled);
+                pages::editor(u, p, &mut self.page, &mut self.widget, i, enabled);
                 for (key, n, min, max) in [
                     ("size", &mut p.size, 12, 22),
                     ("columns", &mut p.columns, 1, 3),

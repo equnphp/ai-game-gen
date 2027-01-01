@@ -9,12 +9,14 @@ pub(super) fn editor(
     u: &mut Ui,
     p: &mut UiProgram,
     selected: &mut Option<usize>,
+    widget_selected: &mut Option<usize>,
     i: usize,
     enabled: bool,
 ) {
     let l = |k| tr(i, k);
     if selected.is_some_and(|n| n >= p.pages.len()) {
         *selected = None;
+        *widget_selected = None;
     }
     timeline::paragraph(u, l("layout"), 16., INK);
     for (n, page) in p.pages.iter().enumerate() {
@@ -58,6 +60,12 @@ pub(super) fn editor(
         return;
     };
     let first_field = p.fields.first().copied();
+    let fields = p.fields.clone();
+    let first_page = p
+        .pages
+        .iter()
+        .find(|page| p.pages[index].id != page.id)
+        .map(|page| page.id.clone());
     let Some(page) = p.pages.get_mut(index) else {
         *selected = None;
         return;
@@ -97,8 +105,118 @@ pub(super) fn editor(
             widget_kind(widget.kind),
             widget.text
         );
-        if timeline::button_row(u, &format!("widget-{n}"), &label, false, enabled) {
-            drop_widget = Some(n);
+        if timeline::button_row(
+            u,
+            &format!("widget-{n}"),
+            &label,
+            *widget_selected == Some(n),
+            enabled,
+        ) {
+            *widget_selected = Some(n);
+        }
+    }
+    if let Some(index) = *widget_selected {
+        if index >= page.widgets.len() {
+            *widget_selected = None;
+        } else {
+            let w = &mut page.widgets[index];
+            let _ = cast::field(u, "widget-text", l("name"), &mut w.text, 128);
+            let field_name = w
+                .field
+                .map(|f| format!("{f:?}"))
+                .unwrap_or_else(|| "—".into());
+            if timeline::button_row(
+                u,
+                "widget-field",
+                &format!("field  {field_name}"),
+                false,
+                enabled,
+            ) {
+                w.field = if let Some(current) = w.field {
+                    let next = fields
+                        .iter()
+                        .position(|f| *f == current)
+                        .map_or(0, |n| n + 1);
+                    fields.get(next).copied()
+                } else {
+                    fields.first().copied()
+                };
+            }
+            let action_name = match &w.action {
+                None => "—".to_string(),
+                Some(Action::Resume) => "resume".into(),
+                Some(Action::Menu) => "menu".into(),
+                Some(Action::Bag) => "bag".into(),
+                Some(Action::Shop) => "shop".into(),
+                Some(Action::Help) => "help".into(),
+                Some(Action::Settings) => "settings".into(),
+                Some(Action::OpenPage(id)) => format!("openPage {id}"),
+                Some(Action::Close) => "close".into(),
+                Some(Action::Popup) => "popup".into(),
+            };
+            if enabled
+                && timeline::button_row(
+                    u,
+                    "widget-action",
+                    &format!("action  {action_name}"),
+                    false,
+                    true,
+                )
+            {
+                w.action = Some(match w.action {
+                    None => Action::Resume,
+                    Some(Action::Resume) => Action::Menu,
+                    Some(Action::Menu) => Action::Bag,
+                    Some(Action::Bag) => Action::Shop,
+                    Some(Action::Shop) => Action::Help,
+                    Some(Action::Help) => Action::Settings,
+                    Some(Action::Settings) => {
+                        Action::OpenPage(first_page.clone().unwrap_or_default())
+                    }
+                    Some(Action::OpenPage(_)) => Action::Close,
+                    Some(Action::Close) => Action::Popup,
+                    Some(Action::Popup) => Action::Resume,
+                });
+            }
+            for (axis, name) in ["x", "y", "w", "h"].into_iter().enumerate() {
+                let row = u.allocate_space(vec2(u.available_width(), 44.)).1;
+                text(
+                    u,
+                    rect(row.left(), row.top(), row.width() - 102., 44.),
+                    &format!("{name}  {}", w.rect[axis]),
+                    14.,
+                    false,
+                    INK,
+                );
+                for (delta, label) in [(-10i16, "−"), (10, "+")] {
+                    if button(
+                        u,
+                        rect(
+                            row.right() - if delta < 0 { 96. } else { 46. },
+                            row.top(),
+                            44.,
+                            44.,
+                        ),
+                        &format!("rect-{axis}-{label}"),
+                        label,
+                        false,
+                        enabled,
+                    ) {
+                        w.rect[axis] = ((w.rect[axis] as i16) + delta).clamp(0, 1000) as u16;
+                    }
+                }
+            }
+            if enabled
+                && timeline::button_row(
+                    u,
+                    "drop-widget",
+                    &format!("− {}", l("remove")),
+                    false,
+                    true,
+                )
+            {
+                drop_widget = Some(index);
+            }
         }
     }
     if let Some(kind) = add {
@@ -130,6 +248,7 @@ pub(super) fn editor(
     if drop_page {
         p.pages.remove(index);
         *selected = None;
+        *widget_selected = None;
     }
 }
 
