@@ -100,7 +100,10 @@ final class MobileCodeSecret {
         Path temporary = null;
         boolean saved = false;
         try {
-            if (!valid(plain)) return false;
+            if (!valid(plain)) {
+                android.util.Log.w("GameGenSecret", "save rejected invalid key");
+                return false;
+            }
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key(true));
             byte[] iv = cipher.getIV();
@@ -125,8 +128,9 @@ final class MobileCodeSecret {
                 Os.fsync(directory);
             } finally { Os.close(directory); }
             saved = true;
-        } catch (Exception ignored) {
-            // 禁止记录凭据、异常信息或密钥材料。
+        } catch (Exception ex) {
+            // 只记录异常类型，绝不记录凭据、异常消息或密钥材料。
+            android.util.Log.w("GameGenSecret", "save failed type=" + ex.getClass().getSimpleName());
         } finally {
             if (plain != null) Arrays.fill(plain, (byte) 0);
             if (encrypted != null) Arrays.fill(encrypted, (byte) 0);

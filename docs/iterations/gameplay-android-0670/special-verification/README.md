@@ -25,7 +25,7 @@
 
 - 真实动捕：未提供 `walk.bvh`、`axis.bvh` 原件，相关用例保持 `not_run`，未用合成样本替代。
 - UI：需继续逐页修复差异并重拍，当前不能宣称 100% 一致。
-- 完整制作闭环：本轮在 0861 从首句发起了一次真实模型调用，确认页显示 Coding Plan，授权后回执为 `status=failed`，界面显示“Send failed; the original text is kept”，未生成游戏。设备网络可达；具体失败原因尚未从隔离运行时回传，不能归因于模型能力或网络。
+- 完整制作闭环：0861 已完成密钥加密保存、OpenCode 进程启动和模型请求发送。失败点已定位为认证：桌面 `bigmodel.txt` 的密钥属于通用 API（首行 `/api/v1`），GameGen 固定使用 Coding Plan `/api/coding/paas/v4`；同一密钥桌面最小请求返回 401，Android 事件流返回 `EOFException`。未切换按量付费，未生成游戏。
 - 183 项忽略用例中的 Windows 持久化 28 项属于平台能力缺口；GPU、AAudio、Android ARM64 和 ABI 已补齐本轮可执行环境。
 
 ## 复验命令
