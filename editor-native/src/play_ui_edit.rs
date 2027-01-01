@@ -5,6 +5,8 @@ use gameplay::hud::{Dock, Field, UiProgram, copy::tr};
 mod canvas;
 #[path = "play_menu_editor.rs"]
 mod menus;
+#[path = "play_pages_editor.rs"]
+mod pages;
 #[derive(Default)]
 pub(super) struct EditorUi {
     pub original: Option<UiProgram>,
@@ -17,6 +19,7 @@ pub(super) struct EditorUi {
     initialized: bool,
     pub data: bool,
     pub open: bool,
+    page: Option<usize>,
 }
 impl EditorUi {
     pub fn begin(&mut self, old: Option<UiProgram>) {
@@ -227,6 +230,7 @@ impl EditorUi {
                 ] {
                     let _ = cast::field(u, key, l(name), txt, max);
                 }
+                pages::editor(u, p, &mut self.page, i, enabled);
                 for (key, n, min, max) in [
                     ("size", &mut p.size, 12, 22),
                     ("columns", &mut p.columns, 1, 3),

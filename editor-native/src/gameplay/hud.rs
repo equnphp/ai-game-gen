@@ -3,6 +3,8 @@
 pub(crate) mod conditions;
 #[path = "hud_copy.rs"]
 pub(crate) mod copy;
+#[path = "hud_pages.rs"]
+pub(crate) mod pages;
 use super::{Frame, Rules, Session, blueprint::Spec};
 use serde::{Deserialize, Serialize};
 type Result<T> = std::result::Result<T, &'static str>;
@@ -113,6 +115,8 @@ pub struct UiProgram {
     pub layout: super::hud_tiles::Layout,
     #[serde(default, skip_serializing_if = "super::hud_menu::Menu::empty")]
     pub menu: super::hud_menu::Menu,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<pages::Page>,
 }
 impl Default for UiProgram {
     fn default() -> Self {
@@ -134,7 +138,14 @@ impl Default for UiProgram {
             rules: vec![],
             layout: Default::default(),
             menu: Default::default(),
+            pages: Vec::new(),
         }
+    }
+}
+pub(crate) fn contrast(a: &str, b: &str) -> bool {
+    match (lum(a), lum(b)) {
+        (Ok(a), Ok(b)) => a.max(b) / a.min(b) >= 4.5,
+        _ => false,
     }
 }
 pub fn rgb(v: &str) -> Option<[u8; 3]> {
@@ -160,6 +171,7 @@ impl UiProgram {
         self.check_rules(None)?;
         self.layout.check(&self.fields)?;
         self.menu.check()?;
+        self.check_pages()?;
         let base = lum(&self.surface)?;
         for c in [&self.ink, &self.accent] {
             let c = lum(c)?;

@@ -3,7 +3,7 @@ use super::{
     BAD, ReceiptSchema, Result, Spec,
     append::{MARK, PRIOR},
 };
-use crate::gameplay::hud::{Dock, Field, UiProgram};
+use crate::gameplay::hud::{Dock, Field, UiProgram, pages::Page};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -47,7 +47,7 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
             r#"仅输出一行紧凑JSON，设置游戏主菜单和暂停菜单的附加按钮。例{"buttons":[{"label":"介绍","action":"popup","body":"介绍文字"},{"label":"背包","action":"bag"},{"label":"商店","action":"shop"}],"coins":100,"items":[{"id":1,"name":"补给","price":10,"stock":5}]}。buttons按显示顺序完整替换，最多8个，label不重复不超过16字。action仅popup、bag、shop、help、settings，除popup外不重复。只有popup必带body，1到128字。商店须同时提供背包、非空商品和初始金币0到99999。最多12种商品，id和price为1到65535整数、stock为1到99整数、name不超过20字。省略字段保持原样。只用游戏币。开始和返回按钮已内置，不输出其他属性。"#
         }
         Mode::Design => {
-            r##"你是游戏内界面设计器。仅回一行紧凑JSON，不要代码块。根据用户意图和作品风格设计可玩界面。可用字段示例{"title":"星港","intro":"点亮信标，找到归途","start":"启航","win":"抵达","lose":"再试一次","surface":"#102638","ink":"#FFFFFF","accent":"#F8CE54","size":15,"corner":10,"columns":2,"dock":"top","motion":true,"fields":["chapter","status"]}。修改已有界面只回变化字段，不要回复原案。文字长度上限依次28、88、12、30、30字。surface是底色，ink和accent均需与底色高对比，建议深底浅字。字号12至22，圆角0至20，列数1至3，dock为top或bottom。fields为1至6个不同读数，可用chapter、title、genre、status（实时玩法数据）、steps。仅所有关都适用时可用平台跳跃failures和pickups、战场health、赛车speed和laps、攀爬stamina。禁改玩法、操作、工程或增加字段。"##
+            r##"你是游戏内界面设计器。仅回一行紧凑JSON，不要代码块。根据用户意图和作品风格设计可玩界面。可用字段示例{"title":"星港","intro":"点亮信标，找到归途","start":"启航","win":"抵达","lose":"再试一次","surface":"#102638","ink":"#FFFFFF","accent":"#F8CE54","size":15,"corner":10,"columns":2,"dock":"top","motion":true,"fields":["chapter","status"]}。修改已有界面只回变化字段，不要回复原案。文字长度上限依次28、88、12、30、30字。surface是底色，ink和accent均需与底色高对比，建议深底浅字。字号12至22，圆角0至20，列数1至3，dock为top或bottom。fields为1至6个不同读数，可用chapter、title、genre、status（实时玩法数据）、steps。仅所有关都适用时可用平台跳跃failures和pickups、战场health、赛车speed和laps、攀爬stamina。自定义页面示例{"pages":[{"id":"bag","title":"行囊","widgets":[{"id":"close","kind":"button","text":"返回","rect":[800,880,180,100],"action":"resume"}]}]}。pages最多8页，每页最多32控件；控件id小写字母数字_-，rect是[x,y,宽,高]千分比且不越界；kind为text/button/bar/panel；bar须绑定已有field；button须有action；action仅{"openPage":"页面id"}、close、resume、menu、help、settings、popup、bag、shop，openPage目标必须存在。禁改玩法、操作、工程或增加字段。"##
         }
         Mode::Layout => {
             r#"只修改已有游戏HUD的排版。只返回一行紧凑JSON，只回变化项，不能改数据绑定、颜色、提示、关卡或玩法。例{"gap":6,"landscapeColumns":3,"tiles":[{"field":"chapter","dock":"top","meter":true},{"field":"status","dock":"bottom","wide":true,"center":true}]}。gap间距0到12，landscapeColumns横屏列数1到3或0跟随通用列数。tiles为局部修改数组，仅用现有ui.definition.fields中的英文id，标题title、状态status、收集数pickups、关卡号chapter。每项必须给field且不重复，dock可为top顶部、bottom底部、inherit随全局，wide独占整行，center居中，meter在文字下画实时进度条（仅chapter、pickups、stamina、health玩家合计生命）。未要求的属性省略。明确要求重排时才给order数组，完整排列所有原有fields。恢复默认排版只回{"reset":true}。不得复制示例中未要求的更改。"#
@@ -149,7 +149,7 @@ macro_rules! patch {
  Ok(target)}}
  }}
 patch!(title:String,intro:String,start:String,win:String,lose:String,surface:String,ink:String,accent:String,
- size:u8,corner:u8,dock:Dock,columns:u8,fields:Vec<Field>,motion:bool);
+ size:u8,corner:u8,dock:Dock,columns:u8,fields:Vec<Field>,motion:bool,pages:Vec<Page>);
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<(Spec, Draft)> {
     let ReceiptSchema::Ui(m) = revision else {
         return Err(BAD);
@@ -503,6 +503,31 @@ mod tests {
             0,
         );
         assert!(!check(&bare));
+    }
+    #[test]
+    fn design_pages_are_typed_and_bound() {
+        let spec = program(5, View::Side);
+        let msg = bind(
+            "设计游戏界面：增加行囊页面",
+            &spec,
+            Draft {
+                revision: 0,
+                joint: true,
+                definition: Some(UiProgram::default()),
+            },
+            0,
+        );
+        let raw = r#"{"pages":[{"id":"bag","title":"行囊","widgets":[{"id":"close","kind":"button","text":"返回","rect":[800,880,180,100],"action":"resume"}]}]}"#;
+        let (game, draft) = resolve(&msg, raw, ReceiptSchema::Ui(Mode::Design)).unwrap();
+        assert_eq!(game, spec);
+        let ui = draft.definition.unwrap();
+        assert_eq!(ui.pages[0].id, "bag");
+        assert_eq!(
+            ui.pages[0].widgets[0].action,
+            Some(crate::gameplay::hud::pages::Action::Resume)
+        );
+        let bad = r#"{"pages":[{"id":"bag","title":"行囊","widgets":[{"id":"open","kind":"button","text":"打开","rect":[0,0,180,100],"action":{"openPage":"missing"}}]}]}"#;
+        assert!(resolve(&msg, bad, ReceiptSchema::Ui(Mode::Design)).is_err());
     }
     #[test]
     fn compatible_fields_read_from_each_real_session() {

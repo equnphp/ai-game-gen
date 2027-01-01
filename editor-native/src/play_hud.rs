@@ -1,6 +1,11 @@
 //! 玩家界面和编辑器外壳分开。弹页先取得输入，暂停时不向模拟器补帧。
 use super::*;
-use gameplay::hud::{Dock, Field, UiProgram, copy::tr, rgb};
+use gameplay::hud::{
+    Dock, Field, UiProgram,
+    copy::tr,
+    pages::{Action, Kind, Page as PageDef},
+    rgb,
+};
 #[path = "play_shop.rs"]
 mod shop;
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -12,6 +17,7 @@ enum Page {
     Settings,
     Help,
     Result,
+    Custom(usize),
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -100,7 +106,7 @@ impl State {
         self.page = match self.page {
             Page::Settings | Page::Help => self.from,
             Page::Game => Page::Pause,
-            Page::Pause => Page::Game,
+            Page::Pause | Page::Custom(_) => Page::Game,
             _ => return false,
         };
         true
@@ -332,7 +338,140 @@ fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     let mix = |u: u8, v: u8| (u as f32 + (v as f32 - u as f32) * t) as u8;
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
+impl Page {
+    fn tag(self) -> u8 {
+        match self {
+            Self::Cover => 0,
+            Self::Game => 1,
+            Self::Pause => 2,
+            Self::Settings => 3,
+            Self::Help => 4,
+            Self::Result => 5,
+            Self::Custom(_) => 6,
+        }
+    }
+}
 impl Panel {
+    fn page_action(&mut self, action: Action, p: &UiProgram) {
+        self.interface.from = self.interface.page;
+        match action {
+            Action::OpenPage(id) => {
+                if let Some(index) = p.pages.iter().position(|page| page.id == id) {
+                    self.interface.page = Page::Custom(index);
+                }
+            }
+            Action::Close | Action::Resume => self.interface.page = Page::Game,
+            Action::Menu => self.interface.page = Page::Cover,
+            Action::Help => self.interface.page = Page::Help,
+            Action::Settings => self.interface.page = Page::Settings,
+            Action::Popup | Action::Bag | Action::Shop => {
+                let target = match action {
+                    Action::Popup => "popup",
+                    Action::Bag => "bag",
+                    _ => "shop",
+                };
+                if let Some(index) = p.menu.buttons.iter().position(|b| b.action.key() == target) {
+                    self.open_menu_action(index, &p.menu);
+                }
+            }
+        }
+    }
+    fn show_custom_page(
+        &mut self,
+        ui: &mut Ui,
+        b: Rect,
+        p: &UiProgram,
+        i: usize,
+        index: usize,
+    ) -> Option<bool> {
+        let Some(def) = p.pages.get(index).cloned() else {
+            self.interface.page = Page::Game;
+            return Some(false);
+        };
+        let bg = def
+            .background
+            .as_deref()
+            .map_or_else(|| color(&p.surface), color);
+        let ink = color(&p.ink);
+        let accent = color(&p.accent);
+        fill(ui, b, p.corner, bg);
+        let mut action = None;
+        let gutter = (b.width() * 0.065).clamp(12., 50.);
+        flow_panel::scroll(
+            ui,
+            b.shrink2(vec2(gutter, 12.)),
+            ("game-custom-page", index),
+            |u| {
+                let title_rect = u.allocate_space(vec2(u.available_width(), 44.)).1;
+                text(u, title_rect, &def.title, 20., true, ink);
+                let area = u.available_rect_before_wrap();
+                let area = rect(area.left(), area.top(), area.width(), 520.);
+                for widget in &def.widgets {
+                    let [x, y, ww, hh] = widget.rect;
+                    let r = rect(
+                        area.left() + area.width() * x as f32 / 1000.,
+                        area.top() + area.height() * y as f32 / 1000.,
+                        area.width() * ww as f32 / 1000.,
+                        area.height() * hh as f32 / 1000.,
+                    );
+                    match widget.kind {
+                        Kind::Panel => fill(u, r, p.corner, blend(bg, ink, 0.08)),
+                        Kind::Text => {
+                            let value = widget
+                                .field
+                                .and_then(|f| {
+                                    f.read(&self.session, &self.spec, self.chapter_index(), i)
+                                })
+                                .unwrap_or_else(|| widget.text.clone());
+                            text(
+                                u,
+                                r.shrink2(vec2(10., 6.)),
+                                &value,
+                                p.size as f32,
+                                true,
+                                ink,
+                            );
+                        }
+                        Kind::Bar => {
+                            let meter = widget.field.and_then(|f| {
+                                gameplay::hud_meter::read(
+                                    f,
+                                    &self.session,
+                                    &self.spec,
+                                    self.chapter_index(),
+                                )
+                            });
+                            fill(u, r, p.corner, blend(bg, ink, 0.12));
+                            if let Some((now, max)) = meter.filter(|(_, max)| *max > 0) {
+                                fill(
+                                    u,
+                                    rect(
+                                        r.left(),
+                                        r.top(),
+                                        r.width() * (now.min(max) as f32 / max as f32),
+                                        r.height(),
+                                    ),
+                                    p.corner,
+                                    accent,
+                                );
+                            }
+                        }
+                        Kind::Button => {
+                            fill(u, r, p.corner, accent);
+                            center(u, r.shrink(4.), &widget.text, p.size as f32, true, bg);
+                            if hit(u, r, ("custom-page-action", &widget.id), &widget.text, true) {
+                                action = widget.action.clone();
+                            }
+                        }
+                    }
+                }
+            },
+        );
+        if let Some(action) = action {
+            self.page_action(action, p);
+        }
+        Some(false)
+    }
     pub(super) fn show_pages(
         &mut self,
         ui: &mut Ui,
@@ -389,6 +528,9 @@ impl Panel {
         if self.draw_modal(ui, b, &p, i, writable) {
             return Some(false);
         }
+        if let Page::Custom(index) = page {
+            return self.show_custom_page(ui, b, &p, i, index);
+        }
         let mut custom = None;
         let default_title = self.spec.title.clone();
         let headline = match page {
@@ -407,7 +549,7 @@ impl Panel {
         flow_panel::scroll(
             ui,
             b.shrink2(vec2(gutter, 12.)),
-            ("game-page", page as u8),
+            ("game-page", page.tag()),
             |u| {
                 let w = u.available_width();
                 let h = if cover {
