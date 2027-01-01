@@ -1,13 +1,11 @@
 //! 玩家界面和编辑器外壳分开。弹页先取得输入，暂停时不向模拟器补帧。
 use super::*;
-use gameplay::hud::{
-    Dock, Field, UiProgram,
-    copy::tr,
-    pages::{Action, Kind, Page as PageDef},
-    rgb,
-};
+use gameplay::hud::{Dock, Field, UiProgram, copy::tr, pages::Action, rgb};
+#[path = "play_custom_page.rs"]
+mod custom_page;
 #[path = "play_shop.rs"]
 mod shop;
+pub(super) use custom_page::{page_rect, paint_page};
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     #[default]
@@ -24,6 +22,8 @@ pub(super) struct State {
     pub(super) draft: Draft,
     page: Page,
     from: Page,
+    // 弹窗和帮助页单独处理，不占用作者页面的返回路径。
+    trail: Vec<Page>,
     large: bool,
     still: bool,
     modal: shop::Modal,
@@ -84,15 +84,17 @@ impl State {
         })
     }
     pub(super) fn has_modal(&self) -> bool {
-        // 菜单、帮助、结算和自定义弹层都占据输入，不能只拦截 draw_modal 的情况。
-        self.modal.index.is_some() || !matches!(self.page, Page::Game)
+        // 没有界面定义的旧作品不绘制封面，必须能够进入工作流创建第一张页面。
+        self.modal.index.is_some() || (self.draft.definition.is_some() && self.page != Page::Game)
     }
     pub(super) fn reset(&mut self) {
         self.modal = Default::default();
+        self.trail.clear();
         self.page = Page::Cover;
     }
     pub(super) fn pause(&mut self) {
         if self.draft.definition.is_some() {
+            self.trail.clear();
             self.page = Page::Pause;
         }
     }
@@ -106,7 +108,8 @@ impl State {
         self.page = match self.page {
             Page::Settings | Page::Help => self.from,
             Page::Game => Page::Pause,
-            Page::Pause | Page::Custom(_) => Page::Game,
+            Page::Custom(_) => self.trail.pop().unwrap_or(Page::Cover),
+            Page::Pause => Page::Game,
             _ => return false,
         };
         true
@@ -352,126 +355,6 @@ impl Page {
     }
 }
 impl Panel {
-    fn page_action(&mut self, action: Action, p: &UiProgram) {
-        self.interface.from = self.interface.page;
-        match action {
-            Action::OpenPage(id) => {
-                if let Some(index) = p.pages.iter().position(|page| page.id == id) {
-                    self.interface.page = Page::Custom(index);
-                }
-            }
-            Action::Close | Action::Resume => self.interface.page = Page::Game,
-            Action::Menu => self.interface.page = Page::Cover,
-            Action::Help => self.interface.page = Page::Help,
-            Action::Settings => self.interface.page = Page::Settings,
-            Action::Popup | Action::Bag | Action::Shop => {
-                let target = match action {
-                    Action::Popup => "popup",
-                    Action::Bag => "bag",
-                    _ => "shop",
-                };
-                if let Some(index) = p.menu.buttons.iter().position(|b| b.action.key() == target) {
-                    self.open_menu_action(index, &p.menu);
-                }
-            }
-        }
-    }
-    fn show_custom_page(
-        &mut self,
-        ui: &mut Ui,
-        b: Rect,
-        p: &UiProgram,
-        i: usize,
-        index: usize,
-    ) -> Option<bool> {
-        let Some(def) = p.pages.get(index).cloned() else {
-            self.interface.page = Page::Game;
-            return Some(false);
-        };
-        let bg = def
-            .background
-            .as_deref()
-            .map_or_else(|| color(&p.surface), color);
-        let ink = color(&p.ink);
-        let accent = color(&p.accent);
-        fill(ui, b, p.corner, bg);
-        let mut action = None;
-        let gutter = (b.width() * 0.065).clamp(12., 50.);
-        flow_panel::scroll(
-            ui,
-            b.shrink2(vec2(gutter, 12.)),
-            ("game-custom-page", index),
-            |u| {
-                let title_rect = u.allocate_space(vec2(u.available_width(), 44.)).1;
-                text(u, title_rect, &def.title, 20., true, ink);
-                let area = u.available_rect_before_wrap();
-                let area = rect(area.left(), area.top(), area.width(), 520.);
-                for widget in &def.widgets {
-                    let [x, y, ww, hh] = widget.rect;
-                    let r = rect(
-                        area.left() + area.width() * x as f32 / 1000.,
-                        area.top() + area.height() * y as f32 / 1000.,
-                        area.width() * ww as f32 / 1000.,
-                        area.height() * hh as f32 / 1000.,
-                    );
-                    match widget.kind {
-                        Kind::Panel => fill(u, r, p.corner, blend(bg, ink, 0.08)),
-                        Kind::Text => {
-                            let value = widget
-                                .field
-                                .and_then(|f| {
-                                    f.read(&self.session, &self.spec, self.chapter_index(), i)
-                                })
-                                .unwrap_or_else(|| widget.text.clone());
-                            text(
-                                u,
-                                r.shrink2(vec2(10., 6.)),
-                                &value,
-                                p.size as f32,
-                                true,
-                                ink,
-                            );
-                        }
-                        Kind::Bar => {
-                            let meter = widget.field.and_then(|f| {
-                                gameplay::hud_meter::read(
-                                    f,
-                                    &self.session,
-                                    &self.spec,
-                                    self.chapter_index(),
-                                )
-                            });
-                            fill(u, r, p.corner, blend(bg, ink, 0.12));
-                            if let Some((now, max)) = meter.filter(|(_, max)| *max > 0) {
-                                fill(
-                                    u,
-                                    rect(
-                                        r.left(),
-                                        r.top(),
-                                        r.width() * (now.min(max) as f32 / max as f32),
-                                        r.height(),
-                                    ),
-                                    p.corner,
-                                    accent,
-                                );
-                            }
-                        }
-                        Kind::Button => {
-                            fill(u, r, p.corner, accent);
-                            center(u, r.shrink(4.), &widget.text, p.size as f32, true, bg);
-                            if hit(u, r, ("custom-page-action", &widget.id), &widget.text, true) {
-                                action = widget.action.clone();
-                            }
-                        }
-                    }
-                }
-            },
-        );
-        if let Some(action) = action {
-            self.page_action(action, p);
-        }
-        Some(false)
-    }
     pub(super) fn show_pages(
         &mut self,
         ui: &mut Ui,
@@ -532,6 +415,7 @@ impl Panel {
             return self.show_custom_page(ui, b, &p, i, index);
         }
         let mut custom = None;
+        let mut open_page = None;
         let default_title = self.spec.title.clone();
         let headline = match page {
             Page::Result => match completed {
@@ -686,6 +570,12 @@ impl Panel {
                                 custom = Some(index);
                             }
                         }
+                        // 每一页都有明确入口，单页及相互引用的页面也能从菜单到达。
+                        for def in &p.pages {
+                            if tile(u, &format!("page-{}", def.id), &def.title, &p, false) {
+                                open_page = Some(def.id.clone());
+                            }
+                        }
                     }
                     for key in ["help", "settings"] {
                         if (cover || paused) && p.menu.buttons.iter().any(|b| b.action.key() == key)
@@ -707,6 +597,10 @@ impl Panel {
                 }
             },
         );
+        if let Some(id) = open_page {
+            self.page_action(Action::OpenPage(id), &p);
+            return Some(false);
+        }
         if let Some(index) = custom {
             self.open_menu_action(index, &p.menu);
             return Some(false);
@@ -719,12 +613,7 @@ impl Panel {
                     self.error = Some(e)
                 }
             }
-            "start" => {
-                self.interface.page = Page::Game;
-                self.clock = Instant::now();
-                self.running = completed.is_none() && !self.boundary();
-                self.confirm = None;
-            }
+            "start" => self.page_action(Action::Resume, &p),
             "menu" => self.interface.page = Page::Cover,
             "help" | "settings" => {
                 self.interface.from = page;
@@ -751,6 +640,17 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_ui_can_be_created_from_a_game_without_a_menu() {
+        let mut state = State::default();
+        assert!(!state.has_modal());
+        state.draft.definition = Some(UiProgram::default());
+        assert!(state.has_modal());
+        state.page = Page::Game;
+        assert!(!state.has_modal());
+        state.pause();
+        assert!(state.has_modal());
+    }
     fn world() -> Spec {
         blueprint::parse(
             r#"{"title":"山海","genre":5,"view":"Side","seed":7,"length":2,"difficulty":1}"#,

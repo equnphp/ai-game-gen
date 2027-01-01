@@ -5,8 +5,17 @@ use gameplay::hud::{Dock, Field, UiProgram, copy::tr};
 mod canvas;
 #[path = "play_menu_editor.rs"]
 mod menus;
+#[path = "play_page_canvas.rs"]
+mod page_canvas;
 #[path = "play_pages_editor.rs"]
 mod pages;
+const PALETTES: [(&str, &str, &str); 5] = [
+    ("#10263B", "#F5FAFF", "#56E5BE"),
+    ("#261948", "#F9F8FF", "#F4B0F1"),
+    ("#36151A", "#FFF5EB", "#FFBD60"),
+    ("#F4F1DE", "#2E3443", "#285946"),
+    ("#101213", "#FAFAFA", "#B9F04A"),
+];
 #[derive(Default)]
 pub(super) struct EditorUi {
     pub original: Option<UiProgram>,
@@ -21,6 +30,7 @@ pub(super) struct EditorUi {
     pub open: bool,
     page: Option<usize>,
     widget: Option<usize>,
+    page_canvas: page_canvas::Canvas,
 }
 impl EditorUi {
     pub fn begin(&mut self, old: Option<UiProgram>) {
@@ -37,12 +47,14 @@ impl EditorUi {
         self.original != self.current
     }
     pub fn undo(&mut self) {
+        self.page_canvas.cancel();
         if let Some(v) = self.history.pop() {
             self.no_room = None;
             self.future.push(std::mem::replace(&mut self.current, v));
         }
     }
     pub fn redo(&mut self) {
+        self.page_canvas.cancel();
         if let Some(v) = self.future.pop() {
             self.no_room = None;
             self.history.push(std::mem::replace(&mut self.current, v));
@@ -52,6 +64,9 @@ impl EditorUi {
         !self.future.is_empty()
     }
     pub fn reset(&mut self) {
+        self.page_canvas.cancel();
+        self.widget = None;
+        self.page = None;
         let old = std::mem::replace(&mut self.current, self.original.clone());
         self.keep(old);
     }
@@ -78,6 +93,9 @@ impl EditorUi {
         panel: &Panel,
     ) {
         let old = self.current.clone();
+        if !enabled || self.data {
+            self.page_canvas.cancel();
+        }
         let l = |k| tr(i, k);
         scroll(ui, area, ("game-ui-panel", self.data), |u| {
             let Some(p) = self.current.as_mut() else {
@@ -169,13 +187,14 @@ impl EditorUi {
             if !enabled {
                 return;
             }
-            if let Err(e) = p.check(s) {
+            if let Err(e) = p.check_edit(s) {
                 timeline::paragraph(
                     u,
                     match e {
                         "PLAY_UI_CONTRAST" => l("contrast"),
                         "PLAY_MENU_INVALID" => l("badMenu"),
                         "PLAY_UI_BINDING" => l("binding"),
+                        "PLAY_UI_PAGE_INVALID" => l("badPage"),
                         _ => e,
                     },
                     14.,
@@ -204,15 +223,9 @@ impl EditorUi {
             if !self.data {
                 menus::editor(u, p, i, &mut self.menu_open, self.original.as_ref());
                 timeline::paragraph(u, l("theme"), 14., INK);
-                let palettes = [
-                    ("#10263B", "#F5FAFF", "#56E5BE"),
-                    ("#261948", "#F9F8FF", "#F4B0F1"),
-                    ("#36151A", "#FFF5EB", "#FFBD60"),
-                    ("#F4F1DE", "#2E3443", "#285946"),
-                    ("#101213", "#FAFAFA", "#B9F04A"),
-                ];
+
                 let row = u.allocate_space(vec2(w, 46.)).1;
-                for (n, (a, b, c)) in palettes.into_iter().enumerate() {
+                for (n, (a, b, c)) in PALETTES.into_iter().enumerate() {
                     let r = rect(row.left() + w * n as f32 / 5., row.top(), w / 5. - 4., 44.);
                     fill(u, r, 9, hud::color(a));
                     fill(u, r.shrink2(vec2(10., 15.)), 4, hud::color(c));
@@ -231,7 +244,15 @@ impl EditorUi {
                 ] {
                     let _ = cast::field(u, key, l(name), txt, max);
                 }
-                pages::editor(u, p, &mut self.page, &mut self.widget, i, enabled);
+                pages::editor(
+                    u,
+                    p,
+                    &mut self.page,
+                    &mut self.widget,
+                    &mut self.page_canvas,
+                    (s == &panel.spec).then_some(panel),
+                    i,
+                );
                 for (key, n, min, max) in [
                     ("size", &mut p.size, 12, 22),
                     ("columns", &mut p.columns, 1, 3),
@@ -306,7 +327,13 @@ impl EditorUi {
                     let tag = pos
                         .map_or_else(|| format!("+   {name}"), |n| format!("{}   {name}", n + 1));
                     let valid = if pos.is_some() {
+                        // 先让作者改绑或删除页面控件，再允许移除其依赖的读数。
                         p.fields.len() > 1
+                            && !p
+                                .pages
+                                .iter()
+                                .flat_map(|p| &p.widgets)
+                                .any(|w| w.field == Some(key))
                     } else {
                         p.fields.len() < 6
                     };

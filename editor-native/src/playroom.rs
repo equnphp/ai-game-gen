@@ -502,6 +502,10 @@ impl Editor {
                     view.accent,
                     view.fields.len()
                 ));
+                // 让作者在候选卡片中核对页面及控件数，实际行为仍需进入试玩验证。
+                for page in &view.pages {
+                    msg.push_str(&format!(" · {} ({})", page.title, page.widgets.len()));
+                }
                 if !view.rules.is_empty() {
                     for rule in &view.rules {
                         msg.push_str(&format!(" · {}", rule.text));

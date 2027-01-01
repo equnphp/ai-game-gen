@@ -1,262 +1,442 @@
-//! 自定义游戏页面的基础编辑入口。先保证页面、控件和动作可手改，复杂画布编辑后续接在同一数据上。
+//! 自定义页面的编辑只更新工作流草稿，点击画布选中控件，不向游戏分派按钮事件。
 use super::*;
-use gameplay::hud::{
-    copy::tr,
-    pages::{Action, Kind, Page, Widget},
-};
+use gameplay::hud::pages::{Action, Align, Kind, Page, Widget};
+
+fn kind_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Text => "widgetText",
+        Kind::Button => "widgetButton",
+        Kind::Bar => "meter",
+        Kind::Panel => "widgetPanel",
+    }
+}
+
+fn actions(p: &UiProgram, index: usize, i: usize) -> Vec<(Action, String)> {
+    let mut out = Vec::new();
+    for (action, key) in [
+        (Action::Close, "back"),
+        (Action::Resume, "continue"),
+        (Action::Menu, "menu"),
+        (Action::Help, "help"),
+        (Action::Settings, "settings"),
+        (Action::Popup, "popup"),
+        (Action::Bag, "bag"),
+        (Action::Shop, "shop"),
+    ] {
+        if action
+            .menu_key()
+            .is_none_or(|key| p.menu.buttons.iter().any(|b| b.action.key() == key))
+        {
+            out.push((action, tr(i, key).to_owned()));
+        }
+    }
+    for (j, page) in p.pages.iter().enumerate() {
+        if j != index {
+            out.push((
+                Action::OpenPage(page.id.clone()),
+                format!("{} · {}", page.title, page.id),
+            ));
+        }
+    }
+    out
+}
+
+fn add_widget(page: &mut Page, kind: Kind, meter: Option<Field>, i: usize) -> usize {
+    let id = (1..=33)
+        .map(|n| format!("w{n}"))
+        .find(|id| page.widgets.iter().all(|w| &w.id != id))
+        .unwrap();
+    let (text, field, action) = match kind {
+        Kind::Button => (tr(i, "back").to_owned(), None, Some(Action::Close)),
+        Kind::Text => (tr(i, "widgetText").to_owned(), None, None),
+        Kind::Bar => (String::new(), meter, None),
+        Kind::Panel => (String::new(), None, None),
+    };
+    // 找到第一个空位，避免连续新增控件时完全遮住前一个。
+    let rect = (0..12)
+        .map(|n| [60 + (n % 2) * 460, 40 + (n / 2) * 155, 420, 120])
+        .find(|&[x, y, w, h]| {
+            page.widgets
+                .iter()
+                .filter(|v| v.kind != Kind::Panel)
+                .all(|v| {
+                    let [a, b, c, d] = v.rect;
+                    x + w <= a || y + h <= b || x >= a + c || y >= b + d
+                })
+        })
+        .unwrap_or([60, 40, 420, 120]);
+    let widget = Widget {
+        style: Default::default(),
+        id,
+        kind,
+        text,
+        field,
+        rect,
+        action,
+    };
+    let index = if kind == Kind::Panel {
+        0
+    } else {
+        page.widgets.len()
+    };
+    page.widgets.insert(index, widget);
+    index
+}
 
 pub(super) fn editor(
     u: &mut Ui,
     p: &mut UiProgram,
     selected: &mut Option<usize>,
-    widget_selected: &mut Option<usize>,
+    widget: &mut Option<usize>,
+    canvas: &mut page_canvas::Canvas,
+    live: Option<&Panel>,
     i: usize,
-    enabled: bool,
 ) {
     let l = |k| tr(i, k);
     if selected.is_some_and(|n| n >= p.pages.len()) {
         *selected = None;
-        *widget_selected = None;
+        *widget = None;
+        canvas.cancel();
     }
-    timeline::paragraph(u, l("layout"), 16., INK);
+    timeline::paragraph(u, l("pages"), 16., INK);
     for (n, page) in p.pages.iter().enumerate() {
-        let name = if page.title.is_empty() {
-            format!("{} {}", l("name"), n + 1)
-        } else {
-            page.title.clone()
-        };
-        if timeline::button_row(
-            u,
-            &format!("page-{n}"),
-            &name,
-            *selected == Some(n),
-            enabled,
-        ) {
+        let name = format!("{} · {}", page.title, page.id);
+        if timeline::button_row(u, &format!("page-{n}"), &name, *selected == Some(n), true) {
             *selected = Some(n);
+            *widget = None;
+            canvas.cancel();
         }
     }
-    if enabled
-        && timeline::button_row(
-            u,
-            "add-page",
-            &format!("+ {}", l("add")),
-            false,
-            p.pages.len() < 8,
-        )
-    {
-        let id = (1..=9)
-            .map(|n| format!("page{n}"))
-            .find(|id| p.pages.iter().all(|page| &page.id != id))
+    if timeline::button_row(
+        u,
+        "add-page",
+        &format!("+ {}", l("page")),
+        false,
+        p.pages.len() < 8,
+    ) {
+        let n = (1..=9)
+            .find(|n| p.pages.iter().all(|page| page.id != format!("page{n}")))
             .unwrap();
         p.pages.push(Page {
-            id,
-            title: format!("{} {}", l("name"), p.pages.len() + 1),
+            id: format!("page{n}"),
+            title: format!("{} {n}", l("page")),
             background: None,
             widgets: Vec::new(),
         });
         *selected = Some(p.pages.len() - 1);
+        *widget = None;
+        canvas.cancel();
     }
     let Some(index) = *selected else {
         return;
     };
-    let first_field = p.fields.first().copied();
-    let fields = p.fields.clone();
-    let first_page = p
-        .pages
+    let page = &mut p.pages[index];
+    u.push_id(&page.id, |u| {
+        cast::field(u, "page-title", l("pageTitle"), &mut page.title, 40);
+    });
+    let meter = p
+        .fields
         .iter()
-        .find(|page| p.pages[index].id != page.id)
-        .map(|page| page.id.clone());
-    let Some(page) = p.pages.get_mut(index) else {
-        *selected = None;
-        return;
-    };
-    let mut drop_page = false;
-    let mut add = None;
-    let mut drop_widget = None;
-    let _ = cast::field(u, "page-title", l("name"), &mut page.title, 40);
-    let kinds = [
-        (Kind::Text, "text"),
-        (Kind::Button, "button"),
-        (Kind::Bar, "bar"),
-        (Kind::Panel, "panel"),
-    ];
-    let row = u.allocate_space(vec2(u.available_width(), 46.)).1;
-    let width = (row.width() - 18.) / 4.;
-    for (n, (kind, name)) in kinds.into_iter().enumerate() {
-        if button(
-            u,
-            rect(row.left() + n as f32 * (width + 6.), row.top(), width, 44.),
-            &format!("add-widget-{name}"),
-            &format!("+ {name}"),
-            false,
-            enabled && page.widgets.len() < 32,
-        ) {
-            add = Some(kind);
-        }
-    }
-    if enabled && timeline::button_row(u, "drop-page", &format!("− {}", l("remove")), false, true)
-    {
-        drop_page = true;
-    }
-    for (n, widget) in page.widgets.iter().enumerate() {
-        let label = format!(
-            "{} · {} · {}",
-            widget.id,
-            widget_kind(widget.kind),
-            widget.text
-        );
-        if timeline::button_row(
-            u,
-            &format!("widget-{n}"),
-            &label,
-            *widget_selected == Some(n),
-            enabled,
-        ) {
-            *widget_selected = Some(n);
-        }
-    }
-    if let Some(index) = *widget_selected {
-        if index >= page.widgets.len() {
-            *widget_selected = None;
-        } else {
-            let w = &mut page.widgets[index];
-            let _ = cast::field(u, "widget-text", l("name"), &mut w.text, 128);
-            let field_name = w
-                .field
-                .map(|f| format!("{f:?}"))
-                .unwrap_or_else(|| "—".into());
-            if timeline::button_row(
+        .copied()
+        .find(|f| gameplay::hud_meter::supports(*f));
+    let kinds = [Kind::Text, Kind::Button, Kind::Bar, Kind::Panel];
+    for row in kinds.chunks(if u.available_width() < 360. { 2 } else { 4 }) {
+        let r = u.allocate_space(vec2(u.available_width(), 48.)).1;
+        let step = (r.width() + 6.) / row.len() as f32;
+        for (n, &kind) in row.iter().enumerate() {
+            let key = kind_key(kind);
+            let allowed = page.widgets.len() < 32 && (kind != Kind::Bar || meter.is_some());
+            if button(
                 u,
-                "widget-field",
-                &format!("field  {field_name}"),
+                rect(r.left() + n as f32 * step, r.top(), step - 6., 44.),
+                &format!("widget-add-{key}"),
+                &format!("+ {}", l(key)),
                 false,
-                enabled,
+                allowed,
             ) {
-                w.field = if let Some(current) = w.field {
-                    let next = fields
-                        .iter()
-                        .position(|f| *f == current)
-                        .map_or(0, |n| n + 1);
-                    fields.get(next).copied()
-                } else {
-                    fields.first().copied()
-                };
-            }
-            let action_name = match &w.action {
-                None => "—".to_string(),
-                Some(Action::Resume) => "resume".into(),
-                Some(Action::Menu) => "menu".into(),
-                Some(Action::Bag) => "bag".into(),
-                Some(Action::Shop) => "shop".into(),
-                Some(Action::Help) => "help".into(),
-                Some(Action::Settings) => "settings".into(),
-                Some(Action::OpenPage(id)) => format!("openPage {id}"),
-                Some(Action::Close) => "close".into(),
-                Some(Action::Popup) => "popup".into(),
-            };
-            if enabled
-                && timeline::button_row(
-                    u,
-                    "widget-action",
-                    &format!("action  {action_name}"),
-                    false,
-                    true,
-                )
-            {
-                w.action = Some(match w.action {
-                    None => Action::Resume,
-                    Some(Action::Resume) => Action::Menu,
-                    Some(Action::Menu) => Action::Bag,
-                    Some(Action::Bag) => Action::Shop,
-                    Some(Action::Shop) => Action::Help,
-                    Some(Action::Help) => Action::Settings,
-                    Some(Action::Settings) => {
-                        Action::OpenPage(first_page.clone().unwrap_or_default())
-                    }
-                    Some(Action::OpenPage(_)) => Action::Close,
-                    Some(Action::Close) => Action::Popup,
-                    Some(Action::Popup) => Action::Resume,
-                });
-            }
-            for (axis, name) in ["x", "y", "w", "h"].into_iter().enumerate() {
-                let row = u.allocate_space(vec2(u.available_width(), 44.)).1;
-                text(
-                    u,
-                    rect(row.left(), row.top(), row.width() - 102., 44.),
-                    &format!("{name}  {}", w.rect[axis]),
-                    14.,
-                    false,
-                    INK,
-                );
-                for (delta, label) in [(-10i16, "−"), (10, "+")] {
-                    if button(
-                        u,
-                        rect(
-                            row.right() - if delta < 0 { 96. } else { 46. },
-                            row.top(),
-                            44.,
-                            44.,
-                        ),
-                        &format!("rect-{axis}-{label}"),
-                        label,
-                        false,
-                        enabled,
-                    ) {
-                        w.rect[axis] = ((w.rect[axis] as i16) + delta).clamp(0, 1000) as u16;
-                    }
-                }
-            }
-            if enabled
-                && timeline::button_row(
-                    u,
-                    "drop-widget",
-                    &format!("− {}", l("remove")),
-                    false,
-                    true,
-                )
-            {
-                drop_widget = Some(index);
+                *widget = Some(add_widget(page, kind, meter, i));
+                canvas.cancel();
             }
         }
     }
-    if let Some(kind) = add {
-        let id = (1..=40)
-            .map(|n| format!("w{n}"))
-            .find(|id| page.widgets.iter().all(|w| &w.id != id))
-            .unwrap();
-        let text = match kind {
-            Kind::Text => l("name").to_owned(),
-            Kind::Button => l("add").to_owned(),
-            _ => String::new(),
-        };
-        let action = (kind == Kind::Button).then_some(Action::Resume);
-        let field = (kind == Kind::Bar)
-            .then(|| p.fields.first().copied())
-            .flatten();
-        page.widgets.push(Widget {
-            id,
-            kind,
-            text,
-            field,
-            rect: [80, 140 + (page.widgets.len() as u16 % 4) * 180, 360, 100],
-            action,
-        });
+    if live.is_none() {
+        timeline::paragraph(u, l("replay"), 14., MUTED);
     }
-    if let Some(n) = drop_widget {
-        page.widgets.remove(n);
-    }
-    if drop_page {
+    canvas.show(u, p, index, widget, live, i);
+    let options = actions(p, index, i);
+    let linked = p.pages.iter().enumerate().any(|(j, other)| {
+        j != index
+            && other
+                .widgets
+                .iter()
+                .any(|w| matches!(&w.action,Some(Action::OpenPage(id)) if id==&p.pages[index].id))
+    });
+    let page = &mut p.pages[index];
+    if timeline::button_row(u, "drop-page", l("dropPage"), false, !linked) {
         p.pages.remove(index);
         *selected = None;
-        *widget_selected = None;
+        *widget = None;
+        canvas.cancel();
+        return;
+    }
+    if linked {
+        timeline::paragraph(u, l("pageLinked"), 14., MUTED);
+    }
+    for (n, w) in page.widgets.iter().enumerate() {
+        let name = format!("{} · {} · {}", w.id, l(kind_key(w.kind)), w.text);
+        if timeline::button_row(u, &format!("widget-{n}"), &name, *widget == Some(n), true) {
+            *widget = Some(n);
+            canvas.cancel();
+        }
+    }
+    let Some(j) = *widget else { return };
+    if j >= page.widgets.len() {
+        *widget = None;
+        return;
+    }
+    let w = &mut page.widgets[j];
+    let bg = page.background.as_deref().unwrap_or(&p.surface);
+    u.push_id((&page.id, w.id.clone()), |u| {
+        properties(u, w, &p.fields, &options, i);
+        styles(u, w, p.size, p.corner, bg, i);
+    });
+    let r = u.allocate_space(vec2(u.available_width(), 48.)).1;
+    let half = (r.width() - 6.) / 2.;
+    for (n, key) in ["layerDown", "layerUp"].into_iter().enumerate() {
+        let other = if n == 0 {
+            j.checked_sub(1)
+        } else {
+            (j + 1 < page.widgets.len()).then_some(j + 1)
+        };
+        if button(
+            u,
+            rect(r.left() + n as f32 * (half + 6.), r.top(), half, 44.),
+            key,
+            l(key),
+            false,
+            other.is_some(),
+        ) && let Some(k) = other
+        {
+            page.widgets.swap(j, k);
+            *widget = Some(k);
+            canvas.cancel();
+        }
+    }
+    if timeline::button_row(u, "drop-widget", l("dropWidget"), false, true) {
+        page.widgets.remove(j);
+        *widget = None;
+        canvas.cancel();
     }
 }
 
-fn widget_kind(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Text => "text",
-        Kind::Button => "button",
-        Kind::Bar => "bar",
-        Kind::Panel => "panel",
+fn properties(
+    u: &mut Ui,
+    w: &mut Widget,
+    fields: &[Field],
+    options: &[(Action, String)],
+    i: usize,
+) {
+    let l = |k| tr(i, k);
+    if matches!(w.kind, Kind::Text | Kind::Button) {
+        cast::field(
+            u,
+            "widget-text",
+            l(if w.kind == Kind::Button {
+                "buttonLabel"
+            } else {
+                "widgetText"
+            }),
+            &mut w.text,
+            128,
+        );
+    }
+    // 旧版曾允许给任意类型绑定字段或动作。保留解除入口，避免必须删掉整个控件。
+    if matches!(w.kind, Kind::Bar | Kind::Text) || w.field.is_some() {
+        let choices = fields
+            .iter()
+            .copied()
+            .filter(|f| {
+                w.kind == Kind::Text || w.kind == Kind::Bar && gameplay::hud_meter::supports(*f)
+            })
+            .collect::<Vec<_>>();
+        let field = w.field.map(|f| serde_json::to_value(f).unwrap());
+        let name = field
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .map_or("—", |k| tr(i, k));
+        if timeline::button_row(
+            u,
+            "widget-field",
+            &format!("{}   {name}", l("fields")),
+            false,
+            true,
+        ) {
+            let n = choices
+                .iter()
+                .position(|f| Some(*f) == w.field)
+                .map_or(0, |k| k + 1);
+            w.field = choices.get(n).copied().or_else(|| {
+                if w.kind == Kind::Bar {
+                    choices.first().copied()
+                } else {
+                    None
+                }
+            });
+        }
+    }
+    if w.kind == Kind::Button || w.action.is_some() {
+        let current = options.iter().position(|a| Some(&a.0) == w.action.as_ref());
+        let name = current.map_or("—", |n| options[n].1.as_str());
+        if timeline::button_row(
+            u,
+            "widget-action",
+            &format!("{}   {name}", l("action")),
+            false,
+            true,
+        ) {
+            w.action = (w.kind == Kind::Button).then(|| {
+                options[current.map_or(0, |n| (n + 1) % options.len())]
+                    .0
+                    .clone()
+            });
+        }
+    }
+    for (axis, name) in ["X", "Y", l("width"), l("height")].into_iter().enumerate() {
+        let r = u.allocate_space(vec2(u.available_width(), 48.)).1;
+        text(
+            u,
+            rect(r.left(), r.top(), r.width() - 102., 44.),
+            &format!("{}   {:.1}%", name, w.rect[axis] as f32 / 10.),
+            14.,
+            false,
+            INK,
+        );
+        for (step, label) in [(-10, "−"), (10, "+")] {
+            let mut next = w.rect;
+            page_canvas::adjust(&mut next, axis, step);
+            if button(
+                u,
+                rect(
+                    r.right() - if step < 0 { 96. } else { 46. },
+                    r.top(),
+                    44.,
+                    44.,
+                ),
+                &format!("rect-{axis}-{label}"),
+                label,
+                false,
+                next != w.rect,
+            ) {
+                w.rect = next;
+            }
+        }
+    }
+}
+
+// 与作品主题共用色板。选色只改当前控件，恢复默认后继续跟随全局主题。
+fn styles(u: &mut Ui, w: &mut Widget, size: u8, corner: u8, bg: &str, i: usize) {
+    let l = |k| tr(i, k);
+    let kind = w.kind;
+    let st = &mut w.style;
+    let row = u.allocate_space(vec2(u.available_width(), 48.)).1;
+    for (n, (surface, ink, accent)) in PALETTES.into_iter().enumerate() {
+        let r = rect(
+            row.left() + row.width() * n as f32 / 5.,
+            row.top(),
+            row.width() / 5. - 4.,
+            44.,
+        );
+        let (a, b, enabled) = match kind {
+            Kind::Text => (surface, ink, true),
+            Kind::Button => (accent, surface, true),
+            Kind::Panel => (surface, ink, true),
+            Kind::Bar => (accent, surface, gameplay::hud::contrast(accent, bg)),
+        };
+        fill(u, r, 8, hud::color(a));
+        if matches!(kind, Kind::Text | Kind::Button) {
+            center(u, r, "Aa", 16., true, hud::color(b));
+        }
+        if !enabled {
+            center(u, r, "×", 18., true, hud::color(b));
+        }
+        if hit(u, r, ("style-palette", n), a, enabled) {
+            st.fill = Some(a.to_owned());
+            st.ink = matches!(kind, Kind::Text | Kind::Button).then(|| b.to_owned());
+        }
+    }
+    if matches!(kind, Kind::Text | Kind::Button) {
+        let r = u.allocate_space(vec2(u.available_width(), 48.)).1;
+        let align = st.align.unwrap_or(if kind == Kind::Button {
+            Align::Center
+        } else {
+            Align::Left
+        });
+        for (n, (a, key)) in [
+            (Align::Left, "alignLeft"),
+            (Align::Center, "center"),
+            (Align::Right, "alignRight"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let width = (r.width() + 6.) / 3.;
+            if button(
+                u,
+                rect(r.left() + width * n as f32, r.top(), width - 6., 44.),
+                key,
+                l(key),
+                align == a,
+                true,
+            ) {
+                st.align = Some(a)
+            }
+        }
+    }
+    for (key, property, base, lo, hi) in [
+        ("size", &mut st.size, size, 12, 32),
+        ("corner", &mut st.corner, corner, 0, 20),
+    ] {
+        if key == "size" && matches!(kind, Kind::Bar | Kind::Panel)
+            || key == "corner" && kind == Kind::Text && st.fill.is_none()
+        {
+            continue;
+        }
+        let n = property.unwrap_or(base);
+        let r = u.allocate_space(vec2(u.available_width(), 48.)).1;
+        text(
+            u,
+            rect(r.left(), r.top(), r.width() - 102., 44.),
+            &format!("{}   {}", l(key), n),
+            14.,
+            false,
+            INK,
+        );
+        for (step, label) in [(-1, "−"), (1, "+")] {
+            let next = n.saturating_add_signed(step).clamp(lo, hi);
+            if button(
+                u,
+                rect(
+                    r.right() - if step < 0 { 96. } else { 46. },
+                    r.top(),
+                    44.,
+                    44.,
+                ),
+                &format!("style-{key}-{label}"),
+                label,
+                false,
+                next != n,
+            ) {
+                *property = Some(next);
+            }
+        }
+    }
+    if timeline::button_row(
+        u,
+        "widget-reset",
+        &format!("{} · {}", l("reset"), l("theme")),
+        false,
+        *st != Default::default(),
+    ) {
+        *st = Default::default();
     }
 }

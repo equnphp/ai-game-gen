@@ -1,6 +1,24 @@
 //! 游戏界面短文案：英语、简中、繁中、日语、韩语、西班牙语、法语。
 
 const WORDS: &[(&str, [&str; 7])] = &[
+    ("alignLeft", ["Left","左对齐","靠左","左揃え","왼쪽","Izquierda","Gauche"]),
+    ("alignRight", ["Right","右对齐","靠右","右揃え","오른쪽","Derecha","Droite"]),
+    ("pages", ["Custom pages", "自定义页面", "自訂頁面", "カスタムページ", "맞춤 페이지", "Páginas personalizadas", "Pages personnalisées"]),
+    ("page", ["Page", "页面", "頁面", "ページ", "페이지", "Página", "Page"]),
+    ("pageTitle", ["Page title", "页面标题", "頁面標題", "ページタイトル", "페이지 제목", "Título de página", "Titre de page"]),
+    ("widgetText", ["Text", "文本", "文字", "テキスト", "텍스트", "Texto", "Texte"]),
+    ("widgetButton", ["Button", "按钮", "按鈕", "ボタン", "버튼", "Botón", "Bouton"]),
+    ("widgetPanel", ["Panel", "面板", "面板", "パネル", "패널", "Panel", "Panneau"]),
+    ("moveWidget", ["Drag to move", "拖动位置", "拖曳移動", "ドラッグで移動", "끌어서 이동", "Mover", "Déplacer"]),
+    ("resizeWidget", ["Drag to resize", "拖动缩放", "拖曳縮放", "ドラッグで拡縮", "끌어서 크기 조절", "Cambiar tamaño", "Redimensionner"]),
+    ("dropPage", ["Delete page", "删除页面", "刪除頁面", "ページを削除", "페이지 삭제", "Eliminar página", "Supprimer la page"]),
+    ("dropWidget", ["Delete widget", "删除控件", "刪除元件", "部品を削除", "위젯 삭제", "Eliminar control", "Supprimer le composant"]),
+    ("pageLinked", ["Unlink page buttons first", "请先解除其他页面的跳转绑定", "請先解除其他頁面的跳轉綁定", "先にリンクを解除", "먼저 연결 해제", "Desvincula los botones", "Déliez d’abord les boutons"]),
+    ("action", ["On tap", "点击动作", "點選動作", "タップ時", "탭 동작", "Al tocar", "Au toucher"]),
+    ("height", ["Height", "高度", "高度", "高さ", "높이", "Altura", "Hauteur"]),
+    ("badPage", ["Check page text and links", "请检查页面文字和跳转目标", "請檢查頁面文字和跳轉目標", "文字とリンクを確認", "텍스트 및 링크 확인", "Revisa el texto y los enlaces", "Vérifiez le texte et les liens"]),
+    ("layerUp", ["Bring forward", "上移一层", "上移一層", "前面へ", "앞으로", "Adelantar", "Avancer"]),
+    ("layerDown", ["Send backward", "下移一层", "下移一層", "背面へ", "뒤로", "Atrás", "Reculer"]),
     ("useCanvas", ["Drag to place","开启自由拖拽","開啟自由拖曳","自由に配置","자유 배치","Mover libremente","Placement libre"]),
     ("useBands", ["Back to rows","恢复分区布局","恢復分區配置","行配置に戻す","행 배치로 복귀","Volver a filas","Revenir aux rangées"]),
     ("noRoom", ["Not enough space","空间不足，使用分区显示","空間不足，使用分區顯示","スペース不足","공간 부족","Espacio insuficiente","Espace insuffisant"]),
@@ -100,7 +118,7 @@ mod tests {
 
     #[test]
     fn every_requested_key_has_seven_values_and_english_fallback() {
-        let keys = ["useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
+        let keys = ["alignLeft", "alignRight", "pages", "page", "pageTitle", "widgetText", "widgetButton", "widgetPanel", "moveWidget", "resizeWidget", "dropPage", "dropWidget", "pageLinked", "action", "height", "badPage", "layerUp", "layerDown", "useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
         assert_eq!(WORDS.len(), keys.len());
         let mut seen = BTreeSet::new();
         for key in keys {

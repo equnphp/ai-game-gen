@@ -3,13 +3,18 @@ use super::{
     BAD, ReceiptSchema, Result, Spec,
     append::{MARK, PRIOR},
 };
-use crate::gameplay::hud::{Dock, Field, UiProgram, pages::Page};
+use crate::gameplay::hud::{
+    Dock, Field, UiProgram,
+    pages::{Action, Page, Style, Widget},
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Design,
+    // 仅从既有回执识别。新请求从不选择旧格式。
+    LegacyDesign { pages: bool },
     Menu,
     Canvas,
     Layout,
@@ -46,8 +51,8 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
         Mode::Menu => {
             r#"仅输出一行紧凑JSON，设置游戏主菜单和暂停菜单的附加按钮。例{"buttons":[{"label":"介绍","action":"popup","body":"介绍文字"},{"label":"背包","action":"bag"},{"label":"商店","action":"shop"}],"coins":100,"items":[{"id":1,"name":"补给","price":10,"stock":5}]}。buttons按显示顺序完整替换，最多8个，label不重复不超过16字。action仅popup、bag、shop、help、settings，除popup外不重复。只有popup必带body，1到128字。商店须同时提供背包、非空商品和初始金币0到99999。最多12种商品，id和price为1到65535整数、stock为1到99整数、name不超过20字。省略字段保持原样。只用游戏币。开始和返回按钮已内置，不输出其他属性。"#
         }
-        Mode::Design => {
-            r##"你是游戏内界面设计器。仅回一行紧凑JSON，不要代码块。根据用户意图和作品风格设计可玩界面。可用字段示例{"title":"星港","intro":"点亮信标，找到归途","start":"启航","win":"抵达","lose":"再试一次","surface":"#102638","ink":"#FFFFFF","accent":"#F8CE54","size":15,"corner":10,"columns":2,"dock":"top","motion":true,"fields":["chapter","status"]}。修改已有界面只回变化字段，不要回复原案。文字长度上限依次28、88、12、30、30字。surface是底色，ink和accent均需与底色高对比，建议深底浅字。字号12至22，圆角0至20，列数1至3，dock为top或bottom。fields为1至6个不同读数，可用chapter、title、genre、status（实时玩法数据）、steps。仅所有关都适用时可用平台跳跃failures和pickups、战场health、赛车speed和laps、攀爬stamina。自定义页面示例{"pages":[{"id":"bag","title":"行囊","widgets":[{"id":"close","kind":"button","text":"返回","rect":[800,880,180,100],"action":"resume"}]}]}。pages最多8页，每页最多32控件；控件id小写字母数字_-，rect是[x,y,宽,高]千分比且不越界；kind为text/button/bar/panel；bar须绑定已有field；button须有action；action仅{"openPage":"页面id"}、close、resume、menu、help、settings、popup、bag、shop，openPage目标必须存在。禁改玩法、操作、工程或增加字段。"##
+        Mode::Design | Mode::LegacyDesign { .. } => {
+            r##"只回一行紧凑JSON，已有界面只回变化字段，不改玩法。例{"title":"星港","intro":"点亮灯塔","start":"启航","win":"抵达","lose":"再试","surface":"#102638","ink":"#FFFFFF","accent":"#F8CE54","size":15,"corner":10,"columns":2,"dock":"top","motion":true,"fields":["chapter","status"]}。前5项文字上限28/88/12/30/30字。ink和accent须与底色高对比。字号12-22，圆角0-20，列数1-3，dock为top或bottom。fields选1-6个不同读数：chapter,title,genre,status,steps；所有关适用时可选平台failures/pickups、战场health、赛车speed/laps、攀爬stamina。仅新建或明确重做全部页用{"pages":[{"id":"bag","title":"行囊","widgets":[{"id":"back","kind":"button","text":"返回","rect":[700,850,260,100],"action":"close"}]}]}。最多8页，每页32控件。id用小写字母开头，rect为[x,y,宽≥80,高≥40]千分比，不越界。kind为text/button/bar/panel。bar的field限已选chapter/pickups/stamina/health。仅button有action：{"openPage":"其他页id"}、close返回、resume继续、menu、help、settings，或已配菜单的popup/bag/shop。局部修改用{"pageEdits":[{"id":"bag","edits":[{"id":"back","text":"关闭","style":{"size":18,"align":"center"}}]}]}。按页id改title、edits、add追加控件、remove删除控件id数组。edits按控件id改text/rect/field/action/style。文本改静态可用unbind:true。style只改点名属性，支持文字size(12-32)、align(left/center/right)、ink、背景fill和圆角corner。"##
         }
         Mode::Layout => {
             r#"只修改已有游戏HUD的排版。只返回一行紧凑JSON，只回变化项，不能改数据绑定、颜色、提示、关卡或玩法。例{"gap":6,"landscapeColumns":3,"tiles":[{"field":"chapter","dock":"top","meter":true},{"field":"status","dock":"bottom","wide":true,"center":true}]}。gap间距0到12，landscapeColumns横屏列数1到3或0跟随通用列数。tiles为局部修改数组，仅用现有ui.definition.fields中的英文id，标题title、状态status、收集数pickups、关卡号chapter。每项必须给field且不重复，dock可为top顶部、bottom底部、inherit随全局，wide独占整行，center居中，meter在文字下画实时进度条（仅chapter、pickups、stamina、health玩家合计生命）。未要求的属性省略。明确要求重排时才给order数组，完整排列所有原有fields。恢复默认排版只回{"reset":true}。不得复制示例中未要求的更改。"#
@@ -58,7 +63,13 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
         Mode::Remove => r#"只恢复原生界面，返回{"remove":true}。不要修改玩法或进度。"#,
     }
 }
+const DESIGN_BASE: &str = "sha256:0fe6bd67a08b39616f623b5687df676b6c09be75191819c91d4a704c9bec520e";
+const DESIGN_PAGES: &str =
+    "sha256:d89ed0616779627ac15998033c884f51577f9bd7fa5a063f7f3f7f033d509a06";
 pub(crate) fn schema(m: Mode) -> String {
+    if let Mode::LegacyDesign { pages } = m {
+        return (if pages { DESIGN_PAGES } else { DESIGN_BASE }).into();
+    }
     format!(
         "sha256:{:x}",
         Sha256::digest(format!("gg-play-ui-delta/1\n{}", instructions(m)))
@@ -68,6 +79,12 @@ pub(super) fn identify(hash: &str) -> Option<Mode> {
     // 旧版只少了方位示例，位置数据合同未变。仅回读这份已知摘要，仍严格校验原始请求。
     if hash == "sha256:152cdbc26cf10955b4195ea1285cce7c139378dbaea8fff180841104204a8a2c" {
         return Some(Mode::Canvas);
+    }
+    // 旧回执仍能复核，但不能把新增的局部修改伪装成旧请求的返回。
+    if matches!(hash, DESIGN_BASE | DESIGN_PAGES) {
+        return Some(Mode::LegacyDesign {
+            pages: hash == DESIGN_PAGES,
+        });
     }
     [
         Mode::Design,
@@ -138,23 +155,179 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 ) -> std::result::Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
+// 标量只改点名字段。页面整体替换和局部编辑互斥，避免无意覆盖未指定页面。
 macro_rules! patch {
- ($($k:ident:$t:ty),+)=>{
- #[derive(Deserialize)]
- #[serde(deny_unknown_fields)]
- struct Patch{$(#[serde(default,deserialize_with="present")]$k:Option<$t>),+}
- impl Patch {fn apply(self,mut target:UiProgram)->Result<UiProgram>{
- if true $(&&self.$k.is_none())+{return Err(BAD)}
- $(if let Some(v)=self.$k{target.$k=v;})+
- Ok(target)}}
- }}
+    ($($k:ident:$t:ty),+) => {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Patch {
+            $(#[serde(default, deserialize_with="present")] $k:Option<$t>,)+
+            #[serde(default, deserialize_with="present")]
+            pages: Option<Vec<Object<Page>>>,
+            #[serde(default, deserialize_with="present")]
+            page_edits: Option<Vec<Object<PageRow>>>,
+        }
+        impl Patch {
+            fn apply(self, mut target: UiProgram, mode: Mode) -> Result<UiProgram> {
+                if self.pages.is_none() && self.page_edits.is_none() $(&&self.$k.is_none())+ {
+                    return Err(BAD);
+                }
+                $(if let Some(v) = self.$k {target.$k=v;})+
+                match (self.pages,self.page_edits) {
+                    (Some(pages),None) if !matches!(mode,Mode::LegacyDesign{pages:false}) => {
+                        target.pages=pages.into_iter().map(|Object(p)|p).collect();
+                        if matches!(mode,Mode::LegacyDesign{..}) && target.pages.iter()
+                            .flat_map(|p|&p.widgets).any(|w|w.style!=Style::default()) {
+                            return Err(BAD);
+                        }
+                    }
+                    (None,Some(edits)) if mode==Mode::Design => edit_pages(&mut target,edits)?,
+                    (None,None)=>(),
+                    _=>return Err(BAD),
+                }
+                Ok(target)
+            }
+        }
+    }
+}
 patch!(title:String,intro:String,start:String,win:String,lose:String,surface:String,ink:String,accent:String,
- size:u8,corner:u8,dock:Dock,columns:u8,fields:Vec<Field>,motion:bool,pages:Vec<Page>);
+ size:u8,corner:u8,dock:Dock,columns:u8,fields:Vec<Field>,motion:bool);
+/// 仅接受具名对象，拒绝位置数组，避免错序回执被当作合法修改。
+struct Object<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        crate::gameplay::encounter::object(d).map(Self)
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageRow {
+    id: String,
+    #[serde(default, deserialize_with = "present")]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    edits: Option<Vec<Object<WidgetRow>>>,
+    #[serde(default, deserialize_with = "present")]
+    add: Option<Vec<Object<Widget>>>,
+    #[serde(default, deserialize_with = "present")]
+    remove: Option<Vec<String>>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidgetRow {
+    id: String,
+    #[serde(default, deserialize_with = "present")]
+    text: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    rect: Option<[u16; 4]>,
+    #[serde(default, deserialize_with = "present")]
+    field: Option<Field>,
+    #[serde(default, deserialize_with = "present")]
+    action: Option<Action>,
+    #[serde(default, deserialize_with = "present")]
+    style: Option<Object<Style>>,
+    #[serde(default)]
+    unbind: bool,
+}
+impl WidgetRow {
+    fn apply(self, w: &mut Widget) -> Result<()> {
+        if self.unbind && self.field.is_some() {
+            return Err(BAD);
+        }
+        let old = w.clone();
+        if let Some(v) = self.text {
+            w.text = v;
+        }
+        if let Some(v) = self.rect {
+            w.rect = v;
+        }
+        if self.unbind || self.field.is_some() {
+            w.field = self.field;
+        }
+        if let Some(v) = self.action {
+            w.action = Some(v);
+        }
+        if let Some(Object(s)) = self.style {
+            // 未点名样式不变，避免只改字号时覆盖作者配色。
+            if s == Style::default() {
+                return Err(BAD);
+            }
+            w.style.size = s.size.or(w.style.size);
+            w.style.align = s.align.or(w.style.align);
+            w.style.corner = s.corner.or(w.style.corner);
+            if s.fill.is_some() {
+                w.style.fill = s.fill;
+            }
+            if s.ink.is_some() {
+                w.style.ink = s.ink;
+            }
+        }
+        if old == *w {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+}
+/// 仅在副本上按稳定 id 处理，每个目标最多出现一次，不能先删再用同名控件替换。
+fn edit_pages(def: &mut UiProgram, edits: Vec<Object<PageRow>>) -> Result<()> {
+    use std::collections::BTreeSet;
+    if edits.is_empty() || edits.len() > def.pages.len() {
+        return Err(BAD);
+    }
+    let mut seen = BTreeSet::new();
+    for Object(e) in edits {
+        if !seen.insert(e.id.clone())
+            || e.edits.as_ref().is_some_and(Vec::is_empty)
+            || e.remove.as_ref().is_some_and(Vec::is_empty)
+            || e.add.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Err(BAD);
+        }
+        let page = def.pages.iter_mut().find(|p| p.id == e.id).ok_or(BAD)?;
+        let mut touched = BTreeSet::new();
+        for Object(change) in e.edits.into_iter().flatten() {
+            if !touched.insert(change.id.clone()) {
+                return Err(BAD);
+            }
+            let w = page
+                .widgets
+                .iter_mut()
+                .find(|w| w.id == change.id)
+                .ok_or(BAD)?;
+            change.apply(w)?;
+        }
+        for id in e.remove.into_iter().flatten() {
+            if !touched.insert(id.clone()) {
+                return Err(BAD);
+            }
+            let j = page.widgets.iter().position(|w| w.id == id).ok_or(BAD)?;
+            page.widgets.remove(j);
+        }
+        for Object(w) in e.add.into_iter().flatten() {
+            if !touched.insert(w.id.clone()) || page.widgets.iter().any(|old| old.id == w.id) {
+                return Err(BAD);
+            }
+            page.widgets.push(w);
+        }
+        if touched.is_empty() && e.title.as_ref().is_none_or(|t| t == &page.title) {
+            return Err(BAD);
+        }
+        if let Some(title) = e.title {
+            page.title = title;
+        }
+    }
+    Ok(())
+}
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<(Spec, Draft)> {
     let ReceiptSchema::Ui(m) = revision else {
         return Err(BAD);
     };
-    let Context { spec, mut ui } = base(text, m)?;
+    let request_mode = if matches!(m, Mode::LegacyDesign { .. }) {
+        Mode::Design
+    } else {
+        m
+    };
+    let Context { spec, mut ui } = base(text, request_mode)?;
     let raw = answer.trim();
     let raw = raw
         .strip_prefix("```json")
@@ -175,7 +348,7 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
         Mode::Menu => {
             let mut def = ui.definition.clone().unwrap_or_default();
             def.menu = def.menu.apply(raw)?;
-            def.check(&spec)?;
+            def.check_edit(&spec)?;
             Some(def)
         }
         Mode::Layout => {
@@ -208,15 +381,19 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
             }
             None
         }
-        Mode::Design => {
+        Mode::Design | Mode::LegacyDesign { .. } => {
             let change: Patch = serde_json::from_str(raw).map_err(|_| BAD)?;
-            let mut def = change.apply(ui.definition.clone().unwrap_or_default())?;
+            let mut def = change.apply(ui.definition.clone().unwrap_or_default(), m)?;
             // 读数重排保留局部布局，已删字段不能留在布局里或在以后添加时复活。
             def.layout.tiles.retain(|t| def.fields.contains(&t.field));
             if !def.layout.valid_pins(&def.fields) {
                 def.layout.pins.clear()
             }
-            def.check(&spec)?;
+            if m == Mode::Design {
+                def.check_edit(&spec)?;
+            } else {
+                def.check(&spec)?;
+            }
             Some(def)
         }
     };
@@ -230,7 +407,7 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gameplay::View;
+    use crate::gameplay::{View, hud::pages::Kind};
     use uuid::Uuid;
     fn program(g: u8, view: View) -> Spec {
         Spec {
@@ -528,6 +705,145 @@ mod tests {
         );
         let bad = r#"{"pages":[{"id":"bag","title":"行囊","widgets":[{"id":"open","kind":"button","text":"打开","rect":[0,0,180,100],"action":{"openPage":"missing"}}]}]}"#;
         assert!(resolve(&msg, bad, ReceiptSchema::Ui(Mode::Design)).is_err());
+    }
+    #[test]
+    fn page_edits_merge_locally_and_reject_dangling_targets() {
+        let spec = program(5, View::Side);
+        let page = |id: &str| Page {
+            id: id.into(),
+            title: "页".into(),
+            background: None,
+            widgets: vec![
+                Widget {
+                    style: Style::default(),
+                    id: "old".into(),
+                    kind: Kind::Panel,
+                    text: String::new(),
+                    field: None,
+                    rect: [0, 0, 200, 80],
+                    action: None,
+                },
+                Widget {
+                    style: Style::default(),
+                    id: "close".into(),
+                    kind: Kind::Button,
+                    text: "返回".into(),
+                    field: None,
+                    rect: [800, 880, 180, 100],
+                    action: Some(Action::Resume),
+                },
+            ],
+        };
+        let mut ui = UiProgram::default();
+        ui.pages = vec![page("bag"), page("shop")];
+        let text = bind(
+            "修改游戏界面：改行囊标题",
+            &spec,
+            Draft {
+                revision: 0,
+                joint: true,
+                definition: Some(ui.clone()),
+            },
+            0,
+        );
+        let v = ReceiptSchema::Ui(Mode::Design);
+        let (game, draft) = resolve(
+            &text,
+            r#"{"pageEdits":[{"id":"bag","title":"背包","edits":[{"id":"close","text":"回去","rect":[700,880,180,100]}],"add":[{"id":"hint","kind":"text","text":"提示","rect":[20,20,400,80]}],"remove":["old"]}]}"#,
+            v,
+        )
+        .unwrap();
+        assert_eq!(game, spec);
+        let next = draft.definition.unwrap();
+        // 未点名的页和控件顺序原样保留，新增控件追加在末尾。
+        assert_eq!(next.pages[1], ui.pages[1]);
+        assert_eq!(next.pages[0].title, "背包");
+        let ids: Vec<_> = next.pages[0]
+            .widgets
+            .iter()
+            .map(|w| w.id.as_str())
+            .collect();
+        assert_eq!(ids, ["close", "hint"]);
+        assert_eq!(next.pages[0].widgets[0].text, "回去");
+        assert_eq!(next.pages[0].widgets[0].rect, [700, 880, 180, 100]);
+        for bad in [
+            r#"{"pageEdits":[]}"#,
+            r#"{"pageEdits":[{"id":"bag"}]}"#,
+            r#"{"pageEdits":[{"id":"bag","title":"x"}],"pages":[]}"#,
+            r#"{"pageEdits":[{"id":"bag","title":"x"},{"id":"bag","title":"y"}]}"#,
+            r#"{"pageEdits":[{"id":"missing","title":"x"}]}"#,
+            r#"{"pageEdits":[{"id":"bag","edits":[{"id":"nope","text":"x"}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","edits":[{"id":"close"}]}]}"#,
+            r##"{"pageEdits":[{"id":"bag","edits":[{"id":"close","color":"#FFF"}]}]}"##,
+            r#"{"pageEdits":[{"id":"bag","edits":[{"id":"close","rect":[900,900,200,200]}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","edits":[{"id":"close","rect":[1,2,3]}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","add":[{"id":"close","kind":"text","rect":[0,0,100,100]}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","remove":["close"],"edits":[{"id":"close","text":"x"}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","remove":["close","close"]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","title":"x","remove":[]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","edits":[{"id":"close","action":{"openPage":"missing"}}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","add":[{"id":"hp","kind":"bar","field":"status","rect":[0,0,400,80]}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","add":[{"id":"b","kind":"button","text":"商店","rect":[0,0,200,80],"action":"shop"}]}]}"#,
+            r#"{"pageEdits":[{"id":"bag","edits":[{"id":"close","text":"返回"}]}]}"#,
+            r#"{"pageEdits":[["bag","x"]]}"#,
+            r#"{"pageEdits":[{"id":"bag","edits":[["close","x"]]}]}"#,
+        ] {
+            assert!(resolve(&text, bad, v).is_err(), "{bad}");
+        }
+        // 旧回执按原有能力回读，不能用它进入新增的局部修改入口。
+        let old = "sha256:d89ed0616779627ac15998033c884f51577f9bd7fa5a063f7f3f7f033d509a06";
+        assert_eq!(identify(old), Some(Mode::LegacyDesign { pages: true }));
+        assert_eq!(identify(&schema(Mode::Design)), Some(Mode::Design));
+        assert_ne!(old, schema(Mode::Design));
+        let prior = ReceiptSchema::identify(old).unwrap();
+        assert!(
+            resolve(
+                &text,
+                r#"{"pageEdits":[{"id":"shop","title":"小店"}]}"#,
+                prior
+            )
+            .is_err()
+        );
+        assert!(resolve(&text, r#"{"title":"新标题"}"#, prior).is_ok());
+        let oldest = ReceiptSchema::identify(DESIGN_BASE).unwrap();
+        assert!(resolve(&text, r#"{"pages":[]}"#, oldest).is_err());
+        assert!(resolve(&text, r#"{"title":"新标题"}"#, oldest).is_ok());
+        assert!(instructions(Mode::Design).len() <= 1650);
+    }
+    #[test]
+    fn dialogue_preserves_unmentioned_style_and_prevents_dead_shop_buttons() {
+        let spec = program(5, View::Isometric);
+        let mut ui = UiProgram::default();
+        ui.menu = ui
+            .menu
+            .apply(r#"{"buttons":[{"action":"bag","label":"背包"}]}"#)
+            .unwrap();
+        ui.pages=serde_json::from_str(r##"[{"id":"guide","title":"旅行手册","widgets":[
+            {"id":"bag","kind":"button","action":"bag","text":"查看背包","rect":[150,200,700,120],
+              "style":{"ink":"#000000","fill":"#FCE691","corner":12}},
+            {"id":"chapter","kind":"text","text":"当前章节","field":"chapter","rect":[10,10,500,100]}]}]"##).unwrap();
+        let before = Draft {
+            revision: 3,
+            joint: false,
+            definition: Some(ui.clone()),
+        };
+        let msg = bind(
+            "修改游戏界面：背包按钮文字大一些，章节改为固定文字",
+            &spec,
+            before.clone(),
+            4,
+        );
+        assert!(msg.len() + instructions(Mode::Design).len() + 3 <= 4096);
+        let reply = r#"{"pageEdits":[{"id":"guide","edits":[{"id":"bag","style":{"size":20}},{"id":"chapter","text":"欢迎","unbind":true}]}]}"#;
+        let v = ReceiptSchema::Ui(Mode::Design);
+        let (_, updated) = resolve(&msg, reply, v).unwrap();
+        ui.pages[0].widgets[0].style.size = Some(20);
+        ui.pages[0].widgets[1].field = None;
+        ui.pages[0].widgets[1].text = "欢迎".into();
+        assert_eq!(updated.definition, Some(ui));
+        assert_eq!(updated.revision, 3);
+        let menu = bind("修改游戏菜单：去掉背包", &spec, before, 4);
+        assert!(resolve(&menu, r#"{"buttons":[]}"#, ReceiptSchema::Ui(Mode::Menu)).is_err());
     }
     #[test]
     fn compatible_fields_read_from_each_real_session() {

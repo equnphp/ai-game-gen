@@ -555,7 +555,11 @@ impl Panel {
             draft.revision = 0;
         }
         if let Some(def) = &draft.definition {
-            def.check(&spec)?;
+            if sheet.interface.changed() {
+                def.check_edit(&spec)?;
+            } else {
+                def.check(&spec)?;
+            }
         }
         // 已采用界面不能因改玩法顺带消失。先单独移除界面，或在同一候选保留有效定义。
         if draft.joint && draft.definition.is_none() && self.book.read_ui()?.1.is_some() {
@@ -718,7 +722,7 @@ impl Panel {
                 .interface
                 .current
                 .as_ref()
-                .is_none_or(|v| v.check(&spec).is_ok());
+                .is_none_or(|v| v.check_edit(&spec).is_ok());
             let y = a.bottom() - 46.;
             let width = (w - 18.) / 4.;
             let message = sheet
@@ -860,6 +864,58 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_pages_preview_adopt_and_reopen_without_replacing_level() {
+        let project = Uuid::new_v4();
+        let dir = std::env::temp_dir().join(format!("play-pages-{project}"));
+        std::fs::create_dir(&dir).unwrap();
+        let open = || Book::open(&dir, project, "main").unwrap();
+        let mut book = open();
+        let spec = blueprint::parse(
+            r#"{"title":"山径","genre":5,"view":"Isometric","length":2,"difficulty":2,"seed":7}"#,
+        )
+        .unwrap();
+        book.adopt(0, "scene", Uuid::new_v4(), spec.clone())
+            .unwrap();
+        let mut panel = Panel::new(book, None).unwrap();
+        // 没有检查点时每次开局都会分配新 run。先保存真实进度，再逐字节对照重开结果。
+        panel
+            .input_step(Pad {
+                axis: [1, 0],
+                ..Default::default()
+            })
+            .unwrap();
+        panel.save().unwrap();
+        let old = panel.session.save().unwrap();
+        let mut sheet = Sheet::open(&spec, 1).unwrap();
+        sheet.interface.begin(None);
+        let mut program = gameplay::hud::UiProgram::default();
+        program.pages=serde_json::from_str(r##"[{"id":"stage","title":"旅程","widgets":[
+            {"id":"reading","kind":"text","field":"chapter","text":"章节","rect":[10,50,900,120],"style":{"align":"right","size":24}},
+            {"id":"progress","kind":"bar","field":"chapter","rect":[10,200,900,90]},
+            {"id":"back","kind":"button","action":"close","text":"返回","rect":[500,810,470,120],"style":{"ink":"#000000","fill":"#FBCE54"}}]}]"##).unwrap();
+        sheet.interface.current = Some(program.clone());
+        panel
+            .preview_sheet(&sheet, (project, "main".to_owned(), "scene".to_owned()))
+            .unwrap();
+        assert_eq!(open().read_ui().unwrap(), (0, None));
+        panel
+            .input_step(Pad {
+                axis: [1, 0],
+                ..Default::default()
+            })
+            .unwrap();
+        panel.save().unwrap();
+        assert_eq!(open().read_ui().unwrap(), (0, None));
+        panel.save().unwrap();
+        drop(panel);
+        let restored = Panel::new(open(), None).unwrap();
+        assert_eq!(restored.book.current().unwrap().version, 1);
+        assert_eq!(restored.interface.draft.definition.as_ref(), Some(&program));
+        assert_eq!(restored.session.save().unwrap(), old);
+        drop(restored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn manual_flow_replays_then_adopts_in_isolation_and_reopens() {
         let project = Uuid::new_v4();
