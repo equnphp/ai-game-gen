@@ -17,6 +17,9 @@ pub struct Encounter {
 pub struct Choice {
     pub label: String,
     pub to: u16,
+    // 旧的单出口继续沿用原始字节。双结局的文本只在玩家选定后展示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epilogue: Option<String>,
 }
 
 // serde 的派生结构体默认也接受位置数组；此入口要求真正的对象。
@@ -58,6 +61,10 @@ impl<'de> Deserialize<'de> for Encounter {
     }
 }
 
+fn ending_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 impl<'de> Deserialize<'de> for Choice {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -65,11 +72,14 @@ impl<'de> Deserialize<'de> for Choice {
         struct Fields {
             label: String,
             to: u16,
+            #[serde(default, deserialize_with = "ending_text")]
+            epilogue: Option<String>,
         }
         let row: Fields = object(deserializer)?;
         Ok(Self {
             label: row.label,
             to: row.to,
+            epilogue: row.epilogue,
         })
     }
 }
@@ -123,6 +133,17 @@ pub(super) fn validate(rows: &[Encounter], chapters: usize, steps: &[super::chai
         if row.choices[0].to != next {
             return false;
         }
+        if row.choices.iter().any(|c| c.epilogue.is_some()) {
+            let [first, second] = row.choices.as_slice() else { return false };
+            // 双结局不能提前跳过必修关，两个答案都必须带有不同且可见的尾声。
+            if row.chapter != last || second.to != 0 || first.label == second.label
+                || first.epilogue == second.epilogue
+                || !row.choices.iter().all(|c| c.epilogue.as_deref().is_some_and(|s| text(s, 64)))
+            {
+                return false;
+            }
+            continue;
+        }
         if let Some(choice) = row.choices.get(1) {
             if choice.label == row.choices[0].label
                 || choice.to == 0
@@ -139,6 +160,18 @@ pub(super) fn validate(rows: &[Encounter], chapters: usize, steps: &[super::chai
     true
 }
 
+impl super::Session {
+    pub(crate) fn ending(&self) -> Option<(&str, &str)> {
+        let (super::Rules::Story(r), super::Frame::Story(s)) = (&self.game.rules, self.frame()) else {
+            return None;
+        };
+        if !s.complete { return None; }
+        let answer = *s.answers.get(&s.scene)?;
+        let selected = r.encounter(s.scene)?.choices.get(usize::from(answer))?;
+        Some((&selected.label, selected.epilogue.as_deref()?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::chain::{Goal, Step};
@@ -152,6 +185,7 @@ mod tests {
             choices: vec![Choice {
                 label: "继续".into(),
                 to,
+                epilogue: None,
             }],
         }
     }
@@ -162,6 +196,7 @@ mod tests {
         first.choices.push(Choice {
             label: "直达".into(),
             to: 3,
+            epilogue: None,
         });
         assert!(validate(&[first.clone(), row(3, 0)], 3, &[]));
         let step = |chapter| Step {
@@ -192,6 +227,7 @@ mod tests {
         duplicate.choices.push(Choice {
             label: "继续".into(),
             to: 3,
+            epilogue: None,
         });
         assert!(!validate(&[duplicate], 3, &[]));
         let mut no_choices = row(1, 2);
@@ -201,6 +237,7 @@ mod tests {
         last.choices.push(Choice {
             label: "继续".into(),
             to: 2,
+            epilogue: None,
         });
         assert!(!validate(&[last], 2, &[]));
         assert!(!validate(

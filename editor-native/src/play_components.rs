@@ -238,7 +238,7 @@ fn grid(
     chosen
 }
 
-fn chart(u: &Ui, r: Rect, c: gameplay::hud_live::Chart, ink: Color32, accent: Color32) {
+pub(in super::super) fn chart(u: &Ui, r: Rect, c: gameplay::hud_live::Chart, ink: Color32, accent: Color32) {
     let mut range = Rect::NOTHING;
     for point in c
         .lines

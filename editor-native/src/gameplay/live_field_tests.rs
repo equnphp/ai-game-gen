@@ -58,7 +58,7 @@ fn selecting_a_car_is_replayed_once_before_the_clock_and_does_not_replace_a_city
     for slot in 0..3 {
         let spec = level(19);
         let (game, mut s) = start(&spec);
-        assert_eq!(s.commands(), vec!["均衡车", "竞速车", "稳控车"]);
+        assert_eq!(s.commands(), vec!["均衡车", "竞速车", "稳控车", "锦标赛"]);
         assert!(!s.control(Pad::default()).unwrap());
         assert!(s.control(Pad { press: Some(slot), ..Default::default() }).unwrap());
         assert_eq!(s.commands()[0], "油门");

@@ -3,6 +3,8 @@ use super::*;
 use gameplay::{Frame, ObjectKind, Rules, View, platform, sports};
 #[path = "play_arena.rs"]
 mod arena_art;
+#[path = "play_crowd.rs"]
+mod crowd;
 #[path = "play_ground.rs"]
 mod ground;
 fn high_angle(r: Rect, s: &Session) -> bool {
@@ -930,6 +932,7 @@ pub(super) fn draw(
         }
     }
     if let (Rules::Platform(cfg), Frame::Platform(state)) = (r, f) {
+        c.bystanders(s);
         c.challenges(cfg, state);
         if let Some((guide, pos, near)) = s.local_guide() {
             let pose = guide
@@ -1024,7 +1027,18 @@ pub(super) fn draw(
                 }
             }
             ObjectKind::Vehicle => {
-                let pt = c.point(p.world);
+                let mut pt = c.point(p.world);
+                if let Frame::Road(road) = f && let Some(data) = road.race_telemetry() {
+                    if p.id == 0 {
+                        // 悬挂只影响车身表现，不改变赛车在赛道上的逻辑投影。
+                        pt.y -= f32::from(data.suspension_mm) * 0.09;
+                    }
+                    if let Some(&wear) = data.damage.get(p.id as usize).filter(|&&d| d > 0) {
+                        let bar = pt - vec2(11., 11.);
+                        c.p.rect_filled(Rect::from_min_size(bar, vec2(22., 3.)), 1, NAVY);
+                        c.p.rect_filled(Rect::from_min_size(bar, vec2(22. * f32::from(wear) / 1000., 3.)), 1, RED);
+                    }
+                }
                 let color = match p.id {
                     0 => GOLD,
                     1 => RED,
@@ -1080,6 +1094,7 @@ pub(super) fn controls(
     touches: &mut HashMap<u64, Pos2>,
     scene: Rect,
     split: bool,
+    team_bar: bool,
     theme: Option<&gameplay::hud::UiProgram>,
 ) -> Pad {
     let keys = s.commands();
@@ -1173,11 +1188,13 @@ pub(super) fn controls(
     };
     let rows = keys.len().div_ceil(cols).max(1);
     let cell = w / cols as f32;
-    let h = (r.height() / rows as f32).min(58.);
+    // 小队管理和职业技能各自占用下排，射击热区与其物理分离。
+    let button_height = r.height() - if team_bar { 50. } else { 0. };
+    let h = (button_height / rows as f32).min(58.);
     for (k, key) in keys.iter().enumerate() {
         let area = super::rect(
             x + (k % cols) as f32 * cell,
-            r.center().y - h * rows as f32 / 2. + (k / cols) as f32 * h,
+            r.top() + (button_height - h * rows as f32) / 2. + (k / cols) as f32 * h,
             cell,
             h,
         )

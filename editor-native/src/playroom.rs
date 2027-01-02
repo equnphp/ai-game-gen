@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 mod delta;
 #[path = "play_hud.rs"]
 mod hud;
+#[path = "play_career.rs"]
+mod career_ui;
 use blueprint::ui_edit::{self, Draft};
 #[path = "playfield.rs"]
 mod field;
@@ -351,6 +353,9 @@ impl State {
                 return true;
             }
             if panel.conversation.take().is_some() {
+                return true;
+            }
+            if panel.career.close() {
                 return true;
             }
             if panel.interface.back() {
@@ -955,20 +960,58 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
     if number == 33 || (number >= 34 && !racing) {
         t.spec.parameters.cooldown = Some(60);
     }
+    // 旧工程没有任何菜单定义。只走实际平台输入和出口选择，既不写答案也不预置胜利帧。
+    let ending = matches!(number, 46 | 47);
+    if ending {
+        t.spec = serde_json::from_value(serde_json::json!({
+            "title":"守望灯塔","genre":5,"view":"Isometric","seed":7,"difficulty":1,"length":2,
+            "parameters":{"pickups":1,"encounters":[{"chapter":1,"speaker":"领航员","line":"天亮了，你打算怎么办？",
+              "choices":[{"label":"留下守塔","to":0,"epilogue":"暮色降临，海岬上又亮起了灯。第一艘归船顺着灯光驶入港湾。"},
+                         {"label":"随船远航","to":0,"epilogue":"你把灯塔交给了学徒。三个月后，来自北岸的第一封信送到了岛上。"}]}]}
+        })).unwrap();
+    }
     let mut panel = Panel::new(Book::open(&scratch.0, project, "main").unwrap(),
         Some(Candidate {
             project, branch: "main".into(), source: "test".into(), base: 0,
             comparison: None, proposal: t.intent.origin, spec: t.spec,
-            ui: Some(Draft { revision: 0, joint: true, definition: Some(t.ui) }),
+            ui: Some(Draft { revision: 0, joint: true, definition: (!ending).then_some(t.ui) }),
         })).unwrap();
-    panel.interface.capture_page(matches!(number, 26 | 27));
+    if ending {
+        for target in 1..=3 {
+            let mut flight = Flight::begin(&panel.session, target);
+            assert!(flight.is_some());
+            while let Some(pad) = Flight::next(&mut flight, &panel.session, false) {
+                assert!(panel.session.control(pad).unwrap());
+            }
+        }
+        assert!(panel.session.control(Pad { press: Some(number - 46), ..Pad::default() }).unwrap());
+        assert_eq!(panel.session.ending().unwrap().0, if number == 46 { "留下守塔" } else { "随船远航" });
+    } else {
+        panel.interface.capture_page(matches!(number, 26 | 27));
+    }
+    // 锦标赛与小队栏均从真实输入或正式会话命令构建，不给界面直接写积分和库存。
+    if number >= 40 && racing && !ending {
+        panel.input_step(Pad { press: Some(3), ..Pad::default() }).unwrap();
+    }
+    if matches!(number, 41 | 43 | 45) {
+        use gameplay::career::Command::*;
+        for cmd in [Learn(0), Learn(1), Specialize(0), Buy(0), Equip(0), Buy(2)] {
+            panel.session.manage(cmd).unwrap();
+        }
+        if number == 45 { panel.session.manage(Cast).unwrap(); }
+    }
     // 34 保留首个可操作画面；其余画面走与手柄相同的输入调度，冷却不直接赋值。
-    for _ in 0..if number == 34 { 0 } else if racing { 72 } else { 14 } {
+    for _ in 0..if number == 34 || ending { 0 } else if racing { 72 } else { 14 } {
         panel.input_step(Pad {
             axis: if racing { [0, -1000] } else { [1000, 0] },
             ..Pad::default()
         }).unwrap();
     }
+    if matches!(number, 41 | 43) {
+        panel.career.open = true;
+        panel.career.gear = number == 43;
+    }
+    if number == 42 { panel.interface.pause(); }
     if number == 33 {
         // 用真实射击后的多位帧数验证窄栏，禁止直接给 HUD 赋值。
         for _ in 0..120 {
@@ -987,7 +1030,7 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
     move |ui| {
         let _keep = &scratch;
         drew += 1;
-        if number >= 34 && !racing && drew == 4 {
+        if (34..=39).contains(&number) && !racing && drew == 4 {
             for _ in 0..120 {
                 panel.input_step(Pad {
                     axis: [1000, 0], held: [true, false, false, false], ..Pad::default()
@@ -1001,6 +1044,7 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
         } else {
             let lang = match number { 36 | 37 => 6, 38 | 39 => 0, _ => 1 };
             assert!(!panel.draw(ui, lang, false));
+            if ending { assert!(panel.interface.draft.definition.is_none()); }
         }
         assert!(panel.error.is_none());
     }
@@ -1013,6 +1057,7 @@ struct Panel {
     starts: Vec<usize>,
     session: Session,
     interface: hud::State,
+    career: career_ui::Sheet,
     online: Option<online_panel::Online>,
     sheet: Option<flow_panel::Sheet>,
     conversation: Option<resident_panel::Conversation>,
@@ -1470,6 +1515,12 @@ mod tests {
             assert!(panel.book.current().is_none());
             panel.save().unwrap();
             assert!(panel.preview.is_none() && panel.book.current().is_some());
+            if genre == 11 {
+                use gameplay::career::Command::*;
+                for order in [Learn(0), Learn(1), Specialize(0), Buy(1), Equip(1), Cast] {
+                    panel.session.manage(order).unwrap();
+                }
+            }
             for _ in 0..30 {
                 panel.input_step(pad()).unwrap();
             }
@@ -1478,6 +1529,10 @@ mod tests {
             drop(panel);
             let again = Panel::new(Book::open(&path, project, &key).unwrap(), None).unwrap();
             assert_eq!(again.session.save().unwrap(), log);
+            if genre == 11 {
+                let roster = again.session.roster().unwrap();
+                assert!(roster.wearing(1) && roster.class == Some(0) && roster.active > 0);
+            }
             assert_eq!(again.interface.draft.definition, Some(t.ui));
             drop(again);
             std::fs::remove_dir_all(path).unwrap();
@@ -1699,6 +1754,7 @@ impl Panel {
         let saved = session.cursor().sequence;
         Ok(Self {
             interface,
+            career: Default::default(),
             book,
             preview,
             starts: spec.chapter_starts()?,
@@ -1965,6 +2021,7 @@ impl Panel {
         let a = ui.max_rect();
         fill(ui, a, 0, BG);
         let a = a.shrink(12.);
+        if self.career_sheet(ui, a, i) { return false; }
         let w = a.width();
         let x = a.left();
         let y = a.top();
@@ -2081,8 +2138,10 @@ impl Panel {
         )};
         let scene = if split {
             let rail = (w * 0.19).clamp(100., 148.);
-            ctrl = Rect::from_center_size(scene.center(), vec2(w, rail.min(scene.height())));
-            Rect::from_center_size(scene.center(), vec2(w - 2. * rail - 16., scene.height().min(210.)))
+            let area = Rect::from_center_size(scene.center(), vec2(w - 2. * rail - 16., scene.height().min(210.)));
+            let h = if self.session.roster().is_some() { rail.min(122.) } else { rail };
+            ctrl = rect(x, area.bottom() - h, w, h);
+            area
         } else {
             scene
         };
@@ -2160,7 +2219,10 @@ impl Panel {
                 Rules::Duel(r) => format!("HP {} · {}s", r.hp, r.round_ticks / 60),
                 Rules::Arena(r) => {
                     let a = &r.actors[0];
-                    if (r.arena_xp.is_some()
+                    if let gameplay::Frame::Arena(actual) = current && let Some(roster) = &actual.career {
+                        let atk = u32::from(a.power) + u32::from(actual.bonus) + roster.power(a.id);
+                        format!("ATK {atk} · XP {}", roster.xp)
+                    } else if (r.arena_xp.is_some()
                         || global.quest_kills.is_some()
                         || global.quest_chain.is_some()
                         || global.guides.iter().flatten().any(|g| g.life.is_some()))
@@ -2396,6 +2458,10 @@ impl Panel {
             }
             Pad::default()
         } else {
+            let team = self.session.roster();
+            if let Some(roster) = &team && self.shortcuts(ui, ctrl, scene, split, roster, i) {
+                return false;
+            }
             field::controls(
                 ui,
                 ctrl,
@@ -2404,6 +2470,7 @@ impl Panel {
                 &mut self.touch,
                 scene,
                 split,
+                team.is_some(),
                 self.interface.draft.definition.as_ref(),
             )
         };

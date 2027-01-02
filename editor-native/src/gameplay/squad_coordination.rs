@@ -51,7 +51,7 @@ impl TeamFire {
         let mut assigned = self.assigned.borrow_mut();
         let power = u32::from(a.power)
             + if a.team == 1 {
-                u32::from(state.bonus)
+                u32::from(state.bonus) + state.career.as_ref().map_or(0, |v| v.power(a.id))
             } else {
                 0
             };

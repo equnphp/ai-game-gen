@@ -186,6 +186,28 @@ mod tests {
         assert!(p.locate(3, 4, 0).is_none());
     }
 
+    // 稀疏地区轮换过午夜与大时钟时，零号班组和普通路人仍须在同一份权威日程上。
+    #[test]
+    fn host_and_paged_visitors_agree_after_many_sparse_region_rotations() {
+        let regions = [2, 7, 15, 27, 31];
+        let p = Population::new(&regions, 17, u64::MAX).unwrap();
+        for tick in [1199, 1200, 1799, 1800, 2400, 2400 * 100_001 + 1200, u32::MAX] {
+            let mut identities = BTreeSet::new();
+            for &region in &regions {
+                let all = (0..17).step_by(5)
+                    .flat_map(|start| p.present(region, tick.into(), start, 5)).collect::<Vec<_>>();
+                assert_eq!(all.len(), 17);
+                assert_eq!(p.host(region, tick), Some(all[0].home));
+                for (index, v) in all.into_iter().enumerate() {
+                    assert_eq!(usize::from(v.slot), index);
+                    assert_eq!(p.locate(v.home, v.slot, tick.into()), Some(v));
+                    assert!(identities.insert((v.home, v.slot)));
+                }
+            }
+            assert_eq!(identities.len(), 85);
+        }
+    }
+
     #[test]
     fn full_population_has_no_loss_or_overlap() {
         let regions: Vec<u16> = (0..32).collect();

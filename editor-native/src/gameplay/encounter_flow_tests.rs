@@ -284,6 +284,30 @@ fn both_real_choices_resume_at_fork_and_never_duplicate_exit_reward() {
 }
 
 #[test]
+fn two_authored_endings_only_reveal_the_selected_text_after_a_real_clear() {
+    let mut raw = source();
+    raw["parameters"]["encounters"].as_array_mut().unwrap().push(json!({
+        "chapter":3,"speaker":"林舟","line":"到塔顶了，接下来呢？",
+        "choices":[{"label":"留下","to":0,"epilogue":"灯塔亮了。"},
+                   {"label":"启程","to":0,"epilogue":"船队启航。"}]}));
+    let (game, mut s) = begin(&raw);
+    for n in 1..=3 { jump(&mut s, n); }
+    assert!(s.control(Pad { press: Some(1), ..Pad::default() }).unwrap());
+    assert_eq!(s.scene_index(), 2);
+    for n in 1..=3 { jump(&mut s, n); }
+    assert_eq!(s.commands(), ["留下","启程"]);
+    assert_eq!(s.ending(), None);
+    for (k, expected) in [("留下","灯塔亮了。"),("启程","船队启航。")].into_iter().enumerate() {
+        let mut branch = reopen(&game, &s);
+        assert!(branch.control(Pad { press: Some(k), ..Pad::default() }).unwrap());
+        assert!(story(&branch).complete);
+        assert_eq!(branch.ending(), Some(expected));
+        assert_eq!(reopen(&game, &branch).ending(), Some(expected));
+        assert_eq!(s.ending(), None);
+    }
+}
+
+#[test]
 fn old_linear_work_keeps_one_forward_exit_and_no_dialogue_fields() {
     let mut raw = source();
     raw["parameters"]

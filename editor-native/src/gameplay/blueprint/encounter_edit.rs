@@ -14,6 +14,7 @@ pub(crate) enum Mode {
     Remove,
     SetOne,
     RemoveOne,
+    Endings,
 }
 
 // 关号固定在用户确认的指令中，模型无权另选目标。只处理独立前缀，避免误读台词中的第 N 关。
@@ -47,6 +48,7 @@ pub(crate) fn mode(text: &str) -> Option<Mode> {
         return None;
     }
     match cmd {
+        "设置多结局" | "调整多结局" => Some(Mode::Endings),
         "设置剧情对话" | "NPC" => Some(Mode::Create),
         "调整剧情对话" | "UPDATE NPC" => Some(Mode::Update),
         "移除剧情对话" | "REMOVE NPC" => Some(Mode::Remove),
@@ -56,6 +58,9 @@ pub(crate) fn mode(text: &str) -> Option<Mode> {
 
 pub(crate) fn instructions(m: Mode) -> &'static str {
     match m {
+        Mode::Endings => {
+            r#"仅写最后一关的两个不同结局，严格回一行紧凑JSON，例如{"encounters":[{"chapter":3,"speaker":"船长","line":"航程将尽，要到哪里？","choices":[{"label":"返乡","to":0,"epilogue":"归船点亮故乡的灯火。"},{"label":"远航","to":0,"epilogue":"新航线从此连通北岸。"}]}]}。章节号为当前设置中 chapters 条数加一，只有一行对话。名字和选项各1至8字，台词1至40字，两个不同尾声各1至64字。两项to都为0，其他关由手机保留。"#
+        }
         Mode::Create => {
             r#"只回一行紧凑JSON，例如{"encounters":[{"chapter":1,"speaker":"林舟","line":"要绕道取信吗？","choices":[{"label":"继续","to":2}]}]}。为现有关卡设置出口对话；只返回encounters，不写关卡或委托。1至8条，chapter从1严格递增。speaker和label各1至8字，line为1至40字。每条1或2项，首项到紧邻下一关，末关首项to为0结束；第二项只能跳到更后实际关，标签不同，不可跳过任务链所在关。"#
         }
@@ -88,6 +93,7 @@ pub(super) fn identify(hash: &str) -> Option<Mode> {
         Mode::Remove,
         Mode::SetOne,
         Mode::RemoveOne,
+        Mode::Endings,
     ]
     .into_iter()
     .find(|m| hash == schema(*m))
@@ -103,6 +109,11 @@ fn base(text: &str, m: Mode) -> Result<Spec> {
     spec.validate()?;
     let rows = spec.parameters.encounters.as_deref().unwrap_or_default();
     let allowed = match m {
+        Mode::Endings => {
+            let terminal = rows.iter().find(|row| usize::from(row.chapter) == spec.chapters.len() + 1);
+            (terminal.is_some() || rows.len() < 8)
+                && (!request.starts_with("调整多结局") || terminal.is_some_and(|r| r.choices.len() == 2))
+        }
         Mode::Create => rows.is_empty(),
         Mode::Remove | Mode::Update => !rows.is_empty(),
         Mode::SetOne | Mode::RemoveOne => {
@@ -166,8 +177,21 @@ pub(super) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
         }
     } else {
         let Reply { mut encounters } = serde_json::from_str(answer).map_err(|_| BAD)?;
-        if m == Mode::SetOne {
-            let (_, chapter) = scope(text).ok_or(BAD)?;
+        // 只允许独立委派的多结局请求新增尾声，旧协议回执不可借机扩权。
+        if m != Mode::Endings && encounters.iter().any(|row|
+            row.choices.iter().any(|c| c.epilogue.is_some())
+                && !spec.parameters.encounters.as_ref().is_some_and(|rows| rows.contains(row)))
+        {
+            return Err(BAD);
+        }
+        if matches!(m, Mode::SetOne | Mode::Endings) {
+            let chapter = if m == Mode::Endings {
+                if !encounters.first().is_some_and(|r| r.choices.len() == 2
+                    && r.choices.iter().all(|c| c.epilogue.is_some())) { return Err(BAD); }
+                (spec.chapters.len() + 1) as u16
+            } else {
+                scope(text).ok_or(BAD)?.1
+            };
             if encounters.len() != 1 || encounters[0].chapter != chapter {
                 return Err(BAD);
             }
@@ -176,6 +200,18 @@ pub(super) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
             match encounters.binary_search_by_key(&chapter, |entry| entry.chapter) {
                 Ok(pos) => encounters[pos] = row,
                 Err(pos) => encounters.insert(pos, row),
+            }
+        }
+        // 旧版“调整剧情”只能改普通行。模型省略的尾声原样补回，显式降级或替换则拒绝。
+        // 用户仍可通过移除末关剧情或移除全部剧情主动删除。
+        if m != Mode::Endings && let Some(previous) = spec.parameters.encounters.as_ref()
+            .and_then(|rows| rows.last()).filter(|r| r.choices.iter().any(|c| c.epilogue.is_some()))
+        {
+            match encounters.iter().find(|r| r.chapter == previous.chapter) {
+                Some(row) if row != previous => return Err(BAD),
+                None if !encounters.is_empty() => encounters.push(previous.clone()),
+                None => return Err(BAD),
+                _ => {}
             }
         }
         if spec.parameters.encounters.as_ref() == Some(&encounters) {
@@ -215,6 +251,43 @@ mod tests {
             &value.to_string(),
             ReceiptSchema::Encounter(Mode::Create),
         )
+    }
+
+    #[test]
+    fn endings_are_a_separate_permission_and_keep_the_earlier_fork() {
+        let old = make(&original(), &valid()).unwrap();
+        let command = bound("设置多结局", &old);
+        let mode = ReceiptSchema::Encounter(Mode::Endings);
+        let mut answer = json!({"encounters":[{"chapter":3,"speaker":"船长","line":"下一站？",
+            "choices":[{"label":"回家","to":0,"epilogue":"归船进港。"},
+                       {"label":"远航","to":0,"epilogue":"发现新大陆。"}]}]});
+        assert!(check(&command));
+        assert_eq!(ReceiptSchema::identify(&schema(Mode::Endings)), Some(mode));
+        let revised = resolve(&command, &answer.to_string(), mode).unwrap();
+        assert_eq!(revised.parameters.encounters.as_ref().unwrap()[0],
+            old.parameters.encounters.as_ref().unwrap()[0]);
+        assert!(resolve(&bound("设置第3关剧情对话", &old), &answer.to_string(),
+            ReceiptSchema::Encounter(Mode::SetOne)).is_err());
+        let single = r#"{"encounters":[{"chapter":3,"speaker":"船长","line":"旅程结束","choices":[{"label":"结束","to":0}]}]}"#;
+        let update = ReceiptSchema::Encounter(Mode::Update);
+        assert!(resolve(&bound("调整剧情对话", &revised), single, update).is_err());
+        assert!(resolve(&bound("调整第3关剧情对话", &revised), single,
+            ReceiptSchema::Encounter(Mode::SetOne)).is_err());
+        let mut other = valid();
+        other["encounters"][0]["line"] = json!("走哪条路？");
+        let kept = resolve(&bound("调整剧情对话", &revised), &other.to_string(), update).unwrap();
+        assert_eq!(kept.parameters.encounters.as_ref().unwrap()[1],
+            revised.parameters.encounters.as_ref().unwrap()[1]);
+        let removed = resolve(&bound("移除第3关剧情对话", &kept), r#"{"remove":true}"#,
+            ReceiptSchema::Encounter(Mode::RemoveOne)).unwrap();
+        assert_eq!(removed.parameters.encounters.as_ref().unwrap().len(), 1);
+        for invalid in [json!(null), json!("归船进港。"), json!(""), json!("字".repeat(65))] {
+            let mut v = answer.clone();
+            v["encounters"][0]["choices"][1]["epilogue"] = invalid;
+            assert!(resolve(&command, &v.to_string(), mode).is_err());
+        }
+        answer["encounters"][0]["chapter"] = json!(2);
+        assert!(resolve(&command, &answer.to_string(), mode).is_err());
     }
 
     #[test]

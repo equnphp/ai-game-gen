@@ -3,6 +3,7 @@ use super::*;
 use gameplay::hud::{Dock, Field, UiProgram, copy::tr, pages::Action, rgb};
 #[path = "play_components.rs"]
 mod components;
+pub(super) use components::chart;
 #[path = "play_readout.rs"]
 mod readout;
 #[path = "play_custom_page.rs"]
@@ -415,7 +416,19 @@ impl Panel {
         i: usize,
         writable: bool,
     ) -> Option<bool> {
-        let mut p = self.interface.draft.definition.clone()?;
+        // 无自定义菜单的作品只在真实双结局达成后借用默认结果卡，不改作者的界面定义。
+        let implicit = self.interface.draft.definition.is_none();
+        let mut p = match self.interface.draft.definition.clone() {
+            Some(program) => program,
+            None if self.session.ending().is_some() => {
+                if self.interface.page != Page::Result {
+                    self.pause();
+                    self.interface.page = Page::Result;
+                }
+                Default::default()
+            }
+            None => return None,
+        };
         let l = |k| tr(i, k);
         let t = |k| label(k, i);
         let completed = self.session.verdict();
@@ -552,7 +565,26 @@ impl Panel {
                         accent,
                     );
                 }
+                if page == Page::Result && let Some((label, text)) = self.session.ending() {
+                    timeline::paragraph(u, label, 18., accent);
+                    timeline::paragraph(u, text, f32::from(p.size), ink);
+                }
                 if paused || page == Page::Result {
+                    if let gameplay::Frame::Road(car) = self.session.active().1 {
+                        if let Some(cup) = car.cup_status() {
+                            timeline::paragraph(u, &format!("{} {}/3   ·   {} {}",
+                                t("锦标赛"), cup.round, t("积分"), cup.total_points), 17., accent);
+                            if cup.points != [0; 4] {
+                                timeline::paragraph(u, &format!("{} {}/4", t("总排"), cup.rank), 16., ink);
+                            }
+                            timeline::paragraph(u, &format!("P1 {}    P2 {}    P3 {}    P4 {}",
+                                cup.points[0], cup.points[1], cup.points[2], cup.points[3]), 14., ink);
+                        }
+                        if let Some(v) = car.race_telemetry() {
+                            timeline::paragraph(u, &format!("{} {}%   ·   {} {}%   ·   {} mm",
+                                t("车损"), v.damage[0] / 10, t("抓地"), v.grip / 10, v.suspension_mm), 15., ink);
+                        }
+                    }
                     for &field in &p.fields {
                         if let Some(v) =
                             field.read(&self.session, &self.spec, self.chapter_index(), i)
@@ -634,6 +666,7 @@ impl Panel {
                             }
                         }
                     }
+                    if implicit { return; }
                     for key in ["help", "settings"] {
                         if (cover || paused) && p.menu.buttons.iter().any(|b| b.action.key() == key)
                         {

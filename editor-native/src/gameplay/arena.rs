@@ -115,6 +115,12 @@ pub struct State {
     // 只保留职业能力到期帧，不信任外部传来的生命、治疗或减伤事件。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) party: Option<party::Formation>,
+    // 首次主动选择后才启用职业账本，旧版没有职业指令时不产生新状态。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) career: Option<super::career::Roster>,
+    // 玩家还没点过技能树时也记首杀。重播能重建位图，旧版帧序列化不变。
+    #[serde(skip)]
+    pub(super) unclaimed: u16,
     pub noise: Vec<(u8, Point)>,
     // 地图只读，克隆候选帧不重复构建宽相位。读档从同一规则重建。
     #[serde(skip)]
@@ -238,6 +244,8 @@ impl State {
             score_winner: None,
             hits: vec![],
             party: party::Formation::build(r)?,
+            career: None,
+            unclaimed: 0,
             noise: vec![],
             space,
         })
@@ -433,7 +441,7 @@ impl State {
             // 逐敌/委托的适用范围由 Story 结算。独立场地初始加成为零，新增奖励从下一步生效。
             let power = u32::from(a.power)
                 + if a.team == 1 {
-                    u32::from(self.bonus)
+                    u32::from(self.bonus) + self.career.as_ref().map_or(0, |v| v.power(id))
                 } else {
                     0
                 };
@@ -446,6 +454,7 @@ impl State {
                     0
                 };
             let value = self.protect(target, value);
+            let value = self.career.as_ref().map_or(value, |v| v.absorb(target, value));
             self.hits.push((id, target, value));
             let (sum, best) = damage.entry(target).or_insert((0u32, (0u32, 0u16, 0u8)));
             *sum += value;
@@ -457,6 +466,17 @@ impl State {
             let b = self.bodies.get_mut(&id).ok_or(INPUT)?;
             b.hp = u32::from(b.hp).saturating_sub(total) as u16;
             if b.hp == 0 {
+                if team == 1 && self.party.is_some()
+                    && let Some(slot) = r.actors.iter().position(|a| a.id == id
+                        && a.team != 1 && matches!(a.role, Role::Guard))
+                {
+                    let flag = 1u16 << slot;
+                    if let Some(roster) = &mut self.career {
+                        roster.reward(flag);
+                    } else {
+                        self.unclaimed |= flag;
+                    }
+                }
                 b.mode = Mode::Down;
                 b.return_at = r.respawn.map(|n| self.tick + u32::from(n));
                 let n = self.scores.entry(team).or_default();
@@ -518,6 +538,9 @@ impl State {
         self.resolve(r, fire)?;
         // 当步死亡和结局已经确定。治疗不得复活或改写击杀归属。
         self.treat(r);
+        if let Some(roster) = &mut self.career {
+            roster.advance();
+        }
         if animate {
             for ((p, was_alive), a) in from.into_iter().zip(&r.actors) {
                 let b = self.bodies.get_mut(&a.id).ok_or(INPUT)?;

@@ -34,6 +34,8 @@ pub(crate) struct Frame {
 pub(super) struct Expedition {
     map: [u32; 3],
     frame: Option<Frame>,
+    // 同一时刻只有一个有效请求。重试沿用原号，离房后连同旧请求一起迟到的回包也不能入场。
+    awaiting: Option<String>,
     axis: [i32; 2],
     moving: bool,
     due: Instant,
@@ -46,7 +48,7 @@ fn nonce(s: &str) -> bool {
 }
 impl Expedition {
     pub(super) fn accept(&mut self, raw: &str, call: &Call, game: &str, view: &View) -> bool {
-        if raw.len() > 8192 {
+        if self.awaiting.as_deref() != Some(call.id.as_str()) || raw.len() > 8192 {
             return false;
         }
         let Ok(f) = serde_json::from_str::<Frame>(raw) else {
@@ -75,7 +77,11 @@ impl Expedition {
             return false;
         }
         if let Some(prev) = &self.frame {
-            if prev.won || call.op != "explore_step"
+            // 同一租约的席位与本人不可改变，即使社交页已刷新队伍，仍须重新入场。
+            if prev.won
+                || call.op != "explore_step"
+                || f.me != prev.me
+                || !f.players.iter().map(|p| &p.id).eq(prev.players.iter().map(|p| &p.id))
                 || f.room != prev.room
                 || f.lease != prev.lease
                 || prev.seq.checked_add(1) != Some(f.seq)
@@ -96,6 +102,7 @@ impl Expedition {
         } else if f.seq != 0 || call.op != "explore_enter" {
             return false;
         }
+        self.awaiting = None;
         self.frame = Some(f);
         true
     }
@@ -111,6 +118,7 @@ impl Expedition {
     pub(super) fn close(&mut self) {
         self.axis = [0, 0];
         self.moving = false;
+        self.awaiting = None;
         self.frame = None;
     }
     pub(super) fn next(&mut self, game: &str) -> Call {
@@ -129,6 +137,7 @@ impl Expedition {
         body["op"] = op.into();
         body["id"] = id.clone().into();
         body["game"] = game.into();
+        self.awaiting = Some(id.clone());
         self.due = Instant::now() + Duration::from_millis(100);
         Call {
             op,
@@ -147,6 +156,7 @@ impl Online {
         online.expedition = Some(Expedition {
             map: [seed, radius.into(), goal.into()],
             frame: None,
+            awaiting: None,
             axis: [0, 0],
             moving: false,
             due: Instant::now(),
@@ -253,6 +263,63 @@ mod tests {
         f["collected"] = serde_json::json!([0, 1]);
         assert!(e.accept(&f.to_string(), &step, "g", &view));
     }
+    #[test]
+    fn stale_calls_and_reordered_seats_cannot_replace_a_live_frame() {
+        let view = |party: [&str; 2], me: &str| {
+            let data = serde_json::json!({
+                "ok":true,"game":"g","id":"x","me":me,"party":party,
+                "friends":[],"blocked":[],"messages":[],"requests":[],"invites":[]
+            });
+            View::read(&data.to_string(), "g", "x", None).unwrap()
+        };
+        let current = view(["a", "b"], "a");
+        let mut online = Online::for_world("g", 5, 16, 1);
+        let e = online.expedition.as_mut().unwrap();
+        let old = e.next("g");
+        let mut f = serde_json::json!({
+            "ok":true,"game":"g","id":old.id,"me":"a","map":[5,16,1],
+            "room":"a".repeat(32),"lease":"b".repeat(32),"seq":0,"tick":10,
+            "won":false,"collected":[],"players":[
+                {"id":"a","x":0,"z":0,"online":true},
+                {"id":"b","x":0,"z":0,"online":true}]
+        });
+        e.close();
+        assert!(!e.accept(&f.to_string(), &old, "g", &current));
+        let join = e.next("g");
+        assert!(!e.accept(&f.to_string(), &old, "g", &current));
+        assert!(!e.accept(&f.to_string(), &join, "g", &current));
+        assert!(e.frame.is_none());
+        f["id"] = join.id.clone().into();
+        assert!(e.accept(&f.to_string(), &join, "g", &current));
+
+        let step = e.next("g");
+        f["id"] = step.id.clone().into();
+        f["seq"] = 1.into();
+        // 乱序、跨步和旧身份都不能消费当前请求，原号仍可接收合法重试。
+        for (seq, tick) in [(0, 10), (2, 11), (1, 9)] {
+            f["seq"] = seq.into();
+            f["tick"] = tick.into();
+            assert!(!e.accept(&f.to_string(), &step, "g", &current));
+        }
+        f["tick"] = 10.into();
+        f["players"][0]["x"] = 1.into();
+        assert!(!e.accept(&f.to_string(), &step, "g", &current));
+        f["players"][0]["x"] = 0.into();
+        f["players"].as_array_mut().unwrap().swap(0, 1);
+        assert!(!e.accept(&f.to_string(), &step, "g", &view(["b", "a"], "a")));
+        f["players"].as_array_mut().unwrap().swap(0, 1);
+        f["me"] = "b".into();
+        assert!(!e.accept(&f.to_string(), &step, "g", &view(["a", "b"], "b")));
+        assert_eq!(e.frame.as_ref().unwrap().seq, 0);
+        f["me"] = "a".into();
+        f["players"][1]["online"] = false.into();
+        assert!(e.accept(&f.to_string(), &step, "g", &current));
+        assert!(!e.accept(&f.to_string(), &step, "g", &current));
+        let accepted = e.frame.as_ref().unwrap();
+        assert_eq!((accepted.seq, accepted.tick), (1, 10));
+        assert!(!accepted.players[1].online);
+    }
+
     #[test]
     fn joystick_release_overwrites_queued_axis_and_old_rooms_never_apply() {
         let mut online = Online::for_world("g", 5, 16, 1);

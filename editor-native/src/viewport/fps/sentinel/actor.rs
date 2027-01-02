@@ -15,6 +15,14 @@ use std::sync::Arc;
 type Result<T> = std::result::Result<T, String>;
 // 建立十一根标准骨到战斗命中槽的映射。武器和投掷点仍由原来的手臂 IK 控制。
 const SLOTS: [usize; 11] = [1, 0, 3, 6, 8, 7, 9, 14, 16, 15, 17];
+// 双脚和上身共用同一烘焙周期，每个固定步只取样一次。
+#[derive(Clone, Copy, Default)]
+pub(super) struct GaitFrame {
+    pub(super) feet: [V; 2],
+    pub(super) spine: V,
+    pub(super) neck: V,
+}
+
 pub(in crate::viewport) struct Actor {
     pub(in crate::viewport) build: usize,
     pub(super) style: &'static str,
@@ -90,8 +98,13 @@ impl Actor {
         })
     }
     // 路程驱动步态，世界时钟只影响待机微动。停止或受伤减速不会让脚继续按原速走。
-    pub(super) fn steps(&self, s: &Pose) -> Option<[[f32; 3]; 2]> {
+    pub(super) fn gait(&self, s: &Pose) -> Option<GaitFrame> {
         self.walk.as_ref().map(|walk| walk.sample(s.phase))
+    }
+
+    #[cfg(test)]
+    fn steps(&self, s: &Pose) -> Option<[V; 2]> {
+        self.gait(s).map(|sample| sample.feet)
     }
 }
 

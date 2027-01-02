@@ -133,6 +133,11 @@ pub struct State {
     // 只在有奖励的作品中建立账本。历史作品的帧与回放继续沿用原字节表示。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expedition: Option<super::expedition::Expedition>,
+    // 跨非战斗幕时暂存。活动场地或远征二选一持有，旧场地归档不复制装备。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reserve: Option<super::career::Roster>,
+    #[serde(skip)]
+    pub(super) unclaimed: [u16; 32],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quest: Option<quest::Progress>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -512,6 +517,8 @@ impl State {
                 }))
             .then(Default::default),
             archive: BTreeMap::new(),
+            reserve: None,
+            unclaimed: [0; 32],
             reachable: r.reachability(),
         };
         state.refresh(r);
@@ -695,6 +702,8 @@ impl State {
                 {
                     living_before = arena_living(rule, state);
                 }
+                // 职业操作不属于物理帧，拒绝嵌套以免绕过场景与交易校验。
+                if matches!(input.as_ref(), super::Action::Career(_)) { return Err(LOCKED); }
                 s.rules.perform(&mut self.current, input)?;
                 if let Some(world)=&mut self.community{world.tick+=1;}
                 self.progress_resident(r,living_before);
@@ -711,6 +720,7 @@ impl State {
                     self.expedition.as_mut().ok_or(INVALID)?.settle_chain(q);
                 }
                 if let Some(to) = e.to {
+                    self.pack_roster();
                     let next = match self.archive.remove(&to) {
                         Some(cached) => Arc::unwrap_or_clone(cached),
                         None => r.scenes[to as usize].rules.start()?,
@@ -739,10 +749,12 @@ impl State {
                 self.transitions = self.transitions.checked_add(1).ok_or(INVALID)?;
             }
             Action::Retry { scene } if *scene == self.scene => {
+                self.pack_roster();
                 self.current = Box::new(s.rules.start()?)
             }
             _ => return Err(LOCKED),
         }
+        self.restore_roster();
         self.settle(r, living_before);
         self.refresh(r);
         Ok(())

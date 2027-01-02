@@ -235,7 +235,7 @@ impl Landscape {
         if !self.suspended
             && let Some(stream) = &mut self.stream
         {
-            stream.poll();
+            stream.poll_frame(ready);
         }
         let backlog = self.stream.as_ref().is_some_and(Stream::congested);
         self.budget.update(dt, ready, at, yaw, backlog);
@@ -323,7 +323,8 @@ impl Landscape {
                     let page = match self.tiles.remove(&k) {
                         Some(active) => active,
                         None => {
-                            self.loaded += 1;
+                            // 累计装载数只供诊断和首帧判定，长期巡游不能溢出回到未载入状态。
+                            self.loaded = self.loaded.saturating_add(1);
                             if let Some(ready) = self.stream.as_mut().and_then(|s| s.take(k)) {
                                 ready
                             } else {
@@ -537,6 +538,10 @@ impl Landscape {
     }
     pub fn pose(&mut self, g: &Sim) {
         self.prepare(g);
+        self.pose_prepared(g);
+    }
+    // 联机帧已按本地权威位置准备好窗口，提交表现姿态时不能再用插值位置调度一次地块。
+    pub(super) fn pose_prepared(&mut self, g: &Sim) {
         if g.spec.view == View::Flat {
             return;
         }
@@ -619,6 +624,32 @@ mod residency_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interpolated_pose_does_not_reschedule_tiles_or_reset_a_long_running_counter() {
+        let mut game = Sim::new(super::super::data::fixture(), Default::default()).unwrap();
+        let mut land = Landscape::streaming(&game.spec, std::path::Path::new(""));
+        game.state.pos = [15.95, 7.];
+        land.prepare(&game);
+        let before = Arc::clone(&land.tiles[&(-2, 0)].grid);
+        let key = land.key;
+        // 联机插值跨过边界，真实近场仍属于上一次 prepare 的权威位置。
+        game.state.pos = [16.05, 7.];
+        land.pose_prepared(&game);
+        assert_eq!(land.key, key);
+        assert_eq!(land.center, Some((0, 0)));
+        assert!(Arc::ptr_eq(&before, &land.tiles[&(-2, 0)].grid));
+        assert_eq!(land.loaded, 25);
+        assert_eq!(land.scene.objects[0].world.transform_point([0.; 3])[0], 16.05);
+
+        land.loaded = usize::MAX - 1;
+        land.pose(&game);
+        assert_eq!(land.loaded, usize::MAX);
+        assert_eq!(land.center, Some((1, 0)));
+        assert_eq!(land.tiles.len(), 25);
+        assert!(!land.tiles.contains_key(&(-2, 0)));
+        land.stream.as_ref().unwrap().assert_resident_limits();
+    }
+
     #[test]
     fn cross_and_return_does_not_rebuild_the_world() {
         let mut g = Sim::new(super::super::data::fixture(), Default::default()).unwrap();

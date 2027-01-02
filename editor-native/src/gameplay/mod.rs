@@ -25,6 +25,11 @@ mod chapter_matrix_tests;
 #[cfg(test)]
 mod combat_param_tests;
 pub mod control_copy;
+pub mod career;
+#[cfg(test)]
+mod career_tests;
+#[cfg(test)]
+mod cup_tests;
 mod controls;
 mod counter;
 #[cfg(test)]
@@ -171,7 +176,7 @@ macro_rules! modes{
         pub enum Rules{$($id($name::Rules)),+}
         #[derive(Debug,Clone,Serialize,Deserialize)]
         #[serde(deny_unknown_fields)]
-        pub enum Action{$($id($name::Action)),+}
+        pub enum Action{$($id($name::Action)),+, Career(career::Order)}
         #[derive(Clone,Serialize)]
         pub enum Frame{$($id($name::State)),+}
         impl Rules{
@@ -179,6 +184,9 @@ macro_rules! modes{
                 match self{$(Self::$id(r)=>Ok(Frame::$id($name::State::start(r)?))),+}
             }
             fn perform(&self,frame:&mut Frame,input:&Action)->Result<()>{
+                if let Action::Career(order) = input {
+                    return career::apply(self, frame, *order);
+                }
                 match (self,frame,input){
                     $((Self::$id(r),Frame::$id(s),Action::$id(a))=>s.apply(r,a),)+
                     _=>Err(MISMATCH)

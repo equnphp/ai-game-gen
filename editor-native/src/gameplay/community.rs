@@ -2,6 +2,9 @@
 use super::{population::Population, story};
 use serde::Serialize;
 use std::sync::Arc;
+#[path = "crowd.rs"]
+mod crowd;
+pub(crate) use crowd::Bystander;
 #[derive(Clone, Serialize)]
 pub(crate) struct Community {
     pub tick: u32,

@@ -17,7 +17,8 @@ pub(super) fn labels(r: &Rules, f: &Frame) -> Vec<&'static str> {
             },
             "制动",
         ],
-        (Rules::Road(_), Frame::Road(s)) if s.selecting_car() => vec!["均衡车", "竞速车", "稳控车"],
+        (Rules::Road(_), Frame::Road(s)) if s.cup_status().is_some_and(|cup| cup.can_next) => vec!["下一站"],
+        (Rules::Road(_), Frame::Road(s)) if s.selecting_car() => vec!["均衡车", "竞速车", "稳控车", "锦标赛"],
         (Rules::Road(_), Frame::Road(_)) => vec!["油门", "漂移", "加速", "复位"],
         (Rules::Sports(r), Frame::Sports(s)) => match s.ball {
             // 对方自行开球、篮球压哨球还在飞行时，比赛继续演算，但没有可接受的按键。
@@ -200,14 +201,20 @@ fn race(
 ) -> Option<road::Action> {
     use road::Action::*;
     // 只接受实际按钮。持续油门默认均衡车，起步当帧仍保留桥下岔路的转向输入。
+    if s.cup_status().is_some_and(|cup| cup.can_next) {
+        // 松开再按才可开下一站，长按油门不会自动跳过本场结算。
+        return (press == Some(0)).then_some(NextRound);
+    }
+    let cup = s.selecting_car() && press == Some(3);
     let driver = if s.selecting_car() {
         Some(match press {
+            Some(3) => 0,
             Some(i @ 0..=2) => i as u8,
             None if held[0] || axis[1] < -250 => 0,
             _ => return None,
         })
     } else { None };
-    if press == Some(3) {
+    if !cup && press == Some(3) {
         return Some(Reset);
     }
     if press == Some(2)
@@ -254,7 +261,8 @@ fn race(
             race_next(r, s)?
         };
         return Some(match driver {
-            Some(driver) => StartRace { edge, driver },
+            Some(driver) if cup => StartCup { edge, driver },
+            Some(driver) => StartRaceV2 { edge, driver },
             None => Take { edge },
         });
     }
@@ -584,6 +592,14 @@ pub(super) fn status_in(r: &Rules, f: &Frame, i: usize) -> String {
             format!("{mode} {}→{} {route}", s.node, s.destination.unwrap_or(3))
         }
         (Rules::Road(r), Frame::Road(s)) => {
+            if let Some(cup) = s.cup_status() {
+                // 未有完赛积分时不能按编号把玩家显示成榜首，本场名次仍由原 HUD 实时读取。
+                let total = if cup.points == [0; 4] { String::new() } else {
+                    format!("   {} {}/4", word("总排"), cup.rank)
+                };
+                return format!("{} {}/3   {} {}{total}   {}km/h",
+                    word("锦标赛"), cup.round, word("积分"), cup.total_points, s.speed * 216 / 1000);
+            }
             let boost = if s.held.contains(&1) {
                 word("可加速")
             } else if s.boost_ticks > 0 {

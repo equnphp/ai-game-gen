@@ -34,6 +34,8 @@ pub(super) struct Race {
     player: Score,
     player_impact: Option<u32>,
     player_side: i8,
+    damage_event: [u32; 4],
+    finish_order: Vec<usize>,
 }
 
 fn allowed(edge: &Edge, r: &Rules, graph: &Graph) -> bool {
@@ -367,6 +369,8 @@ impl Race {
             player: (0, 0, 0),
             player_impact: None,
             player_side: 0,
+            damage_event: [0; 4],
+            finish_order: Vec::new(),
         })
     }
 
@@ -417,6 +421,10 @@ impl Race {
         self.player_impact.take().map(|speed| (speed, side))
     }
 
+    pub(super) fn take_damage(&mut self) -> [u32; 4] {
+        std::mem::take(&mut self.damage_event)
+    }
+
     pub(super) fn update(&mut self, r: &Rules, state: &State, tick: bool, topology: bool) {
         let player_distance = cached(
             &mut self.distance,
@@ -446,12 +454,20 @@ impl Race {
         let restricted =
             !state.closed.is_empty() || !state.occupied.is_empty() || !state.unloaded.is_empty();
         if tick {
+            // 同一步到达按固定顺序决胜；玩家的正式过线先于本步对手更新。
+            if state.cup.is_some() && state.laps > 0 && !self.finish_order.contains(&0) {
+                self.finish_order.push(0);
+            }
             // 所有跟车判断读取同一步提交前的对手位置，避免数组遍历次序造成追尾偏差。
             let previous = self.rivals.clone();
             let mut pending_speed = [0u32; 3];
             let mut pending_side = [0i8; 3];
             let mut committed: [Option<Rival>; 3] = std::array::from_fn(|_| None);
             for (index, rival) in self.rivals.iter_mut().enumerate() {
+                if state.cup.is_some() && self.finish_order.contains(&(index + 1)) {
+                    committed[index] = Some(rival.clone());
+                    continue;
+                }
                 if rival.retry > 0 {
                     rival.retry -= 1;
                     committed[index] = Some(rival.clone());
@@ -480,7 +496,7 @@ impl Race {
                 let pace = if state.race_physics.is_some() {
                     pace * race_contact::profile(index as u8).3 / 100
                 } else { pace };
-                let target = (u32::from(r.max_speed) * pace / 100).max(1);
+                let mut target = (u32::from(r.max_speed) * pace / 100).max(1);
                 let mut acceleration =
                     (u32::from(r.acceleration) * [70u32, 85, 100][index] / 100).max(1);
                 let mut braking = (u32::from(r.brake) * [110u32, 90, 75][index] / 100).max(1);
@@ -488,6 +504,19 @@ impl Race {
                     let profile = race_contact::profile(index as u8);
                     acceleration = (acceleration * profile.0 / 100).max(1);
                     braking = (braking * profile.1 / 100).max(1);
+                }
+                if let Some(cup) = &state.cup {
+                    acceleration = (acceleration * cup.grip_percent() / 100).max(1);
+                    braking = (braking * cup.grip_percent() / 100).max(1);
+                }
+                if state.dynamics_active && let Some(dynamics) = &state.race_dynamics {
+                    let wear = u32::from(dynamics.telemetry().damage[index + 1]);
+                    let bend = rival.edge.map_or(0, |id| u32::from(r.edges[id as usize].bend.unsigned_abs()));
+                    let grip = rival.edge.map_or(1000, |id| u32::from(r.edges[id as usize].grip));
+                    let grip = state.cup.as_ref().map_or(grip, |cup| grip * cup.grip_percent() / 100);
+                    let corner = (bend * (1500 - grip) / 2500).min(650);
+                    target = (target * (1000 - wear / 4) / 1000 * (1000 - corner) / 1000).max(1);
+                    acceleration = (acceleration * (1000 - wear / 3) / 1000).max(1);
                 }
                 rival.speed = if rival.speed < target {
                     rival.speed.saturating_add(acceleration).min(target)
@@ -636,6 +665,12 @@ impl Race {
                             }
                         }
                         if let Some(hit) = hit {
+                            if state.dynamics_active {
+                                let magnitude = hit.impulse;
+                                self.damage_event[index + 1] = self.damage_event[index + 1].saturating_add(magnitude);
+                                let target = if hit.other == 3 { 0 } else { hit.other + 1 };
+                                self.damage_event[target] = self.damage_event[target].saturating_add(magnitude / 2);
+                            }
                             step = hit.distance;
                             rival.lane = hit.lateral;
                             rival.speed = hit.speed;
@@ -670,6 +705,10 @@ impl Race {
                         if rival.gate == r.checkpoints.len() {
                             rival.gate = 0;
                             rival.laps = rival.laps.saturating_add(1);
+                            if state.cup.is_some() && !self.finish_order.contains(&(index + 1)) {
+                                self.finish_order.push(index + 1);
+                            }
+                            if state.cup.is_some() { break; }
                         }
                     }
                 }
@@ -716,6 +755,21 @@ impl Race {
                 .count(),
             4,
         )
+    }
+
+    pub(super) fn cup_order(&self) -> [usize; 4] {
+        let mut rest = [0usize, 1, 2, 3];
+        let score = |id: usize| if id == 0 { self.player } else { self.scores[id - 1] };
+        rest.sort_by(|&a, &b| score(b).cmp(&score(a)).then(a.cmp(&b)));
+        let mut order = [0; 4];
+        let mut count = 0;
+        for id in self.finish_order.iter().copied().chain(rest) {
+            if order[..count].contains(&id) { continue; }
+            order[count] = id;
+            count += 1;
+            if count == 4 { break; }
+        }
+        order
     }
 
     pub(super) fn positions(&self, r: &Rules, graph: &Graph) -> Vec<[f64; 3]> {
@@ -1153,6 +1207,27 @@ mod tests {
         assert!(state.speed < 500);
         assert!(state.race.as_ref().unwrap().rivals[0].speed > 0);
         assert_eq!(state.laps, 0);
+    }
+
+    #[test]
+    fn versioned_start_race_records_actual_contact_damage_for_both_cars() {
+        let mut r = track();
+        r.max_speed = 1000;
+        let mut state = State::start(&r).unwrap();
+        state.apply(&r, &Action::StartRaceV2 { edge: 0, driver: 0 }).unwrap();
+        state.offset = 1000;
+        state.speed = 500;
+        state.race_player_started = true;
+        let rival = &mut state.race.as_mut().unwrap().rivals[0];
+        rival.edge = Some(0);
+        rival.offset = 5000;
+        rival.lane = 0;
+        rival.speed = 0;
+        rival.started = true;
+        state.advance(&r, 500, 0, false).unwrap();
+        let data = state.race_telemetry().unwrap();
+        assert!(data.damage[0] > 0 && data.damage[1] > 0);
+        assert_eq!((data.damage[2], data.damage[3]), (0, 0));
     }
 
     #[test]

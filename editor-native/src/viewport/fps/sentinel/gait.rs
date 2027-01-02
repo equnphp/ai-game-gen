@@ -2,9 +2,17 @@
 use super::*;
 use std::f32::consts::TAU;
 const N: usize = 96;
-type Feet = [[f32; 3]; 2];
-pub(super) struct Cycle([Feet; N]);
-fn measure(walk: &Performance, t: f32) -> std::result::Result<Feet, &'static str> {
+pub(super) struct Cycle([GaitFrame; N]);
+
+// 只取父骨坐标系中的摆动。旋转矩阵的反对称部分为 axis * sin(angle)，
+// 跨 ±π 不会跳变。用平滑上限约束行走附加量，极端来源姿势也不能带翻整个人物。
+fn local_sway(rotation: Mat4, limit: f32) -> V {
+    let m = rotation.0;
+    let axis = scale([m[6] - m[9], m[8] - m[2], m[1] - m[4]], 0.5);
+    scale(axis, limit / (limit * limit + math::dot(axis, axis)).sqrt())
+}
+
+fn measure(walk: &Performance, t: f32) -> std::result::Result<GaitFrame, &'static str> {
     let (pose, tips) = walk.sample(t)?;
     let root = Mat4(pose[0]).inverse().ok_or("BVH_POSITION")?;
     let mut feet = [[0.; 3]; 2];
@@ -26,7 +34,13 @@ fn measure(walk: &Performance, t: f32) -> std::result::Result<Feet, &'static str
     for p in &mut feet {
         p[1] -= ground
     }
-    Ok(feet)
+    let spine = Mat4(pose[1]);
+    let neck = spine.inverse().ok_or("BVH_POSITION")? * Mat4(pose[2]);
+    Ok(GaitFrame {
+        feet,
+        spine: local_sway(root * spine, 0.21),
+        neck: local_sway(neck, 0.24),
+    })
 }
 impl Cycle {
     pub(super) fn bake(walk: &Performance) -> std::result::Result<Self, &'static str> {
@@ -37,7 +51,7 @@ impl Cycle {
         let mut diff = Vec::with_capacity(count + 1);
         for i in 0..=count {
             let p = measure(walk, time(i))?;
-            diff.push(p[0][0] - p[1][0]);
+            diff.push(p.feet[0][0] - p.feet[1][0]);
         }
         let mut peaks: Vec<usize> = Vec::new();
         for i in 0..=count {
@@ -72,7 +86,7 @@ impl Cycle {
             }
         }
         let start = usize::from(diff[span[0]] < 0.);
-        let mut cycle = [[[0.; 3]; 2]; N];
+        let mut cycle = [GaitFrame::default(); N];
         for (k, frame) in cycle.iter_mut().enumerate() {
             let half = (k / (N / 2) + start) % 2;
             let u = (k % (N / 2)) as f32 / (N / 2) as f32;
@@ -80,9 +94,27 @@ impl Cycle {
         }
         Ok(Self(cycle))
     }
-    pub(super) fn sample(&self, phase: f32) -> Feet {
+    pub(super) fn sample(&self, phase: f32) -> GaitFrame {
         let t = phase.rem_euclid(TAU) * (N as f32 / TAU);
         let i = t as usize % N;
-        std::array::from_fn(|j| mix(self.0[i][j], self.0[(i + 1) % N][j], t.fract()))
+        let u = t.fract();
+        let (a, b) = (self.0[i], self.0[(i + 1) % N]);
+        // 脚沿用原着地相位。胸、颈用周期三次 B 样条，跨首尾仍保持角速度连续；
+        // 权重非负且和为一，过渡不会超过烘焙时的角度限制。
+        let p = self.0[(i + N - 1) % N];
+        let q = self.0[(i + 2) % N];
+        let v = 1. - u;
+        let spline = |prev: V, cur: V, next: V, last: V| {
+            let w0 = v * v * v / 6.;
+            let w1 = (4. - 6. * u * u + 3. * u * u * u) / 6.;
+            let w2 = (4. - 6. * v * v + 3. * v * v * v) / 6.;
+            let w3 = u * u * u / 6.;
+            add(add(scale(prev, w0), scale(cur, w1)), add(scale(next, w2), scale(last, w3)))
+        };
+        GaitFrame {
+            feet: std::array::from_fn(|j| mix(a.feet[j], b.feet[j], u)),
+            spine: spline(p.spine, a.spine, b.spine, q.spine),
+            neck: spline(p.neck, a.neck, b.neck, q.neck),
+        }
     }
 }

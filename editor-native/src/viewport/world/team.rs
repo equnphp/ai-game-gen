@@ -37,6 +37,74 @@ pub(super) struct Party {
     changed: Instant,
 }
 
+// 10 Hz 心跳之间只补到已确认的终点，不能根据上次方向外推或在卡顿后补播旧路程。
+const BLEND: Duration = Duration::from_millis(100);
+const SNAP_DISTANCE: f32 = 4.;
+
+fn progress(now: Instant, changed: Instant, ready: bool) -> f32 {
+    if !ready {
+        return 1.;
+    }
+    (now.saturating_duration_since(changed).as_secs_f32() / BLEND.as_secs_f32()).min(1.)
+}
+
+#[derive(Clone, Copy)]
+struct Pose(Point, f32);
+impl Pose {
+    fn sample(self, target: Self, alpha: f32) -> Self {
+        if alpha >= 1. || sim::distance(self.0, target.0) > SNAP_DISTANCE {
+            return target;
+        }
+        Self(
+            std::array::from_fn(|i| self.0[i] + (target.0[i] - self.0[i]) * alpha),
+            blend_heading(self.1, target.1, alpha),
+        )
+    }
+
+    // 提前到包时从旧轨迹此刻的显示姿态接续。跨区重定位或转角直线会穿障碍时直接落点。
+    fn restart(self, spec: &Spec, old: Self, next: Self, alpha: f32) -> Self {
+        let visible = self.sample(old, alpha);
+        if sim::distance(old.0, next.0) > SNAP_DISTANCE
+            || sim::distance(visible.0, next.0) > SNAP_DISTANCE
+            || !super::contact::clear(spec, visible.0, next.0)
+        {
+            next
+        } else {
+            visible
+        }
+    }
+}
+
+// 长路线和已收集集合都留在原处，只借用三个表现字段。作用域结束或渲染提前出错时
+// 立即还原，下一帧点击寻路、导航和活动区切换都不会读到插值脚点。
+pub(super) struct Presentation<'a> {
+    sim: &'a mut Sim,
+    saved: (Point, f32, bool),
+    pub(super) peers: Vec<Member>,
+}
+impl<'a> Presentation<'a> {
+    pub(super) fn at(sim: &'a mut Sim, party: Option<&Party>, now: Instant) -> Self {
+        let mut view = Self {
+            saved: (sim.state.pos, sim.state.heading, sim.moving),
+            sim,
+            peers: Vec::new(),
+        };
+        if let Some(party) = party {
+            view.peers = party.pose(view.sim, now);
+        }
+        view
+    }
+
+    pub(super) fn sim(&self) -> &Sim {
+        self.sim
+    }
+}
+impl Drop for Presentation<'_> {
+    fn drop(&mut self) {
+        (self.sim.state.pos, self.sim.state.heading, self.sim.moving) = self.saved;
+    }
+}
+
 fn heading(a: Point, b: Point, prior: f32) -> f32 {
     if sim::distance(a, b) > 0.00001 {
         (b[0] - a[0]).atan2(b[1] - a[1])
@@ -81,6 +149,7 @@ impl Party {
         sim: &mut Sim,
         paused: bool,
         back: bool,
+        now: Instant,
     ) -> Result<Option<bool>> {
         if back && !self.entered {
             self.exit();
@@ -95,6 +164,7 @@ impl Party {
         if self.entered && paused {
             self.axis = [0.; 2];
             self.ready = false;
+            self.settle(sim);
             if !self.channel.stop_world() {
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
@@ -118,17 +188,13 @@ impl Party {
         let fresh = !self.entered;
         self.entered = true;
         let own = f.players.iter().find(|p| p.id == f.me).ok_or(BAD)?;
-        if !fresh {
-            // 上一帧的显示插值不能成为流式加载、导航或下一帧距离判断的依据。
-            sim.state.pos = self.authoritative;
-            sim.state.heading = self.heading;
-        }
         if self.last_tick != Some(f.tick) {
             // 网络入口已拒绝同 tick 的坐标与收集变化，不在每个绘制帧重复遍历整队碰撞。
             if f.tick > 1 << 54 || f.players.iter().any(|p| sim.blocked(p.pos())) {
                 return Err(BAD);
             }
-            self.changed = Instant::now();
+            let alpha = progress(now, self.changed, self.ready);
+            self.changed = now;
             let at = own.pos();
             let moved = !fresh && sim::distance(self.authoritative, at) > 0.00001;
             sim.moving = moved;
@@ -137,8 +203,15 @@ impl Party {
             } else {
                 heading(self.authoritative, at, self.heading)
             };
-            self.pose_from = Some(if fresh { at } else { self.authoritative });
-            self.heading_from = if fresh { next_heading } else { self.heading };
+            let next = Pose(at, next_heading);
+            let start = if fresh {
+                next
+            } else {
+                Pose(self.pose_from.unwrap_or(self.authoritative), self.heading_from)
+                    .restart(&sim.spec, Pose(self.authoritative, self.heading), next, alpha)
+            };
+            self.pose_from = Some(start.0);
+            self.heading_from = start.1;
             if moved {
                 sim.steps = sim
                     .steps
@@ -160,15 +233,22 @@ impl Party {
                 .map(|p| {
                     let at = p.pos();
                     let old = prior.iter().find(|q| q.id == p.id);
+                    let next = Pose(
+                        at,
+                        old.map_or(std::f32::consts::PI, |q| heading(q.pos, at, q.heading)),
+                    );
+                    let start = old.map_or(next, |q| {
+                        Pose(q.from, q.from_heading)
+                            .restart(&sim.spec, Pose(q.pos, q.heading), next, alpha)
+                    });
                     Member {
                         id: p.id.clone(),
                         pos: at,
-                        from: old.map_or(at, |q| q.pos),
+                        from: start.0,
                         online: p.online,
-                        heading: old
-                            .map_or(std::f32::consts::PI, |q| heading(q.pos, at, q.heading)),
-                        from_heading: old.map_or(std::f32::consts::PI, |q| q.heading),
-                        moving: old.is_some_and(|q| sim::distance(q.pos, at) > 0.00001),
+                        heading: next.1,
+                        from_heading: start.1,
+                        moving: sim::distance(start.0, at) > 0.00001,
                     }
                 })
                 .collect();
@@ -183,50 +263,45 @@ impl Party {
         }
         self.present = f.players.iter().filter(|p| p.online).count();
         self.ready = f.players.iter().all(|p| p.online)
-            && self.changed.elapsed() < Duration::from_millis(2500);
+            && now.saturating_duration_since(self.changed) < Duration::from_millis(2500);
         if !self.ready || f.won {
             self.axis = [0.; 2];
-            sim.moving = false;
-            for peer in &mut self.peers {
-                peer.moving = false;
-            }
+            self.settle(sim);
         }
         Ok(None)
     }
 
-    // 只在渲染前调用。权威位置和路由保持不变，避免画面平滑改变碰撞、拾取或存档。
-    pub(super) fn pose(&self, sim: &mut Sim) -> Vec<Member> {
-        let mut alpha = (self.changed.elapsed().as_secs_f32() / 0.10).clamp(0., 1.);
-        if !self.ready
-            || sim.state.completed
-            || self
-                .pose_from
-                .is_none_or(|from| sim::distance(from, self.authoritative) > 4.)
-        {
-            alpha = 1.;
+    // 同一 tick 内也可能掉线再上线，暂停时结束旧轨迹，恢复后不得回跳。
+    fn settle(&mut self, sim: &mut Sim) {
+        self.pose_from = Some(self.authoritative);
+        self.heading_from = self.heading;
+        sim.moving = false;
+        for peer in &mut self.peers {
+            peer.from = peer.pos;
+            peer.from_heading = peer.heading;
+            peer.moving = false;
         }
-        let from = self.pose_from.unwrap_or(self.authoritative);
-        sim.state.pos =
-            std::array::from_fn(|i| from[i] * (1. - alpha) + self.authoritative[i] * alpha);
-        sim.state.heading = blend_heading(self.heading_from, self.heading, alpha);
-        sim.moving = self.ready && alpha < 1. && sim::distance(from, self.authoritative) > 0.00001;
+    }
+
+    fn pose(&self, sim: &mut Sim, now: Instant) -> Vec<Member> {
+        let alpha = progress(now, self.changed, self.ready && !sim.state.completed);
+        let from = Pose(self.pose_from.unwrap_or(self.authoritative), self.heading_from);
+        let visible = from.sample(Pose(self.authoritative, self.heading), alpha);
+        sim.state.pos = visible.0;
+        sim.state.heading = visible.1;
+        sim.moving = sim::distance(visible.0, self.authoritative) > 0.00001;
         self.peers
             .iter()
             .map(|peer| {
                 let mut out = peer.clone();
-                if sim::distance(peer.from, peer.pos) <= 4. {
-                    out.pos =
-                        std::array::from_fn(|i| peer.from[i] * (1. - alpha) + peer.pos[i] * alpha);
-                    out.heading = blend_heading(peer.from_heading, peer.heading, alpha);
-                }
-                out.moving = self.ready && alpha < 1. && peer.moving;
+                let visible = Pose(peer.from, peer.from_heading)
+                    .sample(Pose(peer.pos, peer.heading), alpha);
+                out.pos = visible.0;
+                out.heading = visible.1;
+                out.moving = peer.moving && sim::distance(visible.0, peer.pos) > 0.00001;
                 out
             })
             .collect()
-    }
-
-    pub(super) fn position(&self) -> Point {
-        self.authoritative
     }
     pub fn steer(&mut self, sim: &mut Sim, manual: Point, nav: &mut bool) {
         self.axis = [0.; 2];
@@ -280,6 +355,7 @@ impl Party {
     pub fn markers(
         &self,
         sim: &Sim,
+        peers: &[Member],
         r: Rect,
         painter: &egui::Painter,
         yaw: f32,
@@ -322,7 +398,8 @@ impl Party {
             &title,
             if self.ready { mint } else { Color32::WHITE },
         );
-        for (n, q) in self.peers.iter().enumerate() {
+        // 与三维骨架、俯视图队友点共用同一插值采样，名牌不能抢先到达下一帧。
+        for (n, q) in peers.iter().enumerate() {
             let tint = if q.online { mint } else { gray };
             let [x, z] = q.pos;
             let delta = [x - sim.state.pos[0], z - sim.state.pos[1]];
@@ -413,7 +490,8 @@ mod tests {
         party.pose_from = Some([0., 0.]);
         party.heading = 0.;
         party.heading_from = std::f32::consts::FRAC_PI_2;
-        party.changed = Instant::now() - Duration::from_millis(50);
+        let start = Instant::now();
+        party.changed = start;
         party.peers.push(Member {
             id: "peer".into(),
             pos: [4., 0.],
@@ -423,26 +501,64 @@ mod tests {
             moving: true,
             online: true,
         });
+        g.state.pos = party.authoritative;
+        g.state.heading = party.heading;
+        g.route.push_back((3, 0));
         let before = g.state.clone();
-        let peers = party.pose(&mut g);
-        assert!((g.state.pos[0] - 1.).abs() < 0.01);
-        assert!((peers[0].pos[0] - 3.).abs() < 0.01);
-        assert_eq!(party.authoritative, [2., 0.]);
-        assert_eq!(party.position(), [2., 0.]);
-        assert_eq!(
-            (g.state.tick, g.state.collected.clone()),
-            (before.tick, before.collected)
-        );
-        party.changed = Instant::now() - Duration::from_secs(1);
-        party.pose(&mut g);
-        assert_eq!(g.state.pos, [2., 0.]);
+        {
+            let view = Presentation::at(&mut g, Some(&party), start + BLEND / 2);
+            assert_eq!(view.sim().state.pos, [1., 0.]);
+            assert!(view.sim().moving);
+            assert_eq!(view.peers[0].pos, [3., 0.]);
+            assert_eq!(party.peers[0].pos, [4., 0.]);
+            assert_eq!(party.authoritative, [2., 0.]);
+        }
+        assert_eq!(g.state, before);
         assert!(!g.moving);
-        // 四米以上的传送直接落到权威点，不在两个区域之间滑动。
+        assert_eq!(g.route.front(), Some(&(3, 0)));
+        {
+            let view = Presentation::at(&mut g, Some(&party), start + Duration::from_secs(1));
+            assert_eq!(view.sim().state.pos, [2., 0.]);
+            assert!(!view.sim().moving);
+        }
+        // 本人重定位不影响仍在平滑移动的队友。暂停在同一 tick 恢复也不能重新补播。
         party.authoritative = [20., 0.];
-        party.changed = Instant::now();
-        party.pose(&mut g);
-        assert_eq!(g.state.pos, [20., 0.]);
-        assert!(!g.moving);
+        g.state.pos = party.authoritative;
+        {
+            let view = Presentation::at(&mut g, Some(&party), start + BLEND / 2);
+            assert_eq!(view.sim().state.pos, [20., 0.]);
+            assert!(!view.sim().moving);
+            assert_eq!(view.peers[0].pos, [3., 0.]);
+        }
+        party.settle(&mut g);
+        let view = Presentation::at(&mut g, Some(&party), start + BLEND / 2);
+        assert_eq!(view.peers[0].pos, [4., 0.]);
+        assert!(!view.peers[0].moving);
+    }
+
+    #[test]
+    fn jitter_restarts_from_visible_pose_and_cannot_cut_a_blocked_corner() {
+        let spec = super::super::data::fixture();
+        let start = Instant::now();
+        let early = start + Duration::from_millis(40);
+        let alpha = progress(early, start, true);
+        let from = Pose([0., 0.], 3.10);
+        let old = Pose([1., 0.], -3.10);
+        let next = Pose([2., 0.], -3.00);
+        let seen = from.sample(old, alpha);
+        let anchor = from.restart(&spec, old, next, alpha);
+        let resumed = anchor.sample(next, progress(early, early, true));
+        assert!((resumed.0[0] - 0.4).abs() < 0.00001);
+        assert_eq!(resumed.0, seen.0);
+        assert_eq!(resumed.1, seen.1);
+        assert!(seen.1 > 3.10);
+        assert_eq!(anchor.sample(next, progress(early + BLEND, early, true)).0, next.0);
+        assert_eq!(anchor.sample(next, progress(early, early, false)).0, next.0);
+        // 与导航回归同一固定岩石，合法端点之间的直线仍可能穿过岩体。
+        let west = Pose([-17., -8.], 0.);
+        let east = Pose([-15., -8.], 0.);
+        assert!(!super::super::contact::clear(&spec, west.0, east.0));
+        assert_eq!(west.restart(&spec, west, east, 1.).0, east.0);
     }
 
     #[test]

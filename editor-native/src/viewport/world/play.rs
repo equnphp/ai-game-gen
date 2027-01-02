@@ -111,17 +111,20 @@ impl Game {
             }
         }
     }
-    fn walk_to(&mut self, screen: Pos2, r: Rect) {
-        let target = if self.sim.spec.view == View::Flat {
+    fn walk_to(&mut self, screen: Pos2, r: Rect, displayed_at: Instant) {
+        // 用触点对应的上一帧相机求世界目标，释放显示视图后再从服务器脚点规划。
+        let visible = team::Presentation::at(&mut self.sim, self.party.as_ref(), displayed_at);
+        let s = visible.sim();
+        let target = if s.spec.view == View::Flat {
             let v = (screen - r.center()) / scale(r);
-            let at = self.party.as_ref().map_or(self.sim.state.pos, |team| team.position());
+            let at = s.state.pos;
             Some([v.x + at[0], v.y + at[1]])
         } else {
-            land::camera(&self.sim, self.yaw, r.aspect_ratio()).and_then(|(_, vp)| {
+            land::camera(s, self.yaw, r.aspect_ratio()).and_then(|(_, vp)| {
                 // 拾取物浮在地面之上。先按上帧实际呈现的位置命中，再回退到地表。
                 let hit = self
                     .land
-                    .visible_goals(&self.sim)
+                    .visible_goals(s)
                     .filter_map(|(cell, point)| {
                         let [u, v] = math::project(&vp, point)?;
                         if u.abs() > 1. || v.abs() > 1. {
@@ -144,6 +147,7 @@ impl Game {
                 self.land.hit_ground(&ray)
             })
         };
+        drop(visible);
         if let Some(dest) = target.and_then(|p| sim::ground_target(&self.sim.spec, p)) {
             self.navigate = false;
             self.sim.plan(dest);
@@ -159,7 +163,8 @@ impl Game {
     ) -> Result<bool> {
         let r = ui.max_rect();
         let now = Instant::now();
-        let dt = now.duration_since(self.last).as_secs_f64();
+        let displayed_at = self.last;
+        let dt = now.duration_since(displayed_at).as_secs_f64();
         self.last = now;
         let stick = r.left_bottom() + Vec2::new(93., -82.);
         let nav = r.right_bottom() + Vec2::new(-85., -77.);
@@ -255,7 +260,7 @@ impl Game {
             }
             self.control.look_delta = Vec2::ZERO;
             if let Some(tap) = self.control.tap.take() {
-                self.walk_to(tap, r);
+                self.walk_to(tap, r, displayed_at);
             }
         }
         let manual = orient(self.yaw, self.control.motion.into());
@@ -276,6 +281,7 @@ impl Game {
                 &mut self.sim,
                 self.clock.paused() || !focused,
                 back,
+                now,
             )? {
                 self.control = Input::default();
                 self.land.set_suspended(true);
@@ -315,7 +321,8 @@ impl Game {
             self.sim.state.pos,
             self.yaw,
         );
-        if self.land.loaded == 0 {
+        // 组队没有本地固定步，收到新位置后仍要按权威点切块，不能等相机插值跨过边界。
+        if self.land.loaded == 0 || self.party.is_some() {
             self.land.prepare(&self.sim);
         }
         for _ in 0..steps {
@@ -338,21 +345,24 @@ impl Game {
             }
         }
         // 联机渲染使用独立插值投影；上一句之前的模拟、寻路和分区加载仍读权威坐标。
-        let peers = self.party.as_ref().map(|team| team.pose(&mut self.sim));
-        let s = &self.sim;
+        let visible = team::Presentation::at(&mut self.sim, self.party.as_ref(), now);
+        let s = visible.sim();
         let painter = ui.painter();
         // 所有表现维度共享同一个已提交固定步，暂停和恢复不会推进天气。
         let weather = world_weather(&s.spec, s.state.tick);
         let sky = weather.apply(world_sky(s.state.tick));
         if s.spec.view == View::Flat {
-            self.land.prepare(s);
+            if self.party.is_none() {
+                self.land.prepare(s);
+            }
             flat(s, &self.land, r, painter, weather, sky);
             crate::weather_paint::paint(painter, r, weather, s.state.tick, s.spec.seed);
         } else {
-            self.land.pose(s);
-            if let Some(team) = &self.party {
-                self.land
-                    .pose_peers(s, peers.as_deref().unwrap_or(&team.peers));
+            if self.party.is_some() {
+                self.land.pose_prepared(s);
+                self.land.pose_peers(s, &visible.peers);
+            } else {
+                self.land.pose(s);
             }
             self.land.scene.presentation.sky = Some(sky);
             self.land.scene.presentation.weather = weather;
@@ -453,7 +463,7 @@ impl Game {
             }
             label(hud.center(), &text, 16., gold);
             if let Some(team) = &self.party {
-                team.markers(s, r, painter, self.yaw, scale(r), locale);
+                team.markers(s, &visible.peers, r, painter, self.yaw, scale(r), locale);
             }
             if editor {
                 painter.rect_filled(exit, 14, panel);
@@ -537,6 +547,7 @@ impl Game {
                 "Continuer",
             ][locale];
             let completed = s.state.completed;
+            drop(visible);
             if !completed && button(ui, -19., resume) && self.save() {
                 self.clock.resume();
             }

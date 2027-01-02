@@ -233,12 +233,15 @@ fn check_twist(clip: &str) {
     assert!((chest[0] - 35f32.to_radians().sin()).abs() < 0.0001);
 }
 fn gait_sample() -> String {
+    gait_with_chest(11.)
+}
+fn gait_with_chest(yaw_degrees: f32) -> String {
     let f: Vec<_> = (0..=64)
         .map(|i| {
             let p = i as f32 * std::f32::consts::TAU / 64.;
             let wave = p.cos();
             [
-                11. * wave,
+                yaw_degrees * wave,
                 0.,
                 0.,
                 0.,
@@ -251,6 +254,53 @@ fn gait_sample() -> String {
         .collect();
     human(&f, 1. / 64.)
 }
+#[test]
+fn combat_walk_blends_source_spine_without_duplicating_neck_or_foot_motion() {
+    let outfit = Outfit::read(&json!({"outfit":"human_urban"}));
+    let actor = |degrees| {
+        Actor::prepare(
+            &json!({"build":"balanced","motion":"patrol"}),
+            None,
+            Some(&gait_with_chest(degrees)),
+            3,
+        )
+        .unwrap()
+    };
+    // 左右腿完全相同，唯一区别来自 BVH 胸部通道。走战斗入口，比较真实槽位。
+    let (still, turning) = (actor(0.), actor(24.));
+    let mut scene = scene::Scene::default();
+    let first = spawn_dressed(&mut scene, "still", outfit);
+    let other = spawn_dressed(&mut scene, "turning", outfit);
+    let mut state = pose(12, 0., outfit);
+    state.phase = 0.16;
+    state.aim_blend = 0.;
+    let frame = turning.gait(&state).unwrap();
+    assert!(math::length(frame.spine) > 0.08 && math::length(frame.spine) <= 0.21);
+    assert!(math::length(frame.neck) < 1e-5, "不能把父级转肩再施加给颈部");
+    let mut difference = |s| {
+        pose_actor(&mut scene, first, s, 4., Some(&still));
+        pose_actor(&mut scene, other, s, 4., Some(&turning));
+        for slot in [1, 14, 15, 16, 17, 18, 19] {
+            assert_eq!(scene.objects[first + slot].world, scene.objects[other + slot].world);
+        }
+        let forward = |slot: usize| scene.objects[slot + 2].world.transform_dir(Z);
+        math::length(sub(forward(first), forward(other)))
+    };
+    let free = difference(state);
+    let partial = difference(Pose { aim_blend: 0.5, ..state });
+    assert!(free > 0.07 && (0.45..0.55).contains(&(partial / free)));
+    for masked in [
+        Pose { aim_blend: 1., ..state },
+        Pose { motion: 0., ..state },
+        Pose { throwing: 0.5, ..state },
+        Pose { flash_until: state.tick + 8, ..state },
+        Pose { down_at: Some(0), tick: 40, ..state },
+    ] {
+        assert!(difference(masked) < 1e-5);
+    }
+    assert!((difference(state) - free).abs() < 1e-5);
+}
+
 #[test]
 fn fixed_source_stance_follows_distance() {
     check_foot(&gait_sample());

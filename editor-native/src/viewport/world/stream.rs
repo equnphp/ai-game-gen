@@ -26,6 +26,10 @@ const POINTS: usize = STRIDE * STRIDE;
 const SAMPLE_BYTES: usize = 6 * 4;
 const PAGE_BYTES: usize = POINTS * SAMPLE_BYTES;
 const SLOTS: usize = 96;
+// 只累计前台有效表现帧。正常满批最多 18 层，每次收取当前代的一层就重新计数。
+const MAX_STALLED_FRAMES: u8 = 24;
+const LOOKAHEAD: f32 = 5.;
+const RETREAT: f32 = 0.25;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ground {
@@ -199,12 +203,12 @@ impl Store {
     }
     fn get(&mut self, w: &Spec, k: Cell) -> Option<Grid> {
         let &(slot, hash) = self.index.get(&k)?;
-        self.file
-            .seek(SeekFrom::Start((slot * PAGE_BYTES) as u64))
-            .ok()?;
         let mut bytes = vec![0; PAGE_BYTES];
-        self.file.read_exact(&mut bytes).ok()?;
-        if <[u8; 32]>::from(Sha256::digest(&bytes)) != hash {
+        // 短读也须撤销索引；否则下次 put 会把无法读回的槽误当作热点，永远跳过回写。
+        let read = self.file
+            .seek(SeekFrom::Start((slot * PAGE_BYTES) as u64))
+            .and_then(|_| self.file.read_exact(&mut bytes));
+        if read.is_err() || <[u8; 32]>::from(Sha256::digest(&bytes)) != hash {
             self.index.remove(&k);
             self.recent.retain(|&old| old != k);
             return None;
@@ -219,15 +223,32 @@ fn forecast(at: Point) -> (Cell, Cell) {
     let center = sim::chunk(at);
     let axis = |x: f32| {
         let f = x.rem_euclid(SIDE as f32);
-        if f < 5. {
+        if f < LOOKAHEAD {
             -1
-        } else if f > SIDE as f32 - 5. {
+        } else if f > SIDE as f32 - LOOKAHEAD {
             1
         } else {
             0
         }
     };
     (center, (axis(at[0]), axis(at[1])))
+}
+// 鼠标或摇杆在预取分界线两侧小幅回摆时沿用在途队列。以最接近边缘的位置为准，
+// 不把缓慢持续后退误判为一连串微抖。只有已排队方向才享有额外的四分之一米余量。
+fn manual_axis(now: f32, prev: f32, want: i32, queued: i32, peak: &mut f32) -> i32 {
+    if queued != 0 {
+        let offset = now.rem_euclid(SIDE as f32);
+        let distance = if queued > 0 { SIDE as f32 - offset } else { offset };
+        let advance = (now - *peak) * queued as f32;
+        if distance <= LOOKAHEAD + RETREAT && advance >= -RETREAT {
+            if advance > 0. {
+                *peak = now;
+            }
+            return queued;
+        }
+    }
+    *peak = now;
+    if (now - prev) * want as f32 > 0. { want } else { 0 }
 }
 // 只读已经完整验证的 A* 结果，最多查看前两个区宽的路点。
 // 过界前可提前加载拐弯方向，不按整条路径分配资源，也不改变路线或存档。
@@ -372,13 +393,26 @@ struct Reply {
     cell: Cell,
     page: Built,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Worker {
+    Running,
+    Draining,
+    Closed,
+}
 pub(super) struct Stream {
     serial: Arc<AtomicU64>,
+    // 已投递的最后一代与工作线程真正处理完的代次分开，未入队的意图不能当作恢复凭据。
+    submitted: u64,
+    finished: Arc<AtomicU64>,
+    worker: Worker,
+    stalled_frames: u8,
+    replan: bool,
     request: SyncSender<Request>,
     replies: Receiver<Reply>,
     forecast: Option<(Cell, Cell)>,
     crossing: Option<Cell>,
     previous: Option<Point>,
+    manual_peak: Option<Point>,
     ready: BTreeMap<Cell, Page>,
     near: BTreeMap<Cell, Vec<DrawObject>>,
     // 队列满时只保留最后一次预取意图。离开过快就由同步路径安全补齐。
@@ -394,6 +428,8 @@ impl Stream {
         let (send, replies) = mpsc::sync_channel(2);
         let serial = Arc::new(AtomicU64::new(0));
         let current = Arc::clone(&serial);
+        let finished = Arc::new(AtomicU64::new(0));
+        let completed = Arc::clone(&finished);
         let w = w.clone();
         let root = root.to_owned();
         // 闭包持有本次不可变配方及独占通道；切世界时不能把旧结果投给新会话。
@@ -442,35 +478,81 @@ impl Stream {
                             break;
                         }
                     }
+                    // 取消掉的批次也要回报已出队，投递与磁盘回写均结束后主线程才可恢复。
+                    completed.store(req.serial, Ordering::Release);
                 }
             })
             .ok()?;
-        Some(Self {
+        Some(Self::connected(serial, finished, request, replies))
+    }
+    fn connected(
+        serial: Arc<AtomicU64>,
+        finished: Arc<AtomicU64>,
+        request: SyncSender<Request>,
+        replies: Receiver<Reply>,
+    ) -> Self {
+        Self {
             serial,
+            submitted: 0,
+            finished,
+            worker: Worker::Running,
+            stalled_frames: 0,
+            replan: false,
             request,
             replies,
             forecast: None,
             crossing: None,
             previous: None,
+            manual_peak: None,
             ready: Default::default(),
             near: Default::default(),
             deferred: None,
             pending: 0,
             prefetch_near: true,
             revisit: Revisit::default(),
-        })
+        }
+    }
+    fn cancel(&mut self) {
+        self.serial.fetch_add(1, Ordering::AcqRel);
+        self.pending = 0;
+        self.deferred = None;
+    }
+    // 只由 Landscape::begin_frame 调用，固定步跨区、pose 和离屏 prepare 不重复扣帧。
+    pub fn poll_frame(&mut self, active: bool) {
+        let before = self.pending;
+        self.poll();
+        if !active || self.pending < before || (self.pending == 0 && self.deferred.is_none()) {
+            self.stalled_frames = 0;
+            return;
+        }
+        self.stalled_frames += 1;
+        if self.stalled_frames == MAX_STALLED_FRAMES {
+            // 不等待慢盘、不开第二条线程。保留已到达页，撤销其余请求，活动圈仍由同步路径补全。
+            self.cancel();
+            self.stalled_frames = 0;
+            self.worker = Worker::Draining;
+        }
     }
     pub fn poll(&mut self) {
+        if self.worker == Worker::Closed {
+            return;
+        }
         for _ in 0..2 {
             match self.replies.try_recv() {
                 Ok(reply) => self.accept(reply),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.pending = 0;
-                    self.deferred = None;
-                    break;
+                    self.cancel();
+                    self.worker = Worker::Closed;
+                    return;
                 }
             }
+        }
+        if self.worker == Worker::Draining
+            && self.finished.load(Ordering::Acquire) == self.submitted
+        {
+            self.worker = Worker::Running;
+            self.replan = true;
         }
     }
     #[cfg(test)]
@@ -503,18 +585,17 @@ impl Stream {
         debug_assert!(self.pending == 0 && self.deferred.is_none());
     }
     pub fn congested(&self) -> bool {
-        self.deferred.is_some() || self.pending >= 4
+        // 仅有可丢弃的缓存回写时，不据此降低画质。
+        self.pending >= 4 || (self.pending != 0 && self.deferred.is_some())
     }
     pub fn detail_policy(&mut self, enabled: bool) {
         if self.prefetch_near != enabled {
             self.prefetch_near = enabled;
-            // 保留已到达的基础块。下一次 request 以新档重算需要的任务。
-            self.forecast = None;
+            // 不能清空移动方向，否则停在边界时切档会把已到达的基础页也剔除。
+            self.replan = true;
             self.near.clear();
             self.revisit.details.clear();
-            self.deferred = None;
-            self.pending = 0;
-            self.serial.fetch_add(1, Ordering::AcqRel);
+            self.cancel();
         }
     }
     fn accept(&mut self, reply: Reply) {
@@ -542,12 +623,12 @@ impl Stream {
     }
     pub fn suspend(&mut self) {
         // 切入后台只保留当前可见地块。旧任务即使已经在发送结果也不能覆盖恢复后的窗口。
-        self.serial.fetch_add(1, Ordering::AcqRel);
+        self.cancel();
         self.forecast = None;
         self.crossing = None;
         self.previous = None;
-        self.pending = 0;
-        self.deferred = None;
+        self.manual_peak = None;
+        self.stalled_frames = 0;
         self.ready.clear();
         self.near.clear();
         self.revisit = Revisit::default();
@@ -571,25 +652,35 @@ impl Stream {
                 .forecast
                 .filter(|(k, _)| *k == next.0)
                 .map_or((0, 0), |(_, d)| d);
-            let axis = |d: f32, want: i32, queued: i32| {
-                if d == 0. {
-                    if want == queued { want } else { 0 }
-                } else if d * want as f32 > 0. {
-                    want
-                } else {
-                    0
-                }
-            };
+            let mut peak = self.manual_peak.unwrap_or(prev);
             next.1 = (
-                axis(at[0] - prev[0], next.1.0, old.0),
-                axis(at[1] - prev[1], next.1.1, old.1),
+                manual_axis(at[0], prev[0], next.1.0, old.0, &mut peak[0]),
+                manual_axis(at[1], prev[1], next.1.1, old.1, &mut peak[1]),
             );
-            crossing = first_seam(at, prev, next, self.crossing);
+            crossing = if self.forecast == Some(next) && self.manual_peak == Some(peak) {
+                self.crossing
+            } else {
+                first_seam(at, prev, next, self.crossing)
+            };
+            self.manual_peak = Some(peak);
+        } else {
+            self.manual_peak = None;
+        }
+        if self.worker != Worker::Running {
+            // 线程未恢复时仅更新当前位置和方向；换圈后不让旧预取和新的折返页重复占槽。
+            if self.forecast.is_some_and(|(center, _)| center != next.0) {
+                self.ready.clear();
+                self.near.clear();
+            }
+            self.forecast = Some(next);
+            self.crossing = crossing;
+            return;
         }
         // 相同的东北方向可能先向东，也可能先向北。跨区顺序变化时沿用已到达的页，
         // 仅重排未完成的请求。每帧最多看两块长的路点，不遍历上千米的整条路线。
 
-        if self.forecast != Some(next) || self.crossing != crossing {
+        if self.replan || self.forecast != Some(next) || self.crossing != crossing {
+            self.replan = false;
             self.forecast = Some(next);
             self.crossing = crossing;
             let serial = self.serial.fetch_add(1, Ordering::AcqRel) + 1;
@@ -633,10 +724,14 @@ impl Stream {
             });
         }
         if let Some(req) = self.deferred.take() {
+            let serial = req.serial;
             match self.request.try_send(req) {
                 Err(mpsc::TrySendError::Full(req)) => self.deferred = Some(req),
-                Err(mpsc::TrySendError::Disconnected(_)) => self.pending = 0,
-                Ok(()) => {}
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    self.cancel();
+                    self.worker = Worker::Closed;
+                }
+                Ok(()) => self.submitted = serial,
             }
         }
     }
@@ -647,6 +742,10 @@ impl Drop for Stream {
         // 接收端随实例销毁，正在等待投递的后台线程也能结束。
     }
 }
+
+#[cfg(test)]
+#[path = "stream_pressure_tests.rs"]
+mod pressure_tests;
 
 #[cfg(test)]
 mod tests {

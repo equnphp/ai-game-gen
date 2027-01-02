@@ -760,7 +760,7 @@ fn stride(
     let mut swing = 0.;
     for i in 0..2 {
         let side = if i == 0 { -1. } else { 1. };
-        let [hip, knee, ankle] = leg_bind(i);
+        let ankle = leg_bind(i)[2];
         let step = &mut steps[i];
         step.lift -= shared;
         // 动捕提供步幅与抬脚高度，原两段 IK 继续约束脚底和膝关节，侧移保留原交叉保护。
@@ -793,20 +793,26 @@ fn stride(
             * turn(sole, Y, motion * (0.18 * dir[0] + side * 0.08))
             * around(sole, pitch);
         legs[4 + i] = foot;
-        let target = foot.transform_point(ankle);
-        let delta = sub(hip, target);
+        swing += side * dz * (1.45 + side_mix * 1.45);
+    }
+    let weight = (steps[0].lift - steps[1].lift) * motion;
+    let sway = 0.034 * weight;
+    let hips = turn(HIP, Y, -0.145 * swing * dir[2] + 0.23 * dir[0] * motion)
+        * turn(HIP, Z, 0.037 * weight + 0.088 * (injury[1] - injury[0]));
+    // 以转髋、侧倾、横向承重后的真实髋点计算两腿可达高度。两侧共用下沉量，
+    // 保留支撑脚位置，避免横移或单侧受击时用拉长小腿补足距离。
+    for i in 0..2 {
+        let [hip, knee, ankle] = leg_bind(i);
+        let origin = add(hips.transform_point(hip), [sway, 0., 0.]);
+        let delta = sub(origin, legs[4 + i].transform_point(ankle));
         let reach = math::length(sub(knee, hip)) + math::length(sub(ankle, knee)) - 0.002 * motion;
         let vertical = (reach * reach - delta[0] * delta[0] - delta[2] * delta[2])
             .max(0.)
             .sqrt();
         drop = drop.max(delta[1] - vertical);
-        swing += side * dz * (1.45 + side_mix * 1.45);
     }
-    let weight = (steps[0].lift - steps[1].lift) * motion;
-    let load = Mat4::translation([0.034 * weight, -drop, 0.]);
-    let belt = load
-        * turn(HIP, Y, -0.145 * swing * dir[2] + 0.23 * dir[0] * motion)
-        * turn(HIP, Z, 0.037 * weight + 0.088 * (injury[1] - injury[0]));
+    let load = Mat4::translation([sway, -drop, 0.]);
+    let belt = load * hips;
     for i in 0..2 {
         let side = if i == 0 { -1. } else { 1. };
         let bind = leg_bind(i);
@@ -872,7 +878,9 @@ fn reach(upper: Mat4, carry: Mat4, s: &Pose, hurt: [f32; 2], active: f32, flare:
     for i in 0..2 {
         let side = if i == 0 { -1. } else { 1. };
         let [shoulder, elbow, hand] = arm_bind(i);
-        let grip = carry * around(shoulder, 0.29 * hurt[i]);
+        // 受击只改变肘部弯曲方向和整枪姿态。手掌始终取同一握把的变换，
+        // 仅投掷手出手或人物倒地时允许脱离。
+        let grip = carry;
         let mut palm = grip.transform_point(hand);
         let mut throw = 0.;
         if i == 1 && toss > 0. {
@@ -890,9 +898,9 @@ fn reach(upper: Mat4, carry: Mat4, s: &Pose, hurt: [f32; 2], active: f32, flare:
         let joint = upper.transform_point(shoulder);
         let pole = mix(
             [
-                side * (0.66 + 0.78 * throw + flare * 4.),
-                -1. + 0.7 * throw,
-                -0.47,
+                side * (0.66 + 0.78 * throw + flare * 4. + 0.46 * hurt[i]),
+                -1. + 0.7 * throw + 0.32 * hurt[i],
+                -0.47 - 0.19 * hurt[i],
             ],
             [side, -0.23, 0.15],
             loose,
@@ -930,6 +938,7 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
     let style = actor
         .map(|a| movement_library::sample(a.style, s.phase, motion, s.aim_blend, s.tick))
         .unwrap_or_default();
+    let gait = actor.and_then(|a| a.gait(&s));
     let body = stride(
         &s,
         face,
@@ -937,7 +946,7 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
         [hit(Zone::LeftLeg), hit(Zone::RightLeg)],
         buckle,
         style.crouch * active,
-        actor.and_then(|a| a.steps(&s)),
+        gait.map(|frame| frame.feet),
     );
     let root = Mat4::from_trs(
         add(s.at, face.rotate([0., 0.155 * fall, -0.085 * buckle])),
@@ -948,6 +957,18 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
     let aim = ease(s.aim_blend) * active;
     let toss = s.throwing.clamp(0., 1.);
     let casting = ease(toss / 0.26) * ease((1. - toss) / 0.28) * active;
+    let recoil = ease((s.flash_until.saturating_sub(s.tick) as f32 / 8.).min(1.)) * active;
+    // 路程相位驱动真实胸肩和颈部的局部旋转，避开根位移。瞄准、击发和投掷
+    // 按各自包络接管上身，步态仍继续。受击与持枪 IK 在这层之后统一求解。
+    let influence = ease(motion) * (1. - aim) * (1. - casting) * (1. - recoil);
+    let layer = |pivot, axis| turn(pivot, axis, math::length(axis) * influence);
+    let (spine, neck) = match gait {
+        Some(frame) if influence > 0. => (
+            layer([0., 1.12, 0.], frame.spine),
+            layer([0., 1.50, 0.], frame.neck),
+        ),
+        _ => (Mat4::IDENTITY, Mat4::IDENTITY),
+    };
     // 模拟时钟先取模再转 f32，长时间试玩仍能连续呼吸而不受浮点精度损失。
     let breath = ((s.tick % 196) as f32 * std::f32::consts::TAU / 196.).sin()
         * 0.012 * (1. - motion) * active;
@@ -955,11 +976,13 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
     let upper = body.torso
         * turn(HIP, Z, style.torso_roll * active)
         * around(HIP, style.torso_pitch * active)
+        * spine
         * turn(HIP, Y, windup)
         * around(HIP, breath - 0.26 * hit(Zone::Torso) + 0.32 * buckle);
     let look = ((s.tick % 150) as f32 * std::f32::consts::TAU / 150.).sin()
         * 0.185 * (1. - aim) * active * (1. - casting);
     let head = upper
+        * neck
         * turn(
             [0., 1.50, 0.],
             Y,
@@ -971,10 +994,11 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
         );
     let aim_pitch = (1.425 - to[1]).atan2(to[0].hypot(to[2])).clamp(-0.42, 0.41);
     let pitch = (0.314 + 0.064 * body.swing) * (1. - aim) + aim_pitch * aim;
-    let recoil = ease((s.flash_until.saturating_sub(s.tick) as f32 / 8.).min(1.)) * active;
-    // 枪托带动两只手的目标。投掷时托枪手下压，另一手越肩出手后回握。
+    // 枪托带动两只手的目标。左右臂受击引起反向偏转，投掷回握也以同一把枪为准。
+    let arm_hits = [hit(Zone::LeftArm), hit(Zone::RightArm)];
+    let flinch = 0.081 * (arm_hits[0] - arm_hits[1]);
     let carry = upper
-        * turn(SHOULDER, Y, -0.45 * casting)
+        * turn(SHOULDER, Y, -0.45 * casting + flinch)
         * around(
             SHOULDER,
             pitch - 0.125 * recoil - 0.19 * hit(Zone::Weapon) + 0.51 * casting + 0.49 * fall,
@@ -984,7 +1008,7 @@ pub(super) fn posed(objects: &mut [Object], s: Pose, actor: Option<&actor::Actor
         upper,
         carry,
         &s,
-        [hit(Zone::LeftArm), hit(Zone::RightArm)],
+        arm_hits,
         active,
         style.elbow_flare * active,
     );
@@ -1348,6 +1372,65 @@ mod tests {
             }
             for object in &scene.objects[first..first + 24] {
                 assert!(object.world.is_finite() && object.pickable);
+            }
+        }
+    }
+
+    #[test]
+    fn turning_hips_preserve_leg_lengths_and_knee_contacts() {
+        let mut s = state(Outfit::read(&json!({"outfit":"human_urban"})));
+        for travel in [Z, [1., 0., 0.], [-0.68, 0., 0.73], [0.41, 0., -0.91]] {
+            s.travel = travel;
+            for frame in 0..64 {
+                s.phase = frame as f32 * std::f32::consts::TAU / 64.;
+                for hurt in [[0., 0.], [0.25, 0.], [0., 0.25]] {
+                    let gait = stride(&s, Quat::IDENTITY, 1., hurt, 0., 0., None);
+                    for i in 0..2 {
+                        let [hip, knee, ankle] = leg_bind(i);
+                        let thigh = gait.legs[i];
+                        let shin = gait.legs[2 + i];
+                        let upper_len = math::length(thigh.transform_dir(sub(knee, hip)));
+                        let lower_len = math::length(shin.transform_dir(sub(ankle, knee)));
+                        assert!((upper_len - math::length(sub(knee, hip))).abs() < 0.0001);
+                        assert!((lower_len - math::length(sub(ankle, knee))).abs() < 0.0001);
+                        let joint = sub(thigh.transform_point(knee), shin.transform_point(knee));
+                        assert!(math::length(joint) < 0.0001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn arm_impacts_move_elbows_without_losing_either_grip() {
+        let outfit = Outfit::read(&json!({"outfit":"human_urban"}));
+        let mut scene = scene::Scene::default();
+        let first = spawn(&mut scene, "actor", outfit);
+        let mut s = state(outfit);
+        s.tick = 22;
+        s.motion = 1.;
+        s.travel = [0.62, 0., 0.78];
+        s.phase = 1.8;
+        s.flash_until = 26;
+        super::super::pose(&mut scene, first, s);
+        let baseline = [6, 7].map(|i| scene.objects[first + i].world);
+        let muzzle = super::super::muzzle(&scene, first).unwrap();
+        for (side, zone) in [Zone::LeftArm, Zone::RightArm].into_iter().enumerate() {
+            s.reaction = Some(super::super::Reaction { zone, tick: 20, heavy: true });
+            super::super::pose(&mut scene, first, s);
+            let elbow = arm_bind(side)[1];
+            let before = baseline[side].transform_point(elbow);
+            let after = scene.objects[first + 6 + side].world.transform_point(elbow);
+            assert!(math::length(sub(after, before)) > 0.01);
+            let tip = super::super::muzzle(&scene, first).unwrap();
+            assert!(math::length(sub(tip, muzzle)) > 0.02);
+            for i in 0..2 {
+                let hand = arm_bind(i)[2];
+                let grip = scene.objects[first + 12].world.transform_point(hand);
+                for slot in [8 + i, 10 + i] {
+                    let palm = scene.objects[first + slot].world.transform_point(hand);
+                    assert!(math::length(sub(palm, grip)) < 0.0001);
+                }
             }
         }
     }

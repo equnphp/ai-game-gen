@@ -52,8 +52,19 @@ struct Position {
     expires: u64,
 }
 
+#[derive(Clone, Copy)]
+struct Sector {
+    lead: usize,
+    rank: usize,
+    stage: u8,
+    mark: V,
+    axis: V,
+    cell: Option<Cell>,
+}
+
 #[derive(Default)]
 struct Order {
+    sector: Option<Sector>,
     last: Option<Contact>,
     visible: bool,
     clear_shot: bool,
@@ -117,6 +128,10 @@ impl Squad {
     }
     pub(super) fn assign_loadout(&mut self, equipment: &[Equipment]) -> bool {
         self.mixed.clear();
+        for o in &mut self.orders {
+            o.sector = None;
+            o.investigate = None;
+        }
         self.next_volley = 0;
         if equipment.len() != self.orders.len()
             || !equipment.windows(2).any(|pair| pair[0].gun != pair[1].gun)
@@ -125,6 +140,10 @@ impl Squad {
         }
         self.mixed.extend(equipment.iter().map(|gear| gear.gun));
         true
+    }
+    #[cfg(test)]
+    pub(super) fn sector(&self, i: usize) -> Option<(usize, usize, Option<Cell>)> {
+        self.orders[i].sector.map(|o| (o.lead, o.rank, o.cell))
     }
     #[cfg(test)]
     pub(super) fn support(&self) -> Option<usize> {
@@ -289,7 +308,14 @@ impl Squad {
                 });
             self.handoff = tick + 147;
         }
-        // 同一处报告只派最近的可行动队员核实，其他队员在各自侧翼警戒。
+        if !self.mixed.is_empty() {
+            if self.orders.iter().any(|o| o.sector.is_some() || o.searching(tick)) {
+                self.cordon(bots, arena, tick);
+            } else {
+                for o in &mut self.orders { o.scout_changed = false; }
+            }
+        } else {
+        // 原武器策略维持单人查探与既有行动顺序。
         // 只使用全队移动前的坐标，距离相同按固定槽位排序，避免遍历次序影响行动。
         for (i, bot) in bots.iter().enumerate() {
             let order = &self.orders[i];
@@ -331,8 +357,14 @@ impl Squad {
             }
             order.scout_changed = was_scout != order.investigate.is_some();
         }
+        }
         // 每个掩体有独占的进出格。连续卡住就改选另一侧，不每帧重跑 A*。
         for (i, b) in bots.iter().enumerate() {
+            if self.orders[i].investigate.is_some() {
+                // 搜索期间释放原掩体，交给仍需躲避火力的成员；退出搜索后重新竞选。
+                self.orders[i].route = None;
+                continue;
+            }
             let Some(memory) = self.orders[i].last else {
                 continue;
             };
@@ -373,6 +405,76 @@ impl Squad {
                 p.expires = tick + 117 + 7 * (i % 4) as u64;
             }
             self.orders[i].route = pos;
+        }
+    }
+
+    // 混编小队共享同一份报告的分区搜索。缓存中只存已听见或已上报的位置，
+    // 不读取玩家实时坐标。报告更新、减员或阶段切换时才重算路线。
+    fn cordon(&mut self, bots: &[Bot], arena: &Arena, tick: u64) {
+        let mut candidates: Vec<usize> = bots.iter().enumerate().filter_map(|(i, b)| {
+            let o = &self.orders[i];
+            (b.hp > 0 && b.hurt <= tick && b.disarm_until <= tick && o.conceal_until <= tick
+                && b.locomotion.toss.is_none() && o.searching(tick)).then_some(i)
+        }).collect();
+        // 各队员原有的掩体只有在其仍占用时才有效。清除过时的意图，避免空位被永久锁住。
+        let previous: Vec<_> = self.orders.iter().map(|o| o.investigate).collect();
+        for (i, o) in self.orders.iter_mut().enumerate() {
+            o.investigate = None;
+            if !candidates.contains(&i) { o.sector = None; }
+            if bots[i].hp == 0 || o.last.is_none() || o.sector.is_some() { o.route = None; }
+        }
+        while let Some(&first) = candidates.first() {
+            let anchor = self.orders[first].last.unwrap().at;
+            let mut group = Vec::new();
+            candidates.retain(|&i| {
+                if ground(self.orders[i].last.unwrap().at, anchor) >= 3.5 { return true; }
+                group.push(i);
+                false
+            });
+            // 一个近战先导、左右封锁和远程后卫。分工只按武器及稳定槽号，不随距离微抖。
+            group.sort_by_key(|&i| (match self.mixed[i] {
+                Gun::Mp5 => 0, Gun::Pulse => 1, Gun::Ak47 => 2, Gun::Rail => 3,
+            }, i));
+            let lead = group[0];
+            let mark = self.orders[lead].last.unwrap();
+            let stage = (tick.saturating_sub(mark.tick) / 120).min(2) as u8;
+            let axis = self.orders[lead].sector
+                .filter(|s| s.lead == lead && ground(s.mark, mark.at) < 1.5)
+                .map_or_else(|| heading(bots[lead].at, mark.at), |s| s.axis);
+            for (rank, &i) in group.iter().enumerate() {
+                let key = (lead, rank, stage);
+                let cached = self.orders[i].sector.filter(|s| {
+                    (s.lead, s.rank, s.stage) == key && ground(s.mark, mark.at) < 1.5
+                        && s.cell.is_none_or(|p| !reserved(arena, &self.orders, i, p))
+                });
+                let sector = cached.unwrap_or_else(|| {
+                    let mut goal = None;
+                    let spread = 3. + f32::from(stage) * 1.3;
+                    // 先导核实原点后向外清扫；侧翼不扎堆，无路时留在上一个合法掩体。
+                    let (side, depth) = match rank {
+                        0 => (0., f32::from(stage) * 2.),
+                        1 => (spread, 1.),
+                        2 => (-spread, 1.),
+                        n => (if n % 2 == 0 { -2. } else { 2. }, -5. - (n - 3) as f32),
+                    };
+                    for delta in [0., 2., -2., 4.] {
+                        let target = [mark.at[0] + axis[0] * (depth + delta) - axis[2] * side,
+                            mark.at[1], mark.at[2] + axis[2] * (depth + delta) + axis[0] * side];
+                        if let Some(cell) = arena.nearest(target)
+                            && !reserved(arena, &self.orders, i, cell)
+                            && reachable(arena, bots[i].at, cell) {
+                            goal = Some(cell);
+                            break;
+                        }
+                    }
+                    Sector { lead, rank, stage, mark: mark.at, axis, cell: goal }
+                });
+                self.orders[i].sector = Some(sector);
+                self.orders[i].investigate = sector.cell;
+            }
+        }
+        for (o, old) in self.orders.iter_mut().zip(previous) {
+            o.scout_changed |= old != o.investigate;
         }
     }
 

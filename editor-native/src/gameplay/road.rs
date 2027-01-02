@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 mod race_rivals;
 #[path = "race_contact.rs"]
 mod race_contact;
+#[path = "race_dynamics.rs"]
+mod race_dynamics;
+pub(crate) use race_dynamics::RaceTelemetry;
+#[path = "race_cup.rs"]
+mod race_cup;
+pub(crate) use race_cup::CupStatus;
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap, VecDeque},
@@ -104,6 +110,11 @@ pub enum Action {
     RacePhysics { driver: u8 },
     // 用同一个动作绑定车型和首段，不能吞掉第一步转向，也不能消耗两个剧情时钟。
     StartRace { edge: u16, driver: u8 },
+    /// 新版动力学与选车、首段合为一次已记录动作，不改变历史 StartRace。
+    StartRaceV2 { edge: u16, driver: u8 },
+    /// 锦标赛与普通比赛分开记录，旧回放不进入分站状态。
+    StartCup { edge: u16, driver: u8 },
+    NextRound,
     Reset,
 }
 
@@ -130,6 +141,12 @@ pub struct State {
     race_ticked: bool,
     #[serde(skip)]
     race_player_started: bool,
+    #[serde(skip)]
+    race_dynamics: Option<race_dynamics::Dynamics>,
+    #[serde(skip)]
+    dynamics_active: bool,
+    #[serde(skip)]
+    cup: Option<race_cup::Cup>,
     /// 行进中为当前段起点，route 首项和 offset 唯一确定段上位置。
     pub node: u16,
     pub vehicle: u16,
@@ -281,6 +298,9 @@ impl State {
             race_physics: None,
             race_ticked: false,
             race_player_started: false,
+            race_dynamics: None,
+            dynamics_active: false,
+            cup: None,
             node: r.spawn,
             vehicle: r.vehicle,
             driving: r.driving,
@@ -366,6 +386,13 @@ impl State {
     }
 
     pub(super) fn apply(&mut self, r: &Rules, a: &Action) -> Result<()> {
+        if self.cup.as_ref().is_some_and(|cup| {
+            let status = cup.status();
+            (status.can_next && !matches!(a, Action::NextRound | Action::Closure { .. } | Action::Access { .. }))
+                || (status.finished && !matches!(a, Action::NextRound))
+        }) {
+            return Err(CONTROL);
+        }
         match *a {
             Action::Route { to } => {
                 if self.offset != 0 || to == self.node || to as usize >= r.nodes.len() {
@@ -374,7 +401,8 @@ impl State {
                 self.route = self.plan(r, self.node, to).ok_or(BLOCKED)?;
                 self.destination = Some(to);
             }
-            Action::Take { edge } | Action::StartRace { edge, .. } => {
+            Action::Take { edge } | Action::StartRace { edge, .. } | Action::StartRaceV2 { edge, .. }
+                | Action::StartCup { edge, .. } => {
                 let e = r.edges.get(edge as usize).ok_or(INVALID)?;
                 if self.offset != 0
                     || e.from != self.node
@@ -384,9 +412,20 @@ impl State {
                 {
                     return Err(BLOCKED);
                 }
-                if let Action::StartRace { driver, .. } = *a {
+                if let Action::StartRace { driver, .. } | Action::StartRaceV2 { driver, .. }
+                    | Action::StartCup { driver, .. } = *a {
                     if driver > 2 || !self.selecting_car() { return Err(CONTROL); }
+                    if matches!(a, Action::StartCup { .. }) && (self.node != r.vehicle || self.laps != 0) {
+                        return Err(CONTROL);
+                    }
                     self.race_physics = Some(driver);
+                    if matches!(a, Action::StartRaceV2 { .. } | Action::StartCup { .. }) {
+                        self.race_dynamics = Some(race_dynamics::Dynamics::default());
+                        self.dynamics_active = true;
+                    }
+                    if matches!(a, Action::StartCup { .. }) {
+                        self.cup = Some(race_cup::Cup::new(edge, driver));
+                    }
                 }
                 self.route = VecDeque::from([edge]);
                 self.destination = Some(e.to);
@@ -462,7 +501,15 @@ impl State {
                 if !self.free(edge.to) {
                     return Err(BLOCKED);
                 }
-                let grip = race_grip(edge.grip, drift, self.race_physics);
+                let mut grip = self.cup_grip(race_grip(edge.grip, drift, self.race_physics));
+                let mut corner_cap = u32::MAX;
+                if self.dynamics_active && let Some(dynamics) = &mut self.race_dynamics {
+                    let base = self.race_physics.map_or(u32::from(r.max_speed), |driver| {
+                        u32::from(r.max_speed) * race_contact::profile(driver).3 / 100
+                    });
+                    corner_cap = dynamics.tick(edge.bend, grip as u16, self.speed, base, throttle < 0);
+                    grip = i64::from(dynamics.telemetry().grip);
+                }
                 let rate = if throttle > 0 {
                     r.acceleration
                 } else {
@@ -486,7 +533,7 @@ impl State {
                 let max_speed = self.race_physics.map_or(u32::from(r.max_speed), |driver| {
                     u32::from(r.max_speed) * race_contact::profile(driver).3 / 100
                 });
-                self.speed = speed.min(max_speed + u32::from(self.bonus));
+                self.speed = speed.min(max_speed.min(corner_cap) + u32::from(self.bonus));
                 if self.speed > 0 {
                     self.advance(r, self.speed, steer, drift)?;
                     self.race_player_started = true;
@@ -517,6 +564,23 @@ impl State {
                 }
                 self.race_physics = Some(driver);
             }
+            Action::NextRound => {
+                let mut cup = self.cup.clone().ok_or(CONTROL)?;
+                if !cup.next() { return Err(CONTROL); }
+                // 新站维修并重建比赛；保留已有封路、驻留和消耗，不能用下一站绕过限制。
+                let mut next = Self::start(r)?;
+                next.closed = self.closed.clone();
+                next.occupied = self.occupied.clone();
+                next.unloaded = self.unloaded.clone();
+                next.held = self.held.clone();
+                next.spent = self.spent.clone();
+                next.node = r.vehicle;
+                next.driving = true;
+                if !next.free(r.vehicle) { return Err(BLOCKED); }
+                next.apply(r, &Action::StartRaceV2 { edge: cup.edge, driver: cup.driver })?;
+                next.cup = Some(cup);
+                *self = next;
+            }
             Action::Reset => {
                 if !self.driving || r.checkpoints.is_empty() || !self.free(self.anchor) {
                     return Err(BLOCKED);
@@ -535,6 +599,12 @@ impl State {
             // 只有成功提交的驾驶固定步推动其他车辆；菜单与路线命令不偷跑时间。
             race.update(r, self, matches!(a, Action::Tick { .. }),
                 matches!(a, Action::Closure { .. } | Action::Access { .. }));
+            let damage = race.take_damage();
+            if self.dynamics_active && let Some(dynamics) = &mut self.race_dynamics {
+                for (i, magnitude) in damage.into_iter().enumerate() {
+                    dynamics.impact(i, None, magnitude);
+                }
+            }
             if let Some((speed, side)) = race.take_player_impact() {
                 self.speed = speed;
                 if side != 0 && let Some(&id) = self.route.front() {
@@ -543,6 +613,13 @@ impl State {
                         .clamp(-half, half);
                 }
             }
+            if matches!(a, Action::Tick { .. }) && self.laps > 0
+                && let Some(cup) = &mut self.cup
+            {
+                cup.settle(race.cup_order());
+                // 前两站不触发外部旧 Laps 终章；最终站报告已完成的三圈。
+                self.laps = if cup.status().finished { 3 } else { 0 };
+            }
             self.race = Some(race);
         }
         Ok(())
@@ -550,6 +627,18 @@ impl State {
 
     pub(crate) fn standings(&self) -> Option<(usize, usize)> {
         self.race.as_ref().map(race_rivals::Race::standings)
+    }
+
+    pub(crate) fn cup_status(&self) -> Option<CupStatus> {
+        self.cup.as_ref().map(race_cup::Cup::status)
+    }
+
+    fn cup_grip(&self, grip: i64) -> i64 {
+        self.cup.as_ref().map_or(grip, |cup| (grip * i64::from(cup.grip_percent()) / 100).max(1))
+    }
+
+    pub(crate) fn race_telemetry(&self) -> Option<RaceTelemetry> {
+        self.dynamics_active.then(|| self.race_dynamics.as_ref().map(|d| d.telemetry())).flatten()
     }
 
     pub(crate) fn selecting_car(&self) -> bool {
@@ -581,8 +670,15 @@ impl State {
             let mut step = distance.min(length - self.offset);
             distance -= step;
             if self.driving {
-                let grip = race_grip(e.grip, drift, self.race_physics);
-                let demand = i64::from(steer) * i64::from(r.steering) / 1000 - i64::from(e.bend);
+                let grip = if self.dynamics_active {
+                    self.race_dynamics.as_ref().map_or(self.cup_grip(race_grip(e.grip, drift, self.race_physics)), |d| {
+                        self.cup_grip(race_grip(e.grip, drift, self.race_physics)).min(i64::from(d.telemetry().grip))
+                    })
+                } else { race_grip(e.grip, drift, self.race_physics) };
+                let bend = if self.dynamics_active {
+                    self.race_dynamics.as_ref().map_or(e.bend, |d| d.telemetry().curve)
+                } else { e.bend };
+                let demand = i64::from(steer) * i64::from(r.steering) / 1000 - i64::from(bend);
                 // 相对中心线的横向速度按抓地追随转向。漂移降低响应，保留先前的侧滑。
                 let slip = (i64::from(self.slip) * (1000 - grip) + demand * grip) / 1000;
                 self.slip = slip as i32;
@@ -595,6 +691,9 @@ impl State {
                     // 只推进到首次碰到路缘的位置，不能把余量带过检查点。越界必有非零侧滑。
                     let available = limit - previous * slip.signum();
                     step = step.min((available * 1000 / slip.abs()) as u32);
+                    if self.dynamics_active && let Some(dynamics) = &mut self.race_dynamics {
+                        dynamics.impact(0, None, self.speed);
+                    }
                     self.stop();
                     distance = 0;
                 }
@@ -625,6 +724,9 @@ impl State {
                     } else {
                         hit.lateral.clamp(-(limit as i32), limit as i32)
                     };
+                    if self.dynamics_active && let Some(dynamics) = &mut self.race_dynamics {
+                        dynamics.impact(0, Some(hit.other + 1), hit.impulse);
+                    }
                     self.speed = hit.speed;
                     if hit.side != 0 { self.slip = 0; }
                     distance = 0;
@@ -641,6 +743,13 @@ impl State {
             if self.driving {
                 self.vehicle = e.to;
                 self.arrive(r, id)?;
+                if self.cup.is_some() && self.laps > 0 {
+                    // 分站终点立即停表，不能用同一步剩余速度提前进入下一圈。
+                    self.route.clear();
+                    self.destination = None;
+                    self.stop();
+                    break;
+                }
             }
             if self.destination == Some(e.to) {
                 self.destination = None;
@@ -1194,6 +1303,153 @@ mod tests {
         assert_eq!(original.rival_positions(&r), replayed.rival_positions(&r));
         assert_eq!(original.standings(), replayed.standings());
         assert_eq!(saved, restored.save().unwrap());
+    }
+
+    #[test]
+    fn dynamics_requires_versioned_opt_in_and_replays_start_race() {
+        use crate::gameplay::{Action as Input, Frame, Game, Request, Rules as GameRules, View};
+        let (mut r, _) = sample();
+        r.driving = true;
+        r.nodes[1].position = [20000, 0, 0];
+        r.edges[0].bend = 500;
+        let mut old = State::start(&r).unwrap();
+        assert_eq!(old.apply(&r, &Action::StartRaceV2 { edge: 0, driver: 3 }), Err(CONTROL));
+        old.apply(&r, &Action::StartRace { edge: 0, driver: 1 }).unwrap();
+        // 尚在段首时可先通过路段校验，再因已经选择车型而拒绝。
+        assert_eq!(old.apply(&r, &Action::StartRaceV2 { edge: 0, driver: 1 }), Err(CONTROL));
+        old.apply(&r, &GAS).unwrap();
+        assert!(old.race_telemetry().is_none());
+        // 已驶入路段时先触发现有路段保护，不改变旧动作的错误优先级。
+        assert_eq!(old.apply(&r, &Action::StartRaceV2 { edge: 0, driver: 1 }), Err(BLOCKED));
+
+        let game = Game {
+            project: uuid::Uuid::from_u128(11), snapshot: uuid::Uuid::from_u128(12),
+            view: View::Spatial, rules: GameRules::Road(r.clone()),
+        };
+        let run = uuid::Uuid::from_u128(13);
+        let mut session = game.clone().start(run).unwrap();
+        let corner = Action::Tick { throttle: 1000, steer: 500, drift: false };
+        for action in [Action::StartRaceV2 { edge: 0, driver: 1 }, corner.clone(), corner] {
+            session.advance(&Request { expected: session.cursor(), action: Input::Road(action) }).unwrap();
+        }
+        let saved = session.save().unwrap();
+        let restored = game.resume(run, &saved).unwrap();
+        let (Frame::Road(a), Frame::Road(b)) = (session.frame(), restored.frame()) else { panic!() };
+        let telemetry = a.race_telemetry().unwrap();
+        assert!(telemetry.curve > 0 && telemetry.grip > 0);
+        assert_eq!(a.race_telemetry(), b.race_telemetry());
+        assert_eq!(a.rival_positions(&r), b.rival_positions(&r));
+        assert_eq!(saved, restored.save().unwrap());
+    }
+
+    #[test]
+    fn three_round_cup_is_recorded_replayed_and_only_finishes_at_last_lap() {
+        use crate::gameplay::{Action as Input, Frame, Game, Request, Rules as GameRules, Session, View};
+        fn send(session: &mut Session, action: Action) {
+            session.advance(&Request { expected: session.cursor(), action: Input::Road(action) }).unwrap();
+        }
+        fn road(session: &Session) -> &State {
+            let Frame::Road(s) = session.frame() else { panic!("预期赛车帧") };
+            s
+        }
+        let (mut r, _) = sample();
+        r.nodes.truncate(4);
+        r.edges.truncate(4);
+        for (node, position) in r.nodes.iter_mut().zip([
+            [0, 0, 0], [20000, 0, 0], [20000, 0, 20000], [0, 0, 20000],
+        ]) { node.position = position; }
+        for edge in &mut r.edges { edge.width = 10000; }
+        r.checkpoints = vec![0, 3];
+        r.driving = true;
+        r.max_speed = 10000;
+        r.acceleration = 10000;
+        r.brake = 10000;
+        let game = Game {
+            project: uuid::Uuid::from_u128(21), snapshot: uuid::Uuid::from_u128(22),
+            view: View::Spatial, rules: GameRules::Road(r.clone()),
+        };
+        let run = uuid::Uuid::from_u128(23);
+        let mut session = game.clone().start(run).unwrap();
+        send(&mut session, Action::StartCup { edge: 0, driver: 0 });
+        for round in 1..=3 {
+            if round > 1 {
+                let request = Request { expected: session.cursor(), action: Input::Road(Action::NextRound) };
+                let first = session.advance(&request).unwrap();
+                let duplicate = session.advance(&request).unwrap();
+                assert!(!first.duplicate && duplicate.duplicate);
+                assert_eq!(first.committed, duplicate.committed);
+                assert_eq!(road(&session).cup_status().unwrap().round, round);
+                let expected = session.cursor();
+                assert_eq!(session.advance(&Request { expected, action: Input::Road(Action::NextRound) }), Err(CONTROL));
+                assert_eq!(session.cursor(), expected);
+            }
+            assert_eq!(road(&session).cup_status().unwrap().round, round);
+            for edge in 0..4 {
+                if edge > 0 { send(&mut session, Action::Take { edge }); }
+                for _ in 0..30 {
+                    if road(&session).route.is_empty() { break; }
+                    send(&mut session, GAS);
+                }
+                assert!(road(&session).route.is_empty());
+            }
+            let state = road(&session);
+            let status = state.cup_status().unwrap();
+            assert_eq!(status.points.iter().map(|&x| u32::from(x)).sum::<u32>(), u32::from(round) * 22);
+            assert_eq!(status.can_next, round < 3);
+            assert_eq!(status.finished, round == 3);
+            assert_eq!(state.laps, if round == 3 { 3 } else { 0 });
+            if round == 1 {
+                send(&mut session, Action::Closure { edge: 0, closed: true });
+                let expected = session.cursor();
+                assert_eq!(session.advance(&Request { expected, action: Input::Road(Action::NextRound) }), Err(BLOCKED));
+                assert_eq!(session.cursor(), expected);
+                send(&mut session, Action::Closure { edge: 0, closed: false });
+            }
+        }
+        let saved = session.save().unwrap();
+        let restored = game.resume(run, &saved).unwrap();
+        assert_eq!(road(&session).cup_status(), road(&restored).cup_status());
+        assert_eq!(road(&session).race_telemetry(), road(&restored).race_telemetry());
+        assert_eq!(saved, restored.save().unwrap());
+    }
+
+    #[test]
+    fn cup_start_and_next_round_boundaries_preserve_damage_until_service() {
+        let (mut r, _) = sample();
+        r.driving = true;
+        let mut state = State::start(&r).unwrap();
+        assert_eq!(state.apply(&r, &Action::NextRound), Err(CONTROL));
+        assert_eq!(state.apply(&r, &Action::StartCup { edge: 0, driver: 3 }), Err(CONTROL));
+        state.apply(&r, &Action::Closure { edge: 0, closed: true }).unwrap();
+        assert_eq!(state.apply(&r, &Action::StartCup { edge: 0, driver: 0 }), Err(BLOCKED));
+        state.apply(&r, &Action::Closure { edge: 0, closed: false }).unwrap();
+        state.apply(&r, &Action::StartCup { edge: 0, driver: 0 }).unwrap();
+        assert_eq!(state.apply(&r, &Action::StartCup { edge: 0, driver: 0 }), Err(CONTROL));
+        assert_eq!(state.apply(&r, &Action::NextRound), Err(CONTROL));
+
+        // 合成已验证的碰撞结果，确认普通封路和重置不是维修入口。
+        state.race_dynamics.as_mut().unwrap().impact(0, Some(1), 100);
+        let damaged = state.race_telemetry().unwrap().damage;
+        assert!(damaged[0] > 0 && damaged[1] > 0);
+        state.apply(&r, &Action::Closure { edge: 1, closed: true }).unwrap();
+        assert_eq!(state.race_telemetry().unwrap().damage, damaged);
+        state.apply(&r, &Action::Reset).unwrap();
+        assert_eq!(state.race_telemetry().unwrap().damage, damaged);
+        assert_eq!(state.cup_status().unwrap().round, 1);
+
+        // 只有已结算分站后才能维修、进入新站；失败和重复均不推进。
+        state.cup.as_mut().unwrap().settle([0, 1, 2, 3]);
+        state.apply(&r, &Action::NextRound).unwrap();
+        assert_eq!(state.cup_status().unwrap().round, 2);
+        assert_eq!(state.race_telemetry().unwrap().damage, [0; 4]);
+        assert!(state.closed.contains(&1));
+        assert_eq!(state.apply(&r, &Action::NextRound), Err(CONTROL));
+        state.cup.as_mut().unwrap().settle([1, 0, 2, 3]);
+        state.apply(&r, &Action::NextRound).unwrap();
+        assert_eq!(state.cup_status().unwrap().round, 3);
+        state.cup.as_mut().unwrap().settle([2, 1, 0, 3]);
+        assert!(state.cup_status().unwrap().finished);
+        assert_eq!(state.apply(&r, &Action::NextRound), Err(CONTROL));
     }
 
     #[test]

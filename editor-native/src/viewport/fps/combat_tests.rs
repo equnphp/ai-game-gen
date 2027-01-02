@@ -852,6 +852,40 @@ fn mixed_squad_hands_off_support_and_spaces_visible_shots() {
 }
 
 #[test]
+fn mixed_search_surrounds_report_and_reassigns_without_using_hidden_player() {
+    let eye = [0., 1.6, -5.];
+    let wall = box_object("wall", [0., 1.5, -2.], [16., 3., 0.4]);
+    let (mut scene, mut b) = arena(&[
+        ("first", [0., 0., 7.]), ("west", [-4., 0., 6.]), ("east", [4., 0., 6.])
+    ], vec![wall], eye);
+    b.enable_squad(true);
+    b.equip_squad(&mut scene, &[Gun::Mp5, Gun::Rail, Gun::Ak47], false);
+    let cache = pick::BoundsCache::new(&scene);
+    let squad = b.squad.as_mut().unwrap();
+    squad.observe(&b.arena, &b.bots, &scene, &cache, eye, 1, Some(([0., 1.4, 1.5], true)));
+    assert!(squad.sector(0).is_none());
+    squad.observe(&b.arena, &b.bots, &scene, &cache, eye, 20, None);
+    let assigned = [0, 1, 2].map(|i| squad.sector(i).unwrap());
+    assert_eq!(assigned[0].1, 0);
+    let cells = assigned.map(|s| s.2.unwrap());
+    assert!(cells[1].0 < cells[0].0 && cells[2].0 > cells[0].0 ||
+        cells[2].0 < cells[0].0 && cells[1].0 > cells[0].0);
+    squad.observe(&b.arena, &b.bots, &scene, &cache, [2., 1.6, -5.], 21, None);
+    for i in 0..3 {
+        assert_eq!(squad.sector(i), Some(assigned[i]));
+        assert!(!squad.visible(i));
+        let (_, _, _, fire, _) = squad.decide(i, &mut b.bots[i], &b.arena, b.equipment[i].gun, 21);
+        assert!(!fire);
+    }
+    b.bots[0].hp = 0;
+    squad.observe(&b.arena, &b.bots, &scene, &cache, eye, 22, None);
+    assert!(squad.sector(0).is_none());
+    assert_eq!(squad.sector(1).unwrap().0, 2);
+    squad.observe(&b.arena, &b.bots, &scene, &cache, eye, 362, None);
+    assert!((0..3).all(|i| squad.sector(i).is_none()));
+}
+
+#[test]
 fn pose_velocity_settles_and_stays_bounded_when_input_changes() {
     let mut rate = 0.;
     let mut value = 0.;

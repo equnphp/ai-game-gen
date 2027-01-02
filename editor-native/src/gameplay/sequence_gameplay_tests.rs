@@ -81,7 +81,7 @@ fn workshop_then_resumed_race_reaches_playable_sports() {
             assert_eq!(scene(&session).scene, 1);
             assert_eq!(session.view(), View::Isometric);
             assert!(matches!(session.active().1, Frame::Road(_)));
-            assert_eq!(session.commands(), ["均衡车", "竞速车", "稳控车"]);
+            assert_eq!(session.commands(), ["均衡车", "竞速车", "稳控车", "锦标赛"]);
 
             let gas = Pad {
                 axis: [0, -1000],

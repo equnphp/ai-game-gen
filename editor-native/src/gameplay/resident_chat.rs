@@ -115,6 +115,9 @@ impl Session {
             .filter(|_| !updating)
             .and_then(|v| v.recall(g.chapter - 1, question));
         let duty_forecast = duty_forecast(s, &self.game.rules, g);
+        let intent = s.social.as_ref().and_then(|social| {
+            social.resident_intent(g.chapter - 1, s.scene, s.resident_tick(p.tick), s.community.is_some())
+        });
         let news = s.social.as_ref().map(|v| {
             v.links
                 .news(g.chapter - 1)
@@ -143,6 +146,9 @@ impl Session {
                     "长期检索": if include && facts.is_some() {"有候选"} else if include {"没有可用记忆"} else {"上下文空间不足，未附记忆"},
                 });
                 if include {
+                    if let Some(intent) = &intent {
+                        context["居民持续意图"] = intent.clone();
+                    }
                     if let Some(forecast) = &duty_forecast {
                         context["居民出勤预报"] = forecast.clone();
                     }
@@ -220,6 +226,38 @@ mod tests {
     use super::*;
     use crate::gameplay::{Action, Pad, Request, blueprint, story};
     use uuid::Uuid;
+
+    #[test]
+    fn dialogue_only_projects_accepted_intent_and_replays_it() {
+        let spec = blueprint::parse_current_chain_fixture(
+            r#"{"title":"花园","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2,
+            "parameters":{"guides":[{"chapter":1,"speaker":"小竹","greeting":"早安。",
+            "topics":[{"label":"风景","reply":"向东走。"}],
+            "life":{"faction":"绿林","rival":"赤盟","job":"医师","pace":20}}]}}"#,
+        ).unwrap();
+        let game = spec.game(Uuid::from_u128(934), Uuid::from_u128(935)).unwrap();
+        let run = Uuid::from_u128(936);
+        let mut session = game.clone().start(run).unwrap();
+        for command in [super::super::guide::Command::Open, super::super::guide::Command::Ask(0)] {
+            let request = Request { expected: session.cursor(), action: Action::Story(story::Action::Guide { scene: 0, command }) };
+            session.advance(&request).unwrap();
+        }
+        let before = session.resident_prompt("现在要做什么？").unwrap();
+        assert!(!before.contains("居民持续意图"));
+        let accept = Request { expected: session.cursor(), action: Action::Story(story::Action::Guide {
+            scene: 0, command: super::super::guide::Command::Accept,
+        }) };
+        session.advance(&accept).unwrap();
+        let saved = session.save().unwrap();
+        let prompt = session.resident_prompt("现在要做什么？").unwrap();
+        let data: serde_json::Value = serde_json::from_str(prompt.strip_prefix(PREFIX).unwrap()).unwrap();
+        assert_eq!(data["居民持续意图"]["已接取委托"]["目标数量"], 1);
+        assert_eq!(data["居民持续意图"]["已接取委托"]["完成数量"], 0);
+        assert_eq!(session.save().unwrap(), saved);
+        let resumed = game.resume(run, &saved).unwrap();
+        assert_eq!(resumed.resident_prompt("现在要做什么？").unwrap(), prompt);
+        assert_eq!(resumed.save().unwrap(), saved);
+    }
 
     #[test]
     fn dialogue_forecasts_actual_duty_boundary_without_changing_save() {

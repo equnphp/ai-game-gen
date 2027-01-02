@@ -83,7 +83,7 @@ fn render_dialogue() {
 #[ignore = "授权的 Android 设备 GPU 回读，使用临时试玩簿，不写正式项目"]
 fn render_gameplay_bindings() {
     render_pages(24..=29);
-    render_pages(34..=39);
+    render_pages(34..=47);
 }
 
 #[test]
@@ -140,11 +140,11 @@ fn render_pages(pages: std::ops::RangeInclusive<usize>) {
         // 各采集两款真实模板的竖屏试玩、数据面板和横屏试玩。
         let mut demo = gameplay.then(|| playroom::hud_capture(number));
         // 以 320 逻辑点的窄栏宽度渲染整个可滚动面板，不把长图当作手机物理屏幕。
-        let (width, height) = if matches!(number, 34 | 35) {
+        let (width, height) = if matches!(number, 34 | 35 | 40..=43 | 46) {
             (640, 1380)
         } else if matches!(number, 36 | 37) {
             (720, 1560)
-        } else if matches!(number, 38 | 39) {
+        } else if matches!(number, 38 | 39 | 44 | 45 | 47) {
             (1688, 780)
         } else if number >= 30 {
             (640, 5800)

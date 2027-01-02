@@ -21,6 +21,8 @@ pub(super) struct Impact {
     pub speed: u32,
     pub other_speed: u32,
     pub side: i8,
+    // 与停车限位分离，已有重叠不会被当作新的碰撞损伤。
+    pub impulse: u32,
 }
 
 // 三种驾驶设定固定为整数比例，避免存档回放依赖浮点或设备帧率。
@@ -92,6 +94,7 @@ pub(super) fn linked(
             speed: 0,
             other_speed: other.speed,
             side: 0,
+            impulse: 0,
         });
     }
     let available = gap - length;
@@ -108,6 +111,7 @@ pub(super) fn linked(
         speed: moving.speed.saturating_sub(transfer),
         other_speed: other.speed.saturating_add(transfer / 2),
         side: 0,
+        impulse: transfer,
     })
 }
 
@@ -184,6 +188,7 @@ pub(super) fn sweep(
                 .saturating_sub(transfer.max(if side != 0 { 1 } else { 0 })),
             other_speed: other.speed.saturating_add(transfer / 2),
             side,
+            impulse: transfer,
         };
         if best.is_none_or(|old| (hit.distance, hit.other) < (old.distance, old.other)) {
             best = Some(hit);

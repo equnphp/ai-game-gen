@@ -70,6 +70,41 @@ fn resident(r: &story::Rules, who: u16) -> Option<&Guide> {
 }
 
 impl Social {
+    // 只投影已接取且属于当前居民、当前区域的任务；预约对象与话题不外发。
+    // 已收到的公开事件只提供间接影响，不把它伪装为个人好感或新增任务。
+    pub(in crate::gameplay) fn resident_intent(&self, who: u16, scene: u16, tick: u32, world_enabled: bool) -> Option<serde_json::Value> {
+        let task = self.by_scene.get(&who).and_then(|contact| contact.task.as_ref())
+            .filter(|task| task.status == Status::Active && task.region == scene)
+            .and_then(|task| {
+                let step = if let Some(window) = &task.window {
+                    if tick >= window.until { return None; }
+                    if tick < window.from {
+                        "等待已有预约时段"
+                    } else if task.goal == Goal::Relay {
+                        "等待玩家按既有话题完成传话"
+                    } else {
+                        "等待玩家在附近完成已有协作"
+                    }
+                } else {
+                    match task.goal {
+                        Goal::Defeat => "等待玩家完成已有击退目标",
+                        Goal::Collect => "等待玩家完成已有收集目标",
+                        Goal::Arrive => "等待玩家到达已有目标",
+                        Goal::Relay | Goal::Work => return None,
+                    }
+                };
+                Some(serde_json::json!({"下一步":step,"完成数量":task.count,"目标数量":task.required}))
+            });
+        // 旧回放未启用社区时也可能有关系账本，不能提前启用群体传播。
+        let heard = world_enabled && self.links.news(who).into_iter().any(|(actor, _, _)| actor != who);
+        if task.is_none() && !heard { return None; }
+        Some(serde_json::json!({
+            "已接取委托":task,
+            "公开消息的间接影响": if heard { Some(self.links.influence(who)) } else { None },
+            "边界":"仅反映已接取的当前区域委托和该居民已收到的公开事件；间接影响不是个人好感，不产生新任务。"
+        }))
+    }
+
     fn active_window(&self, scene: u16, who: u16, tick: u32) -> Option<(u16, &Task)> {
         self.by_scene.iter().find_map(|(&owner, c)| {
             let t = c.task.as_ref()?;
@@ -384,3 +419,46 @@ impl story::State {
 #[cfg(test)]
 #[path = "assignment_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod intent_tests {
+    use super::*;
+
+    #[test]
+    fn intent_only_exposes_accepted_unexpired_own_task() {
+        let mut social = Social::default();
+        let window = Window { who: 7, name: "不外发的收件人".into(), topic: "私有话题".into(), from: 300, until: 600 };
+        let task = Task { region: 1, goal: Goal::Relay, targets: vec![], required: 1,
+            reward: 100, count: 0, status: Status::Offered, window: Some(window), display_tick: 0 };
+        social.by_scene.entry(0).or_default().task = Some(task);
+        assert!(social.resident_intent(0, 1, 100, true).is_none());
+        social.by_scene.get_mut(&0).unwrap().task.as_mut().unwrap().status = Status::Active;
+        assert!(social.resident_intent(1, 1, 100, true).is_none());
+        assert!(social.resident_intent(0, 0, 100, true).is_none());
+        let before = social.resident_intent(0, 1, 299, true).unwrap();
+        assert_eq!(before["已接取委托"]["下一步"], "等待已有预约时段");
+        let during = social.resident_intent(0, 1, 300, true).unwrap().to_string();
+        assert!(during.contains("等待玩家按既有话题完成传话"));
+        assert!(!during.contains("不外发的收件人") && !during.contains("私有话题"));
+        assert!(social.resident_intent(0, 1, 600, true).is_none());
+        social.by_scene.get_mut(&0).unwrap().task.as_mut().unwrap().status = Status::Done;
+        assert!(social.resident_intent(0, 1, 300, true).is_none());
+    }
+
+    #[test]
+    fn only_recipients_of_public_events_get_the_indirect_signal() {
+        let guides: Vec<Guide> = serde_json::from_value(serde_json::json!([
+            {"chapter":1,"speaker":"甲","greeting":"好","topics":[{"label":"路","reply":"东"}],"life":{"faction":"青","rival":"赤","job":"守卫","pace":20}},
+            {"chapter":2,"speaker":"乙","greeting":"好","topics":[{"label":"路","reply":"东"}],"life":{"faction":"青","rival":"赤","job":"守卫","pace":20}},
+            {"chapter":3,"speaker":"丙","greeting":"好","topics":[{"label":"路","reply":"东"}],"life":{"faction":"白","rival":"黑","job":"守卫","pace":20}}
+        ])).unwrap();
+        let mut social = Social::default();
+        social.links.observe(&guides, 0, 0, 3);
+        assert!(social.resident_intent(0, 0, 0, true).is_none());
+        assert!(social.resident_intent(1, 1, 0, false).is_none());
+        let ally = social.resident_intent(1, 1, 0, true).unwrap();
+        assert_eq!(ally["公开消息的间接影响"], 3);
+        assert!(ally["已接取委托"].is_null());
+        assert!(social.resident_intent(2, 2, 0, true).is_none());
+    }
+}
