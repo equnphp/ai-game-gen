@@ -357,6 +357,14 @@ impl EditorUi {
                             self.no_room = Some(key);
                         }
                     }
+                    if !valid {
+                        let reason = if pos.is_none() { "maxReadings" }
+                            else if p.fields.len() == 1 { "lastReading" } else { "linkedReading" };
+                        timeline::paragraph(u, l(reason), 14., MUTED);
+                    }
+                    if key == Field::ReadyIn {
+                        timeline::paragraph(u, l("cooldownHelp"), 14., MUTED);
+                    }
                     if self.no_room == Some(key) {
                         timeline::paragraph(u, l("noRoom"), 14., AMBER);
                     }
@@ -424,15 +432,22 @@ fn layout_panel(u: &mut Ui, p: &mut UiProgram, i: usize) {
     let mut swap = None;
     for (idx, &field) in p.fields.iter().enumerate() {
         let mut t = p.layout.tile(field);
+        let caption = format!("{}  {}", idx + 1, title(field));
+        let split = u.painter().layout_no_wrap(caption.clone(), font(15., true), INK).size().x > w - 102.;
+        if split {
+            timeline::paragraph(u, &caption, 15., INK);
+        }
         let r = u.allocate_space(vec2(w, 48.)).1;
+        if !split {
         text(
             u,
             rect(r.left(), r.top(), w - 102., 44.),
-            &format!("{}  {}", idx + 1, title(field)),
+            &caption,
             15.,
             true,
             INK,
         );
+        }
         if button(
             u,
             rect(r.right() - 96., r.top(), 44., 44.),
@@ -599,9 +614,11 @@ fn rules_panel(u: &mut Ui, p: &mut UiProgram, spec: &Spec, panel: &Panel, i: usi
             15.,
             if trace[idx] { LINK } else { INK },
         );
-        let row = u.allocate_space(vec2(u.available_width(), 48.)).1;
+        // 翻译较长时把数值操作独立成行，不能用缩小触控区换取单行。
+        let split = u.painter().layout_no_wrap(word.into(), font(15., true), INK).size().x + 24. > u.available_width() - 152.;
+        let row = u.allocate_space(vec2(u.available_width(), if split { 96. } else { 48. })).1;
         let y = row.top();
-        let left = (row.width() - 152.).max(44.);
+        let left = if split { row.width() } else { row.width() - 152. };
         if button(
             u,
             rect(row.left(), y, left, 44.),
@@ -618,6 +635,7 @@ fn rules_panel(u: &mut Ui, p: &mut UiProgram, spec: &Spec, panel: &Panel, i: usi
             r.value = 1;
         }
         let x = row.right() - 146.;
+        let y = if split { y + 48. } else { y };
         if button(
             u,
             rect(x, y, 44., 44.),

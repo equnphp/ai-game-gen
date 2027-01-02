@@ -76,6 +76,16 @@ fn all_menu_labels_exist() {
 #[test]
 #[ignore = "仅在授权的 Android 设备上进行无窗口渲染"]
 fn render_dialogue() {
+    render_pages(false);
+}
+
+#[test]
+#[ignore = "授权的 Android 设备 GPU 回读，使用临时试玩簿，不写正式项目"]
+fn render_gameplay_bindings() {
+    render_pages(true);
+}
+
+fn render_pages(gameplay: bool) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = settle(
         &instance,
@@ -118,8 +128,10 @@ fn render_dialogue() {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = egui_wgpu::Renderer::new(&device, format, Default::default());
     let mut failures = Vec::new();
-    for number in 1..=23 {
-        let (width, height) = if matches!(number, 19..=23) {
+    for number in if gameplay { 24..=29 } else { 1..=23 } {
+        // 各采集两款真实模板的竖屏试玩、数据面板和横屏试玩。
+        let mut demo = gameplay.then(|| playroom::hud_capture(number));
+        let (width, height) = if matches!(number, 19..=23 | 28..=29) {
             (1688, 780)
         } else {
             (780, 1688)
@@ -175,7 +187,7 @@ fn render_dialogue() {
                 },
             ];
         }
-        if number >= 4 {
+        if number >= 4 && !gameplay {
             use crate::project_dialogue::{Item, Record, pair};
             use serde_json::json;
             let project = Uuid::new_v4();
@@ -318,7 +330,9 @@ fn render_dialogue() {
                 .native_pixels_per_point = Some(2.);
             let mut out = ctx.run_pass(raw, |ctx| {
                 ctx.root_ui(|ui| {
-                    if number == 1 {
+                    if let Some(draw) = &mut demo {
+                        draw(ui)
+                    } else if number == 1 {
                         app.phone_projects(ui)
                     } else if number >= 5 {
                         app.phone_local(ui)
@@ -399,6 +413,17 @@ fn render_dialogue() {
             }
             // 先保存全部状态再汇总断言，单个页面缺件时仍能完成其余截图和定位。
             let count = |rgba8: [u8; 4]| rgba.chunks_exact(4).filter(|s| *s == rgba8).count();
+            if gameplay {
+                // 同时要求本地模板的文字、底色和数据强调色实际进入 GPU 输出。
+                let surface = count([16, 38, 59, 255]);
+                let accent = count([86, 229, 190, 255]);
+                let ink = count([245, 250, 255, 255]);
+                eprintln!("gameplay {number} surface={surface} accent={accent} ink={ink}");
+                if surface < 1000 || ink < 10 || accent < 20 {
+                    failures.push(format!("gameplay {number}"));
+                }
+                continue;
+            }
             if number == 19 {
                 // 横屏回答按钮应完整显示在右栏底部，题目和自由输入在独立滚动区。
                 let visible_rows = rgba.chunks_exact(width as usize * 4).rev().take(145)

@@ -115,6 +115,18 @@ impl Squad {
         self.support
     }
 
+    // 脱离危险后必须重新锁定。保留真实枪械冷却和最后目击点，避免取消动作刷射速。
+    pub(super) fn disengage(&mut self, i: usize, tick: u64) {
+        let o = &mut self.orders[i];
+        o.lock = 0;
+        o.tracking = 0;
+        o.ready = o.ready.max(tick + 12);
+        o.route = None;
+        o.safe_throw = false;
+        if self.support == Some(i) {
+            self.support = None;
+        }
+    }
     pub(super) fn visible(&self, index: usize) -> bool {
         self.orders[index].visible
     }

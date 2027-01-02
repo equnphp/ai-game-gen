@@ -99,6 +99,30 @@ impl Field {
             (Self::Laps, Rules::Road(r), Frame::Road(s)) if !r.checkpoints.is_empty() => {
                 u32::from(s.laps)
             }
+            (Self::Rank, _, Frame::Road(road)) => road.standings()?.0.try_into().ok()?,
+            (Self::Gates, Rules::Road(track), Frame::Road(road)) if !track.checkpoints.is_empty() => {
+                road.next_gate.try_into().ok()?
+            }
+            (Self::Allies | Self::Hostiles | Self::ReadyIn, Rules::Arena(a), Frame::Arena(state)) => {
+                // 双人作品以首个控制槽为主角，按队伍判定友敌，不把主角计入队友。
+                use crate::gameplay::arena::Role;
+                let (_, lead) = a.actors.iter().filter_map(|actor| match actor.role {
+                    Role::Player { slot } => Some((slot, actor)),
+                    _ => None,
+                }).min_by_key(|(slot, _)| *slot)?;
+                if self == Self::ReadyIn {
+                    state.bodies.get(&lead.id)?.ready.saturating_sub(state.tick)
+                } else {
+                    let mut alive = 0;
+                    for actor in &a.actors {
+                        if actor.id != lead.id && (actor.team == lead.team) == (self == Self::Allies)
+                            && state.bodies.get(&actor.id)?.hp > 0 {
+                            alive += 1;
+                        }
+                    }
+                    alive
+                }
+            }
             (Self::Stamina, _, Frame::Assembly(s)) => s.stamina.try_into().ok()?,
             _ => return None,
         })

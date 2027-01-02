@@ -9,11 +9,11 @@ pub(crate) const MARK: &str = "。试玩基线 v";
 
 const ADD: &str = concat!(
     r#"只回一行紧凑JSON，仅新增一关，例如{"chapter":{"title":"海岸","genre":5,"view":"Isometric","seed":7,"difficulty":1,"length":2,"parameters":{"pickups":1}}}。旧关与委托由手机保留，禁止回传、嵌套或修改。"#,
-    chapter_fields!()
+    chapter_fields!(), escort_field!()
 );
 const WITH_QUEST: &str = concat!(
     r#"只回一行紧凑JSON，只写新增一关和全局委托，例如{"chapter":{"title":"海岸","genre":5,"view":"Isometric","seed":7,"difficulty":1,"length":2,"parameters":{"pickups":1}},"quest":{"kills":1,"letters":1,"xp":200}}。旧关由手机保留，不要回传。quest里击倒kills和收信letters均为正整数，至少选一，不超全程可达量，经验xp必填1-500。"#,
-    chapter_fields!()
+    chapter_fields!(), escort_field!()
 );
 
 pub(crate) fn mode(text: &str) -> Option<bool> {
@@ -31,9 +31,15 @@ pub(crate) fn instructions(quest: bool) -> &'static str {
     if quest { WITH_QUEST } else { ADD }
 }
 pub(crate) fn schema(quest: bool) -> String {
+    identity(instructions(quest))
+}
+pub(super) fn before_escort(quest: bool) -> String {
+    identity(instructions(quest).strip_suffix(escort_field!()).expect("追加关卡指令版本"))
+}
+fn identity(prompt: &str) -> String {
     format!(
         "sha256:{:x}",
-        Sha256::digest(format!("gg-play-append/1\n{}", instructions(quest)))
+        Sha256::digest(format!("gg-play-append/1\n{prompt}"))
     )
 }
 
@@ -125,11 +131,18 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
         (Some(q), ReceiptSchema::Append(granted)) if q == granted => {
             merge(&prior(text, q)?, answer, q)
         }
-        (Some(_), _) | (_, ReceiptSchema::Append(_)) => Err(BAD),
+        (Some(q), ReceiptSchema::BeforeEscortAppend(granted)) if q == granted => {
+            let spec = merge(&prior(text, q)?, answer, q)?;
+            if spec.chapters.last().is_some_and(|l| l.parameters.squad == Some(3)) {
+                return Err(BAD);
+            }
+            Ok(spec)
+        }
+        (Some(_), _) | (_, ReceiptSchema::Append(_) | ReceiptSchema::BeforeEscortAppend(_)) => Err(BAD),
         _ => {
             let mut spec = super::parse_receipt(answer, revision)?;
             // 旧协议只允许模型调整关卡，不允许它删链。按请求发出时的设置恢复原链并复核容量。
-            if revision == ReceiptSchema::Current
+            if matches!(revision, ReceiptSchema::Current | ReceiptSchema::Quest)
                 && let Some((body, _)) = text.rsplit_once(MARK)
                 && let Some((_, raw)) = body.rsplit_once(PRIOR)
                 && raw.starts_with('{')

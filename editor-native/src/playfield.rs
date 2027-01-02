@@ -1002,8 +1002,19 @@ pub(super) fn draw(
             }
             ObjectKind::Vehicle => {
                 let pt = c.point(p.world);
-                c.p.rect_filled(Rect::from_center_size(pt, vec2(23., 13.)), 4, GOLD);
-                c.p.circle_filled(pt, 4., NAVY);
+                let color = match p.id {
+                    0 => GOLD,
+                    1 => RED,
+                    2 => CYAN,
+                    _ => WHITE,
+                };
+                c.p.rect_filled(Rect::from_center_size(pt, vec2(23., 13.)), 4, color);
+                if p.id == 0 {
+                    c.p.circle_filled(pt, 4., NAVY);
+                } else {
+                    // 同时保留车号，避免小屏幕上只能凭颜色区分对手。
+                    c.p.text(pt, Align2::CENTER_CENTER, p.id.to_string(), font(11., true), NAVY);
+                }
             }
             ObjectKind::Ball => {
                 let mut pt = c.point(p.world);

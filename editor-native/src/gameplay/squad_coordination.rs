@@ -36,7 +36,7 @@ pub(super) fn modern() -> bool {
     POLICY.get().is_some()
 }
 pub(super) fn adaptive() -> bool {
-    POLICY.get() == Some(3)
+    matches!(POLICY.get(), Some(3 | 4))
 }
 
 impl TeamFire {
@@ -91,8 +91,14 @@ impl TeamFire {
                     .max()
                     .unwrap_or(0);
                 // 已有足够伤害覆盖时改找其他可见目标；若只有一条射线仍可补射。
+                // 只在看得见且射线畅通的目标中救援。对领导者上一步实际受击做出反应，
+                // 禁止读取敌方下一步命令。已有伙伴覆盖致命伤害时仍应转火。
+                let escort = v.escort() && matches!(a.role, Role::Partner { leader }
+                    if state.bodies[&leader].hp > 0
+                        && state.hits.iter().any(|&(source, victim, _)| source == e.id && victim == leader));
                 let priority = (
                     left == 0,
+                    !escort,
                     left > power,
                     Reverse(danger),
                     Some(e.id) != previous,

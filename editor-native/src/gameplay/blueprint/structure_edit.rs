@@ -37,7 +37,7 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
     match m {
         Mode::Insert => concat!(
             r#"只回一行紧凑JSON，例{"at":2,"chapter":{"title":"新关","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2}}。at为插入后关号，从1起。只给新关，不含chapters或全局字段，不与旧关重名。"#,
-            chapter_fields!()
+            chapter_fields!(), escort_field!()
         ),
         Mode::Copy => {
             r#"只回一行JSON，例{"source":1,"at":2,"title":"新关"}。source原关号，at副本插入后的关号，均从1起。title为1-24字不重复的新关名。原关的玩法与场景自动复制，不复制任务、居民、出口或玩家进度。"#
@@ -49,7 +49,7 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
             r#"只回一行JSON，例{"source":2,"title":"山谷"}。source为要删除的原关号，从1起；title必须逐字对应原关名。仅允许删一关。目标不明请回{}。"#
         }
         Mode::Numbers => {
-            r#"只回一行JSON，例{"source":2,"parameters":{"pickups":2}}。source原关号从1起，parameters仅含点名的数值整数，不传其他字段。生活batchMinutes，物理stamina，驾驶或赛车topSpeed，跳台pickups/pendulums，平台jumpBuffer/jumpSpeed/checkpoint/platformGap/depthShift，近战guardCount/guardXp/guardTactic/combo/windup/activeTicks/knockback/protection/reach，战斗health/damage/enemyHealth/enemyDamage，射击cooldown/squad/arenaXp/winScore/holdTicks，战棋teamHealth/teamDamage，球赛或格斗seconds。"#
+            concat!(r#"只回一行JSON，例{"source":2,"parameters":{"pickups":2}}。source原关号从1起，parameters仅含点名的数值整数，不传其他字段。生活batchMinutes，物理stamina，驾驶或赛车topSpeed，跳台pickups/pendulums，平台jumpBuffer/jumpSpeed/checkpoint/platformGap/depthShift，近战guardCount/guardXp/guardTactic/combo/windup/activeTicks/knockback/protection/reach，战斗health/damage/enemyHealth/enemyDamage，射击cooldown/squad/arenaXp/winScore/holdTicks，战棋teamHealth/teamDamage，球赛或格斗seconds。"#, escort_field!())
         }
         Mode::Tune => {
             r#"只回一行JSON，例{"source":1,"difficulty":3}。source为原关号，从1起。仅添加用户指定要改的字段，难度difficulty整数1-5、规模length整数2-6、种子seed整数0-65535，不传其他字段。"#
@@ -57,9 +57,17 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
     }
 }
 pub(crate) fn schema(m: Mode) -> String {
+    identity(instructions(m))
+}
+pub(super) fn before_escort(hash: &str) -> Option<Mode> {
+    [Mode::Insert, Mode::Numbers].into_iter().find(|&m| {
+        instructions(m).strip_suffix(escort_field!()).is_some_and(|old| identity(old) == hash)
+    })
+}
+fn identity(prompt: &str) -> String {
     format!(
         "sha256:{:x}",
-        Sha256::digest(format!("gg-play-structure/1\n{}", instructions(m)))
+        Sha256::digest(format!("gg-play-structure/1\n{prompt}"))
     )
 }
 pub(super) fn identify(hash: &str) -> Option<Mode> {
@@ -269,12 +277,19 @@ fn check_source(request: &str, edit: &Change, plan: &Program) -> Result<()> {
 }
 
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<(Spec, Draft)> {
-    let ReceiptSchema::Structure(m) = revision else {
-        return Err(BAD);
+    let (m, legacy) = match revision {
+        ReceiptSchema::Structure(m) => (m, false),
+        ReceiptSchema::BeforeEscortStructure(m) => (m, true),
+        _ => return Err(BAD),
     };
     let (spec, draft) = prior(text, m)?;
     let program = Program::read(&spec)?;
     let change = parse(m, answer, &program)?;
+    if legacy && match &change {
+        Change::Insert { level, .. } => level.parameters.squad == Some(3),
+        Change::Numbers { values, .. } => values.squad == Some(3),
+        _ => false,
+    } { return Err(BAD); }
     let (request, _) = text.rsplit_once(super::append::PRIOR).ok_or(BAD)?;
     check_source(request, &change, &program)?;
     let (spec, definition) = program.restructure(change, draft.definition.as_ref())?;

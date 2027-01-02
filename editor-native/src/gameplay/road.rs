@@ -1,6 +1,8 @@
 //! 分层道路上的单车与步行控制。一个 Tick 是 1/60 秒，长度用毫米，速度用毫米/步。
 //! 节点与有向路段使用规则数组下标，坐标只供呈现，不会因投影重合而换层或过线。
 use serde::{Deserialize, Serialize};
+#[path = "race_rivals.rs"]
+mod race_rivals;
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap, VecDeque},
@@ -112,6 +114,9 @@ pub struct State {
     // 候选帧共享经校验的只读索引。恢复时由绑定的规则重建。
     #[serde(skip)]
     graph: Arc<Graph>,
+    // 对手是固定步的衍生状态，由相同输入回放重建，不改变旧状态的序列化字节。
+    #[serde(skip)]
+    race: Option<race_rivals::Race>,
     /// 行进中为当前段起点，route 首项和 offset 唯一确定段上位置。
     pub node: u16,
     pub vehicle: u16,
@@ -255,8 +260,11 @@ impl Graph {
 
 impl State {
     pub(super) fn start(r: &Rules) -> Result<Self> {
+        let graph = Arc::new(Graph::build(r)?);
+        let race = race_rivals::Race::new(r, &graph);
         Ok(Self {
-            graph: Arc::new(Graph::build(r)?),
+            graph,
+            race,
             node: r.spawn,
             vehicle: r.vehicle,
             driving: r.driving,
@@ -488,7 +496,21 @@ impl State {
                 self.stop();
             }
         }
+        if let Some(mut race) = self.race.take() {
+            // 只有成功提交的驾驶固定步推动其他车辆；菜单与路线命令不偷跑时间。
+            race.update(r, self, matches!(a, Action::Tick { .. }),
+                matches!(a, Action::Closure { .. } | Action::Access { .. }));
+            self.race = Some(race);
+        }
         Ok(())
+    }
+
+    pub(crate) fn standings(&self) -> Option<(usize, usize)> {
+        self.race.as_ref().map(race_rivals::Race::standings)
+    }
+
+    pub(crate) fn rival_positions(&self, r: &Rules) -> Vec<[f64; 3]> {
+        self.race.as_ref().map_or_else(Vec::new, |race| race.positions(r, &self.graph))
     }
 
     fn advance(&mut self, r: &Rules, mut distance: u32, steer: i16, drift: bool) -> Result<()> {

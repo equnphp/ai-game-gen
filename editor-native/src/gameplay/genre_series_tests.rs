@@ -107,9 +107,9 @@ fn ui_for(spec: &Spec) -> UiProgram {
         };
         let compatible = spec.levels().all(|l| match f {
             Field::Failures | Field::Pickups => matches!(l.genre, 4 | 5 | 15),
-            Field::Health => matches!(l.genre, 6 | 7 | 9 | 10 | 11),
+            Field::Health | Field::Allies | Field::Hostiles | Field::ReadyIn => matches!(l.genre, 6 | 7 | 9 | 10 | 11),
             Field::Speed => matches!(l.genre, 3 | 19),
-            Field::Laps => l.genre == 19,
+            Field::Laps | Field::Rank | Field::Gates => l.genre == 19,
             Field::Stamina => l.genre == 2,
             _ => unreachable!(),
         });

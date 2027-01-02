@@ -582,8 +582,11 @@ pub(super) fn status_in(r: &Rules, f: &Frame, i: usize) -> String {
                 1..=4 => format!("{}{}", s.laps, word("圈")),
                 _ => format!("{} {}", word("圈"), s.laps),
             };
+            let rank = s.standings().map_or_else(String::new, |(place, total)| {
+                format!("{} {place}/{total}", super::hud::copy::tr(i, "rank"))
+            });
             format!(
-                "{laps} {}{gap}{}/{} {}km/h {boost}",
+                "{laps} {}{gap}{}/{} {}km/h {rank} {boost}",
                 word("门"),
                 s.next_gate,
                 r.checkpoints.len(),

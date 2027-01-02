@@ -237,6 +237,35 @@ fn along_route(at: Point, route: &VecDeque<Cell>) -> ((Cell, Cell), Option<Cell>
     }
     ((center, (dx, dz)), first)
 }
+// 手动斜向移动没有 A* 路点。比较两轴到分界线的剩余步数，先交付最早
+// 缺失的一边。相差不足一步时保留原先顺序，避免摇杆微抖反复撤销队列。
+fn first_seam(at: Point, prev: Point, ((x, z), (dx, dz)): (Cell, Cell), old: Option<Cell>) -> Option<Cell> {
+    let east = (x + dx, z);
+    let south = (x, z + dz);
+    match (dx, dz) {
+        (0, 0) => return None,
+        (_, 0) => return Some(east),
+        (0, _) => return Some(south),
+        _ => {}
+    }
+    let steps = |i: usize, tile: i32, dir: i32| {
+        let speed = (at[i] - prev[i]) * dir as f32;
+        if speed <= 0. { return f32::INFINITY; }
+        let edge = (tile + i32::from(dir > 0)) * SIDE;
+        (edge as f32 - at[i]).abs() / speed
+    };
+    let a = steps(0, x, dx);
+    let b = steps(1, z, dz);
+    if a + 1. < b {
+        Some(east)
+    } else if b + 1. < a {
+        Some(south)
+    } else {
+        // 同时跨两条边且没有既定顺序时，两翼同等紧急，沿用原来的近景优先队列。
+        old.filter(|k| *k == east || *k == south)
+    }
+}
+
 pub(super) fn inside(w: &Spec, (x, z): Cell) -> bool {
     x * SIDE <= w.bound()
         && z * SIDE <= w.bound()
@@ -514,7 +543,7 @@ impl Stream {
         retired: Vec<(Cell, Arc<Grid>)>,
     ) {
         let last = self.previous.replace(at);
-        let (mut next, crossing) = along_route(at, route);
+        let (mut next, mut crossing) = along_route(at, route);
         if route.is_empty() {
             // 出生和恢复首帧没有移动依据，不为静止的边角额外建 11+7 块。
             // 越过分界线后，只有确实回头才预取刚卸载的反向区域。
@@ -536,6 +565,7 @@ impl Stream {
                 axis(at[0] - prev[0], next.1.0, old.0),
                 axis(at[1] - prev[1], next.1.1, old.1),
             );
+            crossing = first_seam(at, prev, next, self.crossing);
         }
         // 相同的东北方向可能先向东，也可能先向北。跨区顺序变化时沿用已到达的页，
         // 仅重排未完成的请求。每帧最多看两块长的路点，不遍历上千米的整条路线。
@@ -698,6 +728,43 @@ mod tests {
     }
 
     #[test]
+    fn manual_diagonal_loads_the_first_seam_and_ignores_stick_jitter() {
+        let w = fixture();
+        let at = [15., 15.];
+        let plan = forecast(at);
+        assert_eq!(first_seam(at, [14.,14.9], plan, None), Some((1,0)));
+        assert_eq!(first_seam(at, [14.9,14.], plan, None), Some((0,1)));
+        assert_eq!(first_seam(at, [14.,14.1], plan, Some((0,1))), Some((0,1)));
+        assert_eq!(first_seam(at, at, plan, Some((0,1))), Some((0,1)));
+        assert_eq!(first_seam([-15.,-15.], [-14.9,-14.], forecast([-15.,-15.]), None), Some((-1,-2)));
+
+        let mut worker = Stream::new(&w, Path::new("")).unwrap();
+        let active = strip(&w, plan, 1).into_iter().map(|k| (k, Page::generate(&w,k))).collect();
+        let wait = std::time::Duration::from_secs(8);
+        worker.request(&w, [14.,14.9], &VecDeque::new(), &active, vec![]);
+        worker.request(&w, at, &VecDeque::new(), &active, vec![]);
+        let late = worker.replies.recv_timeout(wait).unwrap();
+        assert_eq!(late.cell, (3,0));
+        assert!(matches!(late.page, Built::Base(_)));
+        worker.request(&w, [15.01,15.5], &VecDeque::new(), &active, vec![]);
+        let current = worker.serial.load(Ordering::Acquire);
+        assert_ne!(current,late.serial);
+        worker.accept(late);
+        assert!(worker.ready.is_empty());
+        for _ in 0..24 {
+            let reply = worker.replies.recv_timeout(wait).unwrap();
+            if reply.serial == current {
+                assert_eq!(reply.cell, (0,3));
+                assert!(matches!(reply.page, Built::Base(_)));
+                worker.accept(reply);
+                worker.assert_resident_limits();
+                return;
+            }
+        }
+        panic!("未收到转向后的首个地块");
+    }
+
+    #[test]
     fn planned_turns_preload_before_manual_threshold() {
         let mut w = fixture();
         w.radius = 512;
@@ -811,7 +878,7 @@ mod tests {
             .replies
             .recv_timeout(std::time::Duration::from_secs(8))
             .unwrap();
-        assert_eq!(late.cell, (3, -2));
+        assert_eq!(late.cell, (3, 0));
         worker.request(&w, [-15., 8.], &VecDeque::new(), &BTreeMap::new(), vec![]);
         worker.accept(late);
         assert!(worker.ready.is_empty());

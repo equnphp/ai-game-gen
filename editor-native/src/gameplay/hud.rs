@@ -24,9 +24,14 @@ pub enum Field {
     Speed,
     Laps,
     Stamina,
+    Rank,
+    Gates,
+    Allies,
+    Hostiles,
+    ReadyIn,
 }
 impl Field {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 16] = [
         Self::Chapter,
         Self::Title,
         Self::Genre,
@@ -38,13 +43,18 @@ impl Field {
         Self::Speed,
         Self::Laps,
         Self::Stamina,
+        Self::Rank,
+        Self::Gates,
+        Self::Allies,
+        Self::Hostiles,
+        Self::ReadyIn,
     ];
     pub fn accepts(self, s: &Spec) -> bool {
         s.levels().all(|l| match self {
-            Self::Health => matches!(l.genre, 6 | 7 | 9 | 10 | 11),
+            Self::Health | Self::Allies | Self::Hostiles | Self::ReadyIn => matches!(l.genre, 6 | 7 | 9 | 10 | 11),
             Self::Failures | Self::Pickups => matches!(l.genre, 4 | 5 | 15),
             Self::Speed => matches!(l.genre, 3 | 19),
-            Self::Laps => l.genre == 19,
+            Self::Laps | Self::Rank | Self::Gates => l.genre == 19,
             Self::Stamina => l.genre == 2,
             _ => true,
         })
@@ -67,6 +77,22 @@ impl Field {
                     .collect::<Option<Vec<_>>>()?
                     .join(" + ")
             ),
+            // 条件、浮层和自定义页面共用同一组数值，名次与进度额外显示总数。
+            (Self::Rank, _, Frame::Road(road)) => {
+                let (rank, total) = road.standings()?;
+                format!("{} {rank}/{total}", copy::tr(i, "rank"))
+            }
+            (Self::Gates, Rules::Road(track), Frame::Road(road)) if !track.checkpoints.is_empty() => {
+                format!("{} {}/{}", copy::tr(i, "gates"), road.next_gate, track.checkpoints.len())
+            }
+            (Self::Allies | Self::Hostiles | Self::ReadyIn, Rules::Arena(_), Frame::Arena(_)) => {
+                let key = match self {
+                    Self::Allies => "allies",
+                    Self::Hostiles => "hostiles",
+                    _ => "readyIn",
+                };
+                format!("{} {}", copy::tr(i, key), self.value(s, stage)?)
+            }
             (Self::Failures, _, Frame::Platform(s)) => format!("× {}", s.failures),
             (Self::Pickups, Rules::Platform(r), Frame::Platform(s)) => {
                 format!("◆ {} / {}", s.collected.len(), r.pickups)

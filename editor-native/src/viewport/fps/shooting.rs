@@ -121,6 +121,7 @@ impl Run {
                     self.tick,
                     &self.bounds,
                     &mut self.impacts,
+                    &self.frags,
                 )?;
                 for (at, gun) in b.fired_this_tick(self.tick) {
                     let (d, pan, wall) = self.frags.spatial(eye, dir, at);

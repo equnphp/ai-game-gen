@@ -471,7 +471,7 @@ impl Editor {
             })
             .ok_or(STALE)?
             .to_owned();
-        let (spec, interface) = if matches!(revision, blueprint::ReceiptSchema::Structure(_))
+        let (spec, interface) = if matches!(revision, blueprint::ReceiptSchema::Structure(_) | blueprint::ReceiptSchema::BeforeEscortStructure(_))
             || blueprint::structure_edit::mode(user).is_some()
         {
             let (s, u) = blueprint::structure_edit::resolve(user, answer, revision)?;
@@ -487,6 +487,7 @@ impl Editor {
         if matches!(
             revision,
             blueprint::ReceiptSchema::Current
+                | blueprint::ReceiptSchema::Quest
                 | blueprint::ReceiptSchema::Expedition
                 | blueprint::ReceiptSchema::Combat
                 | blueprint::ReceiptSchema::Chapters
@@ -932,6 +933,44 @@ impl Editor {
         true
     }
 }
+// GPU 验收必须走应用的同一套本机模板、候选和运行面板。只使用新建临时目录。
+#[cfg(test)]
+pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let project = Uuid::new_v4();
+    let path = std::env::temp_dir().join(format!("gamegen-hud-{project}"));
+    std::fs::create_dir(&path).unwrap();
+    let scratch = Scratch(path);
+    let racing = number % 2 == 0;
+    let (title, genre) = if racing { ("巡岛竞速", 19) } else { ("山谷护卫", 11) };
+    let mut t = super::template::build(project, title, genre, AuthoringMode::Flat, 1).unwrap();
+    // 仅固定测试关卡种子，横竖屏和面板必须来自同一布局与固定步。
+    t.spec.seed = 19;
+    let mut panel = Panel::new(Book::open(&scratch.0, project, "main").unwrap(),
+        Some(Candidate {
+            project, branch: "main".into(), source: "test".into(), base: 0,
+            comparison: None, proposal: t.intent.origin, spec: t.spec,
+            ui: Some(Draft { revision: 0, joint: true, definition: Some(t.ui) }),
+        })).unwrap();
+    panel.interface.capture_page(matches!(number, 26 | 27));
+    for _ in 0..if racing { 72 } else { 14 } {
+        panel.input_step(Pad {
+            axis: if racing { [0, -1000] } else { [1000, 0] },
+            ..Pad::default()
+        }).unwrap();
+    }
+    move |ui| {
+        let _keep = &scratch;
+        assert!(!panel.draw(ui, 1, false));
+        assert!(panel.error.is_none());
+    }
+}
+
 struct Panel {
     book: Book,
     preview: Option<Candidate>,
@@ -2074,7 +2113,7 @@ impl Panel {
                     }
                 }
                 Rules::Assembly(r) => format!("{} {}", l("体力"), r.stamina),
-                Rules::Road(r) => format!("{} km/h", u32::from(r.max_speed) * 216 / 1000),
+                Rules::Road(r) => format!("{} {} km/h", gameplay::hud::copy::tr(i, "speedLimit"), u32::from(r.max_speed) * 216 / 1000),
                 _ => String::new(),
             };
             if !suffix.is_empty() {

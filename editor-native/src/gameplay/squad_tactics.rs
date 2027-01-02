@@ -11,7 +11,33 @@ pub(super) struct Assignments {
 
 impl Vision<'_> {
     pub(super) fn advanced(&self) -> bool {
-        self.style == 2 && coordination::adaptive()
+        self.style >= 2 && coordination::adaptive()
+    }
+
+    pub(super) fn escort(&self) -> bool {
+        self.style == 3 && self.advanced()
+    }
+
+    // 按稳定序号分配两翼。窄路收成纵队，已有站位被占用就让后到队员排在更远处。
+    // 仅选定目的地；占用、路径和实际位移继续由同一套导航校验。
+    pub(super) fn formation(&self, a: &Actor, leader: u16, p: Point) -> Point {
+        let lead = &self.state.bodies[&leader];
+        let front = lead.heading;
+        let before = self.rules.actors.iter().filter(|v| {
+            v.id < a.id && matches!(v.role, Role::Partner { leader: l } if l == leader)
+        }).count();
+        let side = if before % 2 == 0 { 1. } else { -1. };
+        let axis = [-front[1] * side, front[0] * side];
+        let depth = (before / 2) as f64 * 640.;
+        for (back, flank) in [(640. + depth, 700.), (640. + depth, -700.),
+                              (720. + depth, 0.), (1320. + depth, 0.), (0., 720.)] {
+            let goal = shift(shift(lead.position, front, -back), axis, flank);
+            if self.state.space.fit(goal, R) && self.state.space.clear(lead.position, goal, R)
+                && !self.claimed(a.team, goal) && !self.friend_in_way(a, goal) {
+                return goal;
+            }
+        }
+        if distance(p, lead.position) < 1100. { p } else { lead.position }
     }
 
     pub(super) fn reserve(&self, actor: &Actor, order: &Order) {

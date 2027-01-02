@@ -206,6 +206,23 @@ fn concept(id: usize) -> String {
     }
 }
 
+// 只处理紧邻动作的明确否定；一般疑问“有没有”保留两种结果，不推断回答。
+fn negated(text: &str, action: usize) -> bool {
+    let lower = text.to_lowercase();
+    CONCEPTS[action].iter().any(|word| {
+        ["没有", "没", "未曾", "从未", "不曾", "未", "did not ", "never ", "not "]
+            .iter().any(|prefix| lower.contains(&format!("{prefix}{word}")))
+    })
+}
+
+fn same_polarity(key: &str, query: &str, document: &str) -> bool {
+    let Some(id) = key.strip_prefix("#event").and_then(|v| v.parse::<usize>().ok()) else {
+        return false;
+    };
+    if id >= CONCEPTS.len() { return false; }
+    query.contains("有没有") || negated(query, id) == negated(document, id)
+}
+
 /// 返回相关文档下标：相关度降序，同分新近在前。只接受覆盖查询有效权重一半以上的文档，
 /// 纯疑问或仅单字泛词重合不算命中；每条文本最多处理 120 字、最多取最新 96 条，时间内存有界且逐位确定。
 pub(crate) fn ranked(query: &str, documents: &[&str], limit: usize) -> Vec<usize> {
@@ -270,7 +287,8 @@ pub(super) fn focused_scores(
         .filter_map(|(i, h)| {
             // 限定动作与具体对象时，两者必须在同一条自述出现。若唯一的对应证据
             // 已被撤回，不用同地的另一件事或同一物品的相反动作补位。
-            if directed && !h.iter().copied().any(action)
+            if directed && !h.iter().copied().any(|j| action(j)
+                && same_polarity(&q[j].0, query, documents[i + skip]))
                 || concrete && !h.iter().copied().any(topic)
             {
                 return None;
@@ -414,6 +432,19 @@ fn is_han(c: char) -> bool {
 #[cfg(test)]
 mod event_tests {
     use super::*;
+
+    #[test]
+    fn explicit_negation_never_turns_into_the_opposite_event() {
+        let docs = ["我在河湾丢失了铜钥匙", "我没有丢失铜钥匙", "我在船上找回了铜钥匙"];
+        let positive = ranked("我在哪里遗失了铜钥匙", &docs, 3);
+        assert_eq!(positive, vec![0]);
+        let negative = ranked("我没有丢失铜钥匙", &docs, 3);
+        assert_eq!(negative, vec![1]);
+        assert!(ranked("我没有遗失铜钥匙", &docs[..1], 3).is_empty());
+        assert!(ranked("我在哪里遗失铜钥匙", &docs[1..2], 3).is_empty());
+        let unknown = ranked("我有没有丢失铜钥匙", &docs, 3);
+        assert!(unknown.contains(&0) && unknown.contains(&1));
+    }
 
     #[test]
     fn a_common_noun_or_the_same_action_alone_cannot_replace_a_lost_event() {

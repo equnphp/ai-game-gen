@@ -3,7 +3,7 @@ use super::{Frame, Rules, Session, blueprint::Spec, hud::Field};
 pub(crate) fn supports(field: Field) -> bool {
     matches!(
         field,
-        Field::Chapter | Field::Pickups | Field::Stamina | Field::Health
+        Field::Chapter | Field::Pickups | Field::Stamina | Field::Health | Field::Gates
     )
 }
 pub(crate) fn read(field: Field, s: &Session, spec: &Spec, stage: usize) -> Option<(u64, u64)> {
@@ -15,6 +15,9 @@ pub(crate) fn read(field: Field, s: &Session, spec: &Spec, stage: usize) -> Opti
             if matches!(level.genre, 4 | 5 | 15) =>
         {
             (current.collected.len() as u64, u64::from(rule.pickups))
+        }
+        (Field::Gates, Rules::Road(track), Frame::Road(road)) if level.genre == 19 => {
+            (road.next_gate as u64, track.checkpoints.len() as u64)
         }
         (Field::Stamina, Rules::Assembly(rule), Frame::Assembly(current)) if level.genre == 2 => {
             (u64::from(current.stamina), u64::from(rule.stamina))

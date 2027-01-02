@@ -12,6 +12,9 @@ pub(super) mod mission;
 mod perception;
 #[path = "tactical_cover.rs"]
 mod tactical_cover;
+#[path = "evasion.rs"]
+mod evasion;
+use super::frags::Frags;
 
 struct Equipment {
     gun: Gun,
@@ -208,6 +211,7 @@ pub(super) struct Battle {
     decoy: Option<(u64, V)>,
     next_decoy: u64,
     squad: Option<tactical_cover::Squad>,
+    policy: evasion::Policy,
     equipment: Vec<Equipment>,
     throw_pending: Option<(V, V)>,
     next_throw: u64,
@@ -215,6 +219,12 @@ pub(super) struct Battle {
 impl Battle {
     /// 只在构造本局时启用。旧关卡继续使用原巡逻与交战逻辑。
     pub(super) fn enable_squad(&mut self, on: bool) {
+        // 每次开启新的实时战斗时固定策略。训练、普通巡逻和拆弹任务不复用歼灭战决策。
+        self.policy = if on && self.mission.is_none() {
+            evasion::Policy::SquadV2
+        } else {
+            evasion::Policy::Patrol
+        };
         self.squad = on.then(|| tactical_cover::Squad::new(self.bots.len(), self.player_size[1]));
     }
 
@@ -360,6 +370,7 @@ impl Battle {
             previous_feet: player,
             incoming: Default::default(),
             squad: None,
+            policy: evasion::Policy::Patrol,
             equipment: (0..bots.len())
                 .map(|_| Equipment {
                     gun: Gun::Pulse,
@@ -642,7 +653,7 @@ impl Battle {
     #[cfg(test)]
     fn step(&mut self, scene: &mut scene::Scene, eye: V, tick: u64) -> u8 {
         let bounds = pick::BoundsCache::new(scene);
-        self.step_with_bounds(scene, eye, tick, &bounds, &mut Default::default())
+        self.step_with_bounds(scene, eye, tick, &bounds, &mut Default::default(), &Frags::default())
             .unwrap()
     }
 
@@ -653,6 +664,7 @@ impl Battle {
         tick: u64,
         bounds: &pick::BoundsCache,
         impacts: &mut impacts::Impacts,
+        frags: &Frags,
     ) -> Result<u8, String> {
         let Some(_) = self.arena.nearest(eye) else {
             return Err(INVALID.into());
@@ -667,7 +679,10 @@ impl Battle {
             // 先拍下所有人的感知，再分配任务，避免同一步后面的队员看到先移动者的新位置。
             squad.observe(&self.arena, &self.bots, scene, bounds, eye, tick, noise);
         }
+        // 先用整队前帧位置评估风险，最终位移仍然逐人做碰撞复核。
+        let escapes = self.escapes(eye, tick, frags);
         for i in 0..self.bots.len() {
+            let escape = escapes.get(i).copied().flatten();
             let b = &mut self.bots[i];
             if b.hp == 0 {
                 continue;
@@ -681,7 +696,15 @@ impl Battle {
                 tick>=b.disarm_until && dist<(if self.mission.is_some(){24.}else{15.}) && Ray::between(eye,chest).is_some_and(|r|
                     matches!(bounds.pick(scene,&r),pick::PickOutcome::Hit(h) if h.object_id==b.id))
             };
-            let (goal, decision, aiming, fire, call) = if let Some(m) = &mut self.mission {
+            let (goal, decision, aiming, fire, call) = if escape.is_some() {
+                if let Some(squad) = &mut self.squad {
+                    squad.disengage(i, tick);
+                }
+                b.goal = None;
+                b.next_plan = 0;
+                b.waypoints.clear();
+                (self.arena.nearest(b.at).ok_or(INVALID)?, Motion::Hold, false, false, false)
+            } else if let Some(m) = &mut self.mission {
                 let (cell, movement, aiming, fire) =
                     m.decide(i, b, &self.arena, eye, tick, visible);
                 (cell, movement, aiming, fire, false)
@@ -696,6 +719,7 @@ impl Battle {
             // 每人只携带一枚；已进入物理世界的投掷物不再读取对手坐标。
             let gear = &mut self.equipment[i];
             if gear.grenade
+                && escape.is_none()
                 && visible
                 && (self.mission.is_some() || self.squad.as_ref().is_none_or(|s| s.safe_throw(i)))
                 && (6.0..=12.5).contains(&dist)
@@ -756,7 +780,14 @@ impl Battle {
             if call {
                 self.alert_nearby(i, eye, tick);
             }
-            self.move_agent(i, eye, goal, motion, tick);
+            if let Some(step) = escape {
+                if self.free(origin, step, i) {
+                    self.bots[i].at = step;
+                    self.bots[i].phase += math::length(math::sub(step, origin)) * 5.;
+                }
+            } else {
+                self.move_agent(i, eye, goal, motion, tick);
+            }
             let bot = &mut self.bots[i];
             let delta = math::sub(bot.at, origin);
             // 常规横移是最慢的完整步幅，单步速度不得再次缩短支撑脚的后移距离。

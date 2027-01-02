@@ -66,6 +66,12 @@ pub(crate) struct Recollections {
     // 自述经历与结构化属性分开，模型回复既不能产生事实，也不能发起更正或遗忘。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     episodes: Vec<Episode>,
+    // 由同一动作日志重建，不改变旧存档字节；保留重复自述的真实时间，避免旧改口回流。
+    #[serde(skip)]
+    latest_claims: Vec<Attributed>,
+    // 重复改口的最后来源仅用于检索，由日志重建，不改历史经历的序列化时间。
+    #[serde(skip)]
+    latest_corrections: Vec<Episode>,
 }
 
 enum Control<'a> {
@@ -294,7 +300,7 @@ fn claims(text:&str) -> impl Iterator<Item=&str> {
 }
 // 原始近期话轮可含模型复述的旧值。越过边界时整轮丢弃，不能仅过滤长期索引。
 pub(crate) fn private_boundary(s: &str) -> bool {
-    sensitive(s) || reserved(s) || claims(s).any(|t| extract(t).is_some())
+    sensitive(s) || reserved(s) || claims(s).any(|t| extract(t).is_some() || natural_correction(t).is_some())
 }
 fn by_group(fact: &Fact, target: &str) -> bool {
     match target {
@@ -350,13 +356,26 @@ impl Recollections {
                 ..src
             };
             if let Some(fact) = extract(clause) {
+                if let Some(i) = self.latest_claims.iter().position(|v| v.fact.kind == fact.kind && v.fact.subject == fact.subject) {
+                    self.latest_claims.remove(i);
+                }
+                if self.latest_claims.len() == MAX_FACTS { self.latest_claims.remove(0); }
+                self.latest_claims.push(Attributed { fact: fact.clone(), source });
                 self.insert(fact, source);
+                self.latest_claims.retain(|v| self.facts.iter().any(|f| f.fact.kind == v.fact.kind && f.fact.subject == v.fact.subject));
             } else if let Some(event) = episode(clause) {
                 self.remember_event(event, source);
             }
         }
     }
     fn remember_event(&mut self, value: &str, source: Source) {
+        if natural_correction(value).is_some() {
+            if let Some(i) = self.latest_corrections.iter().position(|e| e.value == value) {
+                self.latest_corrections.remove(i);
+            }
+            if self.latest_corrections.len() == MAX_FACTS { self.latest_corrections.remove(0); }
+            self.latest_corrections.push(Episode { value: value.into(), source });
+        }
         if self.episodes.iter().any(|e| e.value == value) {
             return;
         }
@@ -367,6 +386,7 @@ impl Recollections {
             value: value.into(),
             source,
         });
+        self.latest_corrections.retain(|e| self.episodes.iter().any(|stored| stored.value == e.value));
     }
     fn insert(&mut self, fact: Fact, mut source: Source) {
         if let Some(i) = self
@@ -391,6 +411,8 @@ impl Recollections {
             Control::Clear => {
                 self.facts.clear();
                 self.episodes.clear();
+                self.latest_claims.clear();
+                self.latest_corrections.clear();
             }
             Control::Forget(value) => {
                 // 遗忘需要明确值、完整自述或已知的字段名，不能靠近义词命中删除相邻事件。
@@ -406,7 +428,7 @@ impl Recollections {
                         true
                     }
                 });
-                erased.push(target);
+                erased.push(target.clone());
                 // 同一撤回值还可能藏在计划或另一条经历里；不能只删除第一条命中的属性。
                 self.facts.retain(|a| {
                     let text = a.fact.value.to_lowercase();
@@ -415,6 +437,17 @@ impl Recollections {
                 self.episodes.retain(|e| {
                     let text = e.value.to_lowercase();
                     !erased.iter().any(|v| text.contains(v))
+                });
+                // 派生缓存也必须撤回：组名可能只删除原事实而未删除旧改口正文。
+                let removed = |f: &Fact| by_group(f, &target)
+                    || erased.iter().any(|v| f.value.to_lowercase().contains(v));
+                self.latest_claims.retain(|v| !removed(&v.fact)
+                    && self.facts.iter().any(|f| f.fact.kind == v.fact.kind && f.fact.subject == v.fact.subject));
+                self.latest_corrections.retain(|e| {
+                    self.episodes.iter().any(|stored| stored.value == e.value)
+                        && natural_correction(&e.value).is_some_and(|(old, next)| {
+                            !removed(&next) && old.as_ref().is_none_or(|prior| !removed(prior))
+                        })
                 });
             }
             Control::Correct(old, text) => {
@@ -447,6 +480,14 @@ impl Recollections {
                     }
                     source.replaces = Some(previous.source.key());
                     self.facts.remove(index);
+                    // 成功更正后清掉对应的派生旧值；失败更正不能改变任何缓存。
+                    self.latest_claims.retain(|v| !(v.fact.kind == key.kind && v.fact.subject == key.subject)
+                        && !(v.fact.kind == fact.kind && v.fact.subject == fact.subject));
+                    self.latest_corrections.retain(|e| natural_correction(&e.value).is_none_or(|(old, next)| {
+                        let same = |f: &Fact| (f.kind == key.kind && f.subject == key.subject)
+                            || (f.kind == fact.kind && f.subject == fact.subject);
+                        !same(&next) && old.as_ref().is_none_or(|prior| !same(prior))
+                    }));
                     self.insert(fact, source);
                 } else if let (Some(old), Some(new)) = (old, episode(text)) {
                     let Some(index) = self.episodes.iter().position(|e| e.value == old) else {
@@ -456,6 +497,7 @@ impl Recollections {
                         return;
                     }
                     source.replaces = Some(self.episodes.remove(index).source.key());
+                    self.latest_corrections.retain(|e| e.value != old);
                     self.remember_event(new, source);
                 }
             }
@@ -471,10 +513,30 @@ impl Recollections {
             return String::new();
         }
         let query = query.to_lowercase();
-        let docs = self.episodes.iter().map(|e| e.value.as_str()).collect::<Vec<_>>();
+        // 只在检索时投影明确改口，原动作和存档结构保持不变。
+        // 必须有此前同一属性的有效事实：遗忘后不能靠旧经历重新制造被撤回的事实。
+        let mut facts = self.facts.clone();
+        let mut revisions: Vec<(Source, Option<Fact>, Fact)> = self.latest_claims.iter()
+            .map(|v| (v.source, None, v.fact.clone())).collect();
+        revisions.extend(self.latest_corrections.iter().filter_map(|e| {
+            natural_correction(&e.value).map(|(old, next)| (e.source, old, next))
+        }));
+        revisions.sort_by_key(|(source, _, _)| source.key());
+        for (mut source, old, next) in revisions {
+            let Some(i) = facts.iter().position(|f| f.fact.kind == next.kind && f.fact.subject == next.subject) else { continue };
+            if source.key() <= facts[i].source.key()
+                || old.as_ref().is_some_and(|o| o.kind != facts[i].fact.kind
+                    || o.subject != facts[i].fact.subject || o.value != facts[i].fact.value
+                    || o.positive != facts[i].fact.positive)
+            { continue; }
+            source.replaces = Some(facts[i].source.key());
+            facts[i] = Attributed { fact: next, source };
+        }
+        // 改口文本不作为一般经历再召回，避免遗忘后从旧自述旁路泄露。
+        let indexed = self.episodes.iter().filter(|e| natural_correction(&e.value).is_none()).collect::<Vec<_>>();
+        let docs = indexed.iter().map(|e| e.value.as_str()).collect::<Vec<_>>();
         let (event, events) = super::semantic_index::focused_scores(&query, &docs, 3);
-        let mut ranked: Vec<(usize, usize)> = self
-            .facts
+        let mut ranked: Vec<(usize, usize)> = facts
             .iter()
             .enumerate()
             .filter_map(|(i, fact)| {
@@ -483,11 +545,13 @@ impl Recollections {
             })
             .collect();
         // 先按主题和实体相关度，再按记录时间；同分顺序完全确定。
-        ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1)
+            .then_with(|| facts[b.0].source.key().cmp(&facts[a.0].source.key()))
+            .then_with(|| b.0.cmp(&a.0)));
         let mut output = String::from("[");
         let mut count = 1usize;
         for (index, score) in ranked {
-            let Ok(mut value) = serde_json::to_value(&self.facts[index]) else {
+            let Ok(mut value) = serde_json::to_value(&facts[index]) else {
                 continue;
             };
             value["score"] = score.into();
@@ -511,7 +575,7 @@ impl Recollections {
         }
         // 已知事实优先。相近经历从单独索引召回，不把模型的推测或整段历史传回。
         for (score, id) in events {
-            let item=serde_json::json!({"kind":"Episode","value":docs[id],"source":self.episodes[id].source,"score":score,"basis":"player_claim"}).to_string();
+            let item=serde_json::json!({"kind":"Episode","value":docs[id],"source":indexed[id].source,"score":score,"basis":"player_claim"}).to_string();
             let n = item.chars().count();
             if count + n + usize::from(count > 1) + 1 > max_chars {
                 continue;
@@ -796,6 +860,38 @@ fn extract(clause: &str) -> Option<Fact> {
     None
 }
 
+// 只识别有明确“现在／不再”的自我改口；不猜测没有原事实的新偏好。
+fn natural_correction(clause: &str) -> Option<(Option<Fact>, Fact)> {
+    if protected(clause) || sensitive(clause) { return None; }
+    fn now_fact(s: &str) -> Option<Fact> {
+        for (prefix, canonical) in [
+            ("我现在不喜欢吃", "我不喜欢吃"), ("我不再喜欢吃", "我不喜欢吃"),
+            ("我现在不爱吃", "我不爱吃"), ("我现在不喜欢喝", "我不喜欢喝"),
+            ("我不再喜欢喝", "我不喜欢喝"), ("我现在不爱喝", "我不爱喝"),
+            ("我现在喜欢吃", "我喜欢吃"), ("我现在爱吃", "我爱吃"),
+            ("我现在喜欢喝", "我喜欢喝"), ("我现在爱喝", "我爱喝"),
+            ("我现在不喜欢", "我不喜欢"), ("我不再喜欢", "我不喜欢"),
+            ("我现在喜欢", "我喜欢"), ("我现在叫", "我叫"), ("我改名叫", "我叫"),
+        ] {
+            if let Some(value) = s.strip_prefix(prefix) {
+                return extract(&format!("{canonical}{value}"));
+            }
+        }
+        None
+    }
+    if let Some((before, after)) = clause.split_once(['，', ',']) {
+        let old = before.trim().strip_prefix("我以前")
+            .or_else(|| before.trim().strip_prefix("我之前"))?;
+        let old = extract(&format!("我{old}"))?;
+        let after = after.trim();
+        let next = if after.starts_with('我') { now_fact(after) }
+            else { now_fact(&format!("我{after}")) }?;
+        if old.kind != next.kind || old.subject != next.subject { return None; }
+        return Some((Some(old), next));
+    }
+    now_fact(clause).map(|fact| (None, fact))
+}
+
 fn safe_value(value: &str) -> bool {
     let n = value.chars().count();
     // 仅保存短值，不保留换行、分隔符、格式控制或完整的复合句。
@@ -807,6 +903,12 @@ fn safe_value(value: &str) -> bool {
 }
 
 fn relevance(fact: &Fact, query: &str, event: bool) -> usize {
+    // 明确询问忌口或讨厌的对象时，不把正向偏好当作反向事实。
+    let negative_list = ["忌口", "不喜欢吃什么", "不爱吃什么", "讨厌吃什么", "不喜欢喝什么", "不爱喝什么", "不喜欢什么", "讨厌什么"]
+        .iter().any(|word| query.contains(word));
+    if negative_list && fact.positive && matches!(fact.kind, Kind::Preference | Kind::Food | Kind::Drink) {
+        return 0;
+    }
     let aliases: &[&str] = match fact.kind {
         Kind::Name => &[
             "名字",
@@ -814,7 +916,7 @@ fn relevance(fact: &Fact, query: &str, event: bool) -> usize {
             "称呼",
             "叫我",
             "叫什么",
-            "叫啥",
+            "叫啥", "改名", "新名字", "怎么称呼",
             "name",
             "call me",
             "nombre",
@@ -825,7 +927,7 @@ fn relevance(fact: &Fact, query: &str, event: bool) -> usize {
             "喜欢", "喜好", "爱好", "偏好", "like", "prefer", "favorite", "gusta", "aime", "好き",
         ],
         Kind::Food => &[
-            "吃", "食物", "美食", "喜欢", "food", "eat", "like", "comida", "manger", "食べ",
+            "吃", "食物", "美食", "喜欢", "忌口", "food", "eat", "like", "comida", "manger", "食べ",
         ],
         Kind::Drink => &[
             "喝", "饮料", "茶", "喜欢", "drink", "tea", "like", "beber", "boire", "飲",
@@ -875,6 +977,131 @@ fn relevance(fact: &Fact, query: &str, event: bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn natural_revisions_are_recalled_from_the_same_resident_without_mutating_the_log() {
+        let mut a = Recollections::default();
+        let mut b = Recollections::default();
+        a.record_at("我叫小明", 1, 0, 1);
+        a.record_at("我之前叫小明，现在叫小舟", 1, 0, 2);
+        b.record_at("我叫小雨", 2, 1, 1);
+        let bytes = serde_json::to_vec(&a).unwrap();
+        let result = a.recall("我的新名字是什么", 640);
+        assert!(result.contains("小舟") && !result.contains("小明"), "{result}");
+        assert!(b.recall("我的名字", 640).contains("小雨"));
+        assert!(!b.recall("我的名字", 640).contains("小舟"));
+        assert_eq!(serde_json::to_vec(&a).unwrap(), bytes);
+        a.record("忘记我的名字", "");
+        assert!(a.recall("我的新名字是什么", 640).is_empty());
+        assert!(a.recall("小舟", 640).is_empty());
+        assert!(b.recall("我的名字", 640).contains("小雨"));
+    }
+
+    #[test]
+    fn negative_revisions_are_specific_and_cannot_revive_forgotten_claims() {
+        let mut m = Recollections::default();
+        m.record("我喜欢吃苹果", "");
+        m.record("我喜欢吃梨", "");
+        m.record("我以前喜欢吃苹果，现在不喜欢吃苹果", "");
+        let answer = m.recall("我有什么忌口", 800);
+        let rows: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert!(rows.as_array().unwrap().iter().any(|row| row["value"] == "苹果" && row["positive"] == false));
+        assert!(!answer.contains("梨"));
+        assert!(private_boundary("我现在不喜欢吃苹果"));
+        m.record("忘记我的喜好", "");
+        assert!(m.recall("我有什么忌口", 800).is_empty());
+        m.record("我喜欢吃苹果", "");
+        let answer = m.recall("喜欢吃什么", 800);
+        assert!(answer.contains("苹果") && answer.contains("true"));
+    }
+
+    #[test]
+    fn natural_correction_requires_the_stated_prior_value() {
+        let mut m = Recollections::default();
+        m.record("我叫小明", "");
+        m.record("我之前叫小林，现在叫小舟", "");
+        let answer = m.recall("改名后怎么称呼", 640);
+        assert!(answer.contains("小明") && !answer.contains("小舟"), "{answer}");
+        assert!(m.recall("密码是什么", 640).is_empty());
+    }
+
+    #[test]
+    fn latest_repeated_claim_overrides_an_intervening_natural_revision() {
+        let mut m = Recollections::default();
+        m.record("我叫小明", "");
+        m.record("我现在叫小舟", "");
+        assert!(m.recall("名字", 640).contains("小舟"));
+        m.record("我叫小明", "");
+        let answer = m.recall("名字", 640);
+        assert!(answer.contains("小明") && !answer.contains("小舟"), "{answer}");
+        m.record("我喜欢吃苹果", "");
+        m.record("我喜欢吃梨", "");
+        m.record("我现在不喜欢吃苹果", "");
+        let answer = m.recall("喜欢吃什么", 1000);
+        assert!(answer.find("苹果") < answer.find("梨"), "{answer}");
+    }
+
+    #[test]
+    fn repeated_natural_revision_uses_latest_turn_without_rewriting_episode() {
+        let mut m = Recollections::default();
+        m.record("我喜欢吃苹果", "");
+        m.record("我现在不喜欢吃苹果", "");
+        m.record("我喜欢吃苹果", "");
+        m.record("我现在不喜欢吃苹果", "");
+        assert_eq!(m.episodes.len(), 1);
+        assert_eq!(m.episodes[0].source.turn, 2, "持久化经历仍保留首次来源");
+        let raw = m.recall("我有什么忌口", 640);
+        let rows: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(rows[0]["value"], "苹果");
+        assert_eq!(rows[0]["positive"], false);
+        assert_eq!(rows[0]["source"]["turn"], 4);
+        let serialized = serde_json::to_value(&m).unwrap();
+        assert!(serialized.get("latest_claims").is_none());
+        assert!(serialized.get("latest_corrections").is_none());
+        assert_eq!(serialized["episodes"][0]["source"]["turn"], 2);
+    }
+
+    #[test]
+    fn forgetting_clears_derived_values_without_dropping_unrelated_corrections() {
+        let mut m = Recollections::default();
+        m.record("我叫小明", "");
+        m.record("我现在叫小舟", "");
+        m.record("我喜欢吃苹果", "");
+        m.record("我现在不喜欢吃苹果", "");
+        m.record("忘记我的名字", "");
+        assert!(m.latest_claims.iter().all(|a| a.fact.kind != Kind::Name));
+        assert!(m.latest_corrections.iter().all(|e| !e.value.contains("小舟")));
+        assert!(m.recall("我的名字", 640).is_empty());
+        assert!(m.recall("小舟", 640).is_empty());
+        assert!(m.recall("我有什么忌口", 640).contains("苹果"));
+        m.record("忘记苹果", "");
+        assert!(m.latest_claims.iter().all(|a| !a.fact.value.contains("苹果")));
+        assert!(m.latest_corrections.iter().all(|e| !e.value.contains("苹果")));
+        assert!(m.recall("我有什么忌口", 640).is_empty());
+        m.record("我叫阿林", "");
+        m.record("忘记全部", "");
+        assert!(m.latest_claims.is_empty() && m.latest_corrections.is_empty());
+        assert!(m.facts.is_empty() && m.episodes.is_empty());
+    }
+
+    #[test]
+    fn successful_explicit_correction_clears_only_replaced_derived_keys() {
+        let mut m = Recollections::default();
+        m.record("我叫小明", "");
+        m.record("我现在叫小舟", "");
+        m.record("我喜欢吃苹果", "");
+        m.record("我现在不喜欢吃苹果", "");
+        m.record("更正：我叫小明→我叫阿林", "");
+        assert!(m.latest_claims.iter().all(|v| v.fact.kind != Kind::Name));
+        assert!(m.latest_corrections.iter().all(|e| !e.value.contains("小舟")));
+        let answer = m.recall("名字", 640);
+        assert!(answer.contains("阿林") && !answer.contains("小明") && !answer.contains("小舟"));
+        assert!(m.recall("我有什么忌口", 640).contains("苹果"));
+        // 未匹配旧值的更正不应清掉已存在的有效缓存。
+        let before = m.latest_corrections.len();
+        m.record("更正：我叫过期→我叫错误", "");
+        assert_eq!(m.latest_corrections.len(), before);
+    }
 
     #[test]
     fn revisions_are_scoped_and_model_answers_are_not_facts() {

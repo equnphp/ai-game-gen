@@ -11,10 +11,15 @@ pub const LEGACY: &str = "sha256:11cc86b05d35db58d9eb685deab0d3454fd64d3ec607be7
 macro_rules! chapter_fields {
     () => { r#"标题1-24字母汉字数字空格。视角Side横版/Isometric斜视/Spatial透视/Top俯视。数值只用整数，种子0-65535，难度1-5，规模2-6(中间台数/订单数/守卫数/章节数)。genre编号及各自可选parameters范围如下，勿加其他字段：1生活batchMinutes5-80，2物理stamina40-300，3城市和19赛车topSpeed200-600。4动作平台，5跳台，15能力探索均可jumpBuffer1-12。4同场近战必设guardCount=1至length(清敌再到终点)，可设前摇windup1-24、有效帧activeTicks1-12、击退knockback20-160、保护帧protection12-120、攻击距离reach500-1500、命中连击段数combo2-3、守卫战术guardTactic(1普通/2识招防反)、每名守卫经验guardXp1-100(跨关每100经验加5攻击上限50，仅设此项的关有效)。仅5可收信pickups和摆锤pendulums均0至length+1。5或4近战可设起跳jumpSpeed170-210、复活旗checkpoint0至length、净距platformGap350-1000、非横版交错depthShift0-900。4近战和6射击对战/7剧情射击/9生存/10双人/11即时冒险均可health10-500,damage1-200,enemyHealth1-500,enemyDamage1-80。后五类可cooldown3-120、小队战术squad(1掩体/2协同包抄)、每名守卫经验arenaXp1-100(跨关同guardXp规则，复生不再发)，其中6可winScore1-30，另四类可holdTicks1-180。8队伍/12战棋/16日历社交/17剧情战术可teamHealth10-300,teamDamage1-100。13篮球/14足球/18格斗可seconds10-300，18可health10-500。"# };
 }
+// 三人护卫只由新回执引入，完整创作、插入、追加和单关改参共用这条约束。
+macro_rules! escort_field {
+    () => { "仅11另可squad=3（三人护卫编队）。" };
+}
 pub const TASK: &str = concat!(
     r#"只返回原创玩法紧凑JSON，不写脚本或解释。每关必含{"title":"示例","genre":4,"view":"Side","difficulty":1,"length":2,"seed":1}，可加parameters对象。第一关在顶层，其他关放顶层chapters数组，禁止嵌套。调整时返回全部关，未点名处保留原值。"#,
     chapter_fields!(),
-    r#"跨关委托可选，仅首关parameters设questKills(击倒不同守卫数)或questLetters(收信数)或两者，正整数不超总量，必填questXp1-500，全部达成一次领奖。"#
+    r#"跨关委托可选，仅首关parameters设questKills(击倒不同守卫数)或questLetters(收信数)或两者，正整数不超总量，必填questXp1-500，全部达成一次领奖。"#,
+    escort_field!()
 );
 #[path = "blueprint/structure_edit.rs"]
 pub(crate) mod structure_edit;
@@ -35,7 +40,7 @@ const LONG_TASK: &str = r#"本轮只为原创可玩原型选参数。只返回�
 pub fn schema() -> String {
     format!(
         "sha256:{:x}",
-        Sha256::digest(format!("gg-play-spec/10\n{TASK}"))
+        Sha256::digest(format!("gg-play-spec/11\n{TASK}"))
     )
 }
 // 只在核对历史任务时识别过去的确切摘要。每次新发起仍绑定当前完整的 TASK。
@@ -60,8 +65,11 @@ pub(crate) enum ReceiptSchema {
     Combat,
     Expedition,
     Squad,
+    Quest,
     Current,
     Append(bool),
+    BeforeEscortAppend(bool),
+    BeforeEscortStructure(structure_edit::Mode),
     Structure(structure_edit::Mode),
     Chain(chain_edit::Mode),
     Encounter(encounter_edit::Mode),
@@ -91,15 +99,19 @@ impl ReceiptSchema {
             "sha256:1d404fab2b0744af09b164d7f6c112dd9a9189f05aebead7d59d5d96621800be" => {
                 Some(Self::Squad)
             }
+            "sha256:ed790d6a26df0288afeaa16db189a8ff3396617277a9f33efd4e73fe161549c7" => Some(Self::Quest),
             _ if hash == schema() => Some(Self::Current),
             _ if hash == append::schema(false) => Some(Self::Append(false)),
             _ if hash == append::schema(true) => Some(Self::Append(true)),
+            _ if hash == append::before_escort(false) => Some(Self::BeforeEscortAppend(false)),
+            _ if hash == append::before_escort(true) => Some(Self::BeforeEscortAppend(true)),
             _ => chain_edit::identify(hash)
                 .map(Self::Chain)
                 .or_else(|| encounter_edit::identify(hash).map(Self::Encounter))
                 .or_else(|| guide_edit::identify(hash).map(Self::Guide))
                 .or_else(|| resident_edit::identify(hash).map(Self::Resident))
                 .or_else(|| structure_edit::identify(hash).map(Self::Structure))
+                .or_else(|| structure_edit::before_escort(hash).map(Self::BeforeEscortStructure))
                 .or_else(|| ui_edit::identify(hash).map(Self::Ui)),
         }
     }
@@ -186,7 +198,7 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
     // 追加回执必须与确认时的原案合并，绝不能按一份全新的完整游戏处理。
     if matches!(
         revision,
-        ReceiptSchema::Structure(_) | ReceiptSchema::Append(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_) | ReceiptSchema::Resident(_) | ReceiptSchema::Ui(_)
+        ReceiptSchema::Structure(_) | ReceiptSchema::Append(_) | ReceiptSchema::BeforeEscortAppend(_) | ReceiptSchema::BeforeEscortStructure(_) | ReceiptSchema::Chain(_) | ReceiptSchema::Encounter(_) | ReceiptSchema::Guide(_) | ReceiptSchema::Resident(_) | ReceiptSchema::Ui(_)
     ) {
         return Err(BAD);
     }
@@ -205,7 +217,11 @@ pub(crate) fn parse_receipt(input: &str, revision: ReceiptSchema) -> Result<Spec
     if spec.parameters.quest_chain.is_some() || spec.parameters.encounters.is_some() || spec.parameters.guides.is_some() {
         return Err(BAD);
     }
-    if revision != ReceiptSchema::Current {
+    // 旧回执不能通过新增的小队数值改变成员、决策版本和存档身份。
+    if revision != ReceiptSchema::Current && spec.levels().any(|l| l.parameters.squad == Some(3)) {
+        return Err(BAD);
+    }
+    if !matches!(revision, ReceiptSchema::Current | ReceiptSchema::Quest) {
         // 拒绝跨版本字段，即使值为 null 也不能从新版反向扩充旧回执。
         let obj: serde_json::Value = serde_json::from_str(raw).map_err(|_| BAD)?;
         let extra = |v: &serde_json::Value| {
@@ -625,6 +641,19 @@ fn arena_rules(s: &Spec) -> Rules {
             ..actors[0].clone()
         })
     }
+    // 三人编队显式选择后才生成第二个伙伴。支援位具有独立的射程、伤害和冷却。
+    if s.genre == 11 && s.parameters.squad == Some(3) {
+        actors.push(Actor {
+            id: 3,
+            role: Partner { leader: 1 },
+            spawn: [1500, 1500],
+            hp: 105,
+            power: 17,
+            cooldown: 16,
+            sight: 7500,
+            ..actors[0].clone()
+        });
+    }
     let x = width as i32 * 1000 - 1500;
     for i in 0..s.length {
         actors.push(Actor {
@@ -680,7 +709,7 @@ mod tests {
     fn only_exact_versions_can_read_their_own_fields() {
         assert_eq!(
             schema(),
-            "sha256:ed790d6a26df0288afeaa16db189a8ff3396617277a9f33efd4e73fe161549c7"
+            "sha256:b8bd90f589778d4402cb5dd20f7cf17c66cf7bd3bc795b3a0f3f2b08605db4e2"
         );
         assert!(TASK.len() + 2048 + 3 <= 4096);
         let v6 = format!(
@@ -688,7 +717,10 @@ mod tests {
             Sha256::digest(format!("gg-play-spec/6\n{LONG_TASK}"))
         );
         assert_eq!(ReceiptSchema::identify(&v6), Some(ReceiptSchema::Combat));
-        let v9_body=TASK.strip_suffix("跨关委托可选，仅首关parameters设questKills(击倒不同守卫数)或questLetters(收信数)或两者，正整数不超总量，必填questXp1-500，全部达成一次领奖。").unwrap();
+        let v10_body = TASK.strip_suffix("仅11另可squad=3（三人护卫编队）。").unwrap();
+        let v10 = format!("sha256:{:x}", Sha256::digest(format!("gg-play-spec/10\n{v10_body}")));
+        assert_eq!(ReceiptSchema::identify(&v10), Some(ReceiptSchema::Quest));
+        let v9_body=v10_body.strip_suffix("跨关委托可选，仅首关parameters设questKills(击倒不同守卫数)或questLetters(收信数)或两者，正整数不超总量，必填questXp1-500，全部达成一次领奖。").unwrap();
         let v9 = format!(
             "sha256:{:x}",
             Sha256::digest(format!("gg-play-spec/9\n{v9_body}"))

@@ -61,6 +61,10 @@ impl Session {
                 }
             }
             (Frame::Road(s), Rules::Road(r)) => {
+                // 车辆 ID 0 保留给玩家，对手按固定发车序号投影，超车时不交换身份。
+                for (id, at) in s.rival_positions(r).into_iter().enumerate() {
+                    emit(Vehicle, id as u16 + 1, at);
+                }
                 let p = s.position(r);
                 emit(Actor, 0, p);
                 emit(

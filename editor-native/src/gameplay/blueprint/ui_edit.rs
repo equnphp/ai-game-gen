@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 pub(crate) enum Mode {
     Design,
     PreviousDesign,
+    BeforeLiveDesign,
+    BeforeLiveLayout,
+    BeforeLiveConditions,
     // 仅从既有回执识别。新请求从不选择旧格式。
     LegacyDesign { pages: bool },
     Menu,
@@ -44,8 +47,17 @@ pub(crate) fn mode(text: &str) -> Option<Mode> {
         _ => None,
     }
 }
+// 旧对话回读时沿用原来允许的字段集合。新请求只使用当前版本。
+const OLD_BINDINGS: [(Mode, Mode, &str); 3] = [
+    (Mode::BeforeLiveDesign, Mode::Design, "sha256:20ffc0824a04a7ce31e6f5694c66fce1a117f2cb177399c7f7752e21768cd740"),
+    (Mode::BeforeLiveLayout, Mode::Layout, "sha256:1da3dfe483b3dfb5fa0fcba264265195ffce2978beaabf7903ee7c05aa14d6e7"),
+    (Mode::BeforeLiveConditions, Mode::Conditions, "sha256:8d6ab16eda3bdccdf2f25446f4cd0a2f34956a84fac7937b55110b1168f7f6cc"),
+];
 pub(crate) fn instructions(m: Mode) -> &'static str {
     match m {
+        Mode::BeforeLiveDesign => instructions(Mode::Design),
+        Mode::BeforeLiveLayout => instructions(Mode::Layout),
+        Mode::BeforeLiveConditions => instructions(Mode::Conditions),
         Mode::Canvas => {
             r#"只输出一行位置JSON。示例{"pins":[{"field":"title","pos":[0,0,470]},{"field":"status","pos":[1000,0,470]},{"field":"pickups","pos":[1000,1000,470]}]}。仅改指定读数，field限当前fields。关名title，状态status，收集数pickups。pos是三个整数[横向,纵向,宽度]，左/中/右和上/中/下分别为0/500/1000。右对齐总是1000，不要减宽度。宽度200至1000，47%写470。避免在270点画布上重叠，行高44。首次未提及读数按fields顺序分两列。仅取消自由布局回{"pins":[]}"#
         }
@@ -53,13 +65,13 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
             r#"仅输出一行紧凑JSON，设置游戏主菜单和暂停菜单的附加按钮。例{"buttons":[{"label":"介绍","action":"popup","body":"介绍文字"},{"label":"背包","action":"bag"},{"label":"商店","action":"shop"}],"coins":100,"items":[{"id":1,"name":"补给","price":10,"stock":5}]}。buttons按显示顺序完整替换，最多8个，label不重复不超过16字。action仅popup、bag、shop、help、settings，除popup外不重复。只有popup必带body，1到128字。商店须同时提供背包、非空商品和初始金币0到99999。最多12种商品，id和price为1到65535整数、stock为1到99整数、name不超过20字。省略字段保持原样。只用游戏币。开始和返回按钮已内置，不输出其他属性。"#
         }
         Mode::Design | Mode::PreviousDesign | Mode::LegacyDesign { .. } => {
-            r##"仅回改动JSON。title/intro/start/win/lose上限28/88/12/30/30字。surface/ink/accent对比#RRGGBB，size12-22,corner0-20,columns1-3,dock:top/bottom,motion布尔。fields选1-6不同值chapter,title,genre,status,steps；适用时加failures,pickups,health,speed,laps,stamina。新建或重做用{"pages":[{"id":"home","title":"主页","widgets":[{"id":"b","kind":"button","text":"返回","action":"close","rect":[100,800,800,120]}]}]}。8页各32项，id小写，rect为千分比xy宽高(宽≥80高≥40)。页可设transition:{"effect":"fade","ms":240}(fade/slide/zoom,80-800)，overlay:true游戏叠加禁close/resume/list。kind为text/button/bar/panel/image/list/map小地图/gauge环表/clock计时/score比分/steps关卡/quest任务。text可绑field，bar和gauge必绑已选chapter/pickups/stamina/health。button和选项action仅{"openPage":"页id"}或close/resume/menu/help/settings或已配popup/bag/shop/{"showPopup":"标签"}。image配image:{"art":"frame","fit":"nine","border":[12,12,12,12]}，art可frame/star/heart/badge或已有png，fit为contain/cover/stretch/nine，仅nine给左上右下切边。list宽≥500高≥220，配list:{"source":"choices","columns":1,"choices":[{"label":"返回","action":"close"}]}，列1-3，source也可fields/chapters/roster/已配bag/shop无choices。局部用{"pageEdits":[{"id":"home","edits":[{"id":"b","text":"关闭"}]}]}，页改title/transition/overlay/edits/add加控件/remove删id/order层序id；建页create:true删页drop:true。按id改text/rect/field/action/image/list/style，unbind:true解绑文字。style可size12-32,align:left/center/right,ink,fill,corner。"##
+            r##"只回改动JSON。title/intro/start/win/lose限28/88/12/30/30字。surface/ink/accent对比#RRGGBB，size12-22,corner0-20,columns1-3,dock:top/bottom,motion布尔。fields选1-6不同值chapter,title,genre,status,steps；适用时加failures,pickups,health,speed,laps,stamina。战斗allies队友/hostiles敌数/readyIn冷却帧，赛车rank名次/gates过门。新建用{"pages":[{"id":"h","title":"主页","widgets":[{"id":"b","kind":"text","text":"甲","rect":[0,0,300,90]}]}]}。8页各32项,id小写,rect千分xy宽高(≥80×40)。页可设transition:{"effect":"fade","ms":240}(fade/slide/zoom,80-800)，overlay:true游戏叠加禁close/resume/list。kind为text/button/bar/panel/image/list/map/gauge/clock/score/steps/quest。text绑field可选，bar/gauge绑已选chapter/pickups/stamina/health/gates。button和选项action仅{"openPage":"页id"}或close/resume/menu/help/settings或已配popup/bag/shop/{"showPopup":"标签"}。image配image:{"art":"frame","fit":"nine","border":[12,12,12,12]}，art可frame/star/heart/badge或已有png，fit为contain/cover/stretch/nine，仅nine给左上右下切边。list≥500×220,list设columns1-3和source:choices需choices:[{"label":"返回","action":"close"}]，或fields/chapters/roster/已配bag/shop无choices。局部pageEdits:[{"id":"h","edits":[{"id":"b","text":"乙"}]}]，页改title/transition/overlay/edits/add加控件/remove删id/order层序id；建页create:true删页drop:true。按id改text/rect/field/action/image/list/style，unbind:true解绑文字。style可size12-32,align:left/center/right,ink,fill,corner。"##
         }
         Mode::Layout => {
-            r#"只修改已有游戏HUD的排版。只返回一行紧凑JSON，只回变化项，不能改数据绑定、颜色、提示、关卡或玩法。例{"gap":6,"landscapeColumns":3,"tiles":[{"field":"chapter","dock":"top","meter":true},{"field":"status","dock":"bottom","wide":true,"center":true}]}。gap间距0到12，landscapeColumns横屏列数1到3或0跟随通用列数。tiles为局部修改数组，仅用现有ui.definition.fields中的英文id，标题title、状态status、收集数pickups、关卡号chapter。每项必须给field且不重复，dock可为top顶部、bottom底部、inherit随全局，wide独占整行，center居中，meter在文字下画实时进度条（仅chapter、pickups、stamina、health玩家合计生命）。未要求的属性省略。明确要求重排时才给order数组，完整排列所有原有fields。恢复默认排版只回{"reset":true}。不得复制示例中未要求的更改。"#
+            r#"只修改已有游戏HUD的排版。只返回一行紧凑JSON，只回变化项，不能改数据绑定、颜色、提示、关卡或玩法。例{"gap":6,"landscapeColumns":3,"tiles":[{"field":"chapter","dock":"top","meter":true},{"field":"status","dock":"bottom","wide":true,"center":true}]}。gap间距0到12，landscapeColumns横屏列数1到3或0跟随通用列数。tiles为局部修改数组，仅用现有ui.definition.fields中的英文id，标题title、状态status、收集数pickups、关卡号chapter。每项必须给field且不重复，dock可为top顶部、bottom底部、inherit随全局，wide独占整行，center居中，meter在文字下画实时进度条（仅chapter、pickups、stamina、gates本圈过门、health玩家合计生命）。未要求的属性省略。明确要求重排时才给order数组，完整排列所有原有fields。恢复默认排版只回{"reset":true}。不得复制示例中未要求的更改。"#
         }
         Mode::Conditions => {
-            r#"只为已有游戏界面设置条件提示。仅回一行JSON，例{"rules":[{"id":"a","field":"chapter","op":"eq","value":1,"text":"出发"},{"id":"b","field":"pickups","op":"ge","value":1,"requires":"a","text":"已收集"}]}。这是完整替换，空数组表示明确清空，最多8项。id为1至16位唯一英文数字下划线。field为chapter(从1起的关号)或steps(操作数)，所有关适用时还可用平台failures或pickups、战场health、赛车speed或laps、攀爬stamina。op为eq相等/ge至少/le至多；value为非负整数，text为1至24字，requires可省略，只能引用前面一项的id。多项满足时显示最后一条。仅界面显示，不能操作游戏。"#
+            r#"只为已有游戏界面设置条件提示。仅回一行JSON，例{"rules":[{"id":"a","field":"chapter","op":"eq","value":1,"text":"出发"},{"id":"b","field":"pickups","op":"ge","value":1,"requires":"a","text":"已收集"}]}。这是完整替换，空数组表示明确清空，最多8项。id为1至16位唯一英文数字下划线。field为chapter(从1起的关号)或steps(操作数)，所有关适用时还可用平台failures或pickups、战场health或allies存活队友或hostiles存活敌人或readyIn主角攻击剩余冷却帧、赛车speed或laps或rank名次或gates本圈已过门数、攀爬stamina。op为eq相等/ge至少/le至多；value为非负整数，text为1至24字，requires可省略，只能引用前面一项的id。多项满足时显示最后一条。仅界面显示，不能操作游戏。"#
         }
         Mode::Remove => r#"只恢复原生界面，返回{"remove":true}。不要修改玩法或进度。"#,
     }
@@ -69,6 +81,9 @@ const DESIGN_BASE: &str = "sha256:0fe6bd67a08b39616f623b5687df676b6c09be75191819
 const DESIGN_PAGES: &str =
     "sha256:d89ed0616779627ac15998033c884f51577f9bd7fa5a063f7f3f7f033d509a06";
 pub(crate) fn schema(m: Mode) -> String {
+    if let Some((_, _, hash)) = OLD_BINDINGS.into_iter().find(|x| x.0 == m) {
+        return hash.into();
+    }
     if m == Mode::PreviousDesign {
         return DESIGN_EDIT.into();
     }
@@ -81,6 +96,9 @@ pub(crate) fn schema(m: Mode) -> String {
     )
 }
 pub(super) fn identify(hash: &str) -> Option<Mode> {
+    if let Some((old, _, _)) = OLD_BINDINGS.into_iter().find(|x| x.2 == hash) {
+        return Some(old);
+    }
     // 旧版只少了方位示例，位置数据合同未变。仅回读这份已知摘要，仍严格校验原始请求。
     if hash == "sha256:152cdbc26cf10955b4195ea1285cce7c139378dbaea8fff180841104204a8a2c" {
         return Some(Mode::Canvas);
@@ -416,6 +434,9 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
     let ReceiptSchema::Ui(m) = revision else {
         return Err(BAD);
     };
+    let old = OLD_BINDINGS.into_iter().find(|x| x.0 == m);
+    let legacy_fields = old.is_some() || matches!(m, Mode::PreviousDesign | Mode::LegacyDesign { .. });
+    let m = old.map_or(m, |x| x.1);
     let request_mode = if matches!(m, Mode::PreviousDesign | Mode::LegacyDesign { .. }) {
         Mode::Design
     } else {
@@ -479,6 +500,7 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
         }
     }
     let next = match m {
+        Mode::BeforeLiveDesign | Mode::BeforeLiveLayout | Mode::BeforeLiveConditions => return Err(BAD),
         Mode::Canvas => {
             let mut def = ui.definition.clone().ok_or(BAD)?;
             def.layout.patch_pins(&def.fields, raw)?;
@@ -569,6 +591,12 @@ pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Resu
             Some(def)
         }
     };
+    if legacy_fields && let Some(def) = &next {
+        let added = |f: Field| matches!(f, Field::Allies | Field::Hostiles | Field::ReadyIn | Field::Rank | Field::Gates);
+        if def.fields.iter().copied().any(added) || def.rules.iter().any(|r| added(r.field)) {
+            return Err(BAD);
+        }
+    }
     if ui.definition == next {
         return Err(BAD);
     }
@@ -593,6 +621,26 @@ mod tests {
             seed: 7,
         }
     }
+    #[test]
+    fn live_race_data_survives_a_dialogue_roundtrip_but_cannot_enter_old_receipts() {
+        let spec = program(19, View::Top);
+        let ctx = Draft { revision: 0, joint: true, definition: Some(UiProgram::default()) };
+        let text = bind("设置界面规则：第一名显示领先", &spec, ctx.clone(), 0);
+        let answer = r#"{"rules":[{"field":"rank","op":"eq","value":1,"id":"first","text":"领先"}]}"#;
+        let new = ReceiptSchema::identify(&schema(Mode::Conditions)).unwrap();
+        let (_, draft) = resolve(&text, answer, new).unwrap();
+        let session = spec.game(Uuid::new_v4(),Uuid::new_v4()).unwrap().start(Uuid::new_v4()).unwrap();
+        assert!(draft.definition.unwrap().trace(&session, 0)[0]);
+        let old = ReceiptSchema::identify(&schema(Mode::BeforeLiveConditions)).unwrap();
+        assert!(resolve(&text, answer, old).is_err());
+        assert!(resolve(&text, &answer.replace("rank","laps"), old).is_ok());
+        let panel = bind("生成游戏界面：显示名次和本圈过门", &spec, ctx, 0);
+        let fields = r#"{"fields":["rank","gates"]}"#;
+        let (_, draft) = resolve(&panel, fields, ReceiptSchema::Ui(Mode::Design)).unwrap();
+        assert_eq!(draft.definition.unwrap().fields,[Field::Rank, Field::Gates]);
+        assert!(resolve(&panel, fields, ReceiptSchema::Ui(Mode::BeforeLiveDesign)).is_err());
+    }
+
     #[test]
     fn conditional_patch_keeps_all_original_game_and_menu_fields() {
         let spec = program(5, View::Side);

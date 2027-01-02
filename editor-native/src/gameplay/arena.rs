@@ -156,7 +156,7 @@ impl State {
             return Err(BAD);
         }
         // 经验使用每幕六个稳定守卫槽位。旧的自由对战阵营限制不能被反向改变。
-        if r.squad.is_some_and(|s| !(1..=2).contains(&s))
+        if r.squad.is_some_and(|s| !(1..=3).contains(&s))
             || r.arena_xp.is_some_and(|xp| {
                 !(1..=100).contains(&xp)
                     || !(1..=6).contains(

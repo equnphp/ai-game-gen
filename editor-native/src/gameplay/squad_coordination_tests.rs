@@ -249,3 +249,68 @@ fn player_reporting_does_not_take_the_support_slot() {
             .all(|&(source, victim, _)| source >= 10 && victim == 1)
     );
 }
+
+#[test]
+fn escort_forms_two_wings_and_files_through_a_narrow_passage() {
+    for narrow in [false, true] {
+        let mut r = arena(vec![
+            unit(1, 1, Role::Player { slot: 0 }, [4500, 3500]),
+            unit(2, 1, Role::Partner { leader: 1 }, [2500, 3500]),
+            unit(3, 1, Role::Partner { leader: 1 }, [1500, 3500]),
+            unit(10, 2, Role::Guard, [7500, 7500]),
+        ]);
+        r.squad = Some(3);
+        if narrow {
+            for x in 0..8 {
+                r.open[2*8+x] = false;
+                r.open[4*8+x] = false;
+            }
+        }
+        for a in &mut r.actors {
+            a.sight = 800;
+            if a.id <= 3 { a.speed = 80; }
+        }
+        State::with_squad_policy(Some(4), || {
+            let mut s = State::start(&r).unwrap();
+            // 队长向右移动一步，为队形确定方向。
+            s.apply(&r, &Action { inputs: vec![Input { slot:0, actor:1, stick:[1000,0], shoot:None }] }).unwrap();
+            for _ in 0..48 {
+                idle(&mut s, &r);
+                assert!(distance(s.bodies[&2].position, s.bodies[&3].position) >= 400.);
+            }
+            let a = s.bodies[&2].position;
+            let b = s.bodies[&3].position;
+            if narrow {
+                assert_eq!((a[1],b[1]),(3500.,3500.));
+                assert!(a[0] > b[0] && b[0] > 2900., "{a:?} {b:?}");
+            } else {
+                assert!(a[1] > 4000. && b[1] < 3000., "{a:?} {b:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn escort_reacts_to_a_real_hit_only_after_it_happens() {
+    let leader = unit(1, 1, Role::Player { slot:0 }, [3500, 3200]);
+    let partner = unit(2, 1, Role::Partner { leader:1 }, [1500, 5000]);
+    let mut threat = unit(10, 2, Role::Guard, [5300, 3200]);
+    threat.sight = 2400;
+    threat.hp = 100;
+    threat.power = 2;
+    let mut weak = unit(11, 2, Role::Guard, [1400, 7200]);
+    weak.sight = 100;
+    for (style, policy, target) in [(2,3,11), (3,4,10)] {
+        let mut r = arena(vec![leader.clone(),partner.clone(),threat.clone(),weak.clone()]);
+        r.squad = Some(style);
+        State::with_squad_policy(Some(policy), || {
+            let mut s = State::start(&r).unwrap();
+            // 伙伴首步处于冷却。命中和下步救援均走真实射线，不能直接伪造伤害记录。
+            s.bodies.get_mut(&2).unwrap().ready = 2;
+            idle(&mut s, &r);
+            assert!(s.hits.iter().any(|&(from,to,_)| from == 10 && to == 1));
+            idle(&mut s, &r);
+            assert!(s.hits.iter().any(|&(from,to,_)| from == 2 && to == target), "{:?}", s.hits);
+        });
+    }
+}

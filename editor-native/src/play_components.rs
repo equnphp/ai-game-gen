@@ -21,10 +21,13 @@ fn entries(list: &Listing, p: &UiProgram, live: Option<&Panel>, i: usize) -> Vec
             .filter_map(|f| {
                 f.read(s, &panel.spec, stage, i).map(|v| {
                     let name = serde_json::to_value(f).unwrap_or_default();
-                    (
-                        format!("{}   {v}", tr(i, name.as_str().unwrap_or_default())),
-                        None,
-                    )
+                    // 已经包含标签的绑定直接复用读数，不依赖本地化文本做前缀猜测。
+                    if matches!(f, Field::Rank | Field::Allies | Field::Hostiles | Field::ReadyIn
+                        | Field::Gates | Field::Laps | Field::Stamina) {
+                        (v, None)
+                    } else {
+                        (format!("{}   {v}", tr(i, name.as_str().unwrap_or_default())), None)
+                    }
                 })
             })
             .collect(),

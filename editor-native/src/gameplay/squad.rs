@@ -152,7 +152,7 @@ impl State {
     fn investigate(&self, vision: &Vision<'_>, a: &Actor, b: &mut Body) -> Option<Point> {
         let r = vision.rules;
         let p = b.position;
-        if vision.style == 2
+        if vision.style >= 2
             && let Some(info) = vision.report(a, p)
             && info.seen < self.tick
             && info.expires > self.tick
@@ -298,7 +298,7 @@ impl State {
             seen: mut visible,
             mut aim,
         } = vision.row(index);
-        if vision.modern && vision.style == 2 && aim.is_some() {
+        if vision.modern && vision.style >= 2 && aim.is_some() {
             let prior = b.order.as_ref().and_then(|o| o.observed);
             if b.ready <= self.tick {
                 aim = vision.fire.assign(vision, a, p, prior);
@@ -362,7 +362,8 @@ impl State {
         let refresh = prior.as_ref().is_none_or(|o| {
             o.renew <= self.tick
                 || (vision.modern && b.mode==Mode::Follow && matches!(a.role, Role::Partner{leader}
-                    if self.bodies[&leader].hp==0 || distance(p,self.bodies[&leader].position)<1100.))
+                    if self.bodies[&leader].hp==0 || (vision.escort() && o.renew <= self.tick + 8)
+                        || (!vision.escort() && distance(p,self.bodies[&leader].position)<1100.)))
                 || (vision.modern && b.mode==Mode::Investigate && o.task==Task::Investigate
                     && memory.is_some_and(|q|distance(q, o.contact.unwrap_or(o.goal))>350.))
                 || (advanced && !cover_valid && b.mode==Mode::Chase
@@ -391,7 +392,7 @@ impl State {
                 } else if advanced && let Some(target) = aim {
                     vision.combat_goal(a, p, target, q)
                 } else {
-                    self.course(r, a, p, q, vision.style == 2)
+                    self.course(r, a, p, q, vision.style >= 2)
                 }
             } else if let Some(q) = memory {
                 if cover_valid {
@@ -403,10 +404,15 @@ impl State {
                 }
             } else if let Role::Partner { leader } = a.role {
                 let lead = &self.bodies[&leader];
-                if lead.hp == 0 || distance(p, lead.position) < 1100. {
+                if lead.hp == 0 || (!vision.escort() && distance(p, lead.position) < 1100.) {
                     return ([0.; 2], None);
                 }
-                (Task::Follow, lead.position)
+                let goal = if vision.escort() {
+                    vision.formation(a, leader, p)
+                } else {
+                    lead.position
+                };
+                (Task::Follow, goal)
             } else if vision.modern && a.speed > 0 && distance(p, a.spawn.map(f64::from)) > 100. {
                 // 调查超时后只按出生岗哨归位，不能继续读取墙后玩家的位置。
                 (Task::Regroup, a.spawn.map(f64::from))

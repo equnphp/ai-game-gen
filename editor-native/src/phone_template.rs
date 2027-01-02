@@ -49,7 +49,7 @@ fn interface(spec: &Spec, i: usize) -> UiProgram {
         2 => (Field::Stamina, Field::Status),
         5 => (Field::Pickups, Field::Failures),
         6 | 7 | 9 | 10 | 11 => (Field::Health, Field::Status),
-        19 => (Field::Chapter, Field::Laps),
+        19 => (Field::Gates, Field::Rank),
         3 => (Field::Chapter, Field::Speed),
         4 | 15 => (Field::Chapter, Field::Failures),
         _ => (Field::Chapter, Field::Status),
@@ -137,7 +137,13 @@ fn interface(spec: &Spec, i: usize) -> UiProgram {
     UiProgram {
         layout,
         title: spec.title.clone(),
-        fields: vec![meter, secondary, Field::Steps, Field::Title],
+        // 初始状态页、游戏内浮层和可视化编辑共用同一组绑定；旧作品不套用新模板。
+        fields: match spec.genre {
+            19 => vec![meter, secondary, Field::Laps, Field::Speed],
+            7 | 10 | 11 => vec![meter, Field::Allies, Field::Hostiles, Field::ReadyIn],
+            6 | 9 => vec![meter, Field::Hostiles, Field::ReadyIn, Field::Status],
+            _ => vec![meter, secondary, Field::Steps, Field::Title],
+        },
         menu,
         pages: vec![page],
         ..Default::default()
@@ -184,6 +190,10 @@ pub(super) fn build(
     }
     spec.view = spec.effective_view();
     // 每种初始读数都必须有真实的关卡数据，并且从第一次试玩起就有可达的目标。
+    if genre == 11 {
+        // 新建队伍冒险提供三人战术编队，已有项目仍读取自身设置。
+        spec.parameters.squad = Some(3);
+    }
     if genre == 5 {
         spec.parameters.pickups = Some(2);
         spec.parameters.checkpoint = Some(1);
@@ -330,6 +340,19 @@ mod tests {
                     assert!(copy.branch.is_none());
                     assert!(!copy.validate(Uuid::new_v4()));
                     assert_eq!(copy.ui.menu.buttons.len(), 2);
+                    if matches!(g, 6 | 7 | 9 | 10 | 11 | 19) {
+                        let run = copy.spec.game(project, Uuid::new_v4()).unwrap().start(Uuid::new_v4()).unwrap();
+                        for field in &copy.ui.fields {
+                            assert!(field.read(&run, &copy.spec, 0, i).is_some());
+                        }
+                        if g == 11 {
+                            assert_eq!(Field::Allies.value(&run, 0), Some(2));
+                        }
+                        if g == 19 {
+                            assert_eq!(Field::Rank.value(&run, 0), Some(1));
+                            assert_eq!(Field::Gates.value(&run, 0), Some(0));
+                        }
+                    }
                 }
             }
         }

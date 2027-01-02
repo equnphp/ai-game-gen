@@ -90,6 +90,17 @@ const WORDS: &[(&str, [&str; 7])] = &[
     ("pickups", ["Collected", "收集", "收集", "収集", "수집", "Recogidos", "Collectés"]),
     ("speed", ["Speed", "速度", "速度", "速度", "속도", "Velocidad", "Vitesse"]),
     ("laps", ["Laps", "圈数", "圈數", "周回数", "바퀴 수", "Vueltas", "Tours"]),
+    // 冷却单位固定为模拟帧，过门数只计算当前圈。
+    ("rank", ["Rank", "名次", "名次", "順位", "순위", "Posición", "Rang"]),
+    ("allies", ["Allies alive", "存活队友", "存活隊友", "生存中の味方", "생존 아군", "Aliados vivos", "Alliés en vie"]),
+    ("hostiles", ["Enemies alive", "存活敌人", "存活敵人", "生存中の敵", "생존 적군", "Enemigos vivos", "Ennemis en vie"]),
+    ("readyIn", ["Cooldown left (frames)", "剩余冷却（帧）", "剩餘冷卻（幀）", "残り待機フレーム", "남은 대기 프레임", "Recarga restante (fot.)", "Recharge restante (images)"]),
+    ("gates", ["Lap checkpoints", "本圈检查点", "本圈檢查點", "周回の通過地点", "현재 랩 통과 지점", "Controles de vuelta", "Passages du tour"]),
+    ("speedLimit", ["Top speed", "基础极速", "基礎極速", "最高速度", "최고 속도", "Vel. máxima", "Vitesse max."]),
+    ("lastReading", ["Keep one field", "请至少保留一项读数", "請至少保留一項讀數", "1項目以上が必要です", "한 항목은 남겨 두세요", "Conserva un dato", "Gardez au moins une donnée"]),
+    ("linkedReading", ["Unbind the widget first", "请先解除页面控件绑定", "請先解除頁面元件綁定", "先に部品の連携を解除", "먼저 위젯 연결을 해제하세요", "Desvincula el control", "Dissociez le composant"]),
+    ("maxReadings", ["Six fields maximum", "最多显示六项读数", "最多顯示六項讀數", "最大6項目", "최대 6개 항목", "Máximo de seis datos", "Six données maximum"]),
+    ("cooldownHelp", ["Player attack cooldown in simulation frames", "主控角色再次攻击前剩余的模拟帧数", "主控角色再次攻擊前剩餘的模擬幀數", "操作キャラが再攻撃できるまでのシミュレーションフレーム数", "주 캐릭터가 다시 공격하기까지 남은 시뮬레이션 프레임", "Fotogramas de simulación para el próximo ataque del jugador", "Images de simulation avant la prochaine attaque du joueur"]),
     ("stamina", ["Stamina", "体力", "體力", "スタミナ", "스태미나", "Resistencia", "Endurance"]),
     ("start", ["Start game", "开始游戏", "開始遊戲", "ゲーム開始", "게임 시작", "Iniciar juego", "Démarrer le jeu"]),
     ("settings", ["Display settings", "显示设置", "顯示設定", "表示設定", "화면 설정", "Pantalla", "Affichage"]),
@@ -123,7 +134,7 @@ mod tests {
 
     #[test]
     fn every_requested_key_has_seven_values_and_english_fallback() {
-        let keys = ["score","overlay","alignLeft", "alignRight", "pages", "page", "pageTitle", "widgetText", "widgetButton", "widgetPanel", "moveWidget", "resizeWidget", "dropPage", "dropWidget", "pageLinked", "action", "height", "badPage", "layerUp", "layerDown", "useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
+        let keys = ["speedLimit","lastReading","linkedReading","maxReadings","cooldownHelp","rank","allies","hostiles","readyIn","gates","score","overlay","alignLeft", "alignRight", "pages", "page", "pageTitle", "widgetText", "widgetButton", "widgetPanel", "moveWidget", "resizeWidget", "dropPage", "dropWidget", "pageLinked", "action", "height", "badPage", "layerUp", "layerDown", "useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
         assert_eq!(WORDS.len(), keys.len());
         let mut seen = BTreeSet::new();
         for key in keys {

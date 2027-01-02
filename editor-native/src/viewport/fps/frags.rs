@@ -130,6 +130,17 @@ impl Frags {
             notified: 0,
         });
     }
+    // 只报告此刻已能感知的投掷物，不向 AI 提供投掷者、目标位置或预演后的爆点。
+    // 只在引信后半程进入避险，刚出手的投掷物不能立刻令投手逃跑。
+    pub(super) fn active(&self) -> bool { !self.live.is_empty() }
+
+    pub(super) fn dangers(&self, chest: V, tick: u64) -> impl Iterator<Item = (V, u64)> + '_ {
+        self.live.iter().filter_map(move |g| {
+            let remaining = g.due.checked_sub(tick)?;
+            (remaining <= FUSE / 2 && length(sub(chest, g.at)) < 6.
+                && !obstructed(chest, g.at, &self.walls)).then_some((g.at, remaining))
+        })
+    }
     pub fn spatial(&self, eye: V, dir: V, at: V) -> (f32, f32, bool) {
         let delta = sub(at, eye);
         let d = length(delta);

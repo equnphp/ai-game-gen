@@ -89,6 +89,10 @@ impl State {
             ..Default::default()
         })
     }
+    #[cfg(test)]
+    pub(super) fn capture_page(&mut self, status: bool) {
+        self.page = if status { Page::Custom(0) } else { Page::Game };
+    }
     pub(super) fn has_modal(&self) -> bool {
         // 没有界面定义的旧作品不绘制封面，必须能够进入工作流创建第一张页面。
         self.modal.index.is_some() || (self.draft.definition.is_some() && self.page != Page::Game)
@@ -237,6 +241,32 @@ impl State {
         let extent = rows as f32 * (h + 5.);
         // 窄屏优先保留实际操作场地，完整读数始终可从暂停页滚动查看。
         let compact = extent > max_h;
+        // 矮而宽的视口可以容纳一排真实绑定。先按实际字宽分配空间，无法完整显示
+        // 时才回退到状态摘要。紧凑行与摘要占用相同高度，不遮挡场景和虚拟摇杆。
+        if compact && area.height() >= h + 85. && area.width() > area.height() {
+            let cells = p.fields.iter().map(|&field| {
+                let value = field.read(s, spec, stage, i)?;
+                let width = ui.painter().layout_no_wrap(value.clone(), font(size, true), INK)
+                    .size().x.ceil() + 26.;
+                Some((p.layout.tile(field), value, width.max(72.)))
+            }).collect::<Option<Vec<_>>>();
+            if let Some(cells) = cells.filter(|v| !v.is_empty()) {
+                let width = cells.iter().map(|c| c.2).sum::<f32>() + 5. * (cells.len()-1) as f32;
+                if width <= area.width() {
+                    let bonus = (area.width() - width) / cells.len() as f32;
+                    let y = if anchor { area.bottom() - h } else { area.top() };
+                    let mut x = area.left();
+                    for (tile, value, w) in cells {
+                        let meter = tile.meter.then(|| gameplay::hud_meter::read(tile.field,s,spec,stage)).flatten();
+                        draw_tile(ui, rect(x,y,w+bonus,h), p, tile, Some(&value), meter, size);
+                        x += w + bonus + 5.;
+                    }
+                    let mut remaining = area;
+                    if anchor { remaining.max.y -= h + 5.; } else { remaining.min.y += h + 5.; }
+                    return remaining;
+                }
+            }
+        }
         let fields: &[Field] = if compact { &[Field::Status] } else { &p.fields };
         let Some(slots) = gameplay::hud_layout::arrange(
             [area.left(), area.top(), area.width(), area.height()],

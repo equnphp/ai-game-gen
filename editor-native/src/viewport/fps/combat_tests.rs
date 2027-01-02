@@ -755,3 +755,69 @@ fn human_throw_releases_once_from_the_palm_and_can_be_interrupted() {
         assert_eq!(released, usize::from(!interrupt));
     }
 }
+
+#[test]
+fn armed_grenade_breaks_squad_aim_without_seeing_through_walls() {
+    let eye = [0.,1.6,-3.];
+    for blocked in [true,false] {
+        let mut obstacles = vec![];
+        if blocked {
+            let mut wall = box_object("barrier", [0.,1.5,3.], [12.,3.,0.35]);
+            wall.kind = "range-cover".into();
+            obstacles.push(wall);
+        }
+        let (mut scene, mut b) = arena(&[("one",[0.,0.,4.5]),("two",[1.1,0.,4.5])],obstacles,eye);
+        let mut frags = Frags::setup(&scene,true).unwrap();
+        // 本步出手的投掷物未到危险阶段。用同一实例核对临爆与遮挡分支。
+        assert!(frags.player([0.,1.2,2.], [0.,0.,1.], 1));
+        let due = 1 + super::super::frags::FUSE;
+        assert!(b.escapes(eye,due-4,&frags).is_empty());
+        b.enable_squad(true);
+        assert!(b.escapes(eye,1,&frags).iter().all(Option::is_none));
+        let moves = b.escapes(eye,due-4,&frags);
+        if blocked {
+            assert!(moves.iter().all(Option::is_none));
+        } else {
+            let bounds = pick::BoundsCache::new(&scene);
+            let mut impacts = impacts::Impacts::default();
+            for tick in due-4..due {
+                b.step_with_bounds(&mut scene,eye,tick,&bounds,&mut impacts,&frags).unwrap();
+                assert!(b.bots.iter().all(|bot| !bot.aiming && bot.at[2] > 4.5));
+                assert_eq!(b.fired_this_tick(tick).count(),0);
+                assert!(math::length(math::sub(b.bots[0].at,b.bots[1].at)) >= 0.94);
+            }
+            assert!(b.escapes(eye,due+1,&frags).iter().all(Option::is_none));
+        }
+    }
+}
+
+#[test]
+fn live_bounce_runs_the_fuse_then_releases_the_escort_from_evasion() {
+    let eye = [0.,1.6,-4.];
+    let (mut scene, mut b) = arena(&[("one",[0.,0.,2.])],vec![],eye);
+    b.enable_squad(true);
+    let bounds = pick::BoundsCache::new(&scene);
+    let mut effects = impacts::Impacts::default();
+    let mut audio = super::super::gun_audio::GunAudio::default();
+    let mut frags = Frags::setup(&scene,true).unwrap();
+    // 垂直投掷让手雷在地面真实反弹，直到同一引信到期。避险中不能向玩家发射。
+    assert!(frags.player([0.,1.5,1.5], [0.,-1.,0.], 0));
+    let mut moved = 0.;
+    let mut detonations = 0;
+    for t in 1..=super::super::frags::FUSE {
+        let before = b.bots[0].at;
+        let dodging = b.escapes(eye,t,&frags).first().is_some_and(Option::is_some);
+        b.step_with_bounds(&mut scene,eye,t,&bounds,&mut effects,&frags).unwrap();
+        if dodging {
+            moved += math::length(math::sub(b.bots[0].at,before));
+            assert_eq!(b.fired_this_tick(t).count(),0);
+        }
+        for center in frags.advance(t,eye,[0.,0.,1.],&mut audio) {
+            b.blast(center,t,&scene,&bounds,eye);
+            detonations += 1;
+        }
+    }
+    assert_eq!(detonations,1);
+    assert!(moved > 1., "避险距离 {moved}");
+    assert!(b.escapes(eye,200,&frags).is_empty());
+}

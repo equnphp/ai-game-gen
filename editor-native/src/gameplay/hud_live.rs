@@ -84,6 +84,9 @@ impl Session {
                 {
                     c.dot(node(id), false)
                 }
+                for [x, _, z] in s.rival_positions(r) {
+                    c.dot([x as f32, z as f32], false)
+                }
                 let [x, _, z] = s.position(r);
                 c.dot([x as f32, z as f32], true)
             }
@@ -160,7 +163,10 @@ impl Session {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(" : "),
-            Frame::Road(s) => format!("{}   {}", tr(i, "laps"), s.laps),
+            Frame::Road(s) => match s.standings() {
+                Some((rank, total)) => format!("{} {rank}/{total}   {} {}", tr(i, "rank"), tr(i, "laps"), s.laps),
+                None => format!("{}   {}", tr(i, "laps"), s.laps),
+            },
             _ => self.readout_in(i),
         }
     }
