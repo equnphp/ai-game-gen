@@ -7,6 +7,9 @@ mod play_replay;
 mod ui;
 #[path="play_book/ui_art.rs"]
 mod ui_art;
+#[path = "play_book/preview.rs"]
+mod preview;
+pub(crate) use preview::AuthorPreview;
 use crate::gameplay::{Cursor, Session, blueprint::Spec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};

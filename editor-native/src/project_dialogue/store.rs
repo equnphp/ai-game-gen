@@ -36,11 +36,20 @@ CREATE TABLE message(id TEXT PRIMARY KEY, turn TEXT NOT NULL REFERENCES turn(id)
 CREATE TABLE queue(id TEXT PRIMARY KEY, conversation TEXT NOT NULL REFERENCES project(conversation), seq INTEGER NOT NULL, body TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN(0,1)),
  UNIQUE(conversation,seq)) STRICT;
 CREATE TABLE receipt(op TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, project TEXT, version INTEGER NOT NULL) STRICT;";
+struct MemoryCache {
+    latest_page: Query,
+    tail: Uuid,
+    earlier: Vec<String>,
+    play: Option<(Uuid, Query)>,
+    // 页号随原号保留，不缓存原始正文；下一次装载重新绑定版本上界。
+    play_offsets: BTreeMap<Uuid, usize>,
+    count: usize,
+}
 pub(super) struct Store {
     db: Sqlite,
     owner: String,
     // 只在已有轮次发生变化时重建，输入框每次落盘不应重新扫描历史。
-    memory: std::cell::RefCell<BTreeMap<Uuid, (Uuid, Vec<String>)>>,
+    memory: std::cell::RefCell<BTreeMap<(Uuid, Uuid), MemoryCache>>,
     _lease: fs::File,
     _lock: fs::File,
 }
@@ -260,12 +269,20 @@ impl Store {
                 offset: 0,
             })?;
             let mut pair = pair_state(&self.db, conversation, project)?;
+            // 最近页最多 30 条。复用原有历史核对及缓存，旧制作回合翻出最近页后仍不能被初始模板替换。
+            let mut latest_play = page.latest_play();
+            let mut play_offsets: BTreeMap<Uuid, usize> = page.plays()
+                .map(|(request, key)| (request, key.offset)).collect();
+            pair.completed_turns = page.records.len();
             if page.older {
                 let tail = page.records.last().ok_or(STORAGE)?.request;
                 let mut cache = self.memory.borrow_mut();
+                let scope = (project, conversation);
                 if cache
-                    .get(&conversation)
-                    .is_none_or(|(stamp, _)| *stamp != tail)
+                    .get(&scope)
+                    .is_none_or(|saved| saved.tail != tail
+                        || saved.latest_page.rebase(page.key).is_none()
+                        || saved.play.is_some_and(|(_, key)| key.rebase(page.key).is_none()))
                 {
                     // 逐页核对原授权、回执与用户原文，内存只保留首句和较新的不同决定。
                     let mut window = memory::Window::default();
@@ -288,12 +305,33 @@ impl Store {
                     let mut next = page.adjacent(true);
                     while let Some(query) = next {
                         let part = self.history(query)?;
+                        latest_play = latest_play.or_else(|| part.latest_play());
+                        play_offsets.extend(part.plays().map(|(request, key)| (request, key.offset)));
+                        pair.completed_turns += part.records.len();
                         consume(&part);
                         next = part.adjacent(true);
                     }
-                    cache.insert(conversation, (tail, window.finish()));
+                    cache.insert(scope, MemoryCache {
+                        latest_page: page.key, tail, earlier: window.finish(),
+                        play: latest_play, play_offsets: play_offsets.clone(), count: pair.completed_turns,
+                    });
                 }
-                pair.earlier = cache.get(&conversation).map(|(_, v)| v.clone());
+                if let Some(saved) = cache.get(&scope) {
+                    pair.earlier = Some(saved.earlier.clone());
+                    latest_play = saved.play.and_then(|(request, key)|
+                        key.rebase(page.key).map(|key| (request, key)));
+                    play_offsets.clone_from(&saved.play_offsets);
+                    pair.completed_turns = saved.count;
+                }
+            }
+            pair.latest_play = latest_play.map(|(request, _)| request);
+            pair.latest_play_page = latest_play.map(|(_, key)| key);
+            // 页键必须在当前已核对的工程、会话与版本上界内。
+            for (request, offset) in play_offsets {
+                let key = Query { offset, ..page.key };
+                need(offset % history::SIZE == 0
+                    && i64::try_from(offset).is_ok_and(|n| n < key.ceiling), SCOPE)?;
+                pair.play_pages.insert(request, key);
             }
             let recent = page.records;
             index.items.insert(

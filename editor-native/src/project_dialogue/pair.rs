@@ -109,6 +109,13 @@ impl Template {
 }
 #[derive(Debug, Clone, Default)]
 pub(crate) struct State {
+    // 按已核验的完整历史定位制作回合。讨论、追问和制作分开，不能用最近页的长度猜候选身份。
+    pub latest_play: Option<Uuid>,
+    // 与 latest_play 一起产生；页键绑定项目、会话、读取版本与偏移。
+    pub latest_play_page: Option<super::history::Query>,
+    // 仅保存已核验制作原号的分页位置，不复制历史正文。
+    pub(crate) play_pages: std::collections::BTreeMap<Uuid, super::history::Query>,
+    pub completed_turns: usize,
     pub template: Option<Box<Template>>,
     pub intent: Option<Intent>,
     pub answers: Vec<String>,
@@ -121,6 +128,11 @@ pub(crate) struct State {
     pub closed_unknown: bool,
     // 从本机原回执重建，摘要绝不反向替代历史正文。
     pub earlier: Option<Vec<String>>,
+}
+impl State {
+    pub(crate) fn play_page(&self, request: Uuid) -> Option<super::history::Query> {
+        self.play_pages.get(&request).copied()
+    }
 }
 fn read_private<T: serde::de::DeserializeOwned>(path: &Path, cap: u64) -> Result<T> {
     let file = fs::OpenOptions::new()

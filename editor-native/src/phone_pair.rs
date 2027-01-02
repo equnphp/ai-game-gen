@@ -489,7 +489,7 @@ impl Editor {
     }
     pub(super) fn conflict_body(&mut self, ui: &mut Ui) {
         let c = self.map_copy;
-        paragraph(ui, pc(c, 44), 14., AMBER);
+        paragraph(ui, pc(c, 41), 14., AMBER);
         let Some(conflict) = self.phone.pair.conflict.clone() else {
             return;
         };
@@ -534,12 +534,13 @@ impl Editor {
         };
         let c = self.map_copy;
         let w = ui.available_width();
-        let (actions, _) = ui.allocate_exact_size(vec2(w, 62.), Sense::hover());
-        if let Some(candidate) = self
+        // 选中的历史方案只有查看权限，不得借当前工程的其他候选展示采用按钮。
+        if self.phone.pair.review.is_none() && let Some(candidate) = self
             .range_candidate
             .clone()
             .filter(|candidate| candidate.current(&self.view))
         {
+            let (actions, _) = ui.allocate_exact_size(vec2(w, 62.), Sense::hover());
             let left = rect(
                 actions.left(),
                 actions.top() + 8.,
@@ -552,7 +553,7 @@ impl Editor {
                 actions.right() - left.right() - 10.,
                 44.,
             );
-            if button(ui, left, "delivery-trial", pc(c, 53), false, true) {
+            if button(ui, left, "delivery-trial", t(c, 50), false, true) {
                 self.open_shot_flow(ui);
                 ui.close();
             }
@@ -622,6 +623,27 @@ impl Editor {
             ui.close();
         }
     }
+    // 短屏滚动区仅承载问题和输入，回答按钮始终位于可见页脚，且只绑定当前原题。
+    pub(super) fn answer_actions(&mut self, ui: &mut Ui) {
+        let Some(id) = self.active_pair_id() else {return};
+        let Some(item) = self.pair_item(id) else {return};
+        let p = &self.phone.pair;
+        let questions = item.pair.last.as_ref().and_then(|v| v["questions"].as_array());
+        let ready = item.pair.last_id.is_some() && item.pair.last_id == p.answer_id
+            && item.pair.pending.is_none() && !p.dirty
+            && self.phone.storage.as_ref().is_some_and(Client::idle)
+            && questions.is_some_and(|q| q.len()==p.answers.len()
+                && q.iter().zip(&p.answers).all(|(q,a)| q["required"]==false || !a.trim().is_empty()))
+            && p.answers.iter().any(|a|!a.trim().is_empty());
+        let c = self.map_copy;
+        let (row,_) = ui.allocate_exact_size(vec2(ui.available_width(),62.),Sense::hover());
+        let w=(row.width()*0.41).clamp(108.,166.);
+        text(ui,rect(row.left(),row.top()+7.,row.width()-w-10.,44.),if p.dirty {t(c,5)} else {pc(c,67)},12.,false,MUTED);
+        if button(ui, rect(row.right()-w,row.top()+7.,w,44.),"answer-now",pc(c,11),true,ready) {
+            self.prepare_pair(id,false,true);
+        }
+    }
+
     pub(super) fn answer_or_plan(&mut self, ui: &mut Ui, answer: bool) {
         let Some(id) = self.active_pair_id() else {
             return;
@@ -648,7 +670,7 @@ impl Editor {
             text_row(ui, &format!("{} · v{}", name, version), 13., false);
             let (badge, _) = ui.allocate_exact_size(vec2(88., 25.), Sense::hover());
             fill(ui, badge, 7, Color32::from_rgb(255, 243, 218));
-            center(ui, badge, pc(c, 40), 12., false, AMBER);
+            center(ui, badge, t(c, 37), 12., false, AMBER);
             ui.add_space(4.);
             let width = ui.available_width();
             for (index, row) in body["stages"].as_array().into_iter().flatten().enumerate() {
@@ -687,7 +709,7 @@ impl Editor {
                 text(
                     ui,
                     rect(card_rect.right() - 102., card_rect.top() + 8., 88., 26.),
-                    if index == 0 { pc(c, 84) } else { pc(c, 40) },
+                    if index == 0 { pc(c, 84) } else { t(c, 37) },
                     13.,
                     false,
                     if index == 0 { GREEN } else { AMBER },
@@ -700,7 +722,7 @@ impl Editor {
             // 方案正文在滚动区内，主操作固定在面板底部，避免小屏被内容推出可见区。
             return;
         }
-        let Some(questions) = body["questions"].as_array() else {
+        let Some(questions) = body["questions"].as_array().filter(|q| !q.is_empty()) else {
             return;
         };
         let p = &mut self.phone.pair;
@@ -776,6 +798,7 @@ impl Editor {
         }
         let free = q["allowFree"] == true;
         let mut free_panel = None;
+        let pinned = self.phone.sheet == Sheet::Answer && ui.ctx().content_rect().height() < 520.;
         if free {
             ui.add_space(7.);
             // 输入区与按钮不重叠。按实际行高扩至四行，更多内容仍可在独立输入区滚动。
@@ -788,7 +811,7 @@ impl Editor {
                 .clamp(1, 4);
             let edit_height = 27. * lines as f32 + 4.;
             let (r, _) = ui.allocate_exact_size(
-                vec2(ui.available_width(), 105. + edit_height),
+                vec2(ui.available_width(), (if pinned { 51. } else { 105. }) + edit_height),
                 Sense::hover(),
             );
             let r = r.expand2(vec2(4., 0.));
@@ -848,6 +871,7 @@ impl Editor {
         if i + 1 < questions.len() && button_row(ui, "next-question", pc(c, 36), false, true) {
             p.question += 1;
         }
+        if pinned { return; }
         let submit = if let Some(r) = free_panel {
             let w = (r.width() * 137. / 358.).clamp(108., 166.);
             text(

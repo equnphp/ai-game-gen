@@ -5,7 +5,10 @@ use crate::gameplay::{
     blueprint::{self, Spec},
     control_copy::label,
 };
-use crate::motion_snapshot::play_book::{Book, Edition};
+use crate::motion_snapshot::play_book::{AuthorPreview, Book, Edition};
+#[cfg(test)]
+#[path = "playroom_recovery_acceptance.rs"]
+mod recovery_acceptance;
 use gameplay::{arena::walk::Walk, tap_jump::Flight};
 use std::time::{Duration, Instant};
 #[path = "play_delta.rs"]
@@ -38,7 +41,8 @@ fn bind_prompt(text: &str, prior: Option<&Spec>, version: u64, camera: &str) -> 
     let settings = prior
         .map(|s| {
             // 单关的委托也要保留结构化原案，才能验证“只改奖励”没有顺带改地图和敌人。
-            if s.parameters.quest_xp.is_some()
+            if chapter_target(clean).is_some()
+                || s.parameters.quest_xp.is_some()
                 || s.parameters.quest_chain.is_some()
                 || s.parameters.encounters.is_some()
                 || s.parameters.guides.is_some()
@@ -116,6 +120,25 @@ fn quest_edit(text: &str) -> Option<QuestEdit> {
         QuestEdit::All
     })
 }
+// 绑定原案与回执校验共用同一组限定语，单关定向修改也必须保留全部手调字段。
+fn chapter_target(instruction: &str) -> Option<&str> {
+    [
+        "只把第",
+        "仅把第",
+        "只将第",
+        "仅将第",
+        "仅调整第",
+        "仅修改第",
+        "只调整第",
+        "只修改第",
+        "只改第",
+        "仅改第",
+        "仅第",
+        "只第",
+    ]
+    .into_iter()
+    .find_map(|prefix| instruction.split_once(prefix).map(|(_, body)| body))
+}
 // 直接读发起时确认过的整案。后续回复不能自行缩关，或把“只改第 N 关”扩成整案改写。
 fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
     let Some((body, _)) = user.rsplit_once(MARK) else {
@@ -151,22 +174,7 @@ fn check_chapter_edit(user: &str, next: &Spec) -> Result<()> {
         }
         return next.validate();
     }
-    let target = [
-        "只把第",
-        "仅把第",
-        "只将第",
-        "仅将第",
-        "仅调整第",
-        "仅修改第",
-        "只调整第",
-        "只修改第",
-        "只改第",
-        "仅改第",
-        "仅第",
-        "只第",
-    ]
-    .into_iter()
-    .find_map(|prefix| instruction.split_once(prefix).map(|(_, body)| body));
+    let target = chapter_target(instruction);
     if let Some(text) = target {
         let (ordinal, change) = text.split_once('关').ok_or(STALE)?;
         let n = ordinal
@@ -272,6 +280,19 @@ struct Candidate {
     spec: Spec,
 }
 impl Candidate {
+    // 只有核实采用簿为空时才调用。历史按真实制作回执区分，不能把讨论或方案当作玩法替换。
+    fn recover_local(
+        item: &crate::project_dialogue::Item, project: Uuid, branch: &str,
+        source: &str, roots: Option<(Uuid, Uuid)>, head: &str, has_edition: bool,
+    ) -> Option<Self> {
+        if item.project != project || item.shell || item.pair.pending.is_some()
+            || item.pair.intent.is_some() || item.pair.latest_play.is_some()
+            || head != "0" || has_edition || source.trim().is_empty() {
+            return None;
+        }
+        Self::from_template(item.pair.template.as_deref()?, project, branch, source, roots)
+    }
+
     fn from_template(t: &crate::project_dialogue::pair::Template, project: Uuid, branch: &str,
         source: &str, roots: Option<(Uuid, Uuid)>) -> Option<Self> {
         if t.project != project || source.is_empty() || t.branch?.to_string() != branch
@@ -290,11 +311,19 @@ pub(super) struct State {
     #[cfg(gg_android_fps)]
     fps_flow: Option<fps_flow::Graph>,
     cache: Option<(Uuid, String, Option<Edition>)>,
+    // 读失败不等于查无采用记录。只在来源或候选身份变化后重读，避免每帧触碰存储。
+    book_failed: bool,
+    checked_preview: Option<(Uuid, String, Uuid)>,
+    // 只缓存本次打开交付页时的提案与来源关系，不在每一帧读磁盘。
+    delivery_links: Option<(Uuid,String,Vec<(Uuid,Uuid)>)>,
     candidate: Option<Candidate>,
     panel: Option<Panel>,
     error: Option<&'static str>,
 }
 impl State {
+    pub(super) fn reset_delivery_links(&mut self) {
+        self.delivery_links = None;
+    }
     pub(super) fn has_candidate(&self) -> bool {
         self.candidate.is_some()
     }
@@ -488,6 +517,26 @@ impl Editor {
         if !adopted && book.current().map_or(0, |h| h.version) != base {
             return Err(STALE);
         }
+        // 仅调整玩法时，保留实际发起所依据的候选界面。不能从其他快照借用页面或静默清空不兼容的绑定。
+        let interface = if !adopted && interface.is_none()
+            && let Some(c) = self.phone.playroom.candidate.as_ref().filter(|c|
+                c.project == project && c.branch == branch && c.source == source && c.base == base)
+            && let Some(d) = c.ui.as_ref()
+            && user.rsplit_once(MARK).and_then(|(v, _)| v.rsplit_once(PRIOR)).is_some_and(|(_, original)|
+                original == c.spec.describe() || serde_json::from_str::<Spec>(original).is_ok_and(|v| v == c.spec))
+        {
+            if let Some(def) = &d.definition { def.check(&spec)?; }
+            Some(Draft { joint: true, revision: 0, definition: d.definition.clone() })
+        } else { interface };
+        if !adopted {
+            // 先核对存储再替换内存，重开只按已归档的制作原号恢复，绝不自动采用。
+            let confirmed = self.pair_item(project).and_then(|item|
+                item.pair.latest_play.or_else(|| item.pair.template.as_ref().map(|t| t.intent.origin)));
+            book.stage_author_preview(confirmed, None, AuthorPreview {
+                source: source.clone(), origin: proposal, proposal,
+                spec: spec.clone(), ui: interface.clone(),
+            })?;
+        }
         let lang = self.map_copy.locale();
         let titles = spec
             .levels()
@@ -591,6 +640,24 @@ impl Editor {
         Ok(msg)
     }
     // 工程修订和本机采用簿分别计数。只显示已读出的当前工程、分支版本。
+    pub(super) fn delivery_origins(&mut self, id: Uuid) -> [Option<Uuid>;2] {
+        let Some(branch) = self.view.branch_id.as_ref() else {return [None,None]};
+        let preview = self.delivery_candidate(id).and_then(|_| self.phone.playroom.candidate.as_ref()).map(|p|p.proposal);
+        let edition = self.phone.playroom.cache.as_ref().filter(|(p,b,_)|*p == id && b == branch)
+            .and_then(|(_,_,v)| v.as_ref()).map(|e|e.proposal);
+        if self.phone.playroom.delivery_links.as_ref().is_none_or(|(p,b,_)|*p!=id || b!=branch) {
+            let links = self.play_book(id).and_then(|b| b.preview_links()).unwrap_or_default();
+            self.phone.playroom.delivery_links = Some((id,branch.clone(),links));
+        }
+        let links = &self.phone.playroom.delivery_links.as_ref().unwrap().2;
+        [preview,edition].map(|entry|entry.map(|req|links.iter().find(|r|r.0==req).map_or(req,|r|r.1)))
+    }
+    pub(super) fn delivery_candidate(&self, id: Uuid) -> Option<&str> {
+        self.phone.playroom.candidate.as_ref()
+            .filter(|p| p.project == id && self.view.branch_id.as_ref() == Some(&p.branch)
+                && self.view.range_context.as_ref().is_some_and(|v| v.0 == p.source))
+            .map(|p| p.spec.title.as_str())
+    }
     pub(super) fn play_versions(&self) -> Option<String> {
         let (id, branch, edition) = self.phone.playroom.cache.as_ref()?;
         if self.view.branch_id.as_ref() != Some(branch)
@@ -607,6 +674,9 @@ impl Editor {
     pub(super) fn play_card(&mut self, ui: &mut Ui, id: Uuid) {
         #[cfg(gg_android_fps)]
         self.fps_flow_card(ui);
+        self.play_card_filtered(ui, id, 0);
+    }
+    pub(super) fn play_card_filtered(&mut self, ui: &mut Ui, id: Uuid, filter: usize) {
         let Some(branch) = self.view.branch_id.as_ref() else {
             return;
         };
@@ -619,12 +689,15 @@ impl Editor {
         {
             match self.play_book(id) {
                 Ok(book) => {
+                    self.phone.playroom.book_failed = false;
+                    self.phone.playroom.checked_preview = None;
                     self.phone.playroom.cache = Some((id, branch.clone(), book.current().cloned()));
                     if book.current().is_some() {
                         ui.ctx().request_repaint()
                     }
                 }
                 Err(e) => {
+                    self.phone.playroom.book_failed = true;
                     self.phone.playroom.error = Some(e);
                     self.phone.playroom.cache = Some((id, branch.clone(), None))
                 }
@@ -634,23 +707,48 @@ impl Editor {
         let idle =
             !self.busy && self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none();
         let mut open = None;
-        // 等 Core 和对话库都确认同一工程，再恢复初始候选；不得覆盖手调、已采用或后续模型结果。
-        if idle && self.phone.playroom.candidate.is_none()
-            && self.phone.playroom.cache.as_ref().is_some_and(|v| v.2.is_none())
-            && self.view.head == "0"
-            && let Some(item) = self.pair_item(id).filter(|v| !v.shell && v.recent.is_empty() && v.pair.pending.is_none())
-            && let Some(template) = &item.pair.template
+        if idle && !self.phone.playroom.book_failed && self.phone.playroom.candidate.is_none()
+            && let Some(item) = self.pair_item(id).filter(|v|
+                v.project == id && !v.shell && v.pair.pending.is_none() && v.pair.intent.is_none())
             && let Some((source, _)) = &self.view.range_context
-            && let Some(candidate) = Candidate::from_template(template, id, branch, source, self.view.root_identity)
         {
-            self.phone.playroom.candidate = Some(candidate);
+            let edition = self.phone.playroom.cache.as_ref().and_then(|v|v.2.as_ref());
+            let base = edition.map_or(0,|e|e.version);
+            let formal = edition.map(|e|e.proposal);
+            let frozen = Candidate::recover_local(item, id, branch, source, self.view.root_identity, &self.view.head, edition.is_some());
+            // 模型草稿以对话原号定位，手改正式版则用该版采用号定位；二者均受同一快照与 UI 修订约束。
+            if let Some(origin) = item.pair.latest_play.or(formal).or_else(|| frozen.as_ref().map(|t| t.proposal))
+                && !self.phone.playroom.checked_preview.as_ref().is_some_and(|(p, s, o)|
+                    *p == id && s == source && *o == origin)
+            {
+                let recovered = self.play_book(id).and_then(|book| {
+                    if book.current().map(|e| e.proposal) != formal { return Err(STALE); }
+                    let mut preview = book.author_preview(origin, source)?;
+                    if preview.is_none() && let Some(other) = formal.filter(|o| *o != origin) {
+                        preview = book.author_preview(other, source)?;
+                    }
+                    preview.map(|saved| {
+                        let comparison = book.current().map(|e|delta::Resolved::new(&e.spec,&saved.spec)).transpose()?;
+                        Ok(Candidate {
+                            project: id, branch: branch.clone(), source: saved.source, base,
+                            proposal: saved.proposal, spec: saved.spec, ui: saved.ui, comparison,
+                        })
+                    }).transpose()
+                });
+                self.phone.playroom.checked_preview = Some((id, source.clone(), origin));
+                match recovered {
+                    Ok(saved) => self.phone.playroom.candidate = saved.or(frozen),
+                    Err(e) => self.phone.playroom.error = Some(e),
+                }
+            }
         }
         let candidate = self
             .phone
             .playroom
             .candidate
             .as_ref()
-            .filter(|p| p.project == id && p.branch == *branch);
+            .filter(|p| filter != 2 && p.project == id && p.branch == *branch
+                && self.view.range_context.as_ref().is_some_and(|v| v.0 == p.source));
         if let Some(c) = candidate {
             if let Some(t) = &c.ui {
                 let description = t.definition.as_ref().map_or_else(
@@ -684,7 +782,7 @@ impl Editor {
                 open = Some(Some(c.clone()))
             }
         }
-        if let Some((_, _, Some(e))) = &self.phone.playroom.cache {
+        if filter != 1 && let Some((_, _, Some(e))) = &self.phone.playroom.cache {
             if timeline::button_row(
                 ui,
                 "play-saved",
@@ -697,6 +795,8 @@ impl Editor {
         }
         // 直接从对话打开相同的试玩会话与工作流。候选和已采用版本并存时明确标出目标。
         let flow_target = candidate.map(|c| c.spec.title.as_str()).or_else(|| {
+            // 待处理栏没有候选时，不能把正式版入口伪装成候选。
+            if filter == 1 { return None; }
             self.phone
                 .playroom
                 .cache
@@ -1268,6 +1368,20 @@ mod tests {
             assert_eq!(check_chapter_edit(&adjust, &changed), Err(STALE));
         }
     }
+    #[test]
+    fn single_level_edits_do_not_reset_hand_tuned_jump() {
+        let mut prior = blueprint::parse(
+            r#"{"title":"风阶","genre":5,"view":"Side","difficulty":1,"length":2,"seed":7}"#,
+        ).unwrap();
+        prior.parameters.jump_speed = Some(194);
+        let text = bind_prompt("调整玩法：只修改第 1 关难度为3", Some(&prior), 0, "2D");
+        let mut next = prior.clone();
+        next.difficulty = 3;
+        assert!(check_chapter_edit(&text,&next).is_ok());
+        next.parameters.jump_speed = None;
+        assert_eq!(check_chapter_edit(&text,&next),Err(STALE));
+    }
+
     #[test]
     fn chapter_edits_keep_the_confirmed_order_and_other_settings() {
         let mut prior = blueprint::parse(

@@ -30,6 +30,10 @@ fn flow(c: CopyBook, k: usize) -> &'static str {
     flow_copy::FLOW[k][c.locale()]
 }
 
+#[path = "phone_delivery_copy.rs"]
+mod delivery_copy;
+#[path = "phone_deliveries.rs"]
+mod deliveries;
 #[path = "phone_dialogue_copy.rs"]
 mod copy;
 #[path = "phone_sheet_copy.rs"]
@@ -84,6 +88,12 @@ pub(super) struct Phone {
     pub(super) composing: bool,
     pub(super) opening: bool,
     sheet: Sheet,
+    delivery_filter: usize,
+    delivery_read_failed: bool,
+    // 跨页定位与主对话滚动独立，防止翻页时消费另一页的定位。
+    history_target: Option<(crate::project_dialogue::history::Query, Uuid)>,
+    // 以项目和原始请求号定位，列表变动不按行号滚到另一条消息。
+    return_to_turn: Option<(Uuid, Uuid)>,
     mode: AuthoringMode,
     first: String,
     creating: bool,
@@ -114,6 +124,8 @@ pub(super) struct Phone {
 impl Phone {
     // 系统返回、下拉收起与暂不发送共用一个恢复路径，不能吞掉建项首句。
     fn dismiss_sheet(&mut self) {
+        self.delivery_filter = 0;
+        self.history_target = None;
         if self.sheet == Sheet::Confirm
             && let Some(msg) = self.pending_text.take()
         {
@@ -161,6 +173,9 @@ impl Phone {
             || a.branch_id != b.branch_id
         {
             self.playroom = Default::default();
+            self.history_target = None;
+            self.return_to_turn = None;
+            self.delivery_filter = 0;
             if a.project_id != b.project_id {
                 self.latest = None;
                 self.record_pending = false;

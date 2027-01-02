@@ -345,6 +345,16 @@ fn stamp(edition: &Edition, rows: &[Revision]) -> (Uuid, u64, String) {
     )
 }
 
+// 调用方已持有玩法锁，不能再调用 read_ui 重入；同时核对独立界面修订，防止旧面板晚写。
+pub(super) fn preview_stamp(book: &Book) -> Result<Option<(Uuid, u64, String)>> {
+    let Some(edition) = book.current() else { return Ok(None) };
+    let current = stamp(edition, &current_rows(book, edition)?);
+    if book.observed_ui.lock().map_err(|_| BAD)?.as_ref() != Some(&current) {
+        return Err(MOVED);
+    }
+    Ok(Some(current))
+}
+
 pub(super) fn observe_open(book: &Book) -> Result<()> {
     if let Some(edition) = book.current() {
         let rows = current_rows(book, edition)?;

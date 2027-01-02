@@ -4,6 +4,28 @@ use super::*;
 use crate::project_dialogue::Item;
 use std::path::PathBuf;
 
+// 首句只能来自同一项目的本机条目；绑定模板且尚无后续答复时才作为列表回退。
+fn list_summary(project: Uuid, item: &Item) -> Option<(String, bool)> {
+    if item.project != project {
+        return None;
+    }
+    if let Some(prompt) = item.pair.last.as_ref()
+        .and_then(|v| v["questions"][0]["prompt"].as_str())
+    {
+        return Some((prompt.to_owned(), false));
+    }
+    if let Some(record) = item.recent.last() {
+        return Some((record.answer.lines().next().unwrap_or_default().chars().take(150).collect(), false));
+    }
+    let bound_template = !item.shell && item.pair.template.as_ref().is_some_and(|t| {
+        t.project == project && t.branch.is_some_and(|branch| !branch.is_nil())
+    });
+    if (item.shell || bound_template) && !item.first.is_empty() {
+        return Some((item.first.clone(), true));
+    }
+    None
+}
+
 impl Phone {
     pub(in crate::window) fn start_storage(&mut self, ctx: egui::Context, projects: PathBuf) {
         self.storage = Some(Client::start(ctx, projects));
@@ -29,32 +51,22 @@ impl Phone {
             return;
         };
         self.drafts.clear();
-        for item in client.index.items.values() {
-            let key = item.project.to_string();
+        for (&project, item) in &client.index.items {
+            // 存储索引键与条目身份不一致时拒绝投影，避免正文串入其他工程。
+            if project != item.project {
+                continue;
+            }
+            let key = project.to_string();
             if !item.draft.is_empty() {
                 self.drafts.insert(key.clone(), item.draft.clone());
             }
-            if let Some(prompt) = item
-                .pair
-                .last
-                .as_ref()
-                .and_then(|v| v["questions"][0]["prompt"].as_str())
-            {
-                self.summaries.insert(key, prompt.to_string());
-            } else if item.shell && item.recent.is_empty() {
-                self.summaries.insert(key, item.first.clone());
-            } else if let Some(r) = item.recent.last() {
-                // 冷启动时也显示已核对的公开答复摘要，不能从当前工程猜测用户之前说过什么。
-                self.summaries.insert(
-                    key,
-                    r.answer
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(150)
-                        .collect(),
-                );
+            if let Some((summary, initial)) = list_summary(project, item) {
+                if initial {
+                    // 内存中可能已有尚未落盘的后续答复，首句不能覆盖它。
+                    self.summaries.entry(key).or_insert(summary);
+                } else {
+                    self.summaries.insert(key, summary);
+                }
             }
         }
     }
@@ -352,6 +364,14 @@ impl Editor {
             .show(ui, |ui| {
                 let r = ui.max_rect();
                 let (x, y, w) = (r.left(), r.top(), r.width());
+                let wide_sheet = w >= 640. && self.phone.sheet != Sheet::None;
+                // 横屏右半屏属于任务面板，主对话控件和输入必须完整留在左侧。
+                let w = if wide_sheet { w * 0.5 } else { w };
+                // 竖屏的全页取代对话正文，不能让滚动间隙露出旧消息或让输入框继续接收点击。
+                if !wide_sheet && matches!(self.phone.sheet, Sheet::Detail | Sheet::Deliverables | Sheet::History) {
+                    self.phone_sheet(ui);
+                    return;
+                }
                 fill(ui, rect(x, y, w, 68.), 0, WHITE);
                 if back(ui, rect(x + 2., y + 10., 44., 48.), c) {
                     self.phone.back();
@@ -385,7 +405,7 @@ impl Editor {
                         GREEN
                     },
                 );
-                let menu = rect(r.right() - 53., y + 9., 48., 48.);
+                let menu = rect(x + w - 53., y + 9., 48., 48.);
                 for dx in [-7., 0., 7.] {
                     ui.painter()
                         .circle_filled(menu.center() + vec2(dx, 0.), 2., INK);
@@ -393,7 +413,7 @@ impl Editor {
                 if hit(ui, menu, "menu", c.t("mMore"), true) {
                     self.phone.sheet = Sheet::Menu;
                 }
-                let more = rect(r.right() - 157., y + 9., 104., 48.);
+                let more = rect(x + w - 157., y + 9., 104., 48.);
                 layers(ui, pos2(more.left() + 20., more.center().y - 2.), 10., LINK);
                 text(
                     ui,
@@ -404,6 +424,9 @@ impl Editor {
                     LINK,
                 );
                 if hit(ui, more, "artifacts", t(c, 19), true) {
+                    self.phone.playroom.reset_delivery_links();
+                    self.phone.delivery_read_failed = false;
+                    self.phone.delivery_filter = 0;
                     self.phone.sheet = Sheet::Deliverables;
                 }
                 rule(ui, rect(x, y + 68., w, 0.));
@@ -428,7 +451,11 @@ impl Editor {
                         if history.is_empty() {
                             bubble(u, &body);
                         }
+                        let target = self.phone.return_to_turn.take();
                         for row in &history {
+                            if target == Some((id, row.request)) {
+                                u.scroll_to_cursor(Some(egui::Align::Min));
+                            }
                             Self::dialogue_row(u, c, row, current);
                         }
                         self.pair_cards(u, id);
@@ -515,5 +542,73 @@ impl Editor {
         if let Some(action) = intent {
             self.phone.queue(id, action);
         }
+    }
+}
+
+#[cfg(test)]
+mod list_summary_tests {
+    use super::*;
+    use crate::project_dialogue::{Record, pair::{Intent, State, Template}};
+
+    fn item(project: Uuid) -> Item {
+        let template = Template {
+            project,
+            branch: Some(Uuid::from_u128(2)),
+            intent: Intent {
+                origin: Uuid::from_u128(3), request: Uuid::from_u128(4),
+                settings: Uuid::from_u128(5), scene: Uuid::from_u128(6), mode: "2d".into(),
+            },
+            spec: crate::gameplay::blueprint::Spec {
+                title: "测试".into(), genre: 5, view: crate::gameplay::View::Side,
+                difficulty: 1, length: 2, seed: 0, parameters: Default::default(), chapters: vec![],
+            },
+            ui: Default::default(),
+        };
+        Item {
+            project, conversation: Uuid::from_u128(7), name: "测试".into(), shell: false,
+            version: 1, modified: 0, draft: String::new(), first: "创作一座山谷".into(),
+            queue: vec![], recent: vec![],
+            pair: State { template: Some(Box::new(template)), ..Default::default() },
+        }
+    }
+
+    #[test]
+    fn bound_template_uses_first_only_when_no_newer_answer_or_question() {
+        let id = Uuid::from_u128(1);
+        let mut row = item(id);
+        assert_eq!(list_summary(id, &row), Some(("创作一座山谷".into(), true)));
+        row.recent.push(Record {
+            request: Uuid::from_u128(8), session: row.conversation, hash: String::new(),
+            user: "继续".into(), answer: "后续答复\n其他内容".into(),
+            delivery: None, context: vec![], decision: false,
+        });
+        assert_eq!(list_summary(id, &row), Some(("后续答复".into(), false)));
+        row.pair.last = Some(serde_json::json!({"questions":[{"prompt":"新的问题"}]}));
+        assert_eq!(list_summary(id, &row), Some(("新的问题".into(), false)));
+    }
+
+    #[test]
+    fn fallback_is_scoped_and_does_not_override_live_answer() {
+        let id = Uuid::from_u128(1);
+        let mut row = item(id);
+        assert_eq!(list_summary(Uuid::from_u128(9), &row), None);
+        row.pair.template.as_mut().unwrap().project = Uuid::from_u128(9);
+        assert_eq!(list_summary(id, &row), None);
+        row.pair.template.as_mut().unwrap().project = id;
+        row.pair.template.as_mut().unwrap().branch = None;
+        assert_eq!(list_summary(id, &row), None);
+        row.pair.template.as_mut().unwrap().branch = Some(Uuid::nil());
+        assert_eq!(list_summary(id, &row), None);
+        row.pair.template.as_mut().unwrap().branch = Some(Uuid::from_u128(2));
+        let mut cache = std::collections::HashMap::new();
+        cache.insert(id.to_string(), "已显示的后续答复".to_owned());
+        let (first, initial) = list_summary(id, &row).unwrap();
+        assert!(initial);
+        cache.entry(id.to_string()).or_insert(first);
+        assert_eq!(cache[&id.to_string()], "已显示的后续答复");
+        row.pair.template = None;
+        assert_eq!(list_summary(id, &row), None);
+        row.shell = true;
+        assert_eq!(list_summary(id, &row), Some(("创作一座山谷".into(), true)));
     }
 }

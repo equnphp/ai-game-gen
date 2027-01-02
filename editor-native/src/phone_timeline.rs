@@ -1,5 +1,7 @@
 //! 手机编辑器时间线。任务进行中、原号待查、已经采用和候选待审来自不同回执。
 use super::*;
+#[path = "phone_delivery_panel.rs"]
+mod delivery_panel;
 use crate::chat_panel::{ChatMessage, Speaker, Stage};
 use crate::design::Tone;
 pub(super) fn paragraph(ui: &mut Ui, s: &str, sz: f32, c: Color32) {
@@ -210,6 +212,11 @@ impl Editor {
                 let y = r.top();
                 let w = r.width();
                 let wide = w >= 640.;
+                // 竖屏的全页取代对话正文，不能让滚动间隙露出旧消息或让输入框继续接收点击。
+                if w < 640. && matches!(self.phone.sheet, Sheet::Detail | Sheet::Deliverables | Sheet::History) {
+                    self.phone_sheet(ui);
+                    return;
+                }
                 fill(ui, rect(x, y, w, 68.), 0, WHITE);
                 if back(ui, rect(x + 2., y + 10., 44., 48.), c)
                     && !self.busy
@@ -266,6 +273,9 @@ impl Editor {
                     LINK,
                 );
                 if hit(ui, d, "artifacts", t(c, 19), true) {
+                    self.phone.playroom.reset_delivery_links();
+                    self.phone.delivery_read_failed = false;
+                    self.phone.delivery_filter = 0;
                     self.phone.sheet = Sheet::Deliverables
                 }
                 let more = rect(r.right() - 53., y + 9., 48., 48.);
@@ -293,6 +303,7 @@ impl Editor {
                 );
                 let unknown = self.opencode_unconfirmed.is_some();
                 let history = rect(x, y + 69., mid - x, (form.top() - y - 76.).max(1.));
+                let target = self.phone.return_to_turn.take();
                 let mut scroll = block(ui, history, "timeline");
                 let mut review = false;
                 egui::ScrollArea::vertical()
@@ -310,6 +321,9 @@ impl Editor {
                                 if let Some(item) = item {
                                     if let Some(template) = &item.pair.template {
                                         // 保留原始首句，不把本地模板选择当作模型答复。
+                                        if target == Some((item.project, template.intent.origin)) {
+                                            ui.scroll_to_cursor(Some(egui::Align::Min));
+                                        }
                                         bubble(ui, &item.first);
                                         paragraph(ui, &format!("{} · {} · {}", template::local_label(c.locale()),
                                             template.intent.mode.to_ascii_uppercase(), crate::gameplay::genre::label(template.spec.genre, c.locale())), 14., MUTED);
@@ -320,6 +334,9 @@ impl Editor {
                                             .latest
                                             .as_ref()
                                             .is_some_and(|v| v.1 == row.request);
+                                        if target == Some((item.project, row.request)) {
+                                            ui.scroll_to_cursor(Some(egui::Align::Min));
+                                        }
                                         Self::dialogue_row(ui, c, row, item.pair.last_id);
                                     }
                                 }
@@ -696,6 +713,14 @@ impl Editor {
                 if hit(u, dismiss, "less", t(c, 38), true) {
                     u.close();
                 }
+                // 只有实际提供试玩入口的候选才有固定页脚。普通建项选项随正文滚动。
+                let pinned_plan = sheet == Sheet::Plan && self.phone.pair.review.is_none()
+                    && self.range_candidate.as_ref().is_some_and(|p|p.current(&self.view));
+                let pinned_answer = sheet == Sheet::Answer && space.height() < 520.;
+                let footer = if pinned_plan || pinned_answer || matches!(sheet,Sheet::Conflict|Sheet::Confirm) {62.} else {0.};
+                // 追问底板没有下内边距。按实际占位留出回答输入行，不让固定按钮横跨文字。
+                let margins = if sheet == Sheet::Answer { 21. } else { 40. };
+                let body_height = (space.height() - head.height() - margins - footer - 2.).max(48.);
                 egui::ScrollArea::vertical()
                     .id_salt((
                         "sheet-body",
@@ -711,16 +736,20 @@ impl Editor {
                             None
                         },
                     ))
-                    .max_height(
-                        (space.height() - if sheet == Sheet::Confirm { 168. } else { 115. })
-                            .max(62.),
-                    )
+                    .max_height(body_height)
+                    .stick_to_bottom(pinned_answer && self.phone.pair.answers.iter().any(|a|!a.is_empty()))
                     .show(u, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = if consent { 0. } else { 10. };
-                        self.sheet_content(ui, sheet, has_project)
+                        ui.spacing_mut().item_spacing.y = if consent { 0. } else if pinned_answer { 3. } else { 10. };
+                        self.sheet_content(ui, sheet, has_project);
+                        if sheet == Sheet::Plan && !pinned_plan {
+                            self.plan_actions(ui);
+                        }
                     });
-                if sheet == Sheet::Plan {
+                if pinned_answer {
+                    self.answer_actions(u);
+                }
+                if pinned_plan {
                     self.plan_actions(u);
                 }
                 if sheet == Sheet::Conflict {
@@ -769,42 +798,50 @@ impl Editor {
                 ui.set_max_size(panel.size());
                 ui.vertical(|ui| {
                     // 先铺整块不透明底色（横屏仅右半栏），再画标题栏和滚动正文，避免下层对话与按钮透出叠字。
-                    fill(ui, panel, 0, BG);
-                    fill(
-                        ui,
-                        rect(panel.left(), panel.top(), panel.width(), 64.),
-                        0,
-                        WHITE,
-                    );
-                    if back(ui, rect(panel.left() + 2., panel.top() + 10., 44., 48.), c) {
-                        self.phone.dismiss_sheet();
+                    let delivery = sheet == Sheet::Deliverables;
+                    let height = if delivery { 130. } else { 64. };
+                    let margin = if delivery { 12. } else { 16. };
+                    if delivery {
+                        self.delivery_header(ui, panel);
+                    } else {
+                        // 不透明侧栏在横屏也要覆盖背后的工作区，包括卡片间留白。
+                    ui.painter().with_clip_rect(panel).rect_filled(panel.expand(1.), 0, BG);
+                        fill(
+                            ui,
+                            rect(panel.left(), panel.top(), panel.width(), 64.),
+                            0,
+                            WHITE,
+                        );
+                        if back(ui, rect(panel.left() + 2., panel.top() + 10., 44., 48.), c) {
+                            self.phone.dismiss_sheet();
+                        }
+                        text(
+                            ui,
+                            rect(
+                                panel.left() + 48.,
+                                panel.top() + 10.,
+                                panel.width() - 64.,
+                                40.,
+                            ),
+                            title,
+                            18.,
+                            true,
+                            INK,
+                        );
+                        rule(ui, rect(panel.left(), panel.top() + 64., panel.width(), 0.));
                     }
-                    text(
-                        ui,
-                        rect(
-                            panel.left() + 48.,
-                            panel.top() + 10.,
-                            panel.width() - 64.,
-                            40.,
-                        ),
-                        title,
-                        18.,
-                        true,
-                        INK,
-                    );
-                    rule(ui, rect(panel.left(), panel.top() + 64., panel.width(), 0.));
                     let body = rect(
                         panel.left(),
-                        panel.top() + 64.,
+                        panel.top() + height,
                         panel.width(),
-                        panel.height() - 64.,
+                        panel.height() - height,
                     );
-                    let mut scroll = block(ui, body.shrink2(vec2(16., 0.)), "full-sheet-body");
+                    let mut scroll = block(ui, body.shrink2(vec2(margin, 0.)), "full-sheet-body");
                     egui::ScrollArea::vertical()
-                        .id_salt(("full-sheet-body", sheet as u8))
+                        .id_salt(("full-sheet-body", sheet as u8, self.phone.delivery_filter, self.active_pair_id()))
                         .show(&mut scroll, |ui| {
                             // 保留与下层对话相同的左右留白，避免正文紧贴屏幕边缘。
-                            ui.set_width((body.width() - 32.).max(1.));
+                            ui.set_width((body.width() - margin * 2.).max(1.));
                             ui.set_min_height(body.height() - 16.);
                             ui.add_space(16.);
                             self.sheet_content(ui, sheet, self.view.project_id.is_some());
@@ -877,10 +914,31 @@ impl Editor {
                     .get(&id)
                     .is_some_and(|item| p.key.matches(item))
         });
-        let Some(page) = page.filter(|_| !client.page_error) else {
+        let target = self.phone.history_target.take();
+        if client.page_error || page.is_none() {
             paragraph(ui, flow(c, 22), 14., AMBER);
+            // 保持缺段定位，重试只回读本机原文，不能重新执行制作。
+            self.phone.history_target = target;
+            let retry = target.map(|t|t.0).or_else(|| client.index.items.get(&id).map(crate::project_dialogue::history::Query::latest));
+            if let Some(key) = retry && button_row(ui, "retry-page", t(c,39), false, client.idle()) {
+                client.read_page(key);
+                return;
+            }
+        }
+        // 翻页出错仍展示已核实的同项目内容，绝不拼接别的会话。
+        let Some(page) = page else {
+            if let Some(item) = client.index.items.get(&id).filter(|v|v.project == id) {
+                for row in &item.recent {
+                    bubble(ui, &row.user);
+                    assistant(ui, c, &row.answer, false);
+                }
+            }
             return;
         };
+        let jump = target.filter(|(key,_)| *key == page.key && !client.page_error);
+        if let Some((_, req)) = jump && !page.records.iter().any(|r| r.request == req) {
+            paragraph(ui,flow(c,22),14.,AMBER);
+        }
         let mut query = None;
         paragraph(ui, flow(c, 12), 13., MUTED);
         if let Some(key) = page.adjacent(true)
@@ -890,6 +948,9 @@ impl Editor {
         }
         // 只回显当时保存的正文，不恢复按钮、外发授权或旧的可写候选。
         for row in &page.records {
+            if jump.is_some_and(|(_,req)|req==row.request) {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+            }
             bubble(ui, &row.user);
             assistant(ui, c, &row.answer, false);
             ui.separator();
@@ -1032,7 +1093,8 @@ impl Editor {
                 }
             }
             Sheet::Privacy | Sheet::Confirm => self.consent_body(ui, sheet == Sheet::Confirm),
-            Sheet::Deliverables | Sheet::Detail => {
+            Sheet::Deliverables => self.delivery_list(ui),
+            Sheet::Detail => {
                 let mut picked = None;
                 let mut plans = 0;
                 if let Some(item) = self.active_pair_id().and_then(|id| self.pair_item(id)) {
@@ -1147,26 +1209,8 @@ impl Editor {
                         self.phone_review(ui);
                         ui.close();
                     }
-                } else if sheet == Sheet::Deliverables
-                    && (self.phone.playroom.has_candidate() || self.play_versions().is_some())
-                    && let Some(id) = self.active_pair_id()
-                {
-                    // 主对话和交付物展示同一份真实试玩，不由“有无方案文本”推断是否可以玩。
-                    ui.add_space(12.);
-                    ui.push_id("delivery-play", |u| self.play_card(u, id));
                 } else if plans == 0 {
                     paragraph(ui, t(c, 36), 14., MUTED);
-                }
-                if sheet != Sheet::Detail {
-                    if self
-                        .active_pair_id()
-                        .and_then(|id| self.pair_item(id))
-                        .is_some_and(|i| !i.recent.is_empty())
-                        && button_row(ui, "context", pc(c, 40), false, true)
-                    {
-                        self.phone.sheet = Sheet::Detail;
-                    }
-                    self.history_link(ui);
                 }
                 if button_row(ui, "history", c.t("hTitle"), false, !self.busy) {
                     self.open_versions();

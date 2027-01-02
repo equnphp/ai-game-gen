@@ -214,6 +214,8 @@ fn render_dialogue() {
                 decision: matches!(number, 7 | 9 | 16 | 18 | 20 | 22),
             };
             let mut pair = pair::State::default();
+            // 与持久层相同，最近页的每条对话都必须有真实轮序。
+            pair.completed_turns = 1;
             pair.last = Some(q.clone());
             pair.last_id = Some(request);
             pair.answers = vec!["先举枪警告，继续开火才追击。".into()];
@@ -243,6 +245,11 @@ fn render_dialogue() {
                 pair,
             }));
             app.phone.select_local(project);
+            if number == 16 {
+                let rows = deliveries::plans(app.pair_item(project).unwrap());
+                assert_eq!(rows.len(),1);
+                assert!(rows[0].current && rows[0].round == 1 && rows[0].request == request);
+            }
             app.phone.composing = (2..=18).contains(&number);
             app.phone.sheet = match number {
                 4 | 13 | 19 => Sheet::Answer,
@@ -392,6 +399,19 @@ fn render_dialogue() {
             }
             // 先保存全部状态再汇总断言，单个页面缺件时仍能完成其余截图和定位。
             let count = |rgba8: [u8; 4]| rgba.chunks_exact(4).filter(|s| *s == rgba8).count();
+            if number == 19 {
+                // 横屏回答按钮应完整显示在右栏底部，题目和自由输入在独立滚动区。
+                let visible_rows = rgba.chunks_exact(width as usize * 4).rev().take(145)
+                    .filter(|row|row[width as usize * 2..].chunks_exact(4).filter(|p| *p == BLUE.to_array()).count() > 155)
+                    .count();
+                assert!(visible_rows >= 68, "横屏回答按钮被遮挡 {visible_rows}");
+            }
+            if number == 16 {
+                // 当前夹具恰有一个待审方案。末屏应为留白，不能露出对话底部的输入条。
+                assert!(count([234,241,255,255])>5000 && count(BLUE.to_array())>200);
+                let footer = rgba.chunks_exact(4).skip((height as usize - 120) * width as usize);
+                assert!(footer.take(80 * width as usize).all(|p|p==BG.to_array()),"P16 背景透出下层对话");
+            }
             if count(WHITE.to_array()) <= 5000 || count(INK.to_array()) <= 10 {
                 failures.push(format!("page {number}"));
             }

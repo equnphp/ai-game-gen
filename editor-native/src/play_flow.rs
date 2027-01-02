@@ -516,11 +516,21 @@ impl Panel {
         let session = spec.game(project, proposal)?.start(Uuid::new_v4())?;
         self.pause();
         let mut draft = self.interface.draft.clone();
-        draft.joint = true;
-        draft.revision = 0;
+        if self.book.current().is_none_or(|edition| edition.spec != spec) {
+            draft.joint = true;
+            draft.revision = 0;
+        }
         if let Some(p) = &draft.definition {
             p.check(&spec)?;
         }
+        // 点击重新试玩后才保存已验证的作者候选，未点击预览的编辑和游戏输入不会写进正式存档。
+        // 从正式版手改也保存独立草稿，原版和玩家进度保持不变。
+        let previous = self.preview.as_ref().map(|p| p.proposal);
+        let origin = previous.or_else(||self.book.current().map(|e|e.proposal)).ok_or(STALE)?;
+        self.book.save_author_preview(previous, AuthorPreview {
+            source: source.clone(), origin, proposal,
+            spec: spec.clone(), ui: Some(draft.clone()),
+        })?;
         self.interface = hud::State::default();
         self.interface.draft = draft.clone();
         self.preview = Some(Candidate {
@@ -949,6 +959,12 @@ mod tests {
                 .is_err()
         );
         panel.restart_flow(graph.spec(), scope.clone()).unwrap();
+        let reopened = open();
+        let prior = reopened.current().unwrap();
+        let kept = reopened.author_preview(prior.proposal, source).unwrap().unwrap();
+        assert_eq!(kept.spec,graph.spec());
+        assert_eq!(prior.spec,orig);
+        assert_eq!(prior.version,1);
         assert!(panel.preview.is_some());
         assert_eq!(panel.session.cursor().sequence, 0);
         panel.save().unwrap();
