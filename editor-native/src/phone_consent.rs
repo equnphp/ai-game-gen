@@ -153,7 +153,10 @@ impl Editor {
                         s(14)
                     },
                 ),
-                (s(4), if embedded { "Coding Plan" } else { s(14) }),
+                // 计费入口继续打开当前供应商的安全输入框，不触发模型请求。
+                (s(4), if embedded {
+                    ["Pay per use", "按量计费", "按量計費", "従量課金", "사용량별 과금", "Por uso", "À l’usage"][c.locale()]
+                } else { s(14) }),
             ];
         for (i, (k, v)) in pairs.into_iter().enumerate() {
             let top = r.top() + if i == 4 { 194. } else { 2. + 45. * i as f32 };
@@ -211,6 +214,9 @@ impl Editor {
             rect(r.left() + 16., r.top() + 188., r.width() - 32., 0.),
         );
         ui.add_space(12.);
+        if embedded {
+            paragraph(ui, "DeepSeek V4.1 Flash · 261214", 14., INK);
+        }
         let warning = match route {
             Route::Embedded => s(9),
             Route::Invalid if producing => pc(c, 29),

@@ -9,7 +9,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 /** musl 无法使用 Android 系统 DNS。只把本次 OpenCode 到固定模型域名的 TLS 字节流
  * 接到 Android 解析的同名地址；TLS 验证、请求、凭据和用量全部仍由官方进程处理。 */
 final class MobileCodeNetwork implements AutoCloseable {
-    private static final String HOST="open.bigmodel.cn";
+    private static final String HOST=MobileCode.HOST;
     private final String password=UUID.randomUUID().toString();
     private final ServerSocket local;
     private final Set<Socket> sockets=Collections.synchronizedSet(new HashSet<>());

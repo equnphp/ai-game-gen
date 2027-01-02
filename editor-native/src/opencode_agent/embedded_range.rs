@@ -175,7 +175,7 @@ impl AndroidAgentHost {
             "profileRevision":1,"modelProfileId":turns::stable_id("android-cli",PROFILE,&schema),
             "modelProfileHash":digest(PROFILE.as_bytes()),
             "endpoint":{"endpointProfileId":turns::stable_id("provider",PROFILE,"1"),
-                "endpointRevision":"1","endpointHash":digest(b"android/opencode-cli/1.17.13/zhipuai-coding-plan"),
+                "endpointRevision":"1","endpointHash":digest(crate::project_dialogue::pair::ENDPOINT.as_bytes()),
                 "providerId":provider,"modelId":model,
                 "protocol":"chat_completions","egress":"external","credentialVersion":null},
             "context":{"snapshotHash":snapshot,"contextHash":digest(format!("{branch}/{revision}/{snapshot}").as_bytes()),

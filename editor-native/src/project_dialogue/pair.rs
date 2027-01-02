@@ -14,10 +14,10 @@ use uuid::Uuid;
 const PROTO: &str = "gg-project-dialogue-pair/1";
 const TASK: &str = include_str!("task.txt");
 // 本机授权和制作计划共享模型身份。历史回执继续按原请求号回读，不复用旧授权。
-pub(crate) const MODEL: &str = "zhipuai-coding-plan/glm-5.4";
+pub(crate) const MODEL: &str = "gamegen-ark/deepseek-v4-1-flash-261214";
+pub(crate) const ENDPOINT: &str = "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
 pub(crate) fn model_label() -> String {
-    let id = MODEL.split_once('/').unwrap().1;
-    format!("OpenCode · {} · 512 tokens", id.to_ascii_uppercase())
+    format!("OpenCode · {} · 512 tokens", MODEL.split_once('/').unwrap().1)
 }
 const BAD: &str = "DIALOGUE_RECEIPT";
 const EXPIRED: &str = "DIALOGUE_EXPIRED";
@@ -166,8 +166,13 @@ pub(crate) fn hash(v: &Value) -> String {
     }
     digest(out.as_bytes())
 }
+// 发起与复核共用范围定义，授权只对应本次外发和指定的方舟端点。
+fn scope_hash(wire: &Value) -> String {
+    hash(&json!({"purpose":"authoring","model":MODEL,"endpoint":ENDPOINT,"outbound":wire,
+        "channel":"androidOpenCode","excludes":["assets","attachments","screenshots","structure"]}))
+}
 fn limit() -> Value {
-    json!({"maxCalls":1,"maxInputTokens":32768,"maxOutputTokens":512,"timeoutMs":95000,"billingMode":"coding_plan","maxExtraChargeMinor":0,"currency":null})
+    json!({"maxCalls":1,"maxInputTokens":32768,"maxOutputTokens":512,"timeoutMs":95000,"billingMode":"pay_per_use","maxExtraChargeMinor":null,"currency":"CNY"})
 }
 fn files(projects: &Path) -> Result<&Path> {
     projects.parent().ok_or_else(|| OFF.into())
@@ -369,11 +374,10 @@ impl Plan {
         let wire = wire(item, input, include, earlier)?;
         let request = Uuid::new_v4();
         let call = Uuid::new_v4();
-        let scope = json!({"purpose":"authoring","model":MODEL,"outbound":wire,"channel":"androidOpenCode","excludes":["assets","attachments","screenshots","structure"]});
         let plan = json!({"schema":"gg-project-dialogue-plan/1","planId":Uuid::new_v4(),"projectId":item.project,"conversationId":item.conversation,
             "turnId":Uuid::new_v4(),"stageId":Uuid::new_v4(),"startRequestId":request,"modelCallId":call,
             "contextHash":hash(&json!([item.conversation,item.version,item.pair.last_id,&basis,&wire])),"baseHash":hash(&basis),
-            "sourceHash":hash(&json!(&offer)),"scopeHash":hash(&scope),"payloadHash":hash(&wire),"taskHash":offer.task_hash,
+            "sourceHash":hash(&json!(&offer)),"scopeHash":scope_hash(&wire),"payloadHash":hash(&wire),"taskHash":offer.task_hash,
             "replySchemaHash":reply::SCHEMA_HASH,"limit":limit(),"expiresAtUnixMs":offer.expires_at_unix_ms});
         Ok(Self {
             project: item.project,
@@ -411,6 +415,7 @@ impl Plan {
                 && now() + 85000 < self.plan["expiresAtUnixMs"].as_i64().unwrap_or_default(),
             EXPIRED,
         )?;
+        self.check_route()?;
         let response = if self.answering {
             item.pair.response()?
         } else {
@@ -425,6 +430,16 @@ impl Plan {
         };
         need(
             wire(item, text, self.included, self.earlier)? == self.wire,
+            "SCOPE_CHANGED",
+        )
+    }
+    // 仅在发起新外发时核对计费和模型。旧设备上的历史回执仍按原始摘要对账。
+    fn check_route(&self) -> Result<()> {
+        need(
+            self.plan["limit"] == limit()
+                && self.plan["sourceHash"] == hash(&json!(&self.offer))
+                && self.plan["scopeHash"] == scope_hash(&self.wire)
+                && self.plan["payloadHash"] == hash(&self.wire),
             "SCOPE_CHANGED",
         )
     }
@@ -448,6 +463,7 @@ impl Plan {
     pub fn publish(&self, projects: &Path) -> Result<()> {
         // 消费本机刚提交的授权，不生成电脑可认领的 start.json。旧版仅能回读。
         self.offer.check(now())?;
+        self.check_route()?;
         let dir = self.dir(projects)?;
         fs::DirBuilder::new()
             .mode(0o700)
@@ -720,7 +736,7 @@ mod pair_tests {
     use super::*;
     use crate::project_dialogue::Record;
     #[test]
-    fn coding_plan_offer_matches_mobile_config() {
+    fn ark_offer_matches_mobile_config() {
         let config: Value = serde_json::from_str(include_str!(
             "../../android/src/main/res/raw/gg_mobile_opencode.json"
         ))
@@ -735,13 +751,17 @@ mod pair_tests {
             plan["models"][model]["limit"]["output"],
             limit()["maxOutputTokens"]
         );
-        assert_eq!(
-            plan["options"]["baseURL"],
-            "https://open.bigmodel.cn/api/coding/paas/v4"
-        );
-        assert_eq!(model_label(), "OpenCode · GLM-5.4 · 512 tokens");
+        assert_eq!(format!("{}/chat/completions", plan["options"]["baseURL"].as_str().unwrap()), ENDPOINT);
+        assert_eq!(plan["env"], json!(["GAMEGEN_ARK_CALL_KEY"]));
+        assert_eq!(plan["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(plan["options"]["includeUsage"], true);
+        assert!(plan["options"].get("apiKey").is_none());
+        assert_eq!(plan["models"][model]["options"]["thinking"]["type"], "disabled");
+        assert_eq!(limit()["billingMode"], "pay_per_use");
+        assert!(limit()["maxExtraChargeMinor"].is_null());
+        assert_eq!(model_label(), "OpenCode · deepseek-v4-1-flash-261214 · 512 tokens");
         let mut outdated = super::offer(Path::new("unused")).unwrap();
-        outdated.model = "zhipuai-coding-plan/glm-5.3-flash".into();
+        outdated.model = "zhipuai-coding-plan/glm-5.4".into();
         assert!(outdated.check(now()).is_err());
     }
     fn item() -> Item {
@@ -953,6 +973,21 @@ mod pair_tests {
         i.pair.answers = vec!["左".into(), "补充".into()];
         assert_eq!(i.pair.response().unwrap(), "哪个方向 左\n还有呢 补充");
         assert!(wire(&i, "/data/private", true, false).is_err());
+    }
+    #[test]
+    fn stale_quota_or_changed_payload_cannot_use_ark() {
+        let i = item();
+        let p = Plan::prepare(&i, json!({}), offer(), true, true, false).unwrap();
+        p.check_route().unwrap();
+        let mut stale = p.clone();
+        stale.plan["limit"]["billingMode"] = json!("coding_plan");
+        assert!(stale.check_route().is_err());
+        let mut other = p.clone();
+        other.wire["input"] = json!("替换输入");
+        assert!(other.check_route().is_err());
+        let mut wrong = p;
+        wrong.offer.model = "zhipuai-coding-plan/glm-5.4".into();
+        assert!(wrong.check_route().is_err());
     }
     #[test]
     fn offer_expiry_and_scope_change_prevent_publication() {

@@ -18,7 +18,8 @@ final class MobileCodeSettings {
     private static final String[][] COPY = {
         {"New API key", "输入新密钥", "輸入新金鑰", "新しい API キー", "새 API 키", "Nueva clave API", "Nouvelle clé API"},
         {"Saved on this device", "已加密保存在本机", "已加密儲存在本機", "この端末に保存しました", "기기에 저장됨", "Guardada en este dispositivo", "Enregistrée sur cet appareil"},
-        {"Could not save the key", "密钥未保存，请检查后再试", "金鑰未儲存，請檢查後重試", "キーを保存できません", "키를 저장할 수 없습니다", "No se pudo guardar la clave", "Enregistrement impossible"}
+        {"Could not save the key", "密钥未保存，请检查后再试", "金鑰未儲存，請檢查後重試", "キーを保存できません", "키를 저장할 수 없습니다", "No se pudo guardar la clave", "Enregistrement impossible"},
+        {"Volcengine Ark · Pay per use", "火山方舟 · 按量计费", "火山方舟 · 按量計費", "Volcengine Ark · 従量課金", "Volcengine Ark · 사용량별 과금", "Volcengine Ark · Pago por uso", "Volcengine Ark · Facturation à l’usage"}
     };
 
     static void show(Activity owner) {
@@ -43,7 +44,7 @@ final class MobileCodeSettings {
         box.addView(field);
         AlertDialog dialog=new AlertDialog.Builder(owner)
             .setTitle("OpenCode · " + MobileCode.MODEL.toUpperCase(java.util.Locale.ROOT))
-            .setMessage("智谱 Coding Plan\nhttps://open.bigmodel.cn/api/coding/paas/v4")
+            .setMessage(COPY[3][lang]+"\n"+MobileCode.BASE)
             .setView(box)
             .setNegativeButton(android.R.string.cancel,null)
             .setPositiveButton(android.R.string.ok,(d,which)->{

@@ -20,9 +20,12 @@ import static java.nio.charset.StandardCharsets.*;
  */
 final class MobileCode implements Runnable {
     private static final String TAG = "GameGenOpenCode";
-    // 请求和回执必须指向同一个套餐模型。上游切换模型或回退时拒绝采用。
-    static final String MODEL = "glm-5.4";
-    private static final String PROVIDER = "zhipuai-coding-plan";
+    // 计费对象、TLS 出口与回执固定到同一方舟模型。不能回退到曾授权的其他供应商。
+    static final String HOST = "ark.cn-beijing.volces.com";
+    static final String BASE = "https://" + HOST + "/api/v3";
+    static final String MODEL = "deepseek-v4-1-flash-261214";
+    private static final String PROVIDER = "gamegen-ark";
+    private static final String KEY_ENV = "GAMEGEN_ARK_CALL_KEY";
     private static final Pattern LISTEN = Pattern.compile("listening on http://127\\.0\\.0\\.1:(\\d{1,5})\\b");
     private static MobileCode current;
     private final Context app;
@@ -177,13 +180,27 @@ final class MobileCode implements Runnable {
             JSONObject plan = new JSONObject(config);
             JSONObject provider = plan.getJSONObject("provider").getJSONObject(PROVIDER);
             JSONArray allowed = provider.getJSONArray("whitelist");
+            JSONArray enabled = plan.getJSONArray("enabled_providers");
+            JSONArray keys = provider.getJSONArray("env");
+            JSONObject options = provider.getJSONObject("options");
+            JSONObject models = provider.getJSONObject("models");
+            JSONObject model = models.getJSONObject(MODEL);
+            // 交付给子进程前再核对 APK 内的配置，密钥只能经本轮专用环境传入。
             check((PROVIDER + "/" + MODEL).equals(plan.getString("model"))
+                && plan.getJSONObject("provider").length()==1
+                && enabled.length()==1 && PROVIDER.equals(enabled.getString(0))
+                && keys.length()==1 && KEY_ENV.equals(keys.getString(0))
+                && "@ai-sdk/openai-compatible".equals(provider.getString("npm"))
+                && BASE.equals(options.getString("baseURL")) && !options.has("apiKey")
+                && options.getBoolean("includeUsage")
                 && allowed.length()==1 && MODEL.equals(allowed.getString(0))
-                && MODEL.equals(provider.getJSONObject("models").getJSONObject(MODEL).getString("id")));
+                && models.length()==1 && MODEL.equals(model.getString("id"))
+                && model.getJSONObject("limit").getInt("output")==512
+                && "disabled".equals(model.getJSONObject("options").getJSONObject("thinking").getString("type")));
             e.put("OPENCODE_CONFIG_CONTENT",config);
         }
         ensureActive();
-        e.put("GAMEGEN_CODING_PLAN_CALL_KEY",key);
+        e.put(KEY_ENV,key);
         try { process=pb.start(); } finally { e.clear(); }
         process.getOutputStream().close();
         new Thread(()->drain(process.getInputStream()),"gg-oc-stdout").start();

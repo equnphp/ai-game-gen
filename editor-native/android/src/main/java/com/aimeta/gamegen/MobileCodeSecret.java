@@ -25,8 +25,9 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** 仅在应用私有 no-backup 目录保存经设备密钥加密的凭据。 */
 final class MobileCodeSecret {
-    private static final String ALIAS = "gamegen.mobilecode.secret.v1";
-    private static final String STORED = "gg-zhipu-secret.v1";
+    // 每个供应商独占密文和 Keystore 别名，升级时不迁移、探测或覆盖旧供应商的口令。
+    private static final String ALIAS = "gamegen.mobilecode.ark.v1";
+    private static final String STORED = "gg-ark-secret.v1";
     private static final byte[] MAGIC = { 'G', 'G', 'S', 'E', 'C', '0', '0', '1' };
     private static final int MAX_KEY = 8192;
     private static final int IV_SIZE = 12;
