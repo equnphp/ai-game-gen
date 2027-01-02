@@ -604,6 +604,8 @@ impl Editor {
                     );
                     if hit(u, a, k, t(c, k), !self.busy) {
                         if j == 0 {
+                            self.phone.mode = initial_mode(&self.phone.first).unwrap_or_default();
+                            self.phone.template_genre = None;
                             self.phone.sheet = Sheet::Templates;
                             continue;
                         }
@@ -683,6 +685,7 @@ impl Editor {
         }
         if send {
             // 先确认首句已落库，再以相同修订创建唯一的本机项目，绝不猜测场景类型。
+            self.phone.creating_template = false;
             self.phone.creating_local = true;
             self.phone.start_error = false;
             self.phone.first_changed = true;

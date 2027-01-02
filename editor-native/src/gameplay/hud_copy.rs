@@ -83,7 +83,8 @@ const WORDS: &[(&str, [&str; 7])] = &[
     ("title", ["Level name", "关卡名", "關卡名稱", "ステージ名", "스테이지 이름", "Nombre del nivel", "Nom du niveau"]),
     ("genre", ["Genre", "类型", "類型", "ジャンル", "장르", "Género", "Genre"]),
     ("status", ["Live status", "实时状态", "即時狀態", "現在の状態", "실시간 상태", "Estado actual", "État actuel"]),
-    ("steps", ["Actions", "操作数", "操作數", "操作数", "조작 수", "Acciones", "Actions"]),
+    // 该值来自关卡模拟时序，等待时也可能增长。
+    ("steps", ["Sim steps", "模拟步数", "模擬步數", "シミュレーション数", "시뮬레이션 단계", "Pasos de simulación", "Pas de simulation"]),
     ("health", ["Health", "生命", "生命", "体力", "체력", "Salud", "Vie"]),
     ("failures", ["Failures", "失败次数", "失敗次數", "失敗回数", "실패 횟수", "Fallos", "Échecs"]),
     ("pickups", ["Collected", "收集", "收集", "収集", "수집", "Recogidos", "Collectés"]),

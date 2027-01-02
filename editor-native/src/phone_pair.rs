@@ -358,15 +358,26 @@ impl Editor {
                 14.,
                 AMBER,
             );
-            if !first && self.phone.input != msg {
+            // 原首条消息已在模板卡片上方，保留未知结果提醒即可。
+            if !first && self.phone.input != msg
+                && (item.pair.template.is_none() || item.first != msg)
+            {
                 paragraph(ui, &msg, 14., MUTED);
             }
         }
         if first {
+            if item.pair.intent.is_some() {
+                paragraph(ui, pc(c, 63), 14., AMBER);
+                return;
+            }
             ui.add_space(12.);
             paragraph(ui, flow(c, 24), 14., AMBER);
             if button_row(ui, "send-first", pc(c, 59), true, idle) {
                 self.prepare_pair(id, true, true);
+            }
+            if timeline::button_row(ui, "start-template", t(c, 14), false, idle && !self.busy) {
+                self.phone.template_genre = None;
+                self.phone.sheet = Sheet::Templates;
             }
             return;
         }

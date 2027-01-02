@@ -89,6 +89,7 @@ impl Editor {
         let loaded = store.poll();
         if store.error.is_some() {
             phone.creating_local = false;
+            phone.creating_template = false;
             return;
         }
         let bound = self
@@ -122,7 +123,12 @@ impl Editor {
                         phone.first_changed = false;
                         selected = cmd.project;
                     }
-                    Change::Reserve(intent) => {
+                    Change::Reserve(_) | Change::StartTemplate(_) => {
+                        let intent = match &cmd.change {
+                            Change::Reserve(intent) => intent,
+                            Change::StartTemplate(t) => &t.intent,
+                            _ => unreachable!(),
+                        };
                         if let Some(id) = cmd.project
                             && Some(id) == phone.local_project
                             && bound.is_none()
@@ -195,8 +201,14 @@ impl Editor {
                 return;
             }
             if let Some(id) = selected {
+                let dim = phone.mode;
                 phone.select_local(id);
-                self.prepare_pair(id, true, true);
+                if std::mem::take(&mut phone.creating_template) {
+                    phone.mode = dim;
+                    self.start_local_template(id);
+                } else {
+                    self.prepare_pair(id, true, true);
+                }
                 ctx.request_repaint();
                 return;
             }

@@ -41,6 +41,8 @@ fn sheet_text(c: CopyBook, key: usize) -> &'static str {
 mod play_recovery;
 #[path = "playroom.rs"]
 pub(crate) mod playroom;
+#[path = "phone_template.rs"]
+mod template;
 #[path = "phone_projects.rs"]
 mod projects;
 #[path = "phone_timeline.rs"]
@@ -91,6 +93,9 @@ pub(super) struct Phone {
     pub(super) local_project: Option<Uuid>,
     // 未获提交回执前的输入必须保留，与已经确认的投影分开。
     creating_local: bool,
+    template_genre: Option<u8>,
+    // 只在用户明确选择本地模板后，将本次首句草稿转为本地建档请求。
+    creating_template: bool,
     first_changed: bool,
     edited: Option<Uuid>,
     // 缓存已提交的列表投影。远端请求与候选仍由原有宿主管理。

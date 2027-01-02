@@ -271,6 +271,20 @@ struct Candidate {
     proposal: Uuid,
     spec: Spec,
 }
+impl Candidate {
+    fn from_template(t: &crate::project_dialogue::pair::Template, project: Uuid, branch: &str,
+        source: &str, roots: Option<(Uuid, Uuid)>) -> Option<Self> {
+        if t.project != project || source.is_empty() || t.branch?.to_string() != branch
+            || roots? != (t.intent.settings, t.intent.scene) {
+            return None;
+        }
+        Some(Self {
+            project, branch: branch.into(), source: source.into(), base: 0,
+            proposal: t.intent.origin, spec: t.spec.clone(), comparison: None,
+            ui: Some(Draft { joint: true, revision: 0, definition: Some(t.ui.clone()) }),
+        })
+    }
+}
 #[derive(Default)]
 pub(super) struct State {
     #[cfg(gg_android_fps)]
@@ -620,6 +634,17 @@ impl Editor {
         let idle =
             !self.busy && self.opencode_pending.is_none() && self.opencode_unconfirmed.is_none();
         let mut open = None;
+        // 等 Core 和对话库都确认同一工程，再恢复初始候选；不得覆盖手调、已采用或后续模型结果。
+        if idle && self.phone.playroom.candidate.is_none()
+            && self.phone.playroom.cache.as_ref().is_some_and(|v| v.2.is_none())
+            && self.view.head == "0"
+            && let Some(item) = self.pair_item(id).filter(|v| !v.shell && v.recent.is_empty() && v.pair.pending.is_none())
+            && let Some(template) = &item.pair.template
+            && let Some((source, _)) = &self.view.range_context
+            && let Some(candidate) = Candidate::from_template(template, id, branch, source, self.view.root_identity)
+        {
+            self.phone.playroom.candidate = Some(candidate);
+        }
         let candidate = self
             .phone
             .playroom
@@ -711,6 +736,7 @@ impl Editor {
                     Ok(panel)
                 }) {
                 Ok(p) => {
+                    self.phone.sheet = Sheet::None;
                     self.phone.playroom.panel = Some(p);
                     self.phone.playroom.error = None;
                     ui.ctx().request_repaint()
@@ -834,6 +860,26 @@ struct Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_template_requires_bound_branch_project_and_roots() {
+        let id = Uuid::new_v4();
+        let mut t = crate::window::phone_dialogue::template::build(
+            id, "跳跃", 5, AuthoringMode::Flat, 1
+        ).unwrap();
+        let branch = Uuid::new_v4();
+        let key = branch.to_string();
+        let roots = Some((t.intent.settings, t.intent.scene));
+        assert!(Candidate::from_template(&t, id, &key, "snap", roots).is_none());
+        t.branch = Some(branch);
+        assert!(Candidate::from_template(&t, id, &key, "snap", None).is_none());
+        assert!(Candidate::from_template(&t, id, "other", "snap", roots).is_none());
+        assert!(Candidate::from_template(&t, Uuid::new_v4(), &key, "snap", roots).is_none());
+        assert!(Candidate::from_template(&t, id, &key, "", roots).is_none());
+        let c = Candidate::from_template(&t, id, &key, "snap", roots).unwrap();
+        assert_eq!(c.proposal, t.intent.origin);
+        assert_eq!(c.base, 0);
+        assert_eq!(c.ui.unwrap().definition, Some(t.ui));
+    }
     #[test]
     fn chat_bubble_keeps_user_text_and_only_folds_bound_gameplay() {
         let command = "设置第1关场景向导：风桥问路。当前设置为旧村";

@@ -66,6 +66,8 @@ pub(crate) enum Change {
         name: String,
     },
     Reserve(pair::Intent),
+    // 本地模板只建空工程并保存可试玩候选，绝不构造模型授权或回执。
+    StartTemplate(Box<pair::Template>),
     Joined {
         request: Uuid,
         branch: Uuid,

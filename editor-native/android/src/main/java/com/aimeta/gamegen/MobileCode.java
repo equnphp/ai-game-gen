@@ -101,8 +101,7 @@ final class MobileCode implements Runnable {
                     synchronized(this) { check(++calls==1); }
                 }
                 if (low.contains("stream error") || low.contains("type=retry") || low.contains("retrying")) {
-                    fault=low.contains("certificate") ? "tls" : low.contains("dns") ? "dns"
-                        : low.contains("401") ? "auth" : low.contains("429") ? "rate" : "provider";
+                    fault=providerFault(low);
                     throw new IOException();
                 }
                 Matcher m=LISTEN.matcher(s);
@@ -113,6 +112,33 @@ final class MobileCode implements Runnable {
             }
         } catch (Exception ignored) { if(!finished){bad=true;kill();} }
     }
+
+    // 只保留已知类别。不要记录服务端正文，也不要把请求号中的数字当作 HTTP 状态。
+    static String providerFault(String line) {
+        if (line.contains("certificate")) return "tls";
+        if (line.contains("dns") || line.contains("getaddrinfo")) return "dns";
+        if (line.contains("timed out") || line.contains("timeout")) return "timeout";
+        if (line.contains("econnreset") || line.contains("socket connection was closed")) return "connection";
+        if (line.contains("unauthorized") || line.contains("invalid api key") || line.contains("令牌已过期")
+                || line.contains("令牌无效") || line.contains("身份验证失败")) return "auth";
+        if (line.contains("quota") || line.contains("额度") || line.contains("余额不足")
+                || line.contains("套餐已")) return "quota";
+        if (line.contains("rate limit") || line.contains("too many requests")
+                || line.contains("请求过于频繁") || line.contains("并发")) return "rate";
+        if (line.contains("model not found") || line.contains("模型不存在")) return "model";
+        Matcher m=HTTP_STATUS.matcher(line);
+        if (!m.find()) return "provider";
+        return switch(m.group(1)) {
+            case "401" -> "auth";
+            case "429" -> "rate";
+            case "403" -> "denied";
+            case "404" -> "not-found";
+            case "400", "422" -> "bad-request";
+            default -> "upstream";
+        };
+    }
+    private static final Pattern HTTP_STATUS=Pattern.compile(
+        "(?:status(?:code)?|http(?:/1[.]1|/2)?)[^a-z0-9]{1,8}(400|401|403|404|422|429|5[0-9]{2})(?![0-9])");
 
     private void launch(File root, String proxy) throws Exception {
         File libs=new File(app.getApplicationInfo().nativeLibraryDir);

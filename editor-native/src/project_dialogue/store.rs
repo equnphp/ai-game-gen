@@ -382,6 +382,16 @@ impl Store {
                                 db.run("INSERT INTO message VALUES(?,?,?,?)",&[json!(Uuid::new_v4()),op.clone(),json!(role),json!(text)])?;
                             }
                         }
+                        Change::StartTemplate(template)=>{
+                            // 单独校验纯本地入口。不能抢占未对账的请求、提案或另一条建档意图。
+                            let state=pair_state(db,uid(&conv)?,uid(&project)?)?;
+                            need(only(db,"SELECT shell FROM project WHERE conversation=?",&[conv.clone()])?==1
+                                && state.intent.is_none() && state.pending.is_none() && state.last_id.is_none()
+                                && state.template.is_none() && template.branch.is_none()
+                                && template.validate(uid(&project)?), SCOPE)?;
+                            save_data(db,&conv,"template","initial",&json!(template),&version)?;
+                            save_data(db,&conv,"materialize","intent",&json!(template.intent),&version)?;
+                        }
                         Change::Reserve(intent)=>{
                             let state=pair_state(db,uid(&conv)?,uid(&project)?)?;
                             need(only(db,"SELECT shell FROM project WHERE conversation=?",&[conv.clone()])?==1
@@ -392,7 +402,13 @@ impl Store {
                         }
                         Change::Joined{request,branch,settings,scene}=>{
                             // 恢复时必须回读同一对根文档。标题相同或目录存在均不能证明工程归属。
-                            let intent=pair_state(db,uid(&conv)?,uid(&project)?)?.intent.ok_or(SCOPE)?;
+                            let state=pair_state(db,uid(&conv)?,uid(&project)?)?;
+                            let intent=state.intent.ok_or(SCOPE)?;
+                            if let Some(mut template)=state.template {
+                                need(template.branch.is_none() && json!(template.intent)==json!(intent),SCOPE)?;
+                                template.branch=Some(*branch);
+                                save_data(db,&conv,"template","initial",&json!(template),&version)?;
+                            }
                             need(intent.request==*request && intent.settings==*settings && intent.scene==*scene && !branch.is_nil(),SCOPE)?;
                             db.run("UPDATE project SET shell=0 WHERE project=? AND conversation=? AND shell=1",&[project.clone(),conv.clone()])?;
                             changed(db)?;
@@ -408,7 +424,7 @@ impl Store {
                         Change::Grant(plan)=>{
                             need(json!(plan.project)==project && json!(plan.conversation)==conv && cmd.version==plan.version,SCOPE)?;
                             let state=pair_state(db,plan.conversation,plan.project)?;
-                            need(state.pending.is_none() && state.last_id==plan.previous,"STALE")?;
+                            need(state.pending.is_none() && state.intent.is_none() && state.last_id==plan.previous,"STALE")?;
                             let source=if plan.answering{json!(state.response()?)}else if plan.first {
                                 only(db,"SELECT m.body FROM turn t JOIN message m ON t.id=m.turn WHERE t.conversation=? AND t.seq=1 AND t.status='awaiting_grant' AND m.role='user'",&[conv.clone()])?
                             }else{
@@ -507,7 +523,7 @@ fn save_data(
 }
 fn pair_state(db: &Sqlite, conversation: Uuid, project: Uuid) -> Result<pair::State> {
     let mut state = pair::State::default();
-    for row in db.query("SELECT purpose,text FROM entry WHERE conversation=? AND ((purpose IN ('outbox','failure','invalid','cancelled','closed_unknown') AND target='active') OR (purpose='delivery' AND target='current') OR (purpose='materialize' AND target='intent'))",&[json!(conversation)])?{
+    for row in db.query("SELECT purpose,text FROM entry WHERE conversation=? AND ((purpose IN ('outbox','failure','invalid','cancelled','closed_unknown') AND target='active') OR (purpose='delivery' AND target='current') OR (purpose='materialize' AND target='intent') OR (purpose='template' AND target='initial'))",&[json!(conversation)])?{
         let raw=row[1].as_str().ok_or(STORAGE)?;
         if raw=="null"{continue}
         match row[0].as_str(){
@@ -516,6 +532,11 @@ fn pair_state(db: &Sqlite, conversation: Uuid, project: Uuid) -> Result<pair::St
                 need(p.project==project&&p.conversation==conversation,SCOPE)?;
                 state.pending=Some(p);
             },
+            Some("template")=>{
+                let template:Box<pair::Template>=serde_json::from_str(raw).map_err(|_|STORAGE)?;
+                need(template.validate(project),SCOPE)?;
+                state.template=Some(template);
+            }
             Some("materialize")=>state.intent=Some(serde_json::from_str(raw).map_err(|_|STORAGE)?),
             Some("cancelled")=>state.cancelled=raw=="true",
             Some("closed_unknown")=>state.closed_unknown=raw=="true",

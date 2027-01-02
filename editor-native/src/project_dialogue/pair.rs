@@ -84,8 +84,32 @@ pub(crate) struct Intent {
     pub scene: Uuid,
     pub mode: String,
 }
+/// 冻结完整模板，重开时不能用新版默认值覆盖作者最初看到的候选。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Template {
+    pub project: Uuid,
+    pub intent: Intent,
+    pub spec: crate::gameplay::blueprint::Spec,
+    pub ui: crate::gameplay::hud::UiProgram,
+    pub branch: Option<Uuid>,
+}
+impl Template {
+    pub fn validate(&self, project: Uuid) -> bool {
+        use crate::gameplay::View;
+        let i = &self.intent;
+        let ids = [project, i.origin, i.request, i.settings, i.scene];
+        self.project == project
+            && ids.iter().enumerate().all(|(n,k)| !k.is_nil() && !ids[..n].contains(k))
+            && self.branch.is_none_or(|b| !b.is_nil())
+            && matches!((i.mode.as_str(), self.spec.view),
+                ("2d", View::Side | View::Top) | ("2.5d", View::Isometric) | ("3d", View::Spatial))
+            && self.spec.validate().is_ok() && self.ui.check_edit(&self.spec).is_ok()
+    }
+}
 #[derive(Debug, Clone, Default)]
 pub(crate) struct State {
+    pub template: Option<Box<Template>>,
     pub intent: Option<Intent>,
     pub answers: Vec<String>,
     pub pending: Option<Plan>,

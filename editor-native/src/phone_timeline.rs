@@ -305,9 +305,15 @@ impl Editor {
                                 ui.set_width((history.width() - 32.).max(1.));
                                 ui.spacing_mut().item_spacing.y = 13.;
                                 let item = self.active_pair_id().and_then(|id| self.pair_item(id));
-                                let persisted = item.is_some_and(|item| !item.recent.is_empty());
+                                let persisted = item.is_some_and(|item| !item.recent.is_empty() || item.pair.template.is_some());
                                 let mut shown_latest = false;
                                 if let Some(item) = item {
+                                    if let Some(template) = &item.pair.template {
+                                        // 保留原始首句，不把本地模板选择当作模型答复。
+                                        bubble(ui, &item.first);
+                                        paragraph(ui, &format!("{} · {} · {}", template::local_label(c.locale()),
+                                            template.intent.mode.to_ascii_uppercase(), crate::gameplay::genre::label(template.spec.genre, c.locale())), 14., MUTED);
+                                    }
                                     for row in &item.recent {
                                         shown_latest |= self
                                             .phone
@@ -762,6 +768,8 @@ impl Editor {
                 ui.set_min_size(panel.size());
                 ui.set_max_size(panel.size());
                 ui.vertical(|ui| {
+                    // 先铺整块不透明底色（横屏仅右半栏），再画标题栏和滚动正文，避免下层对话与按钮透出叠字。
+                    fill(ui, panel, 0, BG);
                     fill(
                         ui,
                         rect(panel.left(), panel.top(), panel.width(), 64.),
@@ -791,12 +799,14 @@ impl Editor {
                         panel.width(),
                         panel.height() - 64.,
                     );
-                    let mut scroll = block(ui, body, "full-sheet-body");
+                    let mut scroll = block(ui, body.shrink2(vec2(16., 0.)), "full-sheet-body");
                     egui::ScrollArea::vertical()
                         .id_salt(("full-sheet-body", sheet as u8))
                         .show(&mut scroll, |ui| {
-                            ui.set_width(body.width());
-                            ui.set_min_height(body.height());
+                            // 保留与下层对话相同的左右留白，避免正文紧贴屏幕边缘。
+                            ui.set_width((body.width() - 32.).max(1.));
+                            ui.set_min_height(body.height() - 16.);
+                            ui.add_space(16.);
                             self.sheet_content(ui, sheet, self.view.project_id.is_some());
                         });
                 });
@@ -898,8 +908,9 @@ impl Editor {
         let ctx = ui.ctx().clone();
         match sheet {
             Sheet::Templates => {
-                paragraph(ui, c.t("project.mode.templates.unavailable"), 15., MUTED);
-                if button_row(ui, "blank", t(c, 15), true, !self.busy) {
+                self.template_sheet(ui);
+                if self.phone.local_project.is_none() && self.phone.template_genre.is_none()
+                    && button_row(ui, "blank", t(c, 15), false, !self.busy) {
                     self.phone.composing = false;
                     self.show_project_create = true;
                     ui.close();
@@ -1136,6 +1147,13 @@ impl Editor {
                         self.phone_review(ui);
                         ui.close();
                     }
+                } else if sheet == Sheet::Deliverables
+                    && (self.phone.playroom.has_candidate() || self.play_versions().is_some())
+                    && let Some(id) = self.active_pair_id()
+                {
+                    // 主对话和交付物展示同一份真实试玩，不由“有无方案文本”推断是否可以玩。
+                    ui.add_space(12.);
+                    ui.push_id("delivery-play", |u| self.play_card(u, id));
                 } else if plans == 0 {
                     paragraph(ui, t(c, 36), 14., MUTED);
                 }
