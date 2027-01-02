@@ -73,10 +73,13 @@ fn dialogue_fields_are_optional_independent_and_genre_bound() {
         }
         let trio = authored(genre, json!({"squad":3})).to_string();
         assert_eq!(blueprint::parse(&trio).is_ok(), genre == 11);
+        let roles = authored(genre, json!({"squad":4})).to_string();
+        assert_eq!(blueprint::parse(&roles).is_ok(), genre == 11);
+        assert!(blueprint::parse_receipt(&roles, blueprint::ReceiptSchema::Escort).is_err());
         assert!(blueprint::parse_receipt(&trio, blueprint::ReceiptSchema::Quest).is_err());
         for parameters in [
             json!({"squad":0}),
-            json!({"squad":4}),
+            json!({"squad":5}),
             json!({"arenaXp":0}),
             json!({"arenaXp":101}),
             json!({"squad":1.5}),

@@ -15,7 +15,7 @@ impl Vision<'_> {
     }
 
     pub(super) fn escort(&self) -> bool {
-        self.style == 3 && self.advanced()
+        matches!(self.style, 3 | 4) && self.advanced()
     }
 
     // 按稳定序号分配两翼。窄路收成纵队，已有站位被占用就让后到队员排在更远处。

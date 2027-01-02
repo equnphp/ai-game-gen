@@ -37,7 +37,7 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
     match m {
         Mode::Insert => concat!(
             r#"只回一行紧凑JSON，例{"at":2,"chapter":{"title":"新关","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2}}。at为插入后关号，从1起。只给新关，不含chapters或全局字段，不与旧关重名。"#,
-            chapter_fields!(), escort_field!()
+            chapter_fields!(), escort_field!(), party_field!()
         ),
         Mode::Copy => {
             r#"只回一行JSON，例{"source":1,"at":2,"title":"新关"}。source原关号，at副本插入后的关号，均从1起。title为1-24字不重复的新关名。原关的玩法与场景自动复制，不复制任务、居民、出口或玩家进度。"#
@@ -49,7 +49,7 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
             r#"只回一行JSON，例{"source":2,"title":"山谷"}。source为要删除的原关号，从1起；title必须逐字对应原关名。仅允许删一关。目标不明请回{}。"#
         }
         Mode::Numbers => {
-            concat!(r#"只回一行JSON，例{"source":2,"parameters":{"pickups":2}}。source原关号从1起，parameters仅含点名的数值整数，不传其他字段。生活batchMinutes，物理stamina，驾驶或赛车topSpeed，跳台pickups/pendulums，平台jumpBuffer/jumpSpeed/checkpoint/platformGap/depthShift，近战guardCount/guardXp/guardTactic/combo/windup/activeTicks/knockback/protection/reach，战斗health/damage/enemyHealth/enemyDamage，射击cooldown/squad/arenaXp/winScore/holdTicks，战棋teamHealth/teamDamage，球赛或格斗seconds。"#, escort_field!())
+            concat!(r#"只回一行JSON，例{"source":2,"parameters":{"pickups":2}}。source原关号从1起，parameters仅含点名的数值整数，不传其他字段。生活batchMinutes，物理stamina，驾驶或赛车topSpeed，跳台pickups/pendulums，平台jumpBuffer/jumpSpeed/checkpoint/platformGap/depthShift，近战guardCount/guardXp/guardTactic/combo/windup/activeTicks/knockback/protection/reach，战斗health/damage/enemyHealth/enemyDamage，射击cooldown/squad/arenaXp/winScore/holdTicks，战棋teamHealth/teamDamage，球赛或格斗seconds。"#, escort_field!(), party_field!())
         }
         Mode::Tune => {
             r#"只回一行JSON，例{"source":1,"difficulty":3}。source为原关号，从1起。仅添加用户指定要改的字段，难度difficulty整数1-5、规模length整数2-6、种子seed整数0-65535，不传其他字段。"#
@@ -59,9 +59,14 @@ pub(crate) fn instructions(m: Mode) -> &'static str {
 pub(crate) fn schema(m: Mode) -> String {
     identity(instructions(m))
 }
+pub(super) fn escort(hash: &str) -> Option<Mode> {
+    [Mode::Insert, Mode::Numbers].into_iter().find(|&m| {
+        instructions(m).strip_suffix(party_field!()).is_some_and(|old| identity(old) == hash)
+    })
+}
 pub(super) fn before_escort(hash: &str) -> Option<Mode> {
     [Mode::Insert, Mode::Numbers].into_iter().find(|&m| {
-        instructions(m).strip_suffix(escort_field!()).is_some_and(|old| identity(old) == hash)
+        instructions(m).strip_suffix(concat!(escort_field!(), party_field!())).is_some_and(|old| identity(old) == hash)
     })
 }
 fn identity(prompt: &str) -> String {
@@ -241,6 +246,92 @@ fn ordinal(text: &str) -> Option<usize> {
     digit(n)
 }
 
+// 只从用户消息识别授权字段。关名、随请求绑定的旧配置和模型回复都不能授予改参权限。
+// 整个英文标识符精确匹配，中文取最长别名，避免敌人伤害同时放行玩家伤害。
+fn check_fields(body: &str, change: &Change) -> Result<()> {
+    const NAMES: &[(&str, &[&str])] = &[
+        ("difficulty", &["难度"]), ("length", &["规模", "长度"]), ("seed", &["种子"]),
+        ("batchMinutes", &["批次时长", "每批分钟"]), ("stamina", &["体力"]),
+        ("topSpeed", &["最高速度", "最高车速", "极速", "限速"]),
+        ("pickups", &["收集", "收信", "信件"]), ("pendulums", &["机关", "摆锤"]),
+        ("guardCount", &["守卫数"]), ("combo", &["连击", "连招"]),
+        ("guardTactic", &["守卫战术"]), ("guardXp", &["守卫经验"]),
+        ("windup", &["前摇"]), ("activeTicks", &["有效帧"]), ("knockback", &["击退"]),
+        ("protection", &["保护帧", "无敌帧"]), ("reach", &["攻击距离", "攻击范围"]),
+        ("jumpSpeed", &["起跳", "跳跃速度"]), ("checkpoint", &["复活旗", "复活点", "检查点"]),
+        ("jumpBuffer", &["跳跃缓存", "跳跃缓冲"]), ("platformGap", &["平台间距", "净距"]),
+        ("depthShift", &["交错", "纵深偏移"]), ("health", &["血量", "生命值", "生命"]),
+        ("damage", &["伤害", "攻击力"]), ("cooldown", &["冷却"]),
+        ("squad", &["编队", "前卫", "医师", "三人护卫", "小队战术", "包抄", "掩体"]),
+        ("arenaXp", &["战斗经验", "击杀经验"]), ("winScore", &["获胜分数", "胜分"]),
+        ("holdTicks", &["占领时间", "占领帧", "坚守时间"]), ("seconds", &["比赛时长", "秒数"]),
+        ("enemyHealth", &[]), ("enemyDamage", &[]), ("teamHealth", &[]), ("teamDamage", &[]),
+    ];
+    let mut allowed = std::collections::BTreeSet::new();
+    let mut squad = None;
+    for segment in body.split(['。', '；', '，', ',', ';', '！', '、']) {
+        // 否定或保留条件不能当作点名授权。混合指令不明确时拒绝整段。
+        let lower = segment.to_ascii_lowercase();
+        if ["不", "别", "勿", "保持", "保留", "禁止", "除", "keep", "unchanged", "not", "don't"]
+            .iter().any(|n| lower.contains(n)) {
+            continue;
+        }
+        // 点名战术时也锁定枚举值。两种互斥的战术不能由模型代选。
+        for (name, value) in [("掩体", 1), ("包抄", 2), ("三人护卫", 3), ("前卫", 4), ("医师", 4)] {
+            if segment.contains(name) && squad.replace(value).is_some_and(|old| old != value) {
+                return Err(BAD);
+            }
+        }
+        let mut rest = segment;
+        let mut subject = "";
+        while let Some(c) = rest.chars().next() {
+            if c.is_ascii_alphabetic() || c == '_' {
+                let end = rest.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').unwrap_or(rest.len());
+                if let Some(&(field, _)) = NAMES.iter().find(|(key, _)| *key == &rest[..end]) {
+                    allowed.insert(field);
+                }
+                rest = &rest[end..];
+                continue;
+            }
+            if let Some((field, alias)) = NAMES.iter()
+                .flat_map(|&(key, names)| names.iter().map(move |&alias| (key, alias)))
+                .filter(|&(_, alias)| rest.starts_with(alias))
+                .max_by_key(|&(_, alias)| alias.len()) {
+                allowed.insert(match (subject, field) {
+                    ("enemy", "damage") => "enemyDamage",
+                    ("enemy", "health") => "enemyHealth",
+                    ("team", "damage") => "teamDamage",
+                    ("team", "health") => "teamHealth",
+                    _ => field,
+                });
+                rest = &rest[alias.len()..];
+                continue;
+            }
+            if rest.starts_with(['敌', '怪']) || rest.starts_with("对方") {
+                subject = "enemy";
+            } else if rest.starts_with("队伍") || rest.starts_with("团队") {
+                subject = "team";
+            } else if rest.starts_with("玩家") || rest.starts_with("我方") || rest.starts_with("主角") {
+                subject = "";
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    let valid = match change {
+        Change::Numbers { values, .. } => {
+            let patch = serde_json::to_value(values).map_err(|_| BAD)?;
+            patch.as_object().ok_or(BAD)?.keys().all(|key| allowed.contains(key.as_str()))
+                && values.squad.is_none_or(|n| squad.is_none_or(|expected| n == expected))
+        }
+        Change::Tune { difficulty, length, seed, .. } =>
+            (difficulty.is_none() || allowed.contains("difficulty"))
+            && (length.is_none() || allowed.contains("length"))
+            && (seed.is_none() || allowed.contains("seed")),
+        _ => true,
+    };
+    valid.then_some(()).ok_or(BAD)
+}
+
 fn check_source(request: &str, edit: &Change, plan: &Program) -> Result<()> {
     let source = match edit {
         Change::Insert { .. } => return Ok(()),
@@ -273,21 +364,47 @@ fn check_source(request: &str, edit: &Change, plan: &Program) -> Result<()> {
             return Err(BAD);
         }
     }
+    if matches!(edit, Change::Numbers { .. } | Change::Tune { .. }) {
+        // 保留关号之前的否定词。显式写了关号也不能把附带的关名当成参数。
+        let without_target = if index.is_some() {
+            let (_, tail) = num.split_once('关').ok_or(BAD)?;
+            let tail = tail.trim_start();
+            format!("{prefix} {}", tail.strip_prefix(&node.level.title).unwrap_or(tail))
+        } else {
+            body.replacen(&node.level.title, " ", 1)
+        };
+        let mut instruction = String::new();
+        let mut closing = None;
+        for c in without_target.chars() {
+            if let Some(end) = closing {
+                if c == end { closing = None; }
+            } else if let Some((_, end)) = [('《', '》'), ('“', '”'), ('「', '」'), ('"', '"')]
+                .into_iter().find(|&(start, _)| start == c) {
+                closing = Some(end);
+                instruction.push(' ');
+            } else {
+                instruction.push(c);
+            }
+        }
+        if closing.is_some() { return Err(BAD); }
+        check_fields(&instruction, edit)?;
+    }
     Ok(())
 }
 
 pub(crate) fn resolve(text: &str, answer: &str, revision: ReceiptSchema) -> Result<(Spec, Draft)> {
-    let (m, legacy) = match revision {
-        ReceiptSchema::Structure(m) => (m, false),
-        ReceiptSchema::BeforeEscortStructure(m) => (m, true),
+    let (m, max) = match revision {
+        ReceiptSchema::Structure(m) => (m, 4),
+        ReceiptSchema::EscortStructure(m) => (m, 3),
+        ReceiptSchema::BeforeEscortStructure(m) => (m, 2),
         _ => return Err(BAD),
     };
     let (spec, draft) = prior(text, m)?;
     let program = Program::read(&spec)?;
     let change = parse(m, answer, &program)?;
-    if legacy && match &change {
-        Change::Insert { level, .. } => level.parameters.squad == Some(3),
-        Change::Numbers { values, .. } => values.squad == Some(3),
+    if match &change {
+        Change::Insert { level, .. } => level.parameters.squad.is_some_and(|n| n > max),
+        Change::Numbers { values, .. } => values.squad.is_some_and(|n| n > max),
         _ => false,
     } { return Err(BAD); }
     let (request, _) = text.rsplit_once(super::append::PRIOR).ok_or(BAD)?;

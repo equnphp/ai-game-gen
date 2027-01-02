@@ -94,6 +94,9 @@ pub(super) struct Squad {
     eye_to_torso: f32,
     support: Option<usize>,
     handoff: u64,
+    // 只有明确配出不同枪械的小队才分配火力角色。旧的统一武器关沿用原轮换。
+    mixed: Vec<Gun>,
+    next_volley: u64,
 }
 
 impl Squad {
@@ -108,7 +111,20 @@ impl Squad {
                 .collect(),
             support: None,
             handoff: 0,
+            mixed: Vec::new(),
+            next_volley: 0,
         }
+    }
+    pub(super) fn assign_loadout(&mut self, equipment: &[Equipment]) -> bool {
+        self.mixed.clear();
+        self.next_volley = 0;
+        if equipment.len() != self.orders.len()
+            || !equipment.windows(2).any(|pair| pair[0].gun != pair[1].gun)
+        {
+            return false;
+        }
+        self.mixed.extend(equipment.iter().map(|gear| gear.gun));
+        true
     }
     #[cfg(test)]
     pub(super) fn support(&self) -> Option<usize> {
@@ -255,7 +271,17 @@ impl Squad {
             let start = self.support.map_or(0, |i| i + 1);
             self.support = (0..bots.len())
                 .map(|i| (start + i) % bots.len())
-                .find(|&i| eligible(i))
+                .filter(|&i| eligible(i))
+                // 仅用本步能清晰看到的距离。轮换时优先交给有射角的其他人，避免长枪一直占位。
+                .min_by_key(|&i| {
+                    let Some(&gun) = self.mixed.get(i) else { return (false, 0, 0) };
+                    let d = ground(bots[i].at, eye);
+                    let reach = match gun {
+                        Gun::Mp5 => 4., Gun::Ak47 => 10., Gun::Pulse => 8., Gun::Rail => 17.,
+                    };
+                    (self.support == Some(i), self.orders[i].ready.saturating_sub(tick) / 60,
+                        ((d - reach).abs() * 10.) as u32)
+                })
                 // 没有接替者也没有隐蔽位时，原掩护手保持射角，不在两枪间盲目冲锋。
                 .or_else(|| {
                     self.support
@@ -408,8 +434,13 @@ impl Squad {
             && tick + u64::from(aim) >= o.ready
             && o.tracking > 10;
         o.lock = if aiming { o.lock.saturating_add(1) } else { 0 };
-        let fire = aiming && o.lock >= aim && tick >= o.ready;
+        // 中远距离交替开火。轮到下一名时仍需连续目视与枪口畅通，近距离自卫不等待。
+        let fire = aiming && o.lock >= aim && tick >= o.ready
+            && (self.mixed.is_empty() || close || tick >= self.next_volley);
         if fire {
+            if !self.mixed.is_empty() && !close {
+                self.next_volley = tick.saturating_add(12);
+            }
             o.lock = 0;
             o.ready = tick + recycle;
             o.conceal_until = tick + 46;

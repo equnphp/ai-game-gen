@@ -3,6 +3,8 @@ use super::*;
 use gameplay::hud::{Dock, Field, UiProgram, copy::tr, pages::Action, rgb};
 #[path = "play_components.rs"]
 mod components;
+#[path = "play_readout.rs"]
+mod readout;
 #[path = "play_custom_page.rs"]
 mod custom_page;
 #[path = "play_shop.rs"]
@@ -30,6 +32,7 @@ pub(super) struct State {
     trail: Vec<Page>,
     large: bool,
     still: bool,
+    signals: std::cell::RefCell<readout::Signals>,
     art: std::cell::RefCell<skin::Bank>,
     entered: Option<(usize, f64)>,
     modal: shop::Modal,
@@ -98,12 +101,14 @@ impl State {
         self.modal.index.is_some() || (self.draft.definition.is_some() && self.page != Page::Game)
     }
     pub(super) fn reset(&mut self) {
+        self.signals.take();
         self.entered = None;
         self.modal = Default::default();
         self.trail.clear();
         self.page = Page::Cover;
     }
     pub(super) fn pause(&mut self) {
+        self.signals.take();
         if self.draft.definition.is_some() {
             self.trail.clear();
             self.page = Page::Pause;
@@ -176,7 +181,8 @@ impl State {
                     .meter
                     .then(|| gameplay::hud_meter::read(t.field, s, spec, stage))
                     .flatten();
-                draw_tile(ui, r, p, t, text.as_deref(), meter, size)
+                draw_tile(ui, r, p, t, text.as_deref(), meter, size);
+                self.feedback(ui, s, stage, t.field, p, r);
             }
         }
     }
@@ -197,11 +203,17 @@ impl State {
         // 新作品按稳定读数身份分区。场地不足时压回单区或状态摘要，保留暂停页完整读数。
         if !p.layout.is_default() {
             let screen = ui.ctx().content_rect();
-            let cols = if screen.width() > screen.height() && p.layout.landscape_columns > 0 {
+            let mut cols = if screen.width() > screen.height() && p.layout.landscape_columns > 0 {
                 p.layout.landscape_columns
             } else {
                 p.columns
             };
+            // 按最小可读字号估计实时数字宽度，保留三位数冷却空间，不依每帧数值重排列。
+            let min_width = readout::slot_width(ui, p, i);
+            while cols > 1 && (area.width() + f32::from(p.layout.gap)) / f32::from(cols)
+                < min_width + f32::from(p.layout.gap) {
+                cols -= 1;
+            }
             let tiles: Vec<_> = p.fields.iter().map(|&f| p.layout.tile(f)).collect();
             let bands: Vec<_> = tiles.iter().map(|v| (v.bottom(p.dock), v.wide)).collect();
             if let Some(layout) = gameplay::hud_bands::arrange(
@@ -226,6 +238,7 @@ impl State {
                         meter,
                         size,
                     );
+                    self.feedback(ui, s, stage, tile.field, p, rect(x, y, w, h));
                 }
                 let [x, y, w, h] = layout.remaining;
                 return rect(x, y, w, h);
@@ -258,7 +271,9 @@ impl State {
                     let mut x = area.left();
                     for (tile, value, w) in cells {
                         let meter = tile.meter.then(|| gameplay::hud_meter::read(tile.field,s,spec,stage)).flatten();
-                        draw_tile(ui, rect(x,y,w+bonus,h), p, tile, Some(&value), meter, size);
+                        let bounds = rect(x, y, w + bonus, h);
+                        draw_tile(ui, bounds, p, tile, Some(&value), meter, size);
+                        self.feedback(ui, s, stage, tile.field, p, bounds);
                         x += w + bonus + 5.;
                     }
                     let mut remaining = area;
@@ -303,6 +318,7 @@ impl State {
                     true,
                     if field == Field::Chapter { accent } else { ink },
                 );
+                self.feedback(ui, s, stage, field, p, r);
             }
         }
         remaining
@@ -410,6 +426,7 @@ impl Panel {
             self.pause();
             self.interface.page = Page::Result;
         }
+        self.interface.signals.take();
         let page = self.interface.page;
         if !matches!(page, Page::Custom(_)) {
             self.interface.entered = None;

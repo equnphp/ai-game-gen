@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 #[path = "race_rivals.rs"]
 mod race_rivals;
+#[path = "race_contact.rs"]
+mod race_contact;
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, BinaryHeap, VecDeque},
@@ -98,6 +100,10 @@ pub enum Action {
     UseBoost {
         node: u16,
     },
+    /// 开局显式记录新版赛车物理与玩家驾驶风格；旧回放没有该动作。
+    RacePhysics { driver: u8 },
+    // 用同一个动作绑定车型和首段，不能吞掉第一步转向，也不能消耗两个剧情时钟。
+    StartRace { edge: u16, driver: u8 },
     Reset,
 }
 
@@ -117,6 +123,13 @@ pub struct State {
     // 对手是固定步的衍生状态，由相同输入回放重建，不改变旧状态的序列化字节。
     #[serde(skip)]
     race: Option<race_rivals::Race>,
+    // 新物理由已记录的开局动作恢复，不改变历史帧的序列化字节。
+    #[serde(skip)]
+    race_physics: Option<u8>,
+    #[serde(skip)]
+    race_ticked: bool,
+    #[serde(skip)]
+    race_player_started: bool,
     /// 行进中为当前段起点，route 首项和 offset 唯一确定段上位置。
     pub node: u16,
     pub vehicle: u16,
@@ -265,6 +278,9 @@ impl State {
         Ok(Self {
             graph,
             race,
+            race_physics: None,
+            race_ticked: false,
+            race_player_started: false,
             node: r.spawn,
             vehicle: r.vehicle,
             driving: r.driving,
@@ -358,7 +374,7 @@ impl State {
                 self.route = self.plan(r, self.node, to).ok_or(BLOCKED)?;
                 self.destination = Some(to);
             }
-            Action::Take { edge } => {
+            Action::Take { edge } | Action::StartRace { edge, .. } => {
                 let e = r.edges.get(edge as usize).ok_or(INVALID)?;
                 if self.offset != 0
                     || e.from != self.node
@@ -367,6 +383,10 @@ impl State {
                     || !self.free(e.to)
                 {
                     return Err(BLOCKED);
+                }
+                if let Action::StartRace { driver, .. } = *a {
+                    if driver > 2 || !self.selecting_car() { return Err(CONTROL); }
+                    self.race_physics = Some(driver);
                 }
                 self.route = VecDeque::from([edge]);
                 self.destination = Some(e.to);
@@ -442,12 +462,16 @@ impl State {
                 if !self.free(edge.to) {
                     return Err(BLOCKED);
                 }
-                let grip = traction(edge.grip, drift);
+                let grip = race_grip(edge.grip, drift, self.race_physics);
                 let rate = if throttle > 0 {
                     r.acceleration
                 } else {
                     r.brake
                 };
+                let rate = if let Some(driver) = self.race_physics {
+                    let (accel, brake, _, _, _) = race_contact::profile(driver);
+                    u32::from(rate) * if throttle > 0 { accel } else { brake } / 100
+                } else { u32::from(rate) };
                 let change = (i64::from(rate) * i64::from(throttle.unsigned_abs()) * grip)
                     .div_euclid(1_000_000)
                     .max(1) as u32;
@@ -459,12 +483,17 @@ impl State {
                     std::cmp::Ordering::Less => self.speed.saturating_sub(change),
                     std::cmp::Ordering::Equal => self.speed,
                 };
-                self.speed = speed.min(u32::from(r.max_speed) + u32::from(self.bonus));
+                let max_speed = self.race_physics.map_or(u32::from(r.max_speed), |driver| {
+                    u32::from(r.max_speed) * race_contact::profile(driver).3 / 100
+                });
+                self.speed = speed.min(max_speed + u32::from(self.bonus));
                 if self.speed > 0 {
                     self.advance(r, self.speed, steer, drift)?;
+                    self.race_player_started = true;
                 } else {
                     self.stop();
                 }
+                self.race_ticked = true;
                 if self.boost_ticks > 0 {
                     self.boost_ticks -= 1;
                     if self.boost_ticks == 0 {
@@ -481,6 +510,12 @@ impl State {
                 self.bonus = boost.speed_bonus;
                 self.held.remove(&node);
                 self.spent.insert(node);
+            }
+            Action::RacePhysics { driver } => {
+                if driver > 2 || self.race.is_none() || self.race_ticked || self.race_physics.is_some() {
+                    return Err(CONTROL);
+                }
+                self.race_physics = Some(driver);
             }
             Action::Reset => {
                 if !self.driving || r.checkpoints.is_empty() || !self.free(self.anchor) {
@@ -500,6 +535,14 @@ impl State {
             // 只有成功提交的驾驶固定步推动其他车辆；菜单与路线命令不偷跑时间。
             race.update(r, self, matches!(a, Action::Tick { .. }),
                 matches!(a, Action::Closure { .. } | Action::Access { .. }));
+            if let Some((speed, side)) = race.take_player_impact() {
+                self.speed = speed;
+                if side != 0 && let Some(&id) = self.route.front() {
+                    let half = i32::from(r.edges[id as usize].width.saturating_sub(r.car_width)) / 2;
+                    self.lateral = (self.lateral + i32::from(side) * (i32::from(r.car_width) / 5).max(1))
+                        .clamp(-half, half);
+                }
+            }
             self.race = Some(race);
         }
         Ok(())
@@ -507,6 +550,11 @@ impl State {
 
     pub(crate) fn standings(&self) -> Option<(usize, usize)> {
         self.race.as_ref().map(race_rivals::Race::standings)
+    }
+
+    pub(crate) fn selecting_car(&self) -> bool {
+        self.driving && self.race.is_some() && self.race_physics.is_none()
+            && !self.race_ticked && self.route.is_empty()
     }
 
     pub(crate) fn rival_positions(&self, r: &Rules) -> Vec<[f64; 3]> {
@@ -533,7 +581,7 @@ impl State {
             let mut step = distance.min(length - self.offset);
             distance -= step;
             if self.driving {
-                let grip = traction(e.grip, drift);
+                let grip = race_grip(e.grip, drift, self.race_physics);
                 let demand = i64::from(steer) * i64::from(r.steering) / 1000 - i64::from(e.bend);
                 // 相对中心线的横向速度按抓地追随转向。漂移降低响应，保留先前的侧滑。
                 let slip = (i64::from(self.slip) * (1000 - grip) + demand * grip) / 1000;
@@ -549,6 +597,38 @@ impl State {
                     step = step.min((available * 1000 / slip.abs()) as u32);
                     self.stop();
                     distance = 0;
+                }
+                if let Some(driver) = self.race_physics
+                    && self.race_player_started
+                    && let Some(hit) = self.race.as_ref().and_then(|race| {
+                        let valid = |next: u16| {
+                            let edge = &r.edges[next as usize];
+                            !self.closed.contains(&next) && edge.fits(r, true) && self.free(edge.to)
+                                && race_contact::connected(r, id, next)
+                        };
+                        let next = if let Some(&next) = self.route.get(1) {
+                            valid(next).then_some(next)
+                        } else {
+                            // 单段手动导航停在节点时，只在唯一合法直行后继存在时检查其车尾。
+                            let mut choices = self.graph.outgoing[e.to as usize].iter().copied().filter(|&n| valid(n));
+                            let first = choices.next();
+                            if choices.next().is_none() { first } else { None }
+                        };
+                        race.player_contact(r, &self.graph, id, self.offset, previous as i32,
+                            self.lateral, self.speed, step, driver, next)
+                    })
+                {
+                    // 撞击只改变本次已走距离和接触两车，不代替合法过门事件。
+                    step = step.min(hit.distance);
+                    self.lateral = if hit.side == 0 {
+                        (previous + slip * i64::from(step) / 1000).clamp(-limit, limit) as i32
+                    } else {
+                        hit.lateral.clamp(-(limit as i32), limit as i32)
+                    };
+                    self.speed = hit.speed;
+                    if hit.side != 0 { self.slip = 0; }
+                    distance = 0;
+                    if let Some(race) = &mut self.race { race.hit_rival(r, hit); }
                 }
             }
             self.offset += step;
@@ -625,6 +705,13 @@ fn traction(grip: u16, drift: bool) -> i64 {
     } else {
         i64::from(grip)
     }
+}
+
+fn race_grip(grip: u16, drift: bool, driver: Option<u8>) -> i64 {
+    let Some(driver) = driver else { return traction(grip, drift) };
+    // 新版漂移保留侧滑但不再直接砍半，驾驶配置再影响抓地响应。
+    let grip = i64::from(grip) * i64::from(race_contact::profile(driver).2) / 100;
+    (if drift { grip * 65 / 100 } else { grip }).clamp(1, 1000)
 }
 
 #[cfg(test)]
@@ -1042,6 +1129,71 @@ mod tests {
         assert_eq!((s.speed, s.boost_ticks), (80, 0));
         s.apply(&r, &GAS).unwrap();
         assert_eq!(s.speed, 20);
+    }
+
+    #[test]
+    fn racing_physics_is_explicit_and_profiles_change_real_drive() {
+        let (mut r, _) = sample();
+        r.nodes[1].position = [20000, 0, 0];
+        r.driving = true;
+        let mut legacy = State::start(&r).unwrap();
+        let mut agile = State::start(&r).unwrap();
+        let mut stable = State::start(&r).unwrap();
+        assert!(legacy.selecting_car());
+        assert_eq!(legacy.apply(&r, &Action::RacePhysics { driver: 3 }), Err(CONTROL));
+        agile.apply(&r, &Action::RacePhysics { driver: 1 }).unwrap();
+        stable.apply(&r, &Action::RacePhysics { driver: 2 }).unwrap();
+        assert!(!agile.selecting_car());
+        for state in [&mut legacy, &mut agile, &mut stable] {
+            state.apply(&r, &Action::Take { edge: 0 }).unwrap();
+            state.apply(&r, &GAS).unwrap();
+        }
+        assert!(agile.speed > legacy.speed && legacy.speed > stable.speed);
+        assert!(!legacy.selecting_car());
+        assert_eq!(legacy.apply(&r, &Action::RacePhysics { driver: 0 }), Err(CONTROL));
+        assert_eq!(agile.apply(&r, &Action::RacePhysics { driver: 2 }), Err(CONTROL));
+        assert!(race_grip(1000, true, Some(0)) > traction(1000, true));
+        let mut old_drift = State::start(&r).unwrap();
+        let mut new_drift = State::start(&r).unwrap();
+        new_drift.apply(&r, &Action::RacePhysics { driver: 0 }).unwrap();
+        let corner = Action::Tick { throttle: 1000, steer: 500, drift: true };
+        for state in [&mut old_drift, &mut new_drift] {
+            state.apply(&r, &Action::Take { edge: 0 }).unwrap();
+            state.apply(&r, &corner).unwrap();
+        }
+        assert!(new_drift.drifting && new_drift.speed > old_drift.speed);
+        assert!(new_drift.slip > old_drift.slip);
+        let old = serde_json::to_value(&legacy).unwrap();
+        assert!(old.get("race_physics").is_none() && old.get("race_ticked").is_none());
+        r.checkpoints.clear();
+        let mut city = State::start(&r).unwrap();
+        assert!(!city.selecting_car());
+        assert_eq!(city.apply(&r, &Action::RacePhysics { driver: 0 }), Err(CONTROL));
+    }
+
+    #[test]
+    fn enabled_contact_actions_are_restored_by_real_session_replay() {
+        use crate::gameplay::{Action as Input, Frame, Game, Request, Rules as GameRules, View};
+        let (mut r, _) = sample();
+        r.driving = true;
+        r.nodes[1].position = [20000, 0, 0];
+        let game = Game {
+            project: uuid::Uuid::from_u128(1), snapshot: uuid::Uuid::from_u128(2),
+            view: View::Spatial, rules: GameRules::Road(r.clone()),
+        };
+        let run = uuid::Uuid::from_u128(3);
+        let mut session = game.clone().start(run).unwrap();
+        for action in [Action::RacePhysics { driver: 1 }, Action::Take { edge: 0 }, GAS, GAS, GAS] {
+            session.advance(&Request { expected: session.cursor(), action: Input::Road(action) }).unwrap();
+        }
+        let saved = session.save().unwrap();
+        let restored = game.resume(run, &saved).unwrap();
+        let (Frame::Road(original), Frame::Road(replayed)) = (session.frame(), restored.frame()) else { panic!() };
+        assert_eq!(serde_json::to_vec(original).unwrap(), serde_json::to_vec(replayed).unwrap());
+        assert_eq!(original.race_physics, Some(1));
+        assert_eq!(original.rival_positions(&r), replayed.rival_positions(&r));
+        assert_eq!(original.standings(), replayed.standings());
+        assert_eq!(saved, restored.save().unwrap());
     }
 
     #[test]

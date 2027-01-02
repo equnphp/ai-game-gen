@@ -5,11 +5,12 @@ use super::*;
 pub(super) enum Policy {
     Patrol,
     SquadV2,
+    MixedV3,
 }
 
 impl Battle {
     pub(super) fn escapes(&self, eye: V, tick: u64, frags: &Frags) -> Vec<Option<V>> {
-        if self.policy != Policy::SquadV2 || self.mission.is_some() || !frags.active() {
+        if self.policy == Policy::Patrol || self.mission.is_some() || !frags.active() {
             return Vec::new();
         }
         let mut chosen = Vec::with_capacity(self.bots.len());

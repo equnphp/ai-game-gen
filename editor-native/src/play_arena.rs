@@ -152,6 +152,36 @@ impl Cam {
         p.circle_filled(head, radius * 0.5, shadow);
         p.circle_filled(head, radius * 0.38, suit);
     }
+    pub(super) fn nameplates(&self, bounds: Rect, actors: &[(Pos2, &Actor, &Body, bool)]) {
+        let radius = (self.scale * 380.).clamp(7.5, 14.) + 3.;
+        let mut used: Vec<_> = actors.iter().map(|(pt, ..)|
+            Rect::from_center_size(*pt, vec2(radius * 2., radius * 2.))).collect();
+        for &(pt, actor, body, active) in actors {
+            let side = if pt.x < bounds.center().x { -1. } else { 1. };
+            let slot = [0., -16., 16., -32., 32.].into_iter().find_map(|dy| {
+                [side, -side].into_iter().find_map(|dir| {
+                    let center = pt + vec2(dir * (radius + 22.), dy);
+                    let r = Rect::from_center_size(center, vec2(38., 14.));
+                    (bounds.contains_rect(r) && used.iter().all(|u| !r.intersects(*u))).then_some(r)
+                })
+            });
+            // 极端拥挤时保留角色轮廓，避免将标牌叠在另一位角色上。
+            let Some(r) = slot else { continue };
+            used.push(r);
+            let edge = if active { GOLD } else { WHITE };
+            let near = r.clamp(pt);
+            self.p.line_segment([pt + (near - pt).normalized() * radius, near], Stroke::new(1., edge));
+            self.p.rect_filled(r, 6, DEEP);
+            self.p.text(r.left_center() + vec2(8., 0.), egui::Align2::CENTER_CENTER,
+                actor.id.to_string(), font(9., true), edge);
+            let bar = Rect::from_center_size(r.center() + vec2(7., 0.), vec2(18., 4.));
+            self.p.rect_filled(bar, 2, NAVY);
+            self.p.rect_filled(Rect::from_min_size(bar.min,
+                vec2(bar.width() * body.hp as f32 / actor.hp as f32, bar.height())),
+                2, if actor.team == 1 { EDGE } else { RED });
+        }
+    }
+
     pub(super) fn marker(
         &self,
         world: P,
@@ -260,15 +290,8 @@ impl Cam {
                 ));
                 p.circle_filled(muzzle, 0.25 * f, WHITE);
             }
-            let badge = pt + vec2(-rad - 3., -rad * 0.65);
-            p.circle_filled(badge, 6.3, DEEP);
-            p.text(
-                badge,
-                egui::Align2::CENTER_CENTER,
-                actor.id.to_string(),
-                font(if actor.id < 10 { 9. } else { 7. }, true),
-                edge,
-            );
+            // 立体角色统一在场景末尾绘制标牌。
+            return;
         } else {
             let tip = pt + toward * (rad + 2.);
             p.add(Shape::convex_polygon(

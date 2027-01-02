@@ -215,6 +215,25 @@ fn negated(text: &str, action: usize) -> bool {
     })
 }
 
+// 只有明确的全称否认才用于遮住更早的相同事件；复句中的转折不猜测含义。
+fn categorical_denial(text: &str, action: usize) -> bool {
+    let lower: String = text.chars().take(MAX_CHARS).flat_map(char::to_lowercase).collect();
+    if ["，", ",", "；", ";", "但是", "不过", "然而", "后来", "而是", "除非", " but "]
+        .iter().any(|separator| lower.contains(separator))
+    {
+        return false;
+    }
+    CONCEPTS[action].iter().any(|word| {
+        ["从来没有", "从来没", "从未曾", "从未", "从没", "从不曾", "不曾", "never "]
+            .iter().any(|prefix| lower.contains(&format!("{prefix}{word}")))
+    })
+}
+
+// 近期对话也可能复述旧事件，明确否认时应与长期索引一起截断旧上下文。
+pub(super) fn categorical_boundary(text: &str) -> bool {
+    (0..CONCEPTS.len()).any(|id| concept(id).starts_with("#event") && categorical_denial(text, id))
+}
+
 fn same_polarity(key: &str, query: &str, document: &str) -> bool {
     let Some(id) = key.strip_prefix("#event").and_then(|v| v.parse::<usize>().ok()) else {
         return false;
@@ -259,6 +278,7 @@ pub(super) fn focused_scores(
     // 优先完整的三字短词，不能仅凭“钥匙”把铜钥匙和银钥匙混在一起。
     let topic = |j: usize| q[j].1 >= 2 && q[j].1 == specificity && !q[j].0.starts_with('#');
     let concrete = directed && (0..q.len()).any(topic);
+    let topics: Vec<usize> = (0..q.len()).filter(|&j| topic(j)).collect();
     let mut df = vec![0usize; q.len()];
     // 第一遍只留下每条文档命中的查询词下标并统计文档频率；文档词条用后即弃。
     let hits: Vec<Vec<usize>> = documents[skip..]
@@ -291,6 +311,20 @@ pub(super) fn focused_scores(
                 && same_polarity(&q[j].0, query, documents[i + skip]))
                 || concrete && !h.iter().copied().any(topic)
             {
+                return None;
+            }
+            // 只在动作和全部高特异对象词均一致时，令后来的明确否认遮住旧肯定；
+            // 语料仍限于当前居民，无法确定对象或时序时不推导其他事实。
+            if concrete && specificity >= 3 && h.iter().copied().filter(|&j| action(j)).any(|j| {
+                let Some(id) = q[j].0.strip_prefix("#event").and_then(|v| v.parse::<usize>().ok()) else {
+                    return false;
+                };
+                !negated(documents[i + skip], id) && hits.iter().enumerate().skip(i + 1).any(|(later, other)| {
+                    other.contains(&j)
+                        && topics.iter().all(|t| h.contains(t) && other.contains(t))
+                        && categorical_denial(documents[later + skip], id)
+                })
+            }) {
                 return None;
             }
             let got: usize = h.iter().map(|&j| q[j].1 as usize * weight(df[j])).sum();
@@ -432,6 +466,24 @@ fn is_han(c: char) -> bool {
 #[cfg(test)]
 mod event_tests {
     use super::*;
+
+    #[test]
+    fn later_explicit_denial_hides_only_matching_earlier_event() {
+        let docs = [
+            "我在河湾丢失了铜钥匙",
+            "我在山脚丢失了银钥匙",
+            "我从来没有丢失过铜钥匙",
+            "我在船上找回了铜钥匙",
+        ];
+        assert!(ranked("我在哪里遗失铜钥匙", &docs, 4).is_empty());
+        assert_eq!(ranked("我在哪里遗失银钥匙", &docs, 4), vec![1]);
+        assert_eq!(ranked("我没有丢失铜钥匙", &docs, 4), vec![2]);
+        assert_eq!(ranked("我在哪里找回铜钥匙", &docs, 4), vec![3]);
+        let newer_positive = [docs[2], docs[0]];
+        assert_eq!(ranked("我在哪里遗失铜钥匙", &newer_positive, 2), vec![1]);
+        // 不把含转折的复句误判成简单的全称否认。
+        assert!(!categorical_boundary("我从未丢失铜钥匙，但是后来丢了"));
+    }
 
     #[test]
     fn explicit_negation_never_turns_into_the_opposite_event() {

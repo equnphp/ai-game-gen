@@ -83,6 +83,7 @@ fn render_dialogue() {
 #[ignore = "授权的 Android 设备 GPU 回读，使用临时试玩簿，不写正式项目"]
 fn render_gameplay_bindings() {
     render_pages(24..=29);
+    render_pages(34..=39);
 }
 
 #[test]
@@ -139,7 +140,13 @@ fn render_pages(pages: std::ops::RangeInclusive<usize>) {
         // 各采集两款真实模板的竖屏试玩、数据面板和横屏试玩。
         let mut demo = gameplay.then(|| playroom::hud_capture(number));
         // 以 320 逻辑点的窄栏宽度渲染整个可滚动面板，不把长图当作手机物理屏幕。
-        let (width, height) = if number >= 30 {
+        let (width, height) = if matches!(number, 34 | 35) {
+            (640, 1380)
+        } else if matches!(number, 36 | 37) {
+            (720, 1560)
+        } else if matches!(number, 38 | 39) {
+            (1688, 780)
+        } else if number >= 30 {
             (640, 5800)
         } else if matches!(number, 19..=23 | 28..=29) {
             (1688, 780)
@@ -361,7 +368,7 @@ fn render_pages(pages: std::ops::RangeInclusive<usize>) {
             if frame != 3 {
                 continue;
             }
-            if number >= 30 {
+            if (30..=33).contains(&number) {
                 let words: Vec<_> = out.shapes.iter().filter_map(|shape| {
                     if let egui::Shape::Text(t) = &shape.shape {
                         Some(t.galley.text())
@@ -451,7 +458,7 @@ fn render_pages(pages: std::ops::RangeInclusive<usize>) {
             }
             // 先保存全部状态再汇总断言，单个页面缺件时仍能完成其余截图和定位。
             let count = |rgba8: [u8; 4]| rgba.chunks_exact(4).filter(|s| *s == rgba8).count();
-            if number >= 30 {
+            if (30..=33).contains(&number) {
                 assert!(count(BLUE.to_array()) > 200 && count(INK.to_array()) > 100);
                 continue;
             }
@@ -461,6 +468,14 @@ fn render_pages(pages: std::ops::RangeInclusive<usize>) {
                 let accent = count([86, 229, 190, 255]);
                 let ink = count([245, 250, 255, 255]);
                 eprintln!("gameplay {number} surface={surface} accent={accent} ink={ink}");
+                // 防止模板的普通暂停页误禁用横屏分区。两倍像素回读中只计真实场地底色。
+                if matches!(number, 29 | 39) {
+                    let floor = count([167, 195, 190, 255]);
+                    eprintln!("arena {number} floor={floor}");
+                    if floor < 30_000 {
+                        failures.push(format!("横屏战场过小 {number}"));
+                    }
+                }
                 if surface < 1000 || ink < 10 || accent < 20 {
                     failures.push(format!("gameplay {number}"));
                 }

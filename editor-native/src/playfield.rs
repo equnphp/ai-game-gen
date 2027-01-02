@@ -502,6 +502,24 @@ pub(super) fn draw(
                     enemy.push(a.id)
                 }
             }
+            // 职业反馈来自提交帧，暂停、回放和降低帧率都不延长技能冷却。
+            if let Some(team) = &v.party {
+                for (id, color) in [(team.vanguard, GOLD), (team.medic, CYAN)] {
+                    let b = &v.bodies[&id];
+                    if b.hp == 0 { continue; }
+                    let [x, z] = b.position;
+                    let at = c.point([x, 0., z]);
+                    c.p.circle_stroke(at, 10., Stroke::new(1.8, color));
+                    let effect = if id == team.medic { team.healed } else { team.guarded };
+                    if let Some((target, start)) = effect {
+                        let age = v.tick.saturating_sub(start);
+                        if age < 24 && v.bodies[&target].hp > 0 {
+                            let [tx, tz] = v.bodies[&target].position;
+                            c.line([x, 0., z], [tx, 0., tz], 2., color.gamma_multiply(1. - age as f32 / 24.));
+                        }
+                    }
+                }
+            }
             for (a, b, _) in &v.hits {
                 let p = |id: &u16| {
                     let [x, z] = v.bodies[id].position;
@@ -922,6 +940,8 @@ pub(super) fn draw(
         }
         c.sentries(cfg, state);
     }
+    // 先画完所有角色，再按屏幕占位放置整块编号和血条，近身时不会被其他角色盖住。
+    let mut nameplates = Vec::new();
     for p in poses {
         let [x, y, z] = p.world;
         let col = if enemy.contains(&p.id) { RED } else { BLUE };
@@ -934,6 +954,9 @@ pub(super) fn draw(
                     } else if b.hp != 0
                         && let Some(a) = cfg.actors.iter().find(|a| a.id == p.id)
                     {
+                        if cfg.squad.is_some() || cfg.arena_xp.is_some() {
+                            nameplates.push((c.point(p.world), a, b, focus == Some(p.id)));
+                        }
                         c.marker(
                             p.world,
                             a,
@@ -1044,6 +1067,9 @@ pub(super) fn draw(
             _ => {}
         }
     }
+    if !nameplates.is_empty() {
+        c.nameplates(bounds, &nameplates);
+    }
     pick
 }
 pub(super) fn controls(
@@ -1053,6 +1079,7 @@ pub(super) fn controls(
     lang: usize,
     touches: &mut HashMap<u64, Pos2>,
     scene: Rect,
+    split: bool,
     theme: Option<&gameplay::hud::UiProgram>,
 ) -> Pad {
     let keys = s.commands();
@@ -1068,7 +1095,7 @@ pub(super) fn controls(
         for event in &i.events {
             if let egui::Event::Touch { id, phase, pos, .. } = *event {
                 match phase {
-                    egui::TouchPhase::Start if r.contains(pos) => {
+                    egui::TouchPhase::Start if r.contains(pos) && !(split && scene.contains(pos)) => {
                         touches.insert(id.0, pos);
                         presses.push(pos);
                     }
@@ -1114,7 +1141,7 @@ pub(super) fn controls(
         ui.painter().circle_stroke(p, rad, Stroke::new(1., BORDER));
         let axis = held
             .iter()
-            .find(|v| r.contains(**v) && v.distance(p) < rad * 1.35)
+            .find(|v| r.contains(**v) && !(split && scene.contains(**v)) && v.distance(p) < rad * 1.35)
             .map_or(egui::Vec2::ZERO, |v| {
                 let stick = (*v - p) / (rad * 0.7);
                 stick / stick.length().max(1.)
@@ -1135,7 +1162,7 @@ pub(super) fn controls(
     if coop {
         pad.other = stick(pos2(r.right() - d / 2., r.center().y))
     }
-    let x = r.left() + if turn { 0. } else { d + 8. };
+    let x = if split { scene.right() + 8. } else { r.left() + if turn { 0. } else { d + 8. } };
     let w = r.right() - x - if coop { d + 8. } else { 0. };
     let cols = if keys.len() <= 1 {
         1

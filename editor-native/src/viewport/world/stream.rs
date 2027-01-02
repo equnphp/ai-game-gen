@@ -142,7 +142,8 @@ impl Page {
 // 固定 96 × 6936 字节，不把写盘成功作为进入世界或存档的条件。
 struct Store {
     file: File,
-    next: usize,
+    // 只在后台线程维护热度。反复跨区的热页不应被单向巡游的冷页挤掉。
+    recent: VecDeque<Cell>,
     index: BTreeMap<Cell, (usize, [u8; 32])>,
 }
 impl Store {
@@ -165,20 +166,36 @@ impl Store {
         }
         Some(Self {
             file,
-            next: 0,
+            recent: VecDeque::with_capacity(SLOTS),
             index: Default::default(),
         })
     }
     fn put(&mut self, k: Cell, grid: &Grid) -> std::io::Result<()> {
-        let slot = self.next;
-        self.index.retain(|&old, (idx, _)| old != k && *idx != slot);
+        // 同一试玩代的地形配方不可变，折返卸载不重复写盘。再次读取仍核验文件内容。
+        if self.index.contains_key(&k) {
+            self.touch(k);
+            return Ok(());
+        }
+        let slot = if self.index.len() == SLOTS {
+            let cold = self.recent.pop_front().expect("满缓存必须有最早访问项");
+            self.index.remove(&cold).unwrap().0
+        } else {
+            // 损坏页可能在任意槽，不能用索引长度覆盖仍存活的页。
+            let mut occupied = [false; SLOTS];
+            for &(i, _) in self.index.values() { occupied[i] = true; }
+            occupied.iter().position(|v| !*v).unwrap()
+        };
         let bytes = grid.bytes();
         self.file
             .seek(SeekFrom::Start((slot * PAGE_BYTES) as u64))?;
         self.file.write_all(&bytes)?;
         self.index.insert(k, (slot, Sha256::digest(&bytes).into()));
-        self.next = (slot + 1) % SLOTS;
+        self.recent.push_back(k);
         Ok(())
+    }
+    fn touch(&mut self, k: Cell) {
+        self.recent.retain(|&old| old != k);
+        self.recent.push_back(k);
     }
     fn get(&mut self, w: &Spec, k: Cell) -> Option<Grid> {
         let &(slot, hash) = self.index.get(&k)?;
@@ -189,8 +206,10 @@ impl Store {
         self.file.read_exact(&mut bytes).ok()?;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != hash {
             self.index.remove(&k);
+            self.recent.retain(|&old| old != k);
             return None;
         }
+        self.touch(k);
         Some(Grid::build(w, k, Some(&bytes)))
     }
 }
@@ -811,6 +830,36 @@ mod tests {
         }
         worker.suspend();
         assert!(worker.near.is_empty());
+    }
+
+    #[test]
+    fn round_trips_keep_hot_chunks_and_reuse_corrupt_slots_without_growing() {
+        let mut w = fixture();
+        w.radius = 1024;
+        let mut store = Store::open(&std::env::temp_dir()).unwrap();
+        let hot = (-2, 0);
+        let original = Grid::build(&w, hot, None);
+        store.put(hot, &original).unwrap();
+        // 居民区与远郊之间持续往返，冷页总量超过物理槽数四倍。
+        for i in 0..(SLOTS * 4) {
+            let k = ((i % 20) as i32, (i / 20) as i32);
+            store.put(k, &Grid::build(&w, k, None)).unwrap();
+            if i % 17 == 0 {
+                assert_eq!(store.get(&w, hot).unwrap().points, original.points);
+                store.put(hot, &original).unwrap();
+            }
+            assert_eq!(store.recent.len(), store.index.len());
+        }
+        let k = (2, 19);
+        let victim = store.index[&k].0;
+        store.file.seek(SeekFrom::Start((victim * PAGE_BYTES) as u64)).unwrap();
+        store.file.write_all(&[255; 24]).unwrap();
+        assert!(store.get(&w, k).is_none());
+        store.put(k, &Grid::build(&w, k, None)).unwrap();
+        assert_eq!(store.index[&k].0, victim);
+        for key in store.recent.clone() { assert!(store.get(&w, key).is_some()); }
+        assert_eq!(store.get(&w, hot).unwrap().points, original.points);
+        assert_eq!(store.file.metadata().unwrap().len(), (SLOTS * PAGE_BYTES) as u64);
     }
 
     #[test]

@@ -66,6 +66,9 @@ pub(crate) struct Recollections {
     // 自述经历与结构化属性分开，模型回复既不能产生事实，也不能发起更正或遗忘。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     episodes: Vec<Episode>,
+    // 重复自述不改变存档正文，但检索须按其最后一次受理顺序处理。
+    #[serde(skip)]
+    latest_events: Vec<Episode>,
     // 由同一动作日志重建，不改变旧存档字节；保留重复自述的真实时间，避免旧改口回流。
     #[serde(skip)]
     latest_claims: Vec<Attributed>,
@@ -300,7 +303,8 @@ fn claims(text:&str) -> impl Iterator<Item=&str> {
 }
 // 原始近期话轮可含模型复述的旧值。越过边界时整轮丢弃，不能仅过滤长期索引。
 pub(crate) fn private_boundary(s: &str) -> bool {
-    sensitive(s) || reserved(s) || claims(s).any(|t| extract(t).is_some() || natural_correction(t).is_some())
+    sensitive(s) || reserved(s) || super::semantic_index::categorical_boundary(s)
+        || claims(s).any(|t| extract(t).is_some() || natural_correction(t).is_some())
 }
 fn by_group(fact: &Fact, target: &str) -> bool {
     match target {
@@ -376,6 +380,11 @@ impl Recollections {
             if self.latest_corrections.len() == MAX_FACTS { self.latest_corrections.remove(0); }
             self.latest_corrections.push(Episode { value: value.into(), source });
         }
+        if let Some(i) = self.latest_events.iter().position(|e| e.value == value) {
+            self.latest_events.remove(i);
+        }
+        if self.latest_events.len() == MAX_FACTS { self.latest_events.remove(0); }
+        self.latest_events.push(Episode { value: value.into(), source });
         if self.episodes.iter().any(|e| e.value == value) {
             return;
         }
@@ -386,6 +395,7 @@ impl Recollections {
             value: value.into(),
             source,
         });
+        self.latest_events.retain(|e| self.episodes.iter().any(|stored| stored.value == e.value));
         self.latest_corrections.retain(|e| self.episodes.iter().any(|stored| stored.value == e.value));
     }
     fn insert(&mut self, fact: Fact, mut source: Source) {
@@ -411,6 +421,7 @@ impl Recollections {
             Control::Clear => {
                 self.facts.clear();
                 self.episodes.clear();
+                self.latest_events.clear();
                 self.latest_claims.clear();
                 self.latest_corrections.clear();
             }
@@ -438,6 +449,7 @@ impl Recollections {
                     let text = e.value.to_lowercase();
                     !erased.iter().any(|v| text.contains(v))
                 });
+                self.latest_events.retain(|e| self.episodes.iter().any(|stored| stored.value == e.value));
                 // 派生缓存也必须撤回：组名可能只删除原事实而未删除旧改口正文。
                 let removed = |f: &Fact| by_group(f, &target)
                     || erased.iter().any(|v| f.value.to_lowercase().contains(v));
@@ -498,6 +510,7 @@ impl Recollections {
                     }
                     source.replaces = Some(self.episodes.remove(index).source.key());
                     self.latest_corrections.retain(|e| e.value != old);
+                    self.latest_events.retain(|e| e.value != old);
                     self.remember_event(new, source);
                 }
             }
@@ -533,7 +546,11 @@ impl Recollections {
             facts[i] = Attributed { fact: next, source };
         }
         // 改口文本不作为一般经历再召回，避免遗忘后从旧自述旁路泄露。
-        let indexed = self.episodes.iter().filter(|e| natural_correction(&e.value).is_none()).collect::<Vec<_>>();
+        let mut indexed = self.episodes.iter()
+            .filter(|e| natural_correction(&e.value).is_none())
+            .map(|e| self.latest_events.iter().find(|latest| latest.value == e.value).unwrap_or(e))
+            .collect::<Vec<_>>();
+        indexed.sort_by_key(|e| e.source.key());
         let docs = indexed.iter().map(|e| e.value.as_str()).collect::<Vec<_>>();
         let (event, events) = super::semantic_index::focused_scores(&query, &docs, 3);
         let mut ranked: Vec<(usize, usize)> = facts
@@ -1327,5 +1344,25 @@ mod event_focus_tests {
         assert!(m.recall("我在哪里找回铜钥匙？", 640).contains("海滩"));
         assert!(m.recall("我家乡在哪里？", 640).contains("木岚村"));
         assert!(m.recall("我喜欢什么？", 640).contains("铜钥匙"));
+    }
+
+    #[test]
+    fn repeated_denial_is_recent_and_forget_clears_its_derived_order() {
+        let mut a = Recollections::default();
+        let mut b = Recollections::default();
+        a.record_at("我从来没有丢失过铜钥匙", 1, 0, 1);
+        a.record_at("我在河湾丢失了铜钥匙", 1, 0, 2);
+        assert!(a.recall("我在哪里遗失铜钥匙", 640).contains("河湾"));
+        a.record_at("我从来没有丢失过铜钥匙", 1, 0, 3);
+        b.record_at("我在山脚丢失了铜钥匙", 2, 1, 3);
+        let saved = serde_json::to_string(&a).unwrap();
+        assert!(a.recall("我在哪里遗失铜钥匙", 640).is_empty());
+        assert!(a.recall("我没有丢失铜钥匙", 640).contains("铜钥匙"));
+        assert!(b.recall("我在哪里遗失铜钥匙", 640).contains("山脚"));
+        assert_eq!(serde_json::to_string(&a).unwrap(), saved);
+        a.record_at("忘记铜钥匙", 1, 0, 4);
+        assert!(a.recall("我在哪里遗失铜钥匙", 640).is_empty());
+        assert!(a.latest_events.iter().all(|event| !event.value.contains("铜钥匙")));
+        assert!(b.recall("我在哪里遗失铜钥匙", 640).contains("山脚"));
     }
 }

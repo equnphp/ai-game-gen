@@ -216,7 +216,7 @@ impl Progress {
             .map_err(|_| INVALID)?
             .replay;
         if log.format != "gg-gameplay-replay/1"
-            || log.squad_ai.is_some_and(|version| !matches!(version,2|3))
+            || log.squad_ai.is_some_and(|version| !matches!(version, 2..=5))
             || log.binding != writer.binding
             || log.run != writer.run
             || log.run != self.cursor.run
@@ -493,6 +493,30 @@ mod tests {
                 action: Action::Campaign(campaign::Action::Advance { minutes }),
             })
             .unwrap();
+    }
+
+    #[test]
+    fn both_escort_versions_checkpoint_and_reopen_after_real_input() {
+        use crate::gameplay::Pad;
+        for (style, version) in [(3, 4), (4, 5)] {
+            let root = TempRoot::new();
+            let project = Uuid::new_v4();
+            let mut book = Book::open(&root.0, project, "main").unwrap();
+            let mut level = Spec { genre: 11, ..spec() };
+            level.parameters.squad = Some(style);
+            book.adopt(0, "party", Uuid::new_v4(), level).unwrap();
+            let mut s = book.restart().unwrap();
+            for _ in 0..18 {
+                assert!(s.control(Pad { axis: [1000, 0], ..Default::default() }).unwrap());
+            }
+            let log: Log = serde_json::from_slice(&s.save().unwrap()).unwrap();
+            assert_eq!(log.replay.squad_ai, Some(version));
+            book.checkpoint(&s).unwrap();
+            let mut resumed = Book::open(&root.0, project, "main").unwrap().resume().unwrap();
+            assert_eq!(resumed.save().unwrap(), s.save().unwrap());
+            assert!(resumed.control(Pad::default()).unwrap());
+            book.checkpoint(&resumed).unwrap();
+        }
     }
 
     #[test]

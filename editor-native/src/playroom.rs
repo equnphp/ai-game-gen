@@ -471,7 +471,7 @@ impl Editor {
             })
             .ok_or(STALE)?
             .to_owned();
-        let (spec, interface) = if matches!(revision, blueprint::ReceiptSchema::Structure(_) | blueprint::ReceiptSchema::BeforeEscortStructure(_))
+        let (spec, interface) = if matches!(revision, blueprint::ReceiptSchema::Structure(_) | blueprint::ReceiptSchema::EscortStructure(_) | blueprint::ReceiptSchema::BeforeEscortStructure(_))
             || blueprint::structure_edit::mode(user).is_some()
         {
             let (s, u) = blueprint::structure_edit::resolve(user, answer, revision)?;
@@ -487,6 +487,7 @@ impl Editor {
         if matches!(
             revision,
             blueprint::ReceiptSchema::Current
+                | blueprint::ReceiptSchema::Escort
                 | blueprint::ReceiptSchema::Quest
                 | blueprint::ReceiptSchema::Expedition
                 | blueprint::ReceiptSchema::Combat
@@ -951,7 +952,7 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
     let mut t = super::template::build(project, title, genre, AuthoringMode::Flat, 1).unwrap();
     // 仅固定测试关卡种子，横竖屏和面板必须来自同一布局与固定步。
     t.spec.seed = 19;
-    if number == 33 {
+    if number == 33 || (number >= 34 && !racing) {
         t.spec.parameters.cooldown = Some(60);
     }
     let mut panel = Panel::new(Book::open(&scratch.0, project, "main").unwrap(),
@@ -961,7 +962,8 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
             ui: Some(Draft { revision: 0, joint: true, definition: Some(t.ui) }),
         })).unwrap();
     panel.interface.capture_page(matches!(number, 26 | 27));
-    for _ in 0..if racing { 72 } else { 14 } {
+    // 34 保留首个可操作画面；其余画面走与手柄相同的输入调度，冷却不直接赋值。
+    for _ in 0..if number == 34 { 0 } else if racing { 72 } else { 14 } {
         panel.input_step(Pad {
             axis: if racing { [0, -1000] } else { [1000, 0] },
             ..Pad::default()
@@ -981,12 +983,24 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
         }
         assert!(gameplay::hud::Field::ReadyIn.value(&panel.session, 0).unwrap() >= 10);
     }
+    let mut drew = 0;
     move |ui| {
         let _keep = &scratch;
-        if number >= 30 {
+        drew += 1;
+        if number >= 34 && !racing && drew == 4 {
+            for _ in 0..120 {
+                panel.input_step(Pad {
+                    axis: [1000, 0], held: [true, false, false, false], ..Pad::default()
+                }).unwrap();
+                if gameplay::hud::Field::ReadyIn.value(&panel.session, 0).unwrap() > 0 { break; }
+            }
+            assert_eq!(gameplay::hud::Field::ReadyIn.value(&panel.session, 0), Some(60));
+        }
+        if (30..=33).contains(&number) {
             flow_panel::capture_binding_editor(ui, &panel, number);
         } else {
-            assert!(!panel.draw(ui, 1, false));
+            let lang = match number { 36 | 37 => 6, 38 | 39 => 0, _ => 1 };
+            assert!(!panel.draw(ui, lang, false));
         }
         assert!(panel.error.is_none());
     }
@@ -1428,6 +1442,48 @@ mod tests {
             assert_eq!(check_chapter_edit(&adjust, &changed), Err(STALE));
         }
     }
+    // 使用真实的模板、项目和分支绑定，只有确认后才允许写入临时工程。
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[test]
+    fn party_and_race_templates_require_trial_then_confirm_and_reopen() {
+        for genre in [11, 19] {
+            let project = Uuid::new_v4();
+            let branch = Uuid::new_v4();
+            let key = branch.to_string();
+            let path = std::env::temp_dir().join(format!("gamegen-trial-{project}"));
+            std::fs::create_dir(&path).unwrap();
+            let mut t = super::super::template::build(
+                project, "远征", genre, AuthoringMode::Flat, 1,
+            ).unwrap();
+            t.branch = Some(branch);
+            let roots = Some((t.intent.settings, t.intent.scene));
+            let c = Candidate::from_template(&t, project, &key, "snap", roots).unwrap();
+            let mut panel = Panel::new(Book::open(&path, project, &key).unwrap(), Some(c)).unwrap();
+            panel.save().unwrap();
+            assert!(panel.book.current().is_none());
+            let pad = || Pad {
+                axis: if genre == 19 { [0, -1000] } else { [1000, 0] },
+                ..Pad::default()
+            };
+            panel.input_step(pad()).unwrap();
+            panel.save().unwrap();
+            assert!(panel.book.current().is_none());
+            panel.save().unwrap();
+            assert!(panel.preview.is_none() && panel.book.current().is_some());
+            for _ in 0..30 {
+                panel.input_step(pad()).unwrap();
+            }
+            panel.save().unwrap();
+            let log = panel.session.save().unwrap();
+            drop(panel);
+            let again = Panel::new(Book::open(&path, project, &key).unwrap(), None).unwrap();
+            assert_eq!(again.session.save().unwrap(), log);
+            assert_eq!(again.interface.draft.definition, Some(t.ui));
+            drop(again);
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+
     #[test]
     fn single_level_edits_do_not_reset_hand_tuned_jump() {
         let mut prior = blueprint::parse(
@@ -2001,10 +2057,19 @@ impl Panel {
             false,
             if self.error.is_some() { AMBER } else { MUTED },
         );
-        let h = (a.height() * 0.21).clamp(90., 142.);
+        // 横屏普通战斗把双拇指区域移到战场两侧。剧情、自定义控件和双人输入仍用专用布局。
+        let split = w >= 580. && a.height() >= 304. && w > a.height() * 1.4
+            && matches!(self.session.active().0, gameplay::Rules::Arena(_))
+            && !self.session.coop() && !self.session.turn_based()
+            && self.session.commands().len() == 1 && self.session.encounter().is_none()
+            && !self.session.talking() && self.session.local_guide().is_none()
+            && self.interface.draft.definition.as_ref().is_none_or(|p|
+                p.layout.pins.is_empty() && !p.pages.iter().any(|page| page.overlay));
+        let h = (a.height() * 0.21).clamp(100., 142.);
         let bottom = a.bottom() - 44.;
-        let ctrl = rect(x, bottom - h - 9., w, h);
-        let room=rect(x,y+66.,w,(ctrl.top()-y-74.).max(24.));
+        let mut ctrl = rect(x, bottom - h - 9., w, h);
+        let end = if split { bottom } else { ctrl.top() };
+        let room = rect(x, y + 66., w, (end - y - 74.).max(24.));
         let floating=self.interface.floating(room,&self.session);
         let scene=if floating.is_some(){room}else{ self.interface.band(
             ui,
@@ -2014,6 +2079,13 @@ impl Panel {
             stage,
             i,
         )};
+        let scene = if split {
+            let rail = (w * 0.19).clamp(100., 148.);
+            ctrl = Rect::from_center_size(scene.center(), vec2(w, rail.min(scene.height())));
+            Rect::from_center_size(scene.center(), vec2(w - 2. * rail - 16., scene.height().min(210.)))
+        } else {
+            scene
+        };
         let hit_readout=floating.as_ref().is_some_and(|slots|ui.input(|input|input.pointer.interact_pos().is_some_and(|pt|slots.iter().any(|r|r.contains(pt)))));
         // 遮挡检测与实际按钮复用同一套扩展热区，场景拾取不能先吃掉这一帧。
         let hit_authored = ui.input(|input| {
@@ -2331,6 +2403,7 @@ impl Panel {
                 i,
                 &mut self.touch,
                 scene,
+                split,
                 self.interface.draft.definition.as_ref(),
             )
         };

@@ -132,7 +132,7 @@ impl Parameters {
             (self.depth_shift, g == 5 || fight, 0, 900),
             (self.health, fight || shoot || g == 18, 10, 500),
             (self.damage, fight || shoot, 1, 200),
-            (self.squad, shoot, 1, if g == 11 { 3 } else { 2 }),
+            (self.squad, shoot, 1, if g == 11 { 4 } else { 2 }),
             (self.arena_xp, shoot, 1, 100),
             (self.cooldown, shoot, 3, 120),
             (self.enemy_health, fight || shoot, 1, 500),

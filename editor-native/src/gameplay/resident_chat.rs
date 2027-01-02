@@ -114,6 +114,7 @@ impl Session {
             .as_ref()
             .filter(|_| !updating)
             .and_then(|v| v.recall(g.chapter - 1, question));
+        let duty_forecast = duty_forecast(s, &self.game.rules, g);
         let news = s.social.as_ref().map(|v| {
             v.links
                 .news(g.chapter - 1)
@@ -142,6 +143,9 @@ impl Session {
                     "长期检索": if include && facts.is_some() {"有候选"} else if include {"没有可用记忆"} else {"上下文空间不足，未附记忆"},
                 });
                 if include {
+                    if let Some(forecast) = &duty_forecast {
+                        context["居民出勤预报"] = forecast.clone();
+                    }
                     if let Some(f) = &facts {
                         context["玩家自述的长期记忆"] = f.clone();
                     }
@@ -177,6 +181,31 @@ impl Session {
     }
 }
 
+// 沿用运行时的出勤映射，只预报当前可见居民；换班并不等于本人跨区。
+fn duty_forecast(
+    state: &super::story::State,
+    rules: &super::Rules,
+    guide: &super::guide::Guide,
+) -> Option<serde_json::Value> {
+    let super::Rules::Story(rules) = rules else { return None };
+    let community = state.community.as_ref()?;
+    let person = guide.chapter.checked_sub(1)?;
+    if community.duty(state.scene, community.tick) != Some(person) {
+        return None;
+    }
+    let (at, _) = community.next(state.scene).find(|(_, duty)| *duty != person)?;
+    // 查询相同时间点其他区域的真实出勤身份，不能把同组另一班的人算作本人。
+    let destination = rules.guides.as_ref()?.iter()
+        .filter(|row| row.life.is_some())
+        .map(|row| row.home())
+        .find(|&region| region != state.scene && community.duty(region, at) == Some(person));
+    Some(serde_json::json!({
+        "距本次出勤结束的游戏步数": at.checked_sub(community.tick)?,
+        "届时在其他区域当班的区域序号": destination.map(|v| u32::from(v) + 1),
+        "说明": "按当前日程估计；区域序号从1开始，空值表示届时没有在其他区域当班。游戏时钟未推进时倒计时不变，不保证玩家能见到。"
+    }))
+}
+
 fn recent(memory: &[(String, String)]) -> &[(String, String)] {
     let end = memory.iter().rposition(|(q, a)| {
         recollections::private_boundary(q)
@@ -191,6 +220,109 @@ mod tests {
     use super::*;
     use crate::gameplay::{Action, Pad, Request, blueprint, story};
     use uuid::Uuid;
+
+    #[test]
+    fn dialogue_forecasts_actual_duty_boundary_without_changing_save() {
+        let raw = serde_json::json!({"title":"邻里","genre":5,"view":"Isometric","seed":7,"difficulty":1,"length":2,
+            "parameters":{"guides":[
+                {"chapter":1,"speaker":"林舟","greeting":"你好。",
+                 "topics":[{"label":"路线","reply":"向东走。"}],
+                 "life":{"faction":"绿林","rival":"赤盟","job":"信使","pace":25}},
+                {"chapter":2,"speaker":"小岚","greeting":"你好。",
+                 "topics":[{"label":"路标","reply":"向南走。"}],
+                 "life":{"faction":"赤盟","rival":"绿林","job":"守卫","pace":25}}]},
+            "chapters":[{"title":"对岸","genre":5,"view":"Isometric","seed":7,"difficulty":1,"length":2}]});
+        let spec = blueprint::parse_current_chain_fixture(&raw.to_string()).unwrap();
+        let game = spec.game(Uuid::from_u128(914), Uuid::from_u128(915)).unwrap();
+        let run = Uuid::from_u128(916);
+        let mut s = game.clone().start(run).unwrap();
+        // 旧记录或首次打开对话时尚未启动群体时钟，不能虚构预报。
+        let open = Request { expected: s.cursor(), action: Action::Story(story::Action::Guide {
+            scene: 0, command: super::super::guide::Command::Open,
+        }) };
+        s.advance(&open).unwrap();
+        assert!(!s.resident_prompt("你之后去哪里？").unwrap().contains("居民出勤预报"));
+        let close = Request { expected: s.cursor(), action: Action::Story(story::Action::Guide {
+            scene: 0, command: super::super::guide::Command::Leave,
+        }) };
+        s.advance(&close).unwrap();
+        // 首个真实玩法步写入 WorldPlay，后续才存在可回放的群体时钟。
+        assert!(s.control(Pad::default()).unwrap());
+        let press = Some(s.talk_slot().expect("正常玩法步后应可打开居民对话"));
+        assert!(s.control(Pad { press, ..Default::default() }).unwrap());
+        let Frame::Story(state) = s.frame() else { panic!("需要故事运行帧") };
+        let tick = state.community.as_ref().unwrap().tick;
+        let save = s.save().unwrap();
+        let message = s.resident_prompt("你之后去哪里？").unwrap();
+        let body: serde_json::Value = serde_json::from_str(message.strip_prefix(PREFIX).unwrap()).unwrap();
+        let forecast = &body["居民出勤预报"];
+        assert_eq!(forecast["距本次出勤结束的游戏步数"], 1200 - tick);
+        assert_eq!(forecast["届时在其他区域当班的区域序号"], 2);
+        assert_eq!(s.save().unwrap(), save);
+        let resumed = game.resume(run, &save).unwrap();
+        assert_eq!(resumed.resident_prompt("你之后去哪里？").unwrap(), message);
+        assert_eq!(resumed.save().unwrap(), save);
+    }
+
+    #[test]
+    fn a_shift_handoff_is_not_reported_as_a_trip() {
+        let raw = serde_json::json!({"title":"接班日","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2,
+            "parameters":{"guides":[{"chapter":1,"speaker":"林舟","greeting":"欢迎。",
+                "topics":[{"label":"路线","reply":"向东走。"}],
+                "life":{"faction":"绿林","rival":"赤盟","job":"信使","pace":25,"residents":2},
+                "shifts":[{"speaker":"小竹","greeting":"你好。",
+                    "topics":[{"label":"交接","reply":"收到了。"}],
+                    "life":{"faction":"绿林","rival":"赤盟","job":"医师","pace":20}}]}]},
+            "chapters":[{"title":"后续","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2}]});
+        let spec = blueprint::parse_current_chain_fixture(&raw.to_string()).unwrap();
+        let game = spec.game(Uuid::from_u128(924), Uuid::from_u128(925)).unwrap();
+        let mut s = game.start(Uuid::from_u128(926)).unwrap();
+        // 启动世界日程后再通过实际交谈控件进入。
+        assert!(s.control(Pad::default()).unwrap());
+        let press = Some(s.talk_slot().expect("正常玩法步后应可打开居民对话"));
+        assert!(s.control(Pad { press, ..Default::default() }).unwrap());
+        let Frame::Story(state) = s.frame() else { panic!("需要故事运行帧") };
+        let tick = state.community.as_ref().unwrap().tick;
+        let message = s.resident_prompt("你之后去哪里？").unwrap();
+        let body: serde_json::Value = serde_json::from_str(message.strip_prefix(PREFIX).unwrap()).unwrap();
+        let forecast = &body["居民出勤预报"];
+        assert_eq!(forecast["距本次出勤结束的游戏步数"], 300 - tick);
+        assert!(forecast["届时在其他区域当班的区域序号"].is_null());
+    }
+
+    #[test]
+    fn repeated_denial_hides_old_event_in_prompt_and_after_resume() {
+        let spec = blueprint::parse_current_chain_fixture(
+            r#"{"title":"花园","genre":5,"view":"Side","seed":7,"difficulty":1,"length":2,
+            "parameters":{"guides":[{"chapter":1,"speaker":"小竹","greeting":"早安。",
+            "topics":[{"label":"风景","reply":"向东走。"}],
+            "life":{"faction":"绿林","rival":"赤盟","job":"医师","pace":20}}]}}"#,
+        ).unwrap();
+        let game = spec.game(Uuid::from_u128(904), Uuid::from_u128(905)).unwrap();
+        let run = Uuid::from_u128(906);
+        let mut s = game.clone().start(run).unwrap();
+        s.control(Pad { press: s.talk_slot(), ..Default::default() }).unwrap();
+        for (question, answer) in [
+            ("我从来没有丢失过铜钥匙", "我知道了。"),
+            ("我在河湾丢失了铜钥匙", "你在河湾遗失了。"),
+            ("我从来没有丢失过铜钥匙", "我知道了。"),
+        ] {
+            let request = Request {
+                expected: s.cursor(),
+                action: Action::Story(story::Action::Chat {
+                    scene: 0, question: question.into(), answer: answer.into(),
+                }),
+            };
+            s.advance(&request).unwrap();
+        }
+        let before = s.save().unwrap();
+        let prompt = s.resident_prompt("我在哪里遗失铜钥匙？").unwrap();
+        assert!(!prompt.contains("河湾"));
+        assert_eq!(s.save().unwrap(), before);
+        let resumed = game.resume(run, &before).unwrap();
+        assert_eq!(resumed.resident_prompt("我在哪里遗失铜钥匙？").unwrap(), prompt);
+        assert_eq!(resumed.save().unwrap(), before);
+    }
 
     #[test]
     fn local_forget_cannot_leak_from_recent_answers_even_after_resume() {

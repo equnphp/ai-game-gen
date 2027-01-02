@@ -191,8 +191,8 @@ pub(super) fn build(
     spec.view = spec.effective_view();
     // 每种初始读数都必须有真实的关卡数据，并且从第一次试玩起就有可达的目标。
     if genre == 11 {
-        // 新建队伍冒险提供三人战术编队，已有项目仍读取自身设置。
-        spec.parameters.squad = Some(3);
+        // 新建队伍冒险使用前卫与医师，已有项目仍读取自身设置。
+        spec.parameters.squad = Some(4);
     }
     if genre == 5 {
         spec.parameters.pickups = Some(2);

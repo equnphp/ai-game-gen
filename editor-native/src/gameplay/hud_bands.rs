@@ -125,6 +125,22 @@ mod tests {
         assert_eq!(result.remaining, [3., 41., 300., 256.]);
     }
     #[test]
+    fn six_alternating_readouts_keep_their_source_order_with_mixed_widths() {
+        let items = [(true,false),(false,true),(true,false),(false,false),(true,true),(false,false)];
+        for width in [320., 360., 390., 780., 843.5] {
+            let view = [6., 8., width, 512.];
+            let bands = arrange(view, &items, 2, 38., 6.).unwrap();
+            assert_eq!(bands.slots[1], [6., 8., width, 38.]);
+            assert_eq!(bands.slots[4], [6., 482., width, 38.]);
+            assert_eq!(bands.slots[0][1], bands.slots[2][1]);
+            assert!(bands.slots[0][0] < bands.slots[2][0]);
+            assert!(bands.slots[3][0] < bands.slots[5][0]);
+            assert!(bands.slots.iter().all(|s| s[0] >= 6. && s[0] + s[2] <= 6. + width));
+            assert_eq!(bands.remaining, [6.,96.,width,336.]);
+            assert!(arrange([6.,8.,width,200.], &items, 2, 38.,6.).is_none());
+        }
+    }
+    #[test]
     fn reject_bad_dimensions_and_reflow_narrow_areas() {
         let t = (false, false);
         let mut area = [1., 0., 143., 240.];

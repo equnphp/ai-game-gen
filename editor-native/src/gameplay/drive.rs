@@ -17,6 +17,7 @@ pub(super) fn labels(r: &Rules, f: &Frame) -> Vec<&'static str> {
             },
             "制动",
         ],
+        (Rules::Road(_), Frame::Road(s)) if s.selecting_car() => vec!["均衡车", "竞速车", "稳控车"],
         (Rules::Road(_), Frame::Road(_)) => vec!["油门", "漂移", "加速", "复位"],
         (Rules::Sports(r), Frame::Sports(s)) => match s.ball {
             // 对方自行开球、篮球压哨球还在飞行时，比赛继续演算，但没有可接受的按键。
@@ -198,6 +199,14 @@ fn race(
     press: Option<usize>,
 ) -> Option<road::Action> {
     use road::Action::*;
+    // 只接受实际按钮。持续油门默认均衡车，起步当帧仍保留桥下岔路的转向输入。
+    let driver = if s.selecting_car() {
+        Some(match press {
+            Some(i @ 0..=2) => i as u8,
+            None if held[0] || axis[1] < -250 => 0,
+            _ => return None,
+        })
+    } else { None };
     if press == Some(3) {
         return Some(Reset);
     }
@@ -211,13 +220,14 @@ fn race(
     {
         return Some(UseBoost { node });
     }
-    let gas = held[0] || axis[1] < -250;
+    let gas = driver.is_some() || held[0] || axis[1] < -250;
     if s.route.is_empty() {
         if !gas {
             return None;
         }
         // 原示例的主动岔路保留；其他路网按已配置的检查点查找合法路径。
         let branch = held[1]
+            && press.is_none()
             && axis[0] < -750
             && s.node == 0
             && r.edges.get(4).is_some_and(|e| e.from == 0 && e.to == 4)
@@ -243,7 +253,10 @@ fn race(
         } else {
             race_next(r, s)?
         };
-        return Some(Take { edge });
+        return Some(match driver {
+            Some(driver) => StartRace { edge, driver },
+            None => Take { edge },
+        });
     }
     Some(Tick {
         throttle: if axis[1] > 250 {

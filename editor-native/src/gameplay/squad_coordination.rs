@@ -36,7 +36,7 @@ pub(super) fn modern() -> bool {
     POLICY.get().is_some()
 }
 pub(super) fn adaptive() -> bool {
-    matches!(POLICY.get(), Some(3 | 4))
+    matches!(POLICY.get(), Some(3..=5))
 }
 
 impl TeamFire {

@@ -821,3 +821,47 @@ fn live_bounce_runs_the_fuse_then_releases_the_escort_from_evasion() {
     assert!(moved > 1., "避险距离 {moved}");
     assert!(b.escapes(eye,200,&frags).is_empty());
 }
+
+#[test]
+fn mixed_squad_hands_off_support_and_spaces_visible_shots() {
+    let eye = [0., 1.6, 0.];
+    let (mut scene, mut b) = arena(&[("a", [-3., 0., 8.]), ("b", [3., 0., 8.])], vec![], eye);
+    b.enable_squad(true);
+    b.equip_squad(&mut scene, &[Gun::Mp5, Gun::Ak47], false);
+    assert!(b.policy == evasion::Policy::MixedV3);
+    let bounds = pick::BoundsCache::new(&scene);
+    let squad = b.squad.as_mut().unwrap();
+    let mut shots = Vec::new();
+    for tick in 1..=405 {
+        squad.observe(&b.arena, &b.bots, &scene, &bounds, eye, tick, None);
+        if tick == 1 { assert_eq!(squad.support(), Some(1)); }
+        if tick == 2 { assert_eq!(squad.support(), Some(0)); }
+        for (idx, bot) in b.bots.iter_mut().enumerate() {
+            let (_, _, _, fired, _) = squad.decide(idx, bot, &b.arena, b.equipment[idx].gun, tick);
+            if fired {
+                assert!(squad.visible(idx) && bot.hp > 0);
+                shots.push((tick, idx));
+            }
+        }
+        if tick == 1 { b.bots[1].disarm_until = 20; }
+    }
+    assert!(shots.iter().any(|v| v.1 == 0) && shots.iter().any(|v| v.1 == 1), "{shots:?}");
+    assert!(shots.windows(2).all(|p| p[1].0 - p[0].0 >= 12), "{shots:?}");
+    b.equip_squad(&mut scene, &[Gun::Pulse], false);
+    assert!(b.policy == evasion::Policy::SquadV2);
+}
+
+#[test]
+fn pose_velocity_settles_and_stays_bounded_when_input_changes() {
+    let mut rate = 0.;
+    let mut value = 0.;
+    for target in [1., 0., 1., 0.35, 0.] {
+        for _ in 0..90 {
+            let next = Locomotion::approach(value, &mut rate, target);
+            assert!((0.0..=1.).contains(&next) && (next - value).abs() <= 0.18);
+            value = next;
+        }
+        assert_eq!(value, target);
+        assert_eq!(rate, 0.);
+    }
+}

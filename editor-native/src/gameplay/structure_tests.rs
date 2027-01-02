@@ -352,6 +352,35 @@ fn value_overrides_stay_local_and_respect_the_explicit_source() {
     }
 }
 #[test]
+fn named_fields_do_not_grant_unrelated_changes() {
+    let mut s = book();
+    s.chapters[0].genre = 11;
+    let enemy = r#"{"source":2,"parameters":{"enemyDamage":20}}"#;
+    let mixed = r#"{"source":2,"parameters":{"enemyDamage":20,"damage":35}}"#;
+    let ask = "设置单关数值：第二关只调敌人的伤害，玩家伤害保持不变";
+    assert!(try_edit(ask, enemy, &s, draft()).is_ok());
+    assert!(try_edit(ask, mixed, &s, draft()).is_err());
+    assert!(try_edit("设置单关数值：第2关", enemy, &s, draft()).is_err());
+    assert!(try_edit("设置单关数值：第2关enemyDamage", mixed, &s, draft()).is_err());
+    assert!(try_edit("设置单关数值：第2关敌人伤害和玩家伤害", mixed, &s, draft()).is_ok());
+    let extra = r#"{"source":2,"difficulty":3,"seed":123}"#;
+    assert!(try_edit("调整单关：第二关只改难度", extra, &s, draft()).is_err());
+    assert!(try_edit("调整单关：第二关难度和种子", extra, &s, draft()).is_ok());
+    let negative = "调整单关：不要改第二关种子，只改难度";
+    assert!(try_edit(negative, extra, &s, draft()).is_err());
+    assert!(try_edit(negative, r#"{"source":2,"difficulty":3}"#, &s, draft()).is_ok());
+    let formation = "设置单关数值：第二关只改为协同包抄";
+    let roles = r#"{"source":2,"parameters":{"squad":4}}"#;
+    assert!(try_edit(formation, roles, &s, draft()).is_err());
+    assert!(try_edit(formation, &roles.replace("4", "2"), &s, draft()).is_ok());
+    s.chapters[0].title = "敌人伤害".into();
+    let titled = "设置单关数值：第二关《敌人伤害》只改冷却";
+    assert!(try_edit(titled, enemy, &s, draft()).is_err());
+    assert!(try_edit(titled, r#"{"source":2,"parameters":{"cooldown":10}}"#, &s, draft()).is_ok());
+    assert!(try_edit("设置单关数值：敌人伤害只改冷却", enemy, &s, draft()).is_err());
+}
+
+#[test]
 fn every_genre_accepts_its_own_single_level_parameters() {
     for genre in 1..=19 {
         let mut s = book();
@@ -368,7 +397,9 @@ fn every_genre_accepts_its_own_single_level_parameters() {
             _ => json!({"health":100,"enemyDamage":25,"cooldown":8}),
         };
         let answer = json!({"source":2,"parameters":patch}).to_string();
-        let (result, _) = try_edit("设置单关数值：第2关", &answer, &s, draft()).unwrap();
+        let fields = patch.as_object().unwrap().keys().cloned().collect::<Vec<_>>().join("、");
+        let request = format!("设置单关数值：第2关的{fields}");
+        let (result, _) = try_edit(&request, &answer, &s, draft()).unwrap();
         assert_eq!(
             serde_json::to_value(&result.chapters[0].parameters).unwrap(),
             patch

@@ -52,6 +52,34 @@ fn compare_fields(a: &Session, b: &Session, spec: &Spec, fields: &[Field]) {
 }
 
 #[test]
+fn selecting_a_car_is_replayed_once_before_the_clock_and_does_not_replace_a_city() {
+    use super::{Action, road, Request};
+    let mut speeds = vec![];
+    for slot in 0..3 {
+        let spec = level(19);
+        let (game, mut s) = start(&spec);
+        assert_eq!(s.commands(), vec!["均衡车", "竞速车", "稳控车"]);
+        assert!(!s.control(Pad::default()).unwrap());
+        assert!(s.control(Pad { press: Some(slot), ..Default::default() }).unwrap());
+        assert_eq!(s.commands()[0], "油门");
+        assert_eq!(Field::Speed.value(&s, 0), Some(0));
+        let mut resumed = game.clone().resume(s.cursor().run, &s.save().unwrap()).unwrap();
+        for _ in 0..12 {
+            let pad = Pad { held: [true,false,false,false], ..Default::default() };
+            assert!(s.control(pad.clone()).unwrap() && resumed.control(pad).unwrap());
+        }
+        assert_eq!(s.save().unwrap(), resumed.save().unwrap());
+        let Frame::Road(frame) = resumed.frame() else { panic!() };
+        speeds.push(frame.speed);
+        let again = Request { expected: resumed.cursor(), action: Action::Road(road::Action::RacePhysics {driver: 0}) };
+        assert!(resumed.advance(&again).is_err());
+        assert_eq!(s.save().unwrap(), resumed.save().unwrap());
+    }
+    assert!(speeds[1] > speeds[0] && speeds[0] > speeds[2], "{speeds:?}");
+    assert_eq!(start(&level(3)).1.commands()[0], "前进");
+}
+
+#[test]
 fn racing_rank_gates_and_rules_follow_real_fixed_steps_and_replay() {
     let spec = level(19);
     let (game, mut session) = start(&spec);
@@ -255,7 +283,7 @@ fn escort_is_bound_to_authoring_receipts_and_the_entire_story_replay() {
     let proposal = append::resolve(&req, &reply, version).unwrap();
     let earlier = |op: &str, task: &str| {
         let text = task
-            .strip_suffix("仅11另可squad=3（三人护卫编队）。")
+            .strip_suffix("仅11另可squad=3（三人护卫编队）。仅11可squad=4（前卫+医师）。")
             .unwrap();
         Schema::identify(&format!(
             "sha256:{:x}",
@@ -289,6 +317,26 @@ fn escort_is_bound_to_authoring_receipts_and_the_entire_story_replay() {
     );
     let data = r#"{"source":1,"parameters":{"squad":3}}"#;
     let current = Schema::identify(&edit::schema(edit::Mode::Numbers)).unwrap();
+    // 同一份 v11 作者指令仍可用三人护卫，但不能通过旧任务授予新职业，追加与改参一致。
+    let v11 = |op: &str, task: &str| {
+        let text = task.strip_suffix("仅11可squad=4（前卫+医师）。").unwrap();
+        Schema::identify(&format!("sha256:{:x}", Sha256::digest(format!("{op}\n{text}")))).unwrap()
+    };
+    let old_edit = v11("gg-play-structure/1", edit::instructions(edit::Mode::Numbers));
+    assert!(edit::resolve(&prompt, data, old_edit).is_ok());
+    assert!(edit::resolve(&prompt, &data.replace('3',"4"), old_edit).is_err());
+    assert!(edit::resolve(&prompt, &data.replace('3',"4"), current).is_err());
+    let roles_prompt = prompt.replace("三人护卫", "前卫与医师");
+    assert!(edit::resolve(&roles_prompt, &data.replace('3',"4"), current).is_ok());
+    assert!(edit::resolve(&roles_prompt, &data.replace('3',"4"), old_edit).is_err());
+    let old_append = v11("gg-play-append/1", append::instructions(false));
+    assert!(append::resolve(&req, &reply, old_append).is_ok());
+    let mut roles = added.clone();
+    roles.parameters.squad = Some(4);
+    let roles_reply = serde_json::json!({"chapter":roles}).to_string();
+    assert!(append::resolve(&req, &roles_reply, old_append).is_err());
+    let new_append = Schema::identify(&append::schema(false)).unwrap();
+    assert!(append::resolve(&req, &roles_reply, new_append).is_ok());
     let old = earlier(
         "gg-play-structure/1",
         edit::instructions(edit::Mode::Numbers),
@@ -302,5 +350,6 @@ fn escort_is_bound_to_authoring_receipts_and_the_entire_story_replay() {
             .squad,
         Some(3)
     );
-    assert!(edit::resolve(&prompt, &data.replace("3", "2"), old).is_ok());
+    let tactical = prompt.replace("三人护卫", "协同包抄");
+    assert!(edit::resolve(&tactical, &data.replace("3", "2"), old).is_ok());
 }

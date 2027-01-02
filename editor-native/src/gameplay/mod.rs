@@ -241,7 +241,7 @@ fn read_squad_ai<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
 fn squad_version(rules: &Rules) -> Option<u8> {
     // 只有高级协同改变决策。基础小队仍写第二版，混合作品按全篇需要取最高版本。
     let policy = |r: &Rules| match r {
-        Rules::Arena(a) => a.squad.map(|style| match style { 3 => 4, 2 => 3, _ => 2 }),
+        Rules::Arena(a) => a.squad.map(|style| match style { 4 => 5, 3 => 4, 2 => 3, _ => 2 }),
         _ => None,
     };
     match rules {
@@ -313,8 +313,8 @@ impl Game {
         if log.format != FORMAT
             || log.binding != result.binding
             || log.run != run
-            // 三人编队首次引入第四版，不存在可降级的旧对局。
-            || (result.squad_ai == Some(4) && log.squad_ai != Some(4))
+            // 三人护卫和职业分工各自从独立版本起步，旧策略或缺字段均不能降级。
+            || (matches!(result.squad_ai, Some(4 | 5)) && log.squad_ai != result.squad_ai)
             // 第三版作品可以恢复历史第二版输入，但整局都必须留在原策略上。
             || (log.squad_ai.is_some()
                 && log.squad_ai != result.squad_ai

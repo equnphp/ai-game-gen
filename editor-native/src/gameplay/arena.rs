@@ -10,6 +10,8 @@ const R: u32 = 200;
 const MAX_ACTORS: usize = 16;
 #[path = "squad.rs"]
 mod squad;
+#[path = "arena_party.rs"]
+mod party;
 #[path = "autowalk.rs"]
 pub mod walk;
 use super::field_motion::Motion;
@@ -110,6 +112,9 @@ pub struct State {
     pub objectives_met: bool,
     pub score_winner: Option<u8>,
     pub hits: Vec<(u16, u16, u32)>,
+    // 只保留职业能力到期帧，不信任外部传来的生命、治疗或减伤事件。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) party: Option<party::Formation>,
     pub noise: Vec<(u8, Point)>,
     // 地图只读，克隆候选帧不重复构建宽相位。读档从同一规则重建。
     #[serde(skip)]
@@ -156,7 +161,7 @@ impl State {
             return Err(BAD);
         }
         // 经验使用每幕六个稳定守卫槽位。旧的自由对战阵营限制不能被反向改变。
-        if r.squad.is_some_and(|s| !(1..=3).contains(&s))
+        if r.squad.is_some_and(|s| !(1..=4).contains(&s))
             || r.arena_xp.is_some_and(|xp| {
                 !(1..=100).contains(&xp)
                     || !(1..=6).contains(
@@ -232,6 +237,7 @@ impl State {
             objectives_met: false,
             score_winner: None,
             hits: vec![],
+            party: party::Formation::build(r)?,
             noise: vec![],
             space,
         })
@@ -439,6 +445,7 @@ impl State {
                 } else {
                     0
                 };
+            let value = self.protect(target, value);
             self.hits.push((id, target, value));
             let (sum, best) = damage.entry(target).or_insert((0u32, (0u32, 0u16, 0u8)));
             *sum += value;
@@ -509,6 +516,8 @@ impl State {
         }
         let fire = self.move_all(r, &inputs)?;
         self.resolve(r, fire)?;
+        // 当步死亡和结局已经确定。治疗不得复活或改写击杀归属。
+        self.treat(r);
         if animate {
             for ((p, was_alive), a) in from.into_iter().zip(&r.actors) {
                 let b = self.bodies.get_mut(&a.id).ok_or(INPUT)?;

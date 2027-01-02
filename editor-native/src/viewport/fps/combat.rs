@@ -136,6 +136,8 @@ struct Locomotion {
     travel: V,
     heading: Option<f32>,
     aim: f32,
+    aim_velocity: f32,
+    pose_speed: f32,
     toss: Option<(u64, V)>,
 }
 impl Locomotion {
@@ -147,7 +149,24 @@ impl Locomotion {
             })
             .min(1.)
     }
+    fn approach(value: f32, rate: &mut f32, target: f32) -> f32 {
+        let gap = target - value;
+        *rate = *rate * 0.44 + gap * 0.11;
+        if gap.abs() < 0.0005 && rate.abs() < 0.0005 {
+            *rate = 0.;
+            return target;
+        }
+        let next = value + *rate;
+        if !(0.0..=1.0).contains(&next) {
+            *rate = 0.;
+        }
+        next.clamp(0., 1.)
+    }
+    #[cfg(test)]
     fn blend(&mut self, delta: V, aiming: bool, look: V) {
+        self.update_pose(delta, aiming, look, true)
+    }
+    fn update_pose(&mut self, delta: V, aiming: bool, look: V, smooth: bool) {
         if let Some(direction) = math::normalize(delta) {
             // 急转弯时按短弧分步调整落脚轴，避免转向当帧左右腿交换位置。
             if self.travel == [0.; 3] {
@@ -159,7 +178,12 @@ impl Locomotion {
                 self.travel = [x, 0., z];
             }
         }
-        self.aim = (self.aim + if aiming { 0.13 } else { -0.09 }).clamp(0., 1.);
+        // 固定步二阶响应让举枪、收枪、急停和转向连续。只影响表演，绝不反推逻辑位移和命中。
+        self.aim = if smooth {
+            Self::approach(self.aim, &mut self.aim_velocity, if aiming { 1. } else { 0. })
+        } else {
+            (self.aim + if aiming { 0.13 } else { -0.09 }).clamp(0., 1.)
+        };
         if look[0].hypot(look[2]) > 0.0001 {
             let desired = look[0].atan2(look[2]);
             let now = self.heading.unwrap_or(desired);
@@ -235,6 +259,13 @@ impl Battle {
                 sentinel::equip(scene, bot.slot, gear.gun);
             }
             gear.grenade = grenades;
+        }
+        if self.mission.is_none() && let Some(team) = &mut self.squad {
+            self.policy = if team.assign_loadout(&self.equipment) {
+                evasion::Policy::MixedV3
+            } else {
+                evasion::Policy::SquadV2
+            };
         }
     }
 
@@ -792,15 +823,20 @@ impl Battle {
             let delta = math::sub(bot.at, origin);
             // 常规横移是最慢的完整步幅，单步速度不得再次缩短支撑脚的后移距离。
             let fraction = (math::length(delta) * 60. / 1.48).min(1.);
-            bot.motion += (fraction - bot.motion).clamp(-0.10, 0.18);
+            bot.motion = if self.policy == evasion::Policy::MixedV3 {
+                Locomotion::approach(bot.motion, &mut bot.locomotion.pose_speed, fraction)
+            } else {
+                bot.motion + (fraction - bot.motion).clamp(-0.10, 0.18)
+            };
             let gaze = bot
                 .locomotion
                 .toss
                 .map_or_else(|| bot.sense.gaze(), |(_, target)| target);
-            bot.locomotion.blend(
+            bot.locomotion.update_pose(
                 delta,
                 bot.aiming && bot.locomotion.toss.is_none(),
                 math::sub(gaze, bot.at),
+                self.policy == evasion::Policy::MixedV3,
             );
             // 和姿势解算共用本步已限速的朝向，投出后禁止继续跟踪目标。
             if let Some((start, aim)) = bot.locomotion.toss {

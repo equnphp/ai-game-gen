@@ -1,5 +1,5 @@
 //! 有向赛道的三个确定性对手。只消费正式固定步与封路状态，不修改玩家物理。
-use super::{Edge, Graph, Reverse, Rules, State};
+use super::{race_contact, Edge, Graph, Reverse, Rules, State};
 use std::{
     collections::{BinaryHeap, VecDeque},
     sync::Arc,
@@ -32,6 +32,8 @@ pub(super) struct Race {
     rivals: [Rival; 3],
     scores: [Score; 3],
     player: Score,
+    player_impact: Option<u32>,
+    player_side: i8,
 }
 
 fn allowed(edge: &Edge, r: &Rules, graph: &Graph) -> bool {
@@ -363,7 +365,56 @@ impl Race {
             rivals,
             scores: [(0, 0, 0); 3],
             player: (0, 0, 0),
+            player_impact: None,
+            player_side: 0,
         })
+    }
+
+    // 玩家只与已出发的同边车辆或明确选择的同向后继边车辆接触。
+    pub(super) fn player_contact(
+        &self, r: &Rules, graph: &Graph, edge: u16, offset: u32, lateral: i32,
+        next_lateral: i32, speed: u32, distance: u32, driver: u8, next: Option<u16>,
+    ) -> Option<race_contact::Impact> {
+        let moving = race_contact::Body {
+            edge, offset, lateral, speed, travel: 0, mass: race_contact::profile(driver).4, active: true,
+        };
+        let mut others = [None; 4];
+        for (i, rival) in self.rivals.iter().enumerate() {
+            if let Some(id) = rival.edge {
+                others[i] = Some(race_contact::Body {
+                    edge: id, offset: rival.offset, lateral: rival.lane, speed: rival.speed,
+                    // 在目标完成本步前不预支它可能被前车阻断的位移。
+                    travel: 0,
+                    mass: race_contact::profile(i as u8).4, active: rival.started,
+                });
+            }
+        }
+        let mut result = race_contact::sweep(moving, distance, next_lateral, &others, r.car_width);
+        if let Some(next) = next.filter(|&id| race_contact::connected(r, edge, id)) {
+            for (i, other) in others.iter().enumerate() {
+                if let Some(other) = other.filter(|body| body.edge == next) {
+                    result = race_contact::nearest(result, race_contact::linked(
+                        moving, distance, next_lateral, other, graph.length[edge as usize], r.car_width, i,
+                    ));
+                }
+            }
+        }
+        result
+    }
+
+    pub(super) fn hit_rival(&mut self, r: &Rules, hit: race_contact::Impact) {
+        let Some(rival) = self.rivals.get_mut(hit.other) else { return };
+        rival.speed = rival.speed.max(hit.other_speed).min(u32::from(r.max_speed) * 120 / 100);
+        if hit.side != 0 && let Some(edge) = rival.edge {
+            let half = i32::from(r.edges[edge as usize].width.saturating_sub(r.car_width)) / 2;
+            rival.lane = (rival.lane + i32::from(hit.side) * (i32::from(r.car_width) / 5).max(1))
+                .clamp(-half, half);
+        }
+    }
+
+    pub(super) fn take_player_impact(&mut self) -> Option<(u32, i8)> {
+        let side = std::mem::take(&mut self.player_side);
+        self.player_impact.take().map(|speed| (speed, side))
     }
 
     pub(super) fn update(&mut self, r: &Rules, state: &State, tick: bool, topology: bool) {
@@ -397,9 +448,13 @@ impl Race {
         if tick {
             // 所有跟车判断读取同一步提交前的对手位置，避免数组遍历次序造成追尾偏差。
             let previous = self.rivals.clone();
+            let mut pending_speed = [0u32; 3];
+            let mut pending_side = [0i8; 3];
+            let mut committed: [Option<Rival>; 3] = std::array::from_fn(|_| None);
             for (index, rival) in self.rivals.iter_mut().enumerate() {
                 if rival.retry > 0 {
                     rival.retry -= 1;
+                    committed[index] = Some(rival.clone());
                     continue;
                 }
                 let static_distance = cached(
@@ -422,10 +477,18 @@ impl Race {
                 );
                 // 落后时小幅追赶；最高速度仍接近玩家上限，玩家能真实反超。
                 let pace = [75u32, 84, 93][index] + if current < self.player { 5 } else { 0 };
+                let pace = if state.race_physics.is_some() {
+                    pace * race_contact::profile(index as u8).3 / 100
+                } else { pace };
                 let target = (u32::from(r.max_speed) * pace / 100).max(1);
-                let acceleration =
+                let mut acceleration =
                     (u32::from(r.acceleration) * [70u32, 85, 100][index] / 100).max(1);
-                let braking = (u32::from(r.brake) * [110u32, 90, 75][index] / 100).max(1);
+                let mut braking = (u32::from(r.brake) * [110u32, 90, 75][index] / 100).max(1);
+                if state.race_physics.is_some() {
+                    let profile = race_contact::profile(index as u8);
+                    acceleration = (acceleration * profile.0 / 100).max(1);
+                    braking = (braking * profile.1 / 100).max(1);
+                }
                 rival.speed = if rival.speed < target {
                     rival.speed.saturating_add(acceleration).min(target)
                 } else {
@@ -474,15 +537,127 @@ impl Race {
                     }
                     let length = state.graph.length[id as usize];
                     let wanted = left.min(length - rival.offset);
-                    let step = lane_and_step(r, state, &previous, index, rival, id, wanted);
+                    let before_lane = rival.lane;
+                    let followed = lane_and_step(r, state, &previous, index, rival, id, wanted);
+                    let mut step = followed;
+                    let mut collision = false;
+                    if state.race_physics.is_some() {
+                        // 保留换道决策，实质接触由同边扫掠裁决，受击统一在本步末应用。
+                        step = wanted;
+                        let moving = race_contact::Body {
+                            edge: id, offset: rival.offset, lateral: before_lane, speed: rival.speed, travel: 0,
+                            mass: race_contact::profile(index as u8).4, active: rival.started,
+                        };
+                        let mut others = [None; 4];
+                        for (other_index, old) in previous.iter().enumerate() {
+                            let other = committed[other_index].as_ref().unwrap_or(old);
+                            if other_index != index && let Some(edge) = other.edge {
+                                others[other_index] = Some(race_contact::Body {
+                                    edge, offset: other.offset, lateral: other.lane, speed: other.speed,
+                                    travel: 0,
+                                    mass: race_contact::profile(other_index as u8).4, active: other.started,
+                                });
+                            }
+                        }
+                        if state.driving && state.race_player_started
+                            && let Some(&edge) = state.route.front()
+                        {
+                            others[3] = Some(race_contact::Body {
+                                edge, offset: state.offset, lateral: state.lateral, speed: state.speed, travel: 0,
+                                mass: race_contact::profile(state.race_physics.unwrap_or(0)).4, active: true,
+                            });
+                        }
+                        let mut hit = race_contact::sweep(moving, wanted, rival.lane, &others, r.car_width);
+                        // 先处理的车辆占住已走到的后继边，后来车辆按稳定 ID 让行。
+                        let mut linked = [None; 4];
+                        for (other_index, old) in previous.iter().enumerate() {
+                            if other_index == index { continue; }
+                            let other = committed[other_index].as_ref().unwrap_or(old);
+                            if let Some(edge) = other.edge {
+                                linked[other_index] = Some(race_contact::Body {
+                                    edge, offset: other.offset, lateral: other.lane, speed: other.speed,
+                                    travel: 0, mass: race_contact::profile(other_index as u8).4,
+                                    active: other.started,
+                                });
+                            }
+                        }
+                        linked[3] = others[3];
+                        let waiting_player = state.driving && state.race_player_started
+                            && state.route.is_empty() && state.node == e.to;
+                        let waiting_rival = previous.iter().enumerate().any(|(i, old)| {
+                            if i == index { return false; }
+                            let other = committed[i].as_ref().unwrap_or(old);
+                            other.started && other.edge.is_none() && other.node == e.to
+                        });
+                        if waiting_player || waiting_rival || linked.iter().flatten()
+                            .any(|other| other.active && race_contact::connected(r, id, other.edge))
+                        {
+                            let gate = if id == r.checkpoints[rival.gate] {
+                                (rival.gate + 1) % r.checkpoints.len()
+                            } else { rival.gate };
+                            let table = if restricted {
+                                cached(&mut self.dynamic, r, &state.graph, &self.incoming, gate, Some(state))
+                            } else {
+                                cached(&mut self.distance, r, &state.graph, &self.incoming, gate, None)
+                            };
+                            if let Some(next) = next_edge(r, state, e.to, gate, &table) {
+                                for (other_index, old) in previous.iter().enumerate() {
+                                    if other_index == index || linked[other_index].is_some() { continue; }
+                                    let other = committed[other_index].as_ref().unwrap_or(old);
+                                    if !other.started || other.edge.is_some() || other.node != e.to { continue; }
+                                    let table = if restricted {
+                                        cached(&mut self.dynamic, r, &state.graph, &self.incoming, other.gate, Some(state))
+                                    } else {
+                                        cached(&mut self.distance, r, &state.graph, &self.incoming, other.gate, None)
+                                    };
+                                    if next_edge(r, state, other.node, other.gate, &table) == Some(next) {
+                                        linked[other_index] = Some(race_contact::Body {
+                                            edge: next, offset: 0, lateral: other.lane, speed: other.speed,
+                                            travel: 0, mass: race_contact::profile(other_index as u8).4, active: true,
+                                        });
+                                    }
+                                }
+                                if waiting_player {
+                                    linked[3] = Some(race_contact::Body {
+                                        edge: next, offset: 0, lateral: state.lateral, speed: state.speed,
+                                        travel: 0, mass: race_contact::profile(state.race_physics.unwrap_or(0)).4,
+                                        active: true,
+                                    });
+                                }
+                                for (other_index, body) in linked.iter().enumerate() {
+                                    if let Some(body) = body.filter(|body| body.edge == next)
+                                        && race_contact::connected(r, id, next)
+                                    {
+                                        hit = race_contact::nearest(hit, race_contact::linked(
+                                            moving, wanted, rival.lane, body, length, r.car_width, other_index,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(hit) = hit {
+                            step = hit.distance;
+                            rival.lane = hit.lateral;
+                            rival.speed = hit.speed;
+                            collision = true;
+                            if hit.other == 3 {
+                                self.player_impact = Some(self.player_impact.unwrap_or(state.speed)
+                                    .max(hit.other_speed).min(u32::from(r.max_speed) * 120 / 100 + u32::from(state.bonus)));
+                                if hit.side != 0 { self.player_side = hit.side; }
+                            } else {
+                                pending_speed[hit.other] = pending_speed[hit.other].max(hit.other_speed);
+                                if hit.side != 0 { pending_side[hit.other] = hit.side; }
+                            }
+                        }
+                    }
                     if step > 0 {
                         rival.started = true;
                     }
-                    if step < wanted {
+                    if step < wanted && !collision {
                         rival.speed = step;
                     }
                     rival.offset += step;
-                    left = if step < wanted { 0 } else { left - step };
+                    left = if step < wanted || collision { 0 } else { left - step };
                     if rival.offset < length {
                         break;
                     }
@@ -497,6 +672,15 @@ impl Race {
                             rival.laps = rival.laps.saturating_add(1);
                         }
                     }
+                }
+                committed[index] = Some(rival.clone());
+            }
+            for (i, rival) in self.rivals.iter_mut().enumerate() {
+                rival.speed = rival.speed.max(pending_speed[i]).min(u32::from(r.max_speed) * 120 / 100);
+                if pending_side[i] != 0 && let Some(id) = rival.edge {
+                    let half = i32::from(r.edges[id as usize].width.saturating_sub(r.car_width)) / 2;
+                    rival.lane = (rival.lane + i32::from(pending_side[i]) * (i32::from(r.car_width) / 5).max(1))
+                        .clamp(-half, half);
                 }
             }
         }
@@ -639,6 +823,27 @@ mod tests {
         r.max_speed = 100;
         r.acceleration = 10;
         r.brake = 10;
+        r
+    }
+
+    fn connected_track() -> Rules {
+        let mut r = track();
+        let mut extra = r.nodes[0].clone();
+        extra.position = [-10000, 0, 0];
+        r.nodes.push(extra);
+        for (node, at) in r.nodes.iter_mut().zip([
+            [0, 0, 0], [10000, 0, 0], [20000, 0, 0],
+            [20000, 0, 10000], [-10000, 0, 0],
+        ]) { node.position = at; }
+        let template = r.edges[0].clone();
+        r.edges = (0..5).map(|i| {
+            let mut edge = template.clone();
+            edge.from = i;
+            edge.to = (i + 1) % 5;
+            edge
+        }).collect();
+        r.checkpoints = vec![0, 4];
+        r.max_speed = 1000;
         r
     }
 
@@ -924,6 +1129,185 @@ mod tests {
             Some(&state),
         );
         assert_eq!(next_edge(&r, &state, 1, 1, &reopened), Some(1));
+    }
+
+    #[test]
+    fn enabled_player_hits_started_rival_and_transfers_momentum() {
+        let mut r = track();
+        r.max_speed = 1000;
+        let mut state = State::start(&r).unwrap();
+        state.apply(&r, &Action::RacePhysics { driver: 0 }).unwrap();
+        state.node = 0;
+        state.route.push_back(0);
+        state.offset = 1000;
+        state.speed = 500;
+        state.race_player_started = true;
+        let race = state.race.as_mut().unwrap();
+        race.rivals[0].edge = Some(0);
+        race.rivals[0].offset = 5000;
+        race.rivals[0].lane = 0;
+        race.rivals[0].speed = 0;
+        race.rivals[0].started = true;
+        state.advance(&r, 500, 0, false).unwrap();
+        assert_eq!(state.offset, 1400);
+        assert!(state.speed < 500);
+        assert!(state.race.as_ref().unwrap().rivals[0].speed > 0);
+        assert_eq!(state.laps, 0);
+    }
+
+    #[test]
+    fn player_stops_before_linked_car_and_gate_only_counts_after_crossing() {
+        let r = connected_track();
+        for (current, next, gate, after_lap) in [(0u16, 1u16, 0usize, 0u32), (4, 0, 1, 1)] {
+            let mut state = State::start(&r).unwrap();
+            state.apply(&r, &Action::RacePhysics { driver: 0 }).unwrap();
+            state.node = r.edges[current as usize].from;
+            state.next_gate = gate;
+            state.route.push_back(current);
+            state.route.push_back(next);
+            state.offset = 9400;
+            state.speed = 500;
+            state.race_player_started = true;
+            let race = state.race.as_mut().unwrap();
+            race.rivals[0].node = r.edges[next as usize].from;
+            race.rivals[0].edge = Some(next);
+            race.rivals[0].offset = 3200;
+            race.rivals[0].lane = 0;
+            race.rivals[0].speed = 0;
+            race.rivals[0].started = true;
+            state.advance(&r, 500, 0, false).unwrap();
+            assert_eq!((state.node, state.offset, state.next_gate, state.laps),
+                (r.edges[current as usize].from, 9600, gate, 0));
+            let rival = &mut state.race.as_mut().unwrap().rivals[0];
+            rival.offset = 5000;
+            rival.speed = 0;
+            state.speed = 1000;
+            state.advance(&r, 1000, 0, false).unwrap();
+            assert_eq!((state.node, state.offset, state.laps),
+                (r.edges[current as usize].to, 600, after_lap));
+        }
+    }
+
+    #[test]
+    fn unique_next_edge_is_checked_but_closed_successor_is_not_used() {
+        let r = connected_track();
+        let mut state = State::start(&r).unwrap();
+        state.apply(&r, &Action::RacePhysics { driver: 0 }).unwrap();
+        state.route.push_back(0);
+        state.offset = 9400;
+        state.speed = 500;
+        state.race_player_started = true;
+        let rival = &mut state.race.as_mut().unwrap().rivals[0];
+        rival.node = 1;
+        rival.edge = Some(1);
+        rival.offset = 3200;
+        rival.lane = 0;
+        rival.speed = 0;
+        rival.started = true;
+        let mut closed = state.clone();
+        state.advance(&r, 500, 0, false).unwrap();
+        assert_eq!(state.offset, 9600);
+        closed.closed.insert(1);
+        closed.advance(&r, 500, 0, false).unwrap();
+        assert_eq!(closed.offset, 9900);
+        assert_eq!(closed.race.as_ref().unwrap().rivals[0].speed, 0);
+    }
+
+    #[test]
+    fn simultaneous_cars_keep_spacing_across_linked_edges() {
+        let mut r = connected_track();
+        r.max_speed = 10000;
+        r.acceleration = 10000;
+        let mut state = State::start(&r).unwrap();
+        state.apply(&r, &Action::RacePhysics { driver: 0 }).unwrap();
+        let mut race = state.race.take().unwrap();
+        // 为容纳三辆同道车辆扩展首段；不同车辆同一步均尝试驶向下一段。
+        // 台账是合成帧，启动重叠和玩家本体不参与本测试。
+        race.rivals[0].node = 0;
+        race.rivals[0].edge = Some(0);
+        race.rivals[0].offset = 9500;
+        race.rivals[0].lane = 0;
+        race.rivals[0].speed = 9000;
+        race.rivals[0].started = true;
+        race.rivals[1].node = 0;
+        race.rivals[1].edge = Some(0);
+        race.rivals[1].offset = 5900;
+        race.rivals[1].lane = 0;
+        race.rivals[1].speed = 9000;
+        race.rivals[1].started = true;
+        race.rivals[2].node = 0;
+        race.rivals[2].edge = Some(0);
+        race.rivals[2].offset = 2300;
+        race.rivals[2].lane = 0;
+        race.rivals[2].speed = 9000;
+        race.rivals[2].started = true;
+        race.update(&r, &state, true, false);
+        let distance = |car: &Rival| match car.edge {
+            Some(0) => u64::from(car.offset),
+            Some(1) => 10000 + u64::from(car.offset),
+            _ if car.node == 1 && car.edge.is_none() => 10000,
+            _ => panic!("车辆不应穿过第二个节点"),
+        };
+        let places = race.rivals.each_ref().map(distance);
+        assert!(places[0] >= places[1] + 3600);
+        assert!(places[1] >= places[2] + 3600);
+        assert!(race.rivals.iter().all(|car| car.laps == 0));
+    }
+
+    #[test]
+    fn legacy_race_does_not_enable_new_contacts() {
+        let mut r = track();
+        r.max_speed = 1000;
+        let mut state = State::start(&r).unwrap();
+        state.route.push_back(0);
+        state.offset = 1000;
+        state.speed = 500;
+        state.race_player_started = true;
+        let race = state.race.as_mut().unwrap();
+        race.rivals[0].edge = Some(0);
+        race.rivals[0].offset = 5000;
+        race.rivals[0].lane = 0;
+        race.rivals[0].speed = 0;
+        race.rivals[0].started = true;
+        state.advance(&r, 500, 0, false).unwrap();
+        assert_eq!((state.offset, state.speed), (1500, 500));
+        assert_eq!(state.race.as_ref().unwrap().rivals[0].speed, 0);
+    }
+
+    #[test]
+    fn enabled_rival_can_hit_player_and_other_rivals() {
+        let mut r = track();
+        r.max_speed = 1000;
+        let mut state = State::start(&r).unwrap();
+        state.apply(&r, &Action::RacePhysics { driver: 0 }).unwrap();
+        state.route.push_back(0);
+        state.offset = 3800;
+        state.lateral = 0;
+        state.speed = 0;
+        state.race_player_started = true;
+        let mut race = state.race.take().unwrap();
+        race.rivals[0].edge = Some(0);
+        race.rivals[0].offset = 0;
+        race.rivals[0].lane = 0;
+        race.rivals[0].speed = 700;
+        race.rivals[0].started = true;
+        race.update(&r, &state, true, false);
+        assert!(race.take_player_impact().unwrap().0 > 0);
+        assert!(race.rivals[0].speed < 700);
+
+        state.race_player_started = false;
+        race.rivals[0].edge = Some(0);
+        race.rivals[0].offset = 0;
+        race.rivals[0].lane = 0;
+        race.rivals[0].speed = 700;
+        race.rivals[1].edge = Some(0);
+        race.rivals[1].offset = 3800;
+        race.rivals[1].lane = 0;
+        race.rivals[1].speed = 0;
+        race.rivals[1].started = true;
+        race.update(&r, &state, true, false);
+        assert!(race.rivals[0].speed < 700);
+        assert!(race.rivals[1].speed > 10);
     }
 
     #[test]
