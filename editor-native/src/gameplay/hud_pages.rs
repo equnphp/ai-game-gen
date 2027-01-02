@@ -12,12 +12,153 @@ pub enum Kind {
     Button,
     Bar,
     Panel,
+    Image,
+    List,
+    Map,
+    Gauge,
+    Steps,
+    Clock,
+    Quest,
+    Score,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    Fade,
+    Slide,
+    Zoom,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entrance {
+    pub effect: Effect,
+    pub ms: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Artwork {
+    Frame,
+    Badge,
+    Star,
+    Heart,
+    // 模型只可沿用当前工程已有的内容引用，文件名和私有路径永远不进入上下文。
+    Png { hash: String, pixels: [u32; 2] },
+}
+impl Artwork {
+    pub fn pixels(&self) -> [u32; 2] {
+        if let Self::Png { pixels, .. } = self {
+            *pixels
+        } else {
+            [64, 64]
+        }
+    }
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    #[default]
+    Contain,
+    Cover,
+    Stretch,
+    Nine,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skin {
+    pub art: Artwork,
+    #[serde(default)]
+    pub fit: Fit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<[u16; 4]>,
+}
+impl Skin {
+    pub fn valid(&self) -> bool {
+        let [w, h] = self.art.pixels();
+        if let Artwork::Png { hash, .. } = &self.art
+            && (hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                || !(1..=1024).contains(&w)
+                || !(1..=1024).contains(&h))
+        {
+            return false;
+        }
+        match (self.fit, self.border) {
+            (Fit::Nine, Some([l, t, r, b])) => {
+                u32::from(l) + u32::from(r) < w && u32::from(t) + u32::from(b) < h
+            }
+            (Fit::Nine, None) | (_, Some(_)) => false,
+            _ => true,
+        }
+    }
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Fields,
+    Chapters,
+    Bag,
+    Shop,
+    Choices,
+    Roster,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub label: String,
+    pub action: Action,
+}
+fn one() -> u8 {
+    1
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listing {
+    pub source: Source,
+    #[serde(default = "one")]
+    pub columns: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+}
+impl Listing {
+    pub fn check(&self, p: &UiProgram, owner: &str) -> Result<()> {
+        if !(1..=3).contains(&self.columns)
+            || (self.source == Source::Choices) == self.choices.is_empty()
+            || self.choices.len() > 24
+        {
+            return Err(BAD);
+        }
+        let menu_ok = |key| p.menu.buttons.iter().any(|b| b.action.key() == key);
+        if (self.source == Source::Shop && !menu_ok("shop"))
+            || (self.source == Source::Bag && !menu_ok("bag"))
+        {
+            return Err("PLAY_MENU_INVALID");
+        }
+        for (n, c) in self.choices.iter().enumerate() {
+            if !text_ok(&c.label, 40)
+                || self.choices[..n].iter().any(|v| v.label == c.label)
+                || matches!(&c.action,Action::OpenPage(id) if id==owner || p.page(id).is_none())
+                || !c.action.enabled(p)
+            {
+                return Err(BAD);
+            }
+        }
+        Ok(())
+    }
+}
+fn no(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Action {
     OpenPage(String),
+    ShowPopup(String),
     Close,
     Resume,
     Menu,
@@ -29,12 +170,22 @@ pub enum Action {
 }
 
 impl Action {
+    // 新的弹窗引用按唯一菜单标签解析。旧 popup 保留首个弹窗语义，重排不改变具名动作。
+    pub(crate) fn menu_index(&self, p: &UiProgram) -> Option<usize> {
+        let key = self.menu_key()?;
+        p.menu.buttons.iter().position(|b| {
+            b.action.key() == key && !matches!(self,Self::ShowPopup(label) if label!=&b.label)
+        })
+    }
+    pub(crate) fn enabled(&self, p: &UiProgram) -> bool {
+        self.menu_key().is_none() || self.menu_index(p).is_some()
+    }
     /// 菜单负责实际交易和弹窗内容，页面按钮只能引用已经配置的入口。
     pub(crate) fn menu_key(&self) -> Option<&'static str> {
         match self {
             Self::Bag => Some("bag"),
             Self::Shop => Some("shop"),
-            Self::Popup => Some("popup"),
+            Self::Popup | Self::ShowPopup(_) => Some("popup"),
             _ => None,
         }
     }
@@ -69,7 +220,22 @@ impl Style {
     }
 
     fn check(&self, kind: Kind, program: &UiProgram, bg: &str) -> Result<()> {
-        if self.size.is_some_and(|n| !(12..=32).contains(&n))
+        if (kind == Kind::Image
+            && (self.size.is_some()
+                || self.align.is_some()
+                || self.ink.is_some()
+                || self.corner.is_some()))
+            || (matches!(
+                kind,
+                Kind::List
+                    | Kind::Map
+                    | Kind::Gauge
+                    | Kind::Clock
+                    | Kind::Score
+                    | Kind::Steps
+                    | Kind::Quest
+            ) && self.align.is_some())
+            || self.size.is_some_and(|n| !(12..=32).contains(&n))
             || self.corner.is_some_and(|n| n > 20)
             || (matches!(kind, Kind::Panel | Kind::Bar)
                 && (self.size.is_some() || self.ink.is_some() || self.align.is_some()))
@@ -83,7 +249,11 @@ impl Style {
             Kind::Text => contrast(fill.unwrap_or(bg), ink.unwrap_or(&program.ink)),
             Kind::Button => contrast(fill.unwrap_or(&program.accent), ink.unwrap_or(bg)),
             Kind::Bar => contrast(bg, fill.unwrap_or(&program.accent)),
-            Kind::Panel => fill.is_none_or(|v| super::rgb(v).is_some()),
+            Kind::Panel | Kind::Image => fill.is_none_or(|v| super::rgb(v).is_some()),
+            _ => {
+                contrast(fill.unwrap_or(bg), ink.unwrap_or(&program.ink))
+                    && contrast(fill.unwrap_or(bg), &program.accent)
+            }
         };
         if !readable {
             return Err("PLAY_UI_CONTRAST");
@@ -107,6 +277,10 @@ pub struct Widget {
     pub action: Option<Action>,
     #[serde(default, skip_serializing_if = "Style::empty")]
     pub style: Style,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Skin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Listing>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +291,10 @@ pub struct Page {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     pub widgets: Vec<Widget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Entrance>,
+    #[serde(default, skip_serializing_if = "no")]
+    pub overlay: bool,
 }
 
 fn id_ok(s: &str) -> bool {
@@ -155,7 +333,23 @@ impl Widget {
         if !(80..=1000).contains(&w) || !(40..=1000).contains(&h) || x > 1000 - w || y > 1000 - h {
             return Err(BAD);
         }
+        if (self.kind == Kind::Image) != self.image.is_some()
+            || self.image.as_ref().is_some_and(|s| !s.valid())
+            || (self.kind == Kind::List) != self.list.is_some()
+            || (self.kind == Kind::List && (w < 500 || h < 220))
+            || (!matches!(
+                self.kind,
+                Kind::Text | Kind::Button | Kind::Panel | Kind::Bar
+            ) && (self.action.is_some()
+                || (self.kind != Kind::Gauge && self.field.is_some())
+                || !self.text.is_empty()))
+        {
+            return Err(BAD);
+        }
         match self.kind {
+            Kind::Gauge if !self.field.is_some_and(super::super::hud_meter::supports) => {
+                return Err("PLAY_UI_BINDING");
+            }
             Kind::Bar => {
                 if self.field.is_none() {
                     return Err(BAD);
@@ -166,12 +360,15 @@ impl Widget {
                     return Err(BAD);
                 }
             }
-            Kind::Text | Kind::Panel => {}
+            _ => {}
         }
         if let Some(field) = self.field
             && !program.fields.contains(&field)
         {
             return Err("PLAY_UI_BINDING");
+        }
+        if matches!(&self.action,Some(a@Action::ShowPopup(_)) if !a.enabled(program)) {
+            return Err("PLAY_MENU_INVALID");
         }
         if let Some(Action::OpenPage(id)) = &self.action
             && !program.pages.iter().any(|p| &p.id == id)
@@ -187,6 +384,9 @@ impl Page {
         if !id_ok(&self.id) || !text_ok(&self.title, 40) || self.widgets.len() > 32 {
             return Err(BAD);
         }
+        if self.transition.is_some_and(|v| !(80..=800).contains(&v.ms)) {
+            return Err(BAD);
+        }
         if let Some(bg) = &self.background
             && (!contrast(bg, &program.ink) || !contrast(bg, &program.accent))
         {
@@ -198,6 +398,15 @@ impl Page {
                 return Err(BAD);
             }
             w.check(program)?;
+            if let Some(list) = &w.list {
+                list.check(program, &self.id)?
+            }
+            if self.overlay
+                && (w.kind == Kind::List
+                    || matches!(w.action, Some(Action::Close | Action::Resume)))
+            {
+                return Err(BAD);
+            }
             w.style.check(
                 w.kind,
                 program,
@@ -224,9 +433,7 @@ impl UiProgram {
                 if w.kind == Kind::Bar && !w.field.is_some_and(super::super::hud_meter::supports) {
                     return Err("PLAY_UI_BINDING");
                 }
-                if let Some(key) = w.action.as_ref().and_then(Action::menu_key)
-                    && !self.menu.buttons.iter().any(|b| b.action.key() == key)
-                {
+                if w.action.as_ref().is_some_and(|a| !a.enabled(self)) {
                     return Err("PLAY_MENU_INVALID");
                 }
             }
@@ -236,8 +443,29 @@ impl UiProgram {
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().find(|p| p.id == id)
     }
+    pub(crate) fn pngs(&self) -> Result<std::collections::BTreeMap<&str, [u32; 2]>> {
+        let mut refs = std::collections::BTreeMap::new();
+        for w in self.pages.iter().flat_map(|p| &p.widgets) {
+            if let Some(Skin {
+                art: Artwork::Png { hash, pixels },
+                ..
+            }) = &w.image
+                && refs
+                    .insert(hash.as_str(), *pixels)
+                    .is_some_and(|old| old != *pixels)
+            {
+                return Err(BAD);
+            }
+        }
+        Ok(refs)
+    }
     pub fn check_pages(&self) -> Result<()> {
-        if self.pages.len() > 8 {
+        // 限制解码后的活跃贴图总量，同一素材重复引用只占一个槽。
+        let images = self.pngs()?;
+        if images.len() > 8
+            || self.pages.iter().filter(|p| p.overlay).count() > 1
+            || self.pages.len() > 8
+        {
             return Err(BAD);
         }
         let mut ids = std::collections::BTreeSet::new();
@@ -259,6 +487,8 @@ mod tests {
             id: "inventory".into(),
             title: "行囊".into(),
             background: None,
+            transition: None,
+            overlay: false,
             widgets: vec![Widget {
                 id: "close".into(),
                 kind: Kind::Button,
@@ -267,6 +497,8 @@ mod tests {
                 rect: [800, 880, 180, 100],
                 action: Some(Action::Resume),
                 style: Style::default(),
+                image: None,
+                list: None,
             }],
         }
     }

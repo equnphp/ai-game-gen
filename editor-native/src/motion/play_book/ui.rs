@@ -53,7 +53,7 @@ impl<'a> Scope<'a> {
             .into_iter()
             .filter(|f| f.accepts(&edition.spec))
             .collect();
-        // 本地 HUD 只含字体样式、纯文本和类型化字段，没有外链素材或可执行代码。
+        // 保留无素材历史版本的目录身份，分支内图片在各修订上独立核对。
         let catalog = key(&("gg-play-hud-fields/1", available))?;
         let assets = key(&[0u8; 0])?;
         Ok(Self {
@@ -91,11 +91,18 @@ impl<'a> Scope<'a> {
             definition.is_some(),
             &definition_hash,
         ))?;
+        // 旧版纯文字界面保留原摘要。含图片的版本另外绑定已核对的内容清单。
+        let images = definition.as_ref().map(UiProgram::pngs).transpose()?.unwrap_or_default();
+        let assets = if images.is_empty() {
+            self.assets.clone()
+        } else {
+            key(&("gg-play-images/1", images))?
+        };
         let plan_hash = key(&(
             FORMAT,
             &self.edition_hash,
             &self.catalog,
-            &self.assets,
+            &assets,
             &selection_hash,
             proposal,
         ))?;
@@ -109,7 +116,7 @@ impl<'a> Scope<'a> {
             snapshot: self.edition.snapshot,
             definition_hash,
             catalog_hash: self.catalog.clone(),
-            assets_hash: self.assets.clone(),
+            assets_hash: assets,
             selection_hash,
             plan_hash,
             definition,
@@ -221,7 +228,7 @@ impl<'a> Scope<'a> {
 }
 
 // 检查不存在时不创建新目录或锁文件；实际内容一律由 SlotStore 相对受管目录读取。
-fn existing(book: &Book, id: &str) -> Result<Option<SlotStore>> {
+pub(super) fn existing(book: &Book, id: &str) -> Result<Option<SlotStore>> {
     match std::fs::symlink_metadata(book.root.join(id)) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Ok(m) if m.is_dir() && !m.is_symlink() => SlotStore::open(&book.root, id).map(Some),
@@ -433,6 +440,7 @@ impl Book {
         {
             return Err(MOVED);
         }
+        if let Some(ui) = &definition { self.verify_art(ui)?; }
         let next = scope.revision(rows.last(), proposal, definition)?;
         let rev = next.ui_revision;
         rows.push(next);
@@ -530,6 +538,7 @@ impl Book {
             .game(self.project, future.snapshot)?
             .start(Uuid::new_v4())?;
         let scope = Scope::new(self, &future)?;
+        self.verify_art(&definition)?;
         let first = scope.revision(None, proposal, Some(definition))?;
         let pair = Prepare {
             format: PAIR.into(),

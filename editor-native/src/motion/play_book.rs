@@ -5,6 +5,8 @@ use super::slot_store::SlotStore;
 mod play_replay;
 #[path = "play_book/ui.rs"]
 mod ui;
+#[path="play_book/ui_art.rs"]
+mod ui_art;
 use crate::gameplay::{Cursor, Session, blueprint::Spec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};

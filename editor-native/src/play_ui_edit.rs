@@ -31,6 +31,7 @@ pub(super) struct EditorUi {
     page: Option<usize>,
     widget: Option<usize>,
     page_canvas: page_canvas::Canvas,
+    picker: pages::Picker,
 }
 impl EditorUi {
     pub fn begin(&mut self, old: Option<UiProgram>) {
@@ -48,6 +49,7 @@ impl EditorUi {
     }
     pub fn undo(&mut self) {
         self.page_canvas.cancel();
+        self.picker = Default::default();
         if let Some(v) = self.history.pop() {
             self.no_room = None;
             self.future.push(std::mem::replace(&mut self.current, v));
@@ -55,6 +57,7 @@ impl EditorUi {
     }
     pub fn redo(&mut self) {
         self.page_canvas.cancel();
+        self.picker = Default::default();
         if let Some(v) = self.future.pop() {
             self.no_room = None;
             self.history.push(std::mem::replace(&mut self.current, v));
@@ -65,6 +68,7 @@ impl EditorUi {
     }
     pub fn reset(&mut self) {
         self.page_canvas.cancel();
+        self.picker = Default::default();
         self.widget = None;
         self.page = None;
         let old = std::mem::replace(&mut self.current, self.original.clone());
@@ -250,6 +254,7 @@ impl EditorUi {
                     &mut self.page,
                     &mut self.widget,
                     &mut self.page_canvas,
+                    &mut self.picker,
                     (s == &panel.spec).then_some(panel),
                     i,
                 );

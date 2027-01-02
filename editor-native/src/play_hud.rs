@@ -1,10 +1,14 @@
 //! 玩家界面和编辑器外壳分开。弹页先取得输入，暂停时不向模拟器补帧。
 use super::*;
 use gameplay::hud::{Dock, Field, UiProgram, copy::tr, pages::Action, rgb};
+#[path = "play_components.rs"]
+mod components;
 #[path = "play_custom_page.rs"]
 mod custom_page;
 #[path = "play_shop.rs"]
 mod shop;
+#[path = "play_skin.rs"]
+mod skin;
 pub(super) use custom_page::{page_rect, paint_page};
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -26,6 +30,8 @@ pub(super) struct State {
     trail: Vec<Page>,
     large: bool,
     still: bool,
+    art: std::cell::RefCell<skin::Bank>,
+    entered: Option<(usize, f64)>,
     modal: shop::Modal,
 }
 impl Default for Draft {
@@ -88,6 +94,7 @@ impl State {
         self.modal.index.is_some() || (self.draft.definition.is_some() && self.page != Page::Game)
     }
     pub(super) fn reset(&mut self) {
+        self.entered = None;
         self.modal = Default::default();
         self.trail.clear();
         self.page = Page::Cover;
@@ -374,6 +381,9 @@ impl Panel {
             self.interface.page = Page::Result;
         }
         let page = self.interface.page;
+        if !matches!(page, Page::Custom(_)) {
+            self.interface.entered = None;
+        }
         let cover = page == Page::Cover;
         let paused = page == Page::Pause;
         let b = rect(

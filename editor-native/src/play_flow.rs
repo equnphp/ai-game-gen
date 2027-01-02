@@ -557,6 +557,7 @@ impl Panel {
         if let Some(def) = &draft.definition {
             if sheet.interface.changed() {
                 def.check_edit(&spec)?;
+                self.book.verify_art(def)?;
             } else {
                 def.check(&spec)?;
             }

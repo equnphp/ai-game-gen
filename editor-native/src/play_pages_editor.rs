@@ -1,6 +1,12 @@
 //! 自定义页面的编辑只更新工作流草稿，点击画布选中控件，不向游戏分派按钮事件。
 use super::*;
-use gameplay::hud::pages::{Action, Align, Kind, Page, Widget};
+use gameplay::hud::pages::{
+    Action, Align, Artwork, Choice, Effect, Entrance, Fit, Kind, Listing, Page, Skin, Source,
+    Widget,
+};
+#[path = "play_component_editor.rs"]
+mod components;
+pub(super) use components::Picker;
 
 fn kind_key(kind: Kind) -> &'static str {
     match kind {
@@ -8,6 +14,14 @@ fn kind_key(kind: Kind) -> &'static str {
         Kind::Button => "widgetButton",
         Kind::Bar => "meter",
         Kind::Panel => "widgetPanel",
+        Kind::Image => "widgetImage",
+        Kind::List => "widgetList",
+        Kind::Map => "widgetMap",
+        Kind::Gauge => "widgetGauge",
+        Kind::Steps => "widgetSteps",
+        Kind::Clock => "widgetClock",
+        Kind::Quest => "widgetQuest",
+        Kind::Score => "score",
     }
 }
 
@@ -23,12 +37,23 @@ fn actions(p: &UiProgram, index: usize, i: usize) -> Vec<(Action, String)> {
         (Action::Bag, "bag"),
         (Action::Shop, "shop"),
     ] {
-        if action
-            .menu_key()
-            .is_none_or(|key| p.menu.buttons.iter().any(|b| b.action.key() == key))
-        {
+        if p.pages[index].overlay && matches!(action, Action::Close | Action::Resume) {
+            continue;
+        }
+        if action.enabled(p) {
             out.push((action, tr(i, key).to_owned()));
         }
+    }
+    for row in p
+        .menu
+        .buttons
+        .iter()
+        .filter(|b| b.action == gameplay::hud_menu::Target::Popup)
+    {
+        out.push((
+            Action::ShowPopup(row.label.clone()),
+            format!("{} · {}", tr(i, "popup"), row.label),
+        ));
     }
     for (j, page) in p.pages.iter().enumerate() {
         if j != index {
@@ -47,14 +72,23 @@ fn add_widget(page: &mut Page, kind: Kind, meter: Option<Field>, i: usize) -> us
         .find(|id| page.widgets.iter().all(|w| &w.id != id))
         .unwrap();
     let (text, field, action) = match kind {
+        Kind::Button if page.overlay => (tr(i, "menu").into(), None, Some(Action::Menu)),
         Kind::Button => (tr(i, "back").to_owned(), None, Some(Action::Close)),
         Kind::Text => (tr(i, "widgetText").to_owned(), None, None),
-        Kind::Bar => (String::new(), meter, None),
-        Kind::Panel => (String::new(), None, None),
+        Kind::Bar | Kind::Gauge => (String::new(), meter, None),
+        _ => (String::new(), None, None),
     };
     // 找到第一个空位，避免连续新增控件时完全遮住前一个。
+    let (width, height) = match kind {
+        Kind::List => (880, 380),
+        Kind::Map => (420, 280),
+        Kind::Quest | Kind::Steps => (880, 120),
+        Kind::Image | Kind::Gauge => (420, 220),
+        _ => (420, 120),
+    };
     let rect = (0..12)
-        .map(|n| [60 + (n % 2) * 460, 40 + (n / 2) * 155, 420, 120])
+        .map(|n| [60 + (n % 2) * 460, 40 + (n / 2) * 155, width, height])
+        .filter(|[x, y, w, h]| x + w <= 1000 && y + h <= 1000)
         .find(|&[x, y, w, h]| {
             page.widgets
                 .iter()
@@ -64,9 +98,19 @@ fn add_widget(page: &mut Page, kind: Kind, meter: Option<Field>, i: usize) -> us
                     x + w <= a || y + h <= b || x >= a + c || y >= b + d
                 })
         })
-        .unwrap_or([60, 40, 420, 120]);
+        .unwrap_or([60, 40, width, height]);
     let widget = Widget {
         style: Default::default(),
+        image: (kind == Kind::Image).then_some(Skin {
+            art: Artwork::Star,
+            fit: Fit::Contain,
+            border: None,
+        }),
+        list: (kind == Kind::List).then_some(Listing {
+            source: Source::Fields,
+            columns: 1,
+            choices: vec![],
+        }),
         id,
         kind,
         text,
@@ -89,6 +133,7 @@ pub(super) fn editor(
     selected: &mut Option<usize>,
     widget: &mut Option<usize>,
     canvas: &mut page_canvas::Canvas,
+    picker: &mut Picker,
     live: Option<&Panel>,
     i: usize,
 ) {
@@ -121,6 +166,8 @@ pub(super) fn editor(
             id: format!("page{n}"),
             title: format!("{} {n}", l("page")),
             background: None,
+            transition: None,
+            overlay: false,
             widgets: Vec::new(),
         });
         *selected = Some(p.pages.len() - 1);
@@ -130,22 +177,43 @@ pub(super) fn editor(
     let Some(index) = *selected else {
         return;
     };
+    let overlay_free = p
+        .pages
+        .iter()
+        .enumerate()
+        .all(|(n, page)| n == index || !page.overlay);
     let page = &mut p.pages[index];
-    u.push_id(&page.id, |u| {
+    u.push_id(page.id.clone(), |u| {
         cast::field(u, "page-title", l("pageTitle"), &mut page.title, 40);
+        components::page_settings(u, page, overlay_free, &p.accent, &p.ink, i);
     });
     let meter = p
         .fields
         .iter()
         .copied()
         .find(|f| gameplay::hud_meter::supports(*f));
-    let kinds = [Kind::Text, Kind::Button, Kind::Bar, Kind::Panel];
+    let kinds = [
+        Kind::Text,
+        Kind::Button,
+        Kind::Bar,
+        Kind::Panel,
+        Kind::Image,
+        Kind::List,
+        Kind::Map,
+        Kind::Gauge,
+        Kind::Steps,
+        Kind::Clock,
+        Kind::Quest,
+        Kind::Score,
+    ];
     for row in kinds.chunks(if u.available_width() < 360. { 2 } else { 4 }) {
         let r = u.allocate_space(vec2(u.available_width(), 48.)).1;
         let step = (r.width() + 6.) / row.len() as f32;
         for (n, &kind) in row.iter().enumerate() {
             let key = kind_key(kind);
-            let allowed = page.widgets.len() < 32 && (kind != Kind::Bar || meter.is_some());
+            let allowed = page.widgets.len() < 32
+                && (!matches!(kind, Kind::Bar | Kind::Gauge) || meter.is_some())
+                && (!page.overlay || kind != Kind::List);
             if button(
                 u,
                 rect(r.left() + n as f32 * step, r.top(), step - 6., 44.),
@@ -162,14 +230,19 @@ pub(super) fn editor(
     if live.is_none() {
         timeline::paragraph(u, l("replay"), 14., MUTED);
     }
+    picker.poll(u, p, index, *widget, live);
     canvas.show(u, p, index, widget, live, i);
     let options = actions(p, index, i);
     let linked = p.pages.iter().enumerate().any(|(j, other)| {
         j != index
-            && other
-                .widgets
-                .iter()
-                .any(|w| matches!(&w.action,Some(Action::OpenPage(id)) if id==&p.pages[index].id))
+            && other.widgets.iter().any(|w| {
+                matches!(&w.action,Some(Action::OpenPage(id)) if id==&p.pages[index].id)
+                    || w.list.as_ref().is_some_and(|l| {
+                        l.choices.iter().any(
+                            |c| matches!(&c.action,Action::OpenPage(id) if id==&p.pages[index].id),
+                        )
+                    })
+            })
     });
     let page = &mut p.pages[index];
     if timeline::button_row(u, "drop-page", l("dropPage"), false, !linked) {
@@ -194,11 +267,37 @@ pub(super) fn editor(
         *widget = None;
         return;
     }
+    if timeline::button_row(
+        u,
+        "copy-widget",
+        l("widgetCopy"),
+        false,
+        page.widgets.len() < 32,
+    ) {
+        let mut copy = page.widgets[j].clone();
+        copy.id = (1..=33)
+            .map(|n| format!("w{n}"))
+            .find(|id| page.widgets.iter().all(|w| w.id != *id))
+            .unwrap();
+        for k in 0..2 {
+            copy.rect[k] = (copy.rect[k] + 25).min(1000 - copy.rect[k + 2]);
+        }
+        page.widgets.insert(j + 1, copy);
+        *widget = Some(j + 1);
+        canvas.cancel();
+        return;
+    }
     let w = &mut page.widgets[j];
     let bg = page.background.as_deref().unwrap_or(&p.surface);
     u.push_id((&page.id, w.id.clone()), |u| {
         properties(u, w, &p.fields, &options, i);
-        styles(u, w, p.size, p.corner, bg, i);
+        if let Some(list) = &mut w.list {
+            components::list_settings(u, list, &options, i)
+        }
+        if let Some(image) = &mut w.image {
+            picker.properties(u, &page.id, &w.id, image, live, i)
+        }
+        styles(u, w, p.size, p.corner, bg, &p.accent, &p.ink, i);
     });
     let r = u.allocate_space(vec2(u.available_width(), 48.)).1;
     let half = (r.width() - 6.) / 2.;
@@ -251,12 +350,14 @@ fn properties(
         );
     }
     // 旧版曾允许给任意类型绑定字段或动作。保留解除入口，避免必须删掉整个控件。
-    if matches!(w.kind, Kind::Bar | Kind::Text) || w.field.is_some() {
+    if matches!(w.kind, Kind::Bar | Kind::Gauge | Kind::Text) || w.field.is_some() {
         let choices = fields
             .iter()
             .copied()
             .filter(|f| {
-                w.kind == Kind::Text || w.kind == Kind::Bar && gameplay::hud_meter::supports(*f)
+                w.kind == Kind::Text
+                    || matches!(w.kind, Kind::Bar | Kind::Gauge)
+                        && gameplay::hud_meter::supports(*f)
             })
             .collect::<Vec<_>>();
         let field = w.field.map(|f| serde_json::to_value(f).unwrap());
@@ -276,7 +377,7 @@ fn properties(
                 .position(|f| Some(*f) == w.field)
                 .map_or(0, |k| k + 1);
             w.field = choices.get(n).copied().or_else(|| {
-                if w.kind == Kind::Bar {
+                if matches!(w.kind, Kind::Bar | Kind::Gauge) {
                     choices.first().copied()
                 } else {
                     None
@@ -314,6 +415,9 @@ fn properties(
         for (step, label) in [(-10, "−"), (10, "+")] {
             let mut next = w.rect;
             page_canvas::adjust(&mut next, axis, step);
+            if w.kind == Kind::List && (next[2] < 500 || next[3] < 220) {
+                next = w.rect;
+            }
             if button(
                 u,
                 rect(
@@ -334,7 +438,16 @@ fn properties(
 }
 
 // 与作品主题共用色板。选色只改当前控件，恢复默认后继续跟随全局主题。
-fn styles(u: &mut Ui, w: &mut Widget, size: u8, corner: u8, bg: &str, i: usize) {
+fn styles(
+    u: &mut Ui,
+    w: &mut Widget,
+    size: u8,
+    corner: u8,
+    bg: &str,
+    accent_color: &str,
+    ink_color: &str,
+    i: usize,
+) {
     let l = |k| tr(i, k);
     let kind = w.kind;
     let st = &mut w.style;
@@ -351,6 +464,13 @@ fn styles(u: &mut Ui, w: &mut Widget, size: u8, corner: u8, bg: &str, i: usize) 
             Kind::Button => (accent, surface, true),
             Kind::Panel => (surface, ink, true),
             Kind::Bar => (accent, surface, gameplay::hud::contrast(accent, bg)),
+            Kind::Image => (accent, surface, true),
+            _ => (
+                surface,
+                ink,
+                gameplay::hud::contrast(accent_color, surface)
+                    && gameplay::hud::contrast(ink_color, surface),
+            ),
         };
         fill(u, r, 8, hud::color(a));
         if matches!(kind, Kind::Text | Kind::Button) {
@@ -396,7 +516,8 @@ fn styles(u: &mut Ui, w: &mut Widget, size: u8, corner: u8, bg: &str, i: usize) 
         ("size", &mut st.size, size, 12, 32),
         ("corner", &mut st.corner, corner, 0, 20),
     ] {
-        if key == "size" && matches!(kind, Kind::Bar | Kind::Panel)
+        if kind == Kind::Image
+            || key == "size" && matches!(kind, Kind::Bar | Kind::Panel | Kind::Map | Kind::Steps)
             || key == "corner" && kind == Kind::Text && st.fill.is_none()
         {
             continue;

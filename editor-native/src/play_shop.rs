@@ -4,7 +4,7 @@ use gameplay::hud_menu::{Menu, Target, Trade, Wallet};
 #[derive(Default)]
 pub(super) struct Modal {
     pub index: Option<usize>,
-    wallet: Option<Wallet>,
+    pub(super) wallet: Option<Wallet>,
     pending: Option<Trade>,
     note: Option<&'static str>,
 }

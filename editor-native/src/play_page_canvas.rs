@@ -159,7 +159,11 @@ impl Canvas {
                 } else {
                     response.total_drag_delta()
                 };
-                if let Some(v) = delta.and_then(|v| moved(d.start, area.size(), v, d.resize)) {
+                if let Some(mut v) = delta.and_then(|v| moved(d.start, area.size(), v, d.resize)) {
+                    if w.kind == gameplay::hud::pages::Kind::List {
+                        v[2] = v[2].max(500);
+                        v[3] = v[3].max(220);
+                    }
                     w.rect = v;
                     if stopped {
                         commit = Some((j, v));
@@ -171,7 +175,7 @@ impl Canvas {
         if !tracking {
             self.cancel()
         }
-        hud::paint_page(u, area, p, &preview, panel, i, false);
+        hud::paint_page(u, area, p, &preview, panel, i, false, false);
         if let Some(w) = selected.and_then(|n| preview.widgets.get(n)) {
             let r = hud::page_rect(area, w.rect);
             u.painter().rect_stroke(

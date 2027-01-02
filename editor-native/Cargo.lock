@@ -1278,6 +1278,7 @@ dependencies = [
  "jni",
  "jsonschema",
  "libc",
+ "png",
  "roxmltree",
  "serde",
  "serde_json",

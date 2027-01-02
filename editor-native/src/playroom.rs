@@ -1795,6 +1795,10 @@ impl Panel {
             i,
         )};
         let hit_readout=floating.as_ref().is_some_and(|slots|ui.input(|input|input.pointer.interact_pos().is_some_and(|pt|slots.iter().any(|r|r.contains(pt)))));
+        // 遮挡检测与实际按钮复用同一套扩展热区，场景拾取不能先吃掉这一帧。
+        let hit_authored = ui.input(|input| {
+            input.pointer.interact_pos().is_some_and(|pt| self.authored_hit(scene, pt))
+        });
         if let Some(pick) = field::draw(
             ui,
             scene,
@@ -1802,7 +1806,7 @@ impl Panel {
             self.selection.as_ref(),
             self.walk.as_ref(),
             self.flight.as_ref(),
-        ) && !hit_readout && self.session.verdict().is_none()
+        ) && !hit_authored && !hit_readout && self.session.verdict().is_none()
             && self.session.encounter().is_none()
             && !self.session.talking()
         {
@@ -1926,39 +1930,7 @@ impl Panel {
             card(ui, stripe, 10, LINE);
             center(ui, stripe, &detail, 13., true, INK);
             // 委托进度跟随已提交的故事帧，局部攻击取当前战斗的实值；通用参数条仍显示累计经验。
-            let task = if let (Some(steps), gameplay::Frame::Story(st)) =
-                (&global.quest_chain, self.session.frame())
-                && let Some(q) = &st.chain
-            {
-                let active = steps.get(q.done());
-                let (chapter, goal, target) =
-                    active.map_or((0, "", 0), |s| (s.chapter, s.goal.label(), s.count));
-                Some(gameplay::chain_copy::progress(
-                    i,
-                    q.done(),
-                    steps.len(),
-                    chapter,
-                    goal,
-                    q.count(),
-                    target,
-                    q.xp(),
-                ))
-            } else if let (Some(xp), gameplay::Frame::Story(st)) =
-                (global.quest_xp, self.session.frame())
-                && let Some(q) = st.quest.as_ref()
-            {
-                Some(gameplay::quest_copy::progress(
-                    i,
-                    q.kills(),
-                    global.quest_kills.unwrap_or(0),
-                    q.letters(),
-                    global.quest_letters.unwrap_or(0),
-                    xp,
-                    q.reward() > 0,
-                ))
-            } else {
-                None
-            };
+            let task = self.session.hud_quest(&self.spec, i);
             if let Some(msg) = task {
                 let status = rect(stripe.left(), stripe.bottom() + 4., stripe.width(), 25.);
                 card(ui, status, 9, LINE);
@@ -1983,6 +1955,9 @@ impl Panel {
         let done = self.session.verdict();
         resident_panel::hud(ui, scene, &self.session, i);
         if let Some(slots)=floating{self.interface.overlay(ui,&slots,&self.session,&self.spec,stage,i);}
+        if self.draw_authored_overlay(ui, scene, i) {
+            return false;
+        }
         let bw = (w - 16.) / 3.;
         if button(
             ui,

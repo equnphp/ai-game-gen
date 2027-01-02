@@ -30,6 +30,8 @@ unicode-general-category = "=1.1.0"
 unicode-width = "=0.2.3"
 # 随包插图的 PNG 解压；各平台共用同一实现。
 flate2 = "=1.1.11"
+# 本地游戏界面只接受有界、静态 PNG，沿用锁文件内已有解码器。
+png = "=0.18.1"
 # APK 出包的进程内 PNG 加工：Android 正式链接；其它平台仅测试期使用同一库跑负例与固定向量。
 [dev-dependencies]
 gg-image-cooker = { path = "../native/artifact/image_cooker" }

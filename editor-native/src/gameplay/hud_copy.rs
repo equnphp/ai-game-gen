@@ -1,6 +1,10 @@
 //! 游戏界面短文案：英语、简中、繁中、日语、韩语、西班牙语、法语。
 
+#[path="hud_component_copy.rs"]
+mod components;
 const WORDS: &[(&str, [&str; 7])] = &[
+    ("score", ["Score","比分","比分","スコア","점수","Marcador","Score"]),
+    ("overlay", ["Show in play","游玩时叠加","遊玩時疊加","プレイ中に表示","플레이 중 표시","Mostrar al jugar","Afficher en jeu"]),
     ("alignLeft", ["Left","左对齐","靠左","左揃え","왼쪽","Izquierda","Gauche"]),
     ("alignRight", ["Right","右对齐","靠右","右揃え","오른쪽","Derecha","Droite"]),
     ("pages", ["Custom pages", "自定义页面", "自訂頁面", "カスタムページ", "맞춤 페이지", "Páginas personalizadas", "Pages personnalisées"]),
@@ -108,7 +112,7 @@ const WORDS: &[(&str, [&str; 7])] = &[
 /// 未登记键返回空串，语言索引越界时回退英语。
 pub(crate) fn tr(i: usize, key: &str) -> &'static str {
     WORDS.iter().find(|(k, _)| *k == key)
-        .map_or("", |(_, values)| values.get(i).copied().unwrap_or(values[0]))
+        .map_or_else(||components::tr(i,key), |(_, values)| values.get(i).copied().unwrap_or(values[0]))
 }
 
 #[cfg(test)]
@@ -118,7 +122,7 @@ mod tests {
 
     #[test]
     fn every_requested_key_has_seven_values_and_english_fallback() {
-        let keys = ["alignLeft", "alignRight", "pages", "page", "pageTitle", "widgetText", "widgetButton", "widgetPanel", "moveWidget", "resizeWidget", "dropPage", "dropWidget", "pageLinked", "action", "height", "badPage", "layerUp", "layerDown", "useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
+        let keys = ["score","overlay","alignLeft", "alignRight", "pages", "page", "pageTitle", "widgetText", "widgetButton", "widgetPanel", "moveWidget", "resizeWidget", "dropPage", "dropWidget", "pageLinked", "action", "height", "badPage", "layerUp", "layerDown", "useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
         assert_eq!(WORDS.len(), keys.len());
         let mut seen = BTreeSet::new();
         for key in keys {
