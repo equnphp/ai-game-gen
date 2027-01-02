@@ -603,17 +603,17 @@ fn rules_panel(u: &mut Ui, p: &mut UiProgram, spec: &Spec, panel: &Panel, i: usi
         } else {
             "–"
         };
-        timeline::paragraph(
-            u,
-            &format!(
-                "{result}  {}    {word}  {read}  {}  {}",
-                r.id,
-                r.op.label(),
-                r.value
-            ),
-            15.,
-            if trace[idx] { LINK } else { INK },
-        );
+        // 窄栏保留完整比较式。按段落实用字体测量，避免数值独自落到下一行。
+        let heading = format!("{result}  {}    {word}", r.id);
+        let comparison = format!("{read}  {}  {}", r.op.label(), r.value);
+        let summary = format!("{heading}  {comparison}");
+        let ink = if trace[idx] { LINK } else { INK };
+        if u.painter().layout_no_wrap(summary.clone(), font(15., false), ink).size().x > u.available_width() {
+            timeline::paragraph(u, &heading, 15., ink);
+            timeline::paragraph(u, &comparison, 15., ink);
+        } else {
+            timeline::paragraph(u, &summary, 15., ink);
+        }
         // 翻译较长时把数值操作独立成行，不能用缩小触控区换取单行。
         let split = u.painter().layout_no_wrap(word.into(), font(15., true), INK).size().x + 24. > u.available_width() - 152.;
         let row = u.allocate_space(vec2(u.available_width(), if split { 96. } else { 48. })).1;

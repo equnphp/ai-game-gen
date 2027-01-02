@@ -89,7 +89,7 @@ impl Field {
                 let key = match self {
                     Self::Allies => "allies",
                     Self::Hostiles => "hostiles",
-                    _ => "readyIn",
+                    _ => "readyInLive",
                 };
                 format!("{} {}", copy::tr(i, key), self.value(s, stage)?)
             }

@@ -1019,3 +1019,26 @@ fn discard_requires_an_explicit_choice_in_each_mode() {
     assert!(!sheet.back() && sheet.confirm_discard);
     assert!(sheet.close_level());
 }
+
+// 复用正式编排面板的校验、文案与布局，分别触发组件引用、上限和最后一项保护。
+#[cfg(test)]
+pub(super) fn capture_binding_editor(ui: &mut Ui, panel: &Panel, number: usize) {
+    use gameplay::hud::{Field, conditions::{Op,Rule}};
+    let mut editor = game_ui::EditorUi::default();
+    let mut def = panel.interface.draft.definition.clone().unwrap();
+    if matches!(number, 31 | 33) {
+        def.fields.extend([Field::Title, Field::Steps]);
+        def.rules.push(Rule {
+            id: "ready".into(), field: Field::ReadyIn, op: Op::Eq, value: 0,
+            requires: String::new(), text: "Ready".into(),
+        });
+    } else if number == 32 {
+        def.fields = vec![Field::Gates];
+    }
+    def.check(&panel.spec).unwrap();
+    editor.begin(Some(def));
+    editor.data = true;
+    let area = ui.max_rect().shrink(8.);
+    editor.draw(ui, area, &panel.spec, if matches!(number, 31 | 33) { 0 } else { 1 }, true, panel);
+    assert!(!editor.changed());
+}

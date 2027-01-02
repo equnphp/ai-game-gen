@@ -76,16 +76,22 @@ fn all_menu_labels_exist() {
 #[test]
 #[ignore = "仅在授权的 Android 设备上进行无窗口渲染"]
 fn render_dialogue() {
-    render_pages(false);
+    render_pages(1..=23);
 }
 
 #[test]
 #[ignore = "授权的 Android 设备 GPU 回读，使用临时试玩簿，不写正式项目"]
 fn render_gameplay_bindings() {
-    render_pages(true);
+    render_pages(24..=29);
 }
 
-fn render_pages(gameplay: bool) {
+#[test]
+#[ignore = "授权的 Android GPU 窄屏编辑面板回读，不写用户项目"]
+fn render_binding_editor() {
+    render_pages(30..=33);
+}
+
+fn render_pages(pages: std::ops::RangeInclusive<usize>) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = settle(
         &instance,
@@ -128,10 +134,14 @@ fn render_pages(gameplay: bool) {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = egui_wgpu::Renderer::new(&device, format, Default::default());
     let mut failures = Vec::new();
-    for number in if gameplay { 24..=29 } else { 1..=23 } {
+    for number in pages {
+        let gameplay = number >= 24;
         // 各采集两款真实模板的竖屏试玩、数据面板和横屏试玩。
         let mut demo = gameplay.then(|| playroom::hud_capture(number));
-        let (width, height) = if matches!(number, 19..=23 | 28..=29) {
+        // 以 320 逻辑点的窄栏宽度渲染整个可滚动面板，不把长图当作手机物理屏幕。
+        let (width, height) = if number >= 30 {
+            (640, 5800)
+        } else if matches!(number, 19..=23 | 28..=29) {
             (1688, 780)
         } else {
             (780, 1688)
@@ -351,6 +361,34 @@ fn render_pages(gameplay: bool) {
             if frame != 3 {
                 continue;
             }
+            if number >= 30 {
+                let words: Vec<_> = out.shapes.iter().filter_map(|shape| {
+                    if let egui::Shape::Text(t) = &shape.shape {
+                        Some(t.galley.text())
+                    } else { None }
+                }).collect();
+                let (i, key) = match number {
+                    30 => (1,"linkedReading"),
+                    31 | 33 => (0,"maxReadings"),
+                    _ => (1,"lastReading"),
+                };
+                let reason = crate::gameplay::hud::copy::tr(i,key);
+                assert!(words.iter().any(|s| s.contains(reason)), "未绘制禁用原因 {reason}");
+                if matches!(number, 31 | 33) {
+                    assert!(words.contains(&"Cooldown left (frames)"));
+                    assert!(words.contains(&"Conditions"));
+                    // 原始 galley.text 即使截断仍有完整文案，同时检查实际绘制没有省略帧数。
+                    let reading = words.iter().find_map(|s| s.strip_prefix("Cooldown (f) ")).unwrap();
+                    if number == 31 { assert_eq!(reading, "0"); }
+                    else { assert!(reading.parse::<u32>().unwrap() >= 10); }
+                    for line in [format!("Cooldown (f) {reading}"), format!("{reading}  =  0")] {
+                        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                            egui::Shape::Text(t) if t.galley.text() == line &&
+                                !t.galley.elided && t.galley.rows.len() == 1
+                        )), "窄屏必须完整绘制 {line}");
+                    }
+                }
+            }
             let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
             let info = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [width, height],
@@ -413,6 +451,10 @@ fn render_pages(gameplay: bool) {
             }
             // 先保存全部状态再汇总断言，单个页面缺件时仍能完成其余截图和定位。
             let count = |rgba8: [u8; 4]| rgba.chunks_exact(4).filter(|s| *s == rgba8).count();
+            if number >= 30 {
+                assert!(count(BLUE.to_array()) > 200 && count(INK.to_array()) > 100);
+                continue;
+            }
             if gameplay {
                 // 同时要求本地模板的文字、底色和数据强调色实际进入 GPU 输出。
                 let surface = count([16, 38, 59, 255]);

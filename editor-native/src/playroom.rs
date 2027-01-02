@@ -951,6 +951,9 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
     let mut t = super::template::build(project, title, genre, AuthoringMode::Flat, 1).unwrap();
     // 仅固定测试关卡种子，横竖屏和面板必须来自同一布局与固定步。
     t.spec.seed = 19;
+    if number == 33 {
+        t.spec.parameters.cooldown = Some(60);
+    }
     let mut panel = Panel::new(Book::open(&scratch.0, project, "main").unwrap(),
         Some(Candidate {
             project, branch: "main".into(), source: "test".into(), base: 0,
@@ -964,9 +967,27 @@ pub(super) fn hud_capture(number: usize) -> impl FnMut(&mut Ui) {
             ..Pad::default()
         }).unwrap();
     }
+    if number == 33 {
+        // 用真实射击后的多位帧数验证窄栏，禁止直接给 HUD 赋值。
+        for _ in 0..120 {
+            if gameplay::hud::Field::ReadyIn.value(&panel.session, 0).unwrap() >= 10 {
+                break;
+            }
+            panel.input_step(Pad {
+                axis: [1000, 0],
+                held: [true, false, false, false],
+                ..Pad::default()
+            }).unwrap();
+        }
+        assert!(gameplay::hud::Field::ReadyIn.value(&panel.session, 0).unwrap() >= 10);
+    }
     move |ui| {
         let _keep = &scratch;
-        assert!(!panel.draw(ui, 1, false));
+        if number >= 30 {
+            flow_panel::capture_binding_editor(ui, &panel, number);
+        } else {
+            assert!(!panel.draw(ui, 1, false));
+        }
         assert!(panel.error.is_none());
     }
 }

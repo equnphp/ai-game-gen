@@ -94,6 +94,8 @@ const WORDS: &[(&str, [&str; 7])] = &[
     ("rank", ["Rank", "名次", "名次", "順位", "순위", "Posición", "Rang"]),
     ("allies", ["Allies alive", "存活队友", "存活隊友", "生存中の味方", "생존 아군", "Aliados vivos", "Alliés en vie"]),
     ("hostiles", ["Enemies alive", "存活敌人", "存活敵人", "生存中の敵", "생존 적군", "Enemigos vivos", "Ennemis en vie"]),
+    // 编辑器保留完整说明，实时栏缩短单位，给窄屏双列的帧数留出空间。
+    ("readyInLive", ["Cooldown (f)", "冷却（帧）", "冷卻（幀）", "待機 (F)", "대기 (F)", "Recarga (f)", "Recharge (i)"]),
     ("readyIn", ["Cooldown left (frames)", "剩余冷却（帧）", "剩餘冷卻（幀）", "残り待機フレーム", "남은 대기 프레임", "Recarga restante (fot.)", "Recharge restante (images)"]),
     ("gates", ["Lap checkpoints", "本圈检查点", "本圈檢查點", "周回の通過地点", "현재 랩 통과 지점", "Controles de vuelta", "Passages du tour"]),
     ("speedLimit", ["Top speed", "基础极速", "基礎極速", "最高速度", "최고 속도", "Vel. máxima", "Vitesse max."]),
@@ -134,7 +136,7 @@ mod tests {
 
     #[test]
     fn every_requested_key_has_seven_values_and_english_fallback() {
-        let keys = ["speedLimit","lastReading","linkedReading","maxReadings","cooldownHelp","rank","allies","hostiles","readyIn","gates","score","overlay","alignLeft", "alignRight", "pages", "page", "pageTitle", "widgetText", "widgetButton", "widgetPanel", "moveWidget", "resizeWidget", "dropPage", "dropWidget", "pageLinked", "action", "height", "badPage", "layerUp", "layerDown", "useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
+        let keys = ["speedLimit","lastReading","linkedReading","maxReadings","cooldownHelp","rank","allies","hostiles","readyIn","readyInLive","gates","score","overlay","alignLeft", "alignRight", "pages", "page", "pageTitle", "widgetText", "widgetButton", "widgetPanel", "moveWidget", "resizeWidget", "dropPage", "dropWidget", "pageLinked", "action", "height", "badPage", "layerUp", "layerDown", "useCanvas", "useBands", "noRoom", "width", "menuBind", "popup", "body", "buttonLabel", "item", "material", "bag", "shop", "wallet", "coins", "price", "stock", "owned", "buy", "sell", "bought", "sold", "noCoins", "tradeLimit", "stockEmpty", "bagEmpty", "confirmTrade", "cancelTrade", "shopChanged", "lockedTrade", "trialMoney", "badLayout", "badMenu", "replay", "layout", "gap", "landscape", "inherit", "wide", "center", "meter", "resetLayout", "ui", "design", "add", "remove", "theme", "dock", "top", "bottom", "size", "corner", "columns", "motion", "on", "off", "fields", "chapter", "title", "genre", "status", "steps", "health", "failures", "pickups", "speed", "laps", "stamina", "start", "settings", "large", "help", "menu", "win", "lose", "continue", "preview", "apply", "back", "intro", "name", "contrast", "author", "binding", "reset"];
         assert_eq!(WORDS.len(), keys.len());
         let mut seen = BTreeSet::new();
         for key in keys {
